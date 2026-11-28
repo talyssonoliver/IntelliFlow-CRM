@@ -543,9 +543,9 @@ Four distinct layout patterns used across modules.
 | Category        | Count |
 | --------------- | ----- |
 | **Total Pages** | 225   |
-| Public Pages    | 38    |
+| Public Pages    | 37    |
 | Developer Pages | 14    |
-| Protected Pages | 173   |
+| Protected Pages | 174   |
 
 ### Flow Coverage
 

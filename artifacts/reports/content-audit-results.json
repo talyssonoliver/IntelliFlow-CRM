@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-28T05:44:12.361Z",
+  "generated_at": "2026-11-28T12:43:39.301Z",
   "tool_version": "1.2.0",
   "routes": [
     {
@@ -12828,8 +12828,8 @@
     },
     {
       "route": "/signed-in-home",
-      "file_path": "apps/web/src/app/(public)/signed-in-home/page.tsx",
-      "access_tier": "public",
+      "file_path": "apps/web/src/app/(signed-in)/signed-in-home/page.tsx",
+      "access_tier": "auth-gated",
       "metadata": {
         "title": {
           "value": "Aurora, the AI CRM that asks before it acts",
@@ -12874,7 +12874,7 @@
         },
         "robots_noindex": false
       },
-      "seo_score": 80,
+      "seo_score": null,
       "in_sitemap": false,
       "sitemap_last_modified_method": null,
       "http_status": null,
@@ -14294,12 +14294,12 @@
   ],
   "summary": {
     "total_routes": 225,
-    "public_routes": 38,
-    "auth_gated_routes": 173,
+    "public_routes": 37,
+    "auth_gated_routes": 174,
     "developer_routes": 14,
-    "routes_with_seo_score": 38,
+    "routes_with_seo_score": 37,
     "routes_pending_runtime_measurement": 225,
-    "average_seo_score_public": 84,
+    "average_seo_score_public": 85,
     "legal_pages_missing": [],
     "ghost_link_count": 0
   },
