@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-11-28T05:44:22.795Z",
+  "timestamp": "2026-11-28T12:42:02.840Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1016,8 +1016,8 @@
   },
   "api_inventory": {
     "total_routers": 86,
-    "total_endpoints": 633,
-    "total_queries": 271,
+    "total_endpoints": 634,
+    "total_queries": 272,
     "total_mutations": 362,
     "routers": [
       {
@@ -1237,6 +1237,12 @@
         "mutations": 5
       },
       {
+        "name": "feedbackSurvey",
+        "endpoints": 7,
+        "queries": 5,
+        "mutations": 2
+      },
+      {
         "name": "ticketConfig",
         "endpoints": 7,
         "queries": 2,
@@ -1289,12 +1295,6 @@
         "endpoints": 6,
         "queries": 3,
         "mutations": 3
-      },
-      {
-        "name": "feedbackSurvey",
-        "endpoints": 6,
-        "queries": 4,
-        "mutations": 2
       },
       {
         "name": "integrations",
@@ -5592,6 +5592,11 @@
         "name": "feedbackSurvey.getSentimentBreakdown",
         "method": "GET",
         "description": "Get sentiment breakdown"
+      },
+      {
+        "name": "feedbackSurvey.recentComments",
+        "method": "GET",
+        "description": "Recent comments"
       },
       {
         "name": "feedbackSurvey.exportData",

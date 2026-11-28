@@ -43,8 +43,15 @@ const mockDashboardData = {
   isLoading: false,
 };
 
+const dashboardFilters: unknown[] = [];
 vi.mock('@/lib/feedback-survey/hooks', () => ({
-  useFeedbackSurveyDashboard: () => mockDashboardData,
+  useFeedbackSurveyDashboard: (filters: unknown) => {
+    dashboardFilters.push(filters);
+    return mockDashboardData;
+  },
+}));
+vi.mock('@/components/feedback-analytics/RecentComments', () => ({
+  RecentComments: () => <div data-testid="recent-comments" />,
 }));
 
 // The send dialog and settings card talk to tRPC; they have their own tests.
@@ -69,6 +76,16 @@ describe('FeedbackAnalyticsPage', () => {
     vi.resetAllMocks();
     mockDashboardData.data = undefined;
     mockDashboardData.isLoading = false;
+  });
+
+  it('keeps the same query filters across re-renders, so the stats do not refetch in a loop', () => {
+    dashboardFilters.length = 0;
+    mockDashboardData.isLoading = true;
+    const { rerender } = render(<FeedbackAnalyticsPage />);
+    rerender(<FeedbackAnalyticsPage />);
+    rerender(<FeedbackAnalyticsPage />);
+    expect(dashboardFilters.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(dashboardFilters).size).toBe(1);
   });
 
   it('renders loading skeleton during data fetch', () => {

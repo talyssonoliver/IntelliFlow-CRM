@@ -33,6 +33,17 @@ function staffCtx(overrides: Record<string, unknown> = {}) {
     feedbackSurvey: {
       create: vi.fn(async () => ({ id: 's1' })),
       updateMany: vi.fn(async () => ({ count: 1 })),
+      findMany: vi.fn(async () => [
+        {
+          id: 's9',
+          type: 'NPS',
+          score: 9,
+          comment: 'Setup took one afternoon.',
+          sentiment: 'POSITIVE',
+          contactName: 'Mara Quill',
+          respondedAt: new Date('2026-11-20T10:00:00Z'),
+        },
+      ]),
     },
     processingRestriction: { findFirst: vi.fn(async () => null) },
     feedbackSurveySetting: {
@@ -63,6 +74,29 @@ function staffCtx(overrides: Record<string, unknown> = {}) {
     ...overrides,
   } as any;
 }
+
+describe('feedbackSurvey.recentComments', () => {
+  it('reads only this tenant answered surveys with a comment, newest first, at most 20', async () => {
+    const ctx = staffCtx();
+    const caller = feedbackSurveyRouter.createCaller(ctx);
+    const from = new Date('2026-09-01T00:00:00Z');
+    const to = new Date('2026-11-28T00:00:00Z');
+    const rows = await caller.recentComments({ dateFrom: from, dateTo: to, surveyType: 'NPS' });
+    expect(rows).toHaveLength(1);
+    const args = ctx.prismaWithTenant.feedbackSurvey.findMany.mock.calls[0][0];
+    expect(args.where).toMatchObject({
+      tenantId: TENANT,
+      status: { in: ['RESPONDED', 'FOLLOWED_UP', 'CLOSED'] },
+      comment: { not: null },
+      type: 'NPS',
+      respondedAt: { gte: from, lte: to },
+    });
+    expect(args.orderBy).toEqual({ respondedAt: 'desc' });
+    expect(args.take).toBe(20);
+    expect(args.select).not.toHaveProperty('contactEmail');
+    expect(args.select).not.toHaveProperty('tokenHash');
+  });
+});
 
 describe('feedbackSurvey.send', () => {
   it('emails the contact and reports delivery', async () => {

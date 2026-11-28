@@ -161,22 +161,35 @@ describe('PrismaFeedbackSurveyRepository', () => {
   describe('getTrendData()', () => {
     it('returns mapped trend data with correct types', async () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
-        { period: '2025-01-01', avg_nps: 8.5, avg_csat: 4.2, avg_ces: 3.14, response_count: 50n },
+        // Postgres numeric arrives as text: the NPS and CSAT percentages.
+        {
+          period: '2025-01-01',
+          nps_score: '24.5',
+          csat_score: '70.0',
+          avg_ces: 3.14,
+          response_count: 50n,
+        },
       ]);
 
       const result = await repository.getTrendData(tenantId, from, to, 'month');
 
       expect(result).toHaveLength(1);
       expect(result[0].period).toBe('2025-01-01');
-      expect(result[0].nps).toBe(9); // Math.round(8.5)
-      expect(result[0].csat).toBe(4); // Math.round(4.2)
+      expect(result[0].nps).toBe(25); // the NPS, rounded, as on the NPS card
+      expect(result[0].csat).toBe(70); // % satisfied, as on the CSAT card
       expect(result[0].ces).toBe(3.14); // toFixed(2)
       expect(result[0].responseCount).toBe(50);
     });
 
     it('handles null averages in trend data', async () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
-        { period: '2025-01-01', avg_nps: null, avg_csat: null, avg_ces: null, response_count: 0n },
+        {
+          period: '2025-01-01',
+          nps_score: null,
+          csat_score: null,
+          avg_ces: null,
+          response_count: 0n,
+        },
       ]);
 
       const result = await repository.getTrendData(tenantId, from, to, 'month');
@@ -189,13 +202,31 @@ describe('PrismaFeedbackSurveyRepository', () => {
 
     it('converts BigInt response_count to Number', async () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
-        { period: '2025-01-01', avg_nps: 7, avg_csat: null, avg_ces: null, response_count: 42n },
+        {
+          period: '2025-01-01',
+          nps_score: -10,
+          csat_score: null,
+          avg_ces: null,
+          response_count: 42n,
+        },
       ]);
 
       const result = await repository.getTrendData(tenantId, from, to, 'day');
 
       expect(typeof result[0].responseCount).toBe('number');
       expect(result[0].responseCount).toBe(42);
+    });
+
+    it('computes NPS and CSAT per period the way the score cards do', async () => {
+      mockPrisma.$queryRawUnsafe.mockResolvedValue([]);
+
+      await repository.getTrendData(tenantId, from, to, 'month');
+
+      const sql = mockPrisma.$queryRawUnsafe.mock.calls[0][0] as string;
+      expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'NPS' AND score >= 9)");
+      expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'NPS' AND score <= 6)");
+      expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'CSAT' AND score >= 4)");
+      expect(sql).not.toContain("AVG(CASE WHEN type = 'NPS'");
     });
 
     it('throws for invalid granularity (SQL injection prevention)', async () => {

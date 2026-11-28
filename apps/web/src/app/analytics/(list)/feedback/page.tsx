@@ -7,11 +7,12 @@
  * sentiment analysis, and export capabilities.
  */
 
-import { Suspense, lazy, useState, useCallback } from 'react';
+import { Suspense, lazy, useState, useCallback, useMemo } from 'react';
 import { EmptyState } from '@intelliflow/ui';
 import { PageHeader, type PageAction } from '@/components/shared/page-header';
 import { SendSurveyDialog } from '@/components/feedback-analytics/SendSurveyDialog';
 import { AutoSurveySettings } from '@/components/feedback-analytics/AutoSurveySettings';
+import { RecentComments } from '@/components/feedback-analytics/RecentComments';
 import { useFeedbackSurveyDashboard } from '@/lib/feedback-survey/hooks';
 import type { FeedbackDashboardFilters } from '@/lib/feedback-survey/types';
 
@@ -60,16 +61,21 @@ export default function FeedbackAnalyticsPage() {
   const [surveyTab, setSurveyTab] = useState<SurveyTab>('All');
   const [sendOpen, setSendOpen] = useState(false);
 
-  const filters: FeedbackDashboardFilters = {
-    dateFrom: PERIOD_MAP[period](),
-    dateTo: new Date(),
-    surveyType: surveyTab === 'All' ? undefined : surveyTab,
-    granularity: (() => {
-      if (period === '7d') return 'day';
-      if (period === '30d') return 'week';
-      return 'month';
-    })() as 'day' | 'week' | 'month',
-  };
+  // Built once per period/tab: a fresh `new Date()` on every render made a new query key each
+  // render, so the query refetched, re-rendered and refetched again without end.
+  const filters = useMemo<FeedbackDashboardFilters>(
+    () => ({
+      dateFrom: PERIOD_MAP[period](),
+      dateTo: new Date(),
+      surveyType: surveyTab === 'All' ? undefined : surveyTab,
+      granularity: (() => {
+        if (period === '7d') return 'day';
+        if (period === '30d') return 'week';
+        return 'month';
+      })() as 'day' | 'week' | 'month',
+    }),
+    [period, surveyTab]
+  );
 
   const { data, isLoading } = useFeedbackSurveyDashboard(filters);
 
@@ -220,6 +226,8 @@ export default function FeedbackAnalyticsPage() {
           </Suspense>
         )}
       </div>
+
+      <RecentComments filters={filters} />
 
       {data.nps && (
         <Suspense fallback={<ChartSkeleton />}>

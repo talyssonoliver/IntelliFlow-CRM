@@ -78,6 +78,43 @@ export const feedbackSurveyRouter = createTRPCRouter({
     }),
 
   /**
+   * MVP-012: the latest written answers in the period, newest first, so the page can show what
+   * customers actually said next to the scores. Tenant from the session; at most 20 rows.
+   */
+  recentComments: tenantProcedure
+    .input(feedbackSurveyAnalyticsQuerySchema)
+    .query(async ({ ctx, input }) => {
+      const tenantId = ctx.tenant.tenantId;
+      const rows = await ctx.prismaWithTenant.feedbackSurvey.findMany({
+        where: {
+          tenantId,
+          status: { in: ['RESPONDED', 'FOLLOWED_UP', 'CLOSED'] },
+          comment: { not: null },
+          NOT: { comment: '' },
+          ...(input.surveyType && { type: input.surveyType }),
+          ...((input.dateFrom || input.dateTo) && {
+            respondedAt: {
+              ...(input.dateFrom && { gte: input.dateFrom }),
+              ...(input.dateTo && { lte: input.dateTo }),
+            },
+          }),
+        },
+        orderBy: { respondedAt: 'desc' },
+        take: 20,
+        select: {
+          id: true,
+          type: true,
+          score: true,
+          comment: true,
+          sentiment: true,
+          contactName: true,
+          respondedAt: true,
+        },
+      });
+      return rows;
+    }),
+
+  /**
    * Export data for CSV/PDF generation (returns full dashboard data)
    */
   exportData: tenantProcedure
