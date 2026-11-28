@@ -15,12 +15,11 @@ import { isHomePath } from '@/lib/auth/home-paths';
  * Thin client shell for the public route group.
  *
  * Handles the path-based rules (auth pages skip header/wrapper) via
- * `usePathname()`. The auth-based decision is seeded from the server
- * (via `isAuthenticated` prop from the cookie at SSR time) to avoid a
- * flash of PublicHeader for authed users on hard navigation, but is
- * ALSO re-evaluated client-side via `useAuth()` so that a race between
- * cookie write and post-login redirect cannot leave the public header
- * visible after hydration.
+ * `usePathname()`. The auth-based decision is made client-side via
+ * `useAuth()`. The signed-in home also seeds it from the cookie on the server
+ * (`isAuthenticated`). Public pages are prerendered and pass `false`;
+ * `data-auth-pending` lets CSS hide their chrome from a signed-in visitor
+ * until the session resolves (lib/auth/session-hint).
  *
  * Aurora: logged-out visitors get the Aurora header and footer. On `/` the
  * landing page brings its own header and footer, so the shell adds nothing.
@@ -46,8 +45,56 @@ const AUTH_PAGES_NO_CHROME = [
   '/dsar/',
 ];
 
+const APP_MAIN_CLASS = 'min-h-screen bg-[#f6f7f8] dark:bg-[#101922]';
+
+/**
+ * One element tree for both states. A prerendered page starts signed-out and may
+ * resolve to signed-in; different ancestors would remount the page and clear
+ * whatever the visitor had typed. Signed in, the app shell replaces the public
+ * header and footer, but every public page's styles are scoped under .aurora-site,
+ * so the inner element keeps that scope.
+ */
+function PublicPageFrame({
+  publicChrome,
+  authPending,
+  footer,
+  overlays,
+  children,
+}: Readonly<{
+  publicChrome: boolean;
+  authPending: boolean;
+  footer?: React.ReactNode;
+  overlays: React.ReactNode;
+  children: React.ReactNode;
+}>) {
+  return (
+    <div
+      className={publicChrome ? 'aurora-site' : 'contents'}
+      data-auth-pending={publicChrome && authPending ? '' : undefined}
+    >
+      {publicChrome && <AuroraSiteHeader />}
+      <main
+        id={publicChrome ? 'aurora-site-main' : undefined}
+        className={publicChrome ? 'as-main' : APP_MAIN_CLASS}
+        tabIndex={publicChrome ? -1 : undefined}
+      >
+        <div
+          className={publicChrome ? 'contents' : 'aurora-site as-in-app'}
+          data-testid={publicChrome ? undefined : 'public-page-scope'}
+        >
+          {children}
+        </div>
+      </main>
+      {publicChrome && footer}
+      {overlays}
+    </div>
+  );
+}
+
 // IFC-317: /dsar/transfer is read by another organisation, not by the firm's own client, so it
-// carries the product header and footer: they can see whose service sent them there.
+// carries the product header and footer whoever is signed in: they can see whose service sent
+// them there. It is the exact route only (a firm handle can start with "transfer"), and it gets
+// no feedback button or tour.
 const TRANSFER_PAGE = '/dsar/transfer';
 
 export function PublicLayoutShell({
@@ -62,30 +109,15 @@ export function PublicLayoutShell({
 }) {
   const pathname = usePathname();
   const { isAuthenticated: clientIsAuthenticated, isLoading: authLoading } = useAuth();
-  // The exact route only: a firm's handle can start with "transfer" (/dsar/transfer-law).
   const isTransferPage = pathname === TRANSFER_PAGE;
   const isAuthPage =
     !isTransferPage && AUTH_PAGES_NO_CHROME.some((page) => pathname?.startsWith(page));
 
   const effectiveAuthenticated = serverIsAuthenticated || (!authLoading && clientIsAuthenticated);
-  const showPublicHeader = !isAuthPage && !effectiveAuthenticated;
+  const showPublicHeader = !isAuthPage && (isTransferPage || !effectiveAuthenticated);
 
   if (isAuthPage) {
     return <>{children}</>;
-  }
-
-  // The same tree whoever is signed in, so a late auth update never remounts the page and loses
-  // the single-use link it already read or the data it already downloaded. No feedback button.
-  if (isTransferPage) {
-    return (
-      <div className="aurora-site">
-        <AuroraSiteHeader />
-        <main id="aurora-site-main" className="as-main" tabIndex={-1}>
-          {children}
-        </main>
-        {footer}
-      </div>
-    );
   }
 
   // The Aurora landing page carries its own header, footer and motion.
@@ -97,7 +129,7 @@ export function PublicLayoutShell({
   // Do not mount while auth is still resolving — treat authLoading=true as
   // 'unknown' so the overlay never flashes for authenticated users whose
   // client-side session hasn't finished hydrating yet.
-  const shouldMountPublicOverlays = !authLoading && !effectiveAuthenticated;
+  const shouldMountPublicOverlays = !authLoading && !effectiveAuthenticated && !isTransferPage;
   const tourIsActiveRoute = pathname === '/features';
 
   const overlays = (
@@ -107,31 +139,22 @@ export function PublicLayoutShell({
     </>
   );
 
-  const content = showPublicHeader ? (
-    <div className="aurora-site">
-      <AuroraSiteHeader />
-      <main id="aurora-site-main" className="as-main" tabIndex={-1}>
-        {children}
-      </main>
-      {footer}
-      {overlays}
-    </div>
-  ) : (
+  // `/` signed in is the app itself: no site chrome and no .aurora-site scope.
+  // Signed out it returned above, so reaching here on the home path means signed in.
+  const content = isHomePath(pathname) ? (
     <>
-      <main className="min-h-screen bg-[#f6f7f8] dark:bg-[#101922]">
-        {/* Signed in, the app shell replaces the public header and footer, but every
-            public page's styles are scoped under .aurora-site, so the page keeps that
-            scope. `/` is the signed-in home (the app itself) and stays outside it. */}
-        {isHomePath(pathname) ? (
-          children
-        ) : (
-          <div className="aurora-site as-in-app" data-testid="public-page-scope">
-            {children}
-          </div>
-        )}
-      </main>
+      <main className={APP_MAIN_CLASS}>{children}</main>
       {overlays}
     </>
+  ) : (
+    <PublicPageFrame
+      publicChrome={showPublicHeader}
+      authPending={authLoading}
+      footer={footer}
+      overlays={overlays}
+    >
+      {children}
+    </PublicPageFrame>
   );
 
   if (shouldMountPublicOverlays && tourIsActiveRoute) {
