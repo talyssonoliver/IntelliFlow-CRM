@@ -46,6 +46,7 @@ describe('create', () => {
   it('writes the transfer and its CREATED event in one transaction, by the admin', async () => {
     const { prisma, repo } = setup();
     prisma.dsarTransfer.create.mockResolvedValue({ id: 'tr1', tenantId: 't1', requestId: 'r1' });
+    prisma.$queryRaw = vi.fn().mockResolvedValue([{ type: 'PORTABILITY', status: 'VERIFIED' }]);
     await expect(
       repo.create({
         tenantId: 't1',
@@ -78,6 +79,32 @@ describe('create', () => {
         occurredAt: NOW,
       },
     });
+  });
+});
+
+describe('create against a request refused in the meantime', () => {
+  const input = {
+    tenantId: 't1',
+    requestId: 'r1',
+    recipientName: 'Jones & Co',
+    recipientEmail: 'privacy@jones.example.invalid',
+    basis: 'Asked by email',
+    tokenHash: 'a'.repeat(64),
+    expiresAt: LATER,
+    createdById: 'admin-1',
+    now: NOW,
+  };
+
+  it.each([
+    ['refused', [{ type: 'PORTABILITY', status: 'REJECTED' }]],
+    ['gone', []],
+    ['not portability', [{ type: 'ACCESS', status: 'VERIFIED' }]],
+  ])('stores nothing when the locked request is %s', async (_name, rows) => {
+    const { prisma, repo } = setup();
+    prisma.$queryRaw = vi.fn().mockResolvedValue(rows);
+    await expect(repo.create(input)).resolves.toBeNull();
+    expect(prisma.dsarTransfer.create).not.toHaveBeenCalled();
+    expect(prisma.dsarTransferEvent.create).not.toHaveBeenCalled();
   });
 });
 

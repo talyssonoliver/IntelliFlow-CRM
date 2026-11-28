@@ -45,6 +45,7 @@ vi.mock('@/lib/trpc', () => ({
 import {
   TransferDialog,
   canTransfer,
+  canViewTransfers,
   eventLine,
   toCreateInput,
   transferProblem,
@@ -123,6 +124,13 @@ describe('helpers', () => {
     expect(canTransfer({ type: 'PORTABILITY', status: 'PENDING_VERIFICATION' })).toBe(false);
     expect(canTransfer({ type: 'PORTABILITY', status: 'REJECTED' })).toBe(false);
     expect(canTransfer({ type: 'ACCESS', status: 'VERIFIED' })).toBe(false);
+  });
+
+  it('keeps the history readable after a refusal, but only for portability', () => {
+    expect(canViewTransfers({ type: 'PORTABILITY', status: 'REJECTED' })).toBe(true);
+    expect(canViewTransfers({ type: 'PORTABILITY', status: 'VERIFIED' })).toBe(true);
+    expect(canViewTransfers({ type: 'PORTABILITY', status: 'PENDING_VERIFICATION' })).toBe(false);
+    expect(canViewTransfers({ type: 'ACCESS', status: 'REJECTED' })).toBe(false);
   });
 
   it('finds the first problem, in field order, and the confirmation last', () => {
@@ -280,6 +288,39 @@ describe('TransferDialog', () => {
     );
     expect(within(dialog).queryByLabelText('Transfer link')).toBeNull();
     expect(h.toast).toHaveBeenCalledWith({ title: 'Recorded as sent' });
+  });
+
+  it('on a refused request lists the history and offers no form to make a new link', async () => {
+    h.list.data = [
+      transfer({
+        state: 'REVOKED',
+        events: [
+          {
+            kind: 'CREATED',
+            actorType: 'ADMIN',
+            actorLabel: 'Ada Admin',
+            via: null,
+            reason: null,
+            occurredAt: '2026-11-28T10:00:00.000Z',
+          },
+          {
+            kind: 'REVOKED',
+            actorType: 'SYSTEM',
+            actorLabel: null,
+            via: null,
+            reason: 'REQUEST_REJECTED',
+            occurredAt: '2026-11-28T11:00:00.000Z',
+          },
+        ],
+      }),
+    ];
+    const refused = { ...(REQUEST as object), status: 'REJECTED' } as never;
+    render(<TransferDialog request={refused} onClose={vi.fn()} />);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Transfer history')).toBeTruthy();
+    expect(within(dialog).getByText(/Revoked: the request was refused/)).toBeTruthy();
+    expect(within(dialog).queryByLabelText('Recipient organisation')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /Create transfer/ })).toBeNull();
   });
 
   it('keeps a server refusal inside the dialog and keeps the form', async () => {

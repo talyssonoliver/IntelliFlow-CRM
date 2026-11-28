@@ -36,7 +36,7 @@ import {
 } from './components/RequestActionDialog';
 import { LogRequestDialog, TYPE_LABELS } from './components/LogRequestDialog';
 import { WorkspaceExportCard } from './components/WorkspaceExportCard';
-import { TransferDialog, canTransfer } from './components/TransferDialog';
+import { TransferDialog, canTransfer, canViewTransfers } from './components/TransferDialog';
 
 const OPEN_TITLE_ID = 'open-requests-title';
 // The server requires a reason of at least 10 characters to lift a restriction.
@@ -161,15 +161,15 @@ function RequestRow({
             Download data
           </Button>
         )}
-        {canTransfer(request) && (
+        {canViewTransfers(request) && (
           <Button
             type="button"
             size="sm"
             variant="outline"
             onClick={() => onTransfer(request)}
-            aria-label={`Send to another controller: ${TYPE_LABELS[request.type]} for ${request.subjectEmail}`}
+            aria-label={`${canTransfer(request) ? 'Send to another controller' : 'Transfer history'}: ${TYPE_LABELS[request.type]} for ${request.subjectEmail}`}
           >
-            Send to another controller
+            {canTransfer(request) ? 'Send to another controller' : 'Transfer history'}
           </Button>
         )}
         {actionsFor(request).map((action) => (

@@ -58,6 +58,13 @@ export function canTransfer(request: Pick<DsarRequestDto, 'type' | 'status'>): b
   return request.type === 'PORTABILITY' && ['VERIFIED', 'COMPLETED'].includes(request.status);
 }
 
+/** The history stays readable after a refusal: the links it revoked and any already downloaded. */
+export function canViewTransfers(request: Pick<DsarRequestDto, 'type' | 'status'>): boolean {
+  return (
+    request.type === 'PORTABILITY' && ['VERIFIED', 'COMPLETED', 'REJECTED'].includes(request.status)
+  );
+}
+
 export interface TransferDraft {
   recipientName: string;
   recipientEmail: string;
@@ -311,14 +318,17 @@ export function TransferDialog({
     [...ids, ...(problem?.field === field ? ['transfer-error'] : [])].join(' ') || undefined;
   const shown = problem?.message ?? error;
   const transfers = listQuery.data ?? [];
+  const mayCreate = canTransfer(request);
 
   return (
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent className="max-h-[90vh] overflow-y-auto" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
-          <DialogTitle>Send to another controller</DialogTitle>
+          <DialogTitle>{mayCreate ? 'Send to another controller' : 'Transfer history'}</DialogTitle>
           <DialogDescription>
-            {`${request.subjectEmail} can ask you to send their data straight to another organisation (UK GDPR Article 20(2)). The recipient gets a link that works once and expires after 7 days. It opens the same file the person would download.`}
+            {mayCreate
+              ? `${request.subjectEmail} can ask you to send their data straight to another organisation (UK GDPR Article 20(2)). The recipient gets a link that works once and expires after 7 days. It opens the same file the person would download.`
+              : `This request was refused, so no new link can be made. Every link that was made for ${request.subjectEmail} is listed below with each step recorded.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -370,7 +380,9 @@ export function TransferDialog({
               {result.delivered ? 'Done' : 'Close without recording'}
             </Button>
           </div>
-        ) : (
+        ) : null}
+
+        {!result && mayCreate && (
           <div className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="transfer-name">Recipient organisation</Label>

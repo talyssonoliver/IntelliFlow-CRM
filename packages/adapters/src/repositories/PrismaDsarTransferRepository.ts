@@ -16,6 +16,7 @@ import type {
   NewDsarTransfer,
   NewTransferEvent,
 } from '@intelliflow/application';
+import { transferMayBeCreated, type DsarRequestType, type DsarStatus } from '@intelliflow/domain';
 
 const TRANSFER = {
   id: true,
@@ -120,8 +121,15 @@ export async function revokeTransfersOfRejectedRequest(
 export class PrismaDsarTransferRepository implements DsarTransferRepositoryPort {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async create(input: NewDsarTransfer): Promise<DsarTransferRecord> {
+  async create(input: NewDsarTransfer): Promise<DsarTransferRecord | null> {
     return this.prisma.$transaction(async (tx) => {
+      // Lock the request row and look again: a refusal that commits between the service's check
+      // and this insert would otherwise leave a live link on a refused request. The refusal's
+      // UPDATE of the same row waits for this transaction, so one of the two always goes first.
+      const locked = await tx.$queryRaw<Array<{ type: DsarRequestType; status: DsarStatus }>>`
+        SELECT type::text AS "type", status::text AS "status" FROM dsar_requests
+         WHERE "tenantId" = ${input.tenantId} AND id = ${input.requestId} FOR UPDATE`;
+      if (!locked[0] || !transferMayBeCreated(locked[0])) return null;
       const row = await tx.dsarTransfer.create({
         data: {
           tenantId: input.tenantId,

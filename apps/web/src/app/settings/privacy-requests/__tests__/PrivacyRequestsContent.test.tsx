@@ -139,6 +139,13 @@ describe('PrivacyRequestsContent', () => {
     expect(screen.getAllByRole('button', { name: /^Send to another controller:/ })).toHaveLength(2);
   });
 
+  it('shows the transfer history, not the send button, on a refused portability request', () => {
+    h.list.data = [request({ id: 'clhrefused0000000', type: 'PORTABILITY', status: 'REJECTED' })];
+    render(<PrivacyRequestsContent />);
+    expect(screen.getByRole('button', { name: /^Transfer history:/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Send to another controller:/ })).toBeNull();
+  });
+
   it('opens the transfer dialog for that request and closes it again', async () => {
     h.list.data = [request({ id: 'clhportability00000', type: 'PORTABILITY' })];
     render(<PrivacyRequestsContent />);

@@ -798,7 +798,10 @@ no existing column, constraint, trigger or row is touched; no new enum):
 transaction (one `UPDATE ... RETURNING` on unused, unrevoked, unexpired rows,
 then one `REVOKED` event per link with `reason = REQUEST_REJECTED`, actor
 `SYSTEM`; the event `reason` column is CHECKed to `REVOKED` rows). A download
-that wins the race is not also revoked.
+that wins the race is not also revoked. Creating a link takes a row lock on the
+request and looks at its status again, so a refusal that commits between the
+check and the insert cannot leave a live link on a refused request. A refused
+request keeps a read-only "Transfer history" in the administrator's dialog.
 
 **Token.** 32 random bytes, base64url (43 characters). Only its HMAC-SHA256 is
 stored, under the key already used for DSAR tokens (derived from the booking

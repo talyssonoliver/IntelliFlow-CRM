@@ -65,8 +65,11 @@ export interface NewTransferEvent {
 }
 
 export interface DsarTransferRepositoryPort {
-  /** The transfer and its CREATED event, in one transaction. */
-  create(input: NewDsarTransfer): Promise<DsarTransferRecord>;
+  /**
+   * The transfer and its CREATED event, in one transaction. Null when the request can no longer be
+   * transferred by the time its row is locked (a refusal won the race).
+   */
+  create(input: NewDsarTransfer): Promise<DsarTransferRecord | null>;
 
   /** A request's transfers with their events, oldest first. Scoped by tenant. */
   listForRequest(tenantId: string, requestId: string): Promise<DsarTransferWithEvents[]>;

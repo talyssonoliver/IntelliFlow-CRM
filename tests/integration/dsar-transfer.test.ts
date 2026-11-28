@@ -687,6 +687,51 @@ describeDb('IFC-317 DSAR transfers (real DB)', () => {
     });
   });
 
+  describe('a link cannot be inserted for a request refused in the meantime', () => {
+    it('locks the request row and stores nothing when it is no longer transferable', async () => {
+      const own = await new PrismaDsarRepository(prisma).createStaff({
+        tenantId: TENANT_A,
+        type: 'PORTABILITY',
+        subjectEmail: `${RUN}-${randomBytes(3).toString('hex')}@example.invalid`,
+        capEmailHash: randomBytes(32).toString('hex'),
+        details: null,
+        objectionScope: null,
+        identityMethod: 'IN_PERSON_ID',
+        identityNote: 'Photo ID seen at the office on 3 November',
+        receivedAt: new Date(),
+        receivedOnReason: null,
+        verifiedAt: new Date(),
+        slaDeadline: new Date(Date.now() + 30 * 24 * HOUR),
+        createdById: ADMIN_A,
+      });
+      const now = new Date();
+      expect(
+        (
+          await requestService.reject({
+            tenantId: TENANT_A,
+            id: own.id,
+            actorId: ADMIN_A,
+            reason: 'The request was not about personal data',
+            now,
+          })
+        ).outcome
+      ).toBe('OK');
+      const created = await new PrismaDsarTransferRepository(prisma).create({
+        tenantId: TENANT_A,
+        requestId: own.id,
+        recipientName: 'Jones & Co',
+        recipientEmail: 'privacy@jones.example.invalid',
+        basis: 'Asked by email on 3 November',
+        tokenHash: hex('9'),
+        expiresAt: new Date(now.getTime() + LINK_HOURS * HOUR),
+        createdById: ADMIN_A,
+        now,
+      });
+      expect(created).toBeNull();
+      expect(await prisma.dsarTransfer.count({ where: { requestId: own.id } })).toBe(0);
+    });
+  });
+
   describe('the audit trail on the request', () => {
     it('records created, sent, downloaded with who and when, and shows it in order', async () => {
       const t0 = new Date(Date.now() - 2 * HOUR);

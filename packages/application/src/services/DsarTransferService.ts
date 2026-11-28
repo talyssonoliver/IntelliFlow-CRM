@@ -103,6 +103,7 @@ export class DsarTransferService {
       createdById: input.actorId,
       now: input.now,
     });
+    if (!transfer) return { outcome: 'INVALID', field: 'transferNotAllowed' };
 
     const delivered = await this.deps.notifications
       .send({

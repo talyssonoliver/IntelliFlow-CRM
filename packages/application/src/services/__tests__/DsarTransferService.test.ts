@@ -94,6 +94,8 @@ interface StoredTransfer extends DsarTransferRecord {
 
 class FakeTransfers implements DsarTransferRepositoryPort {
   rows: StoredTransfer[] = [];
+  /** A refusal that wins the race between the service's check and the insert. */
+  refuseCreate = false;
   private seq = 0;
 
   private push(t: StoredTransfer, event: NewTransferEvent) {
@@ -107,12 +109,14 @@ class FakeTransfers implements DsarTransferRepositoryPort {
       actorId: event.actorId ?? null,
       actorLabel: event.actorId ? 'Ada Admin' : null,
       via: event.via ?? null,
+      reason: null,
       occurredAt: event.occurredAt,
     });
     return true;
   }
 
   async create(input: NewDsarTransfer) {
+    if (this.refuseCreate) return null;
     this.seq += 1;
     const t: StoredTransfer = {
       id: `tr-${this.seq}`,
@@ -324,6 +328,16 @@ describe('create', () => {
         field: 'transferNotAllowed',
       });
     }
+    expect(transfers.rows).toHaveLength(0);
+    expect(notices).toHaveLength(0);
+  });
+
+  it('is INVALID, and sends nothing, when a refusal wins the race against the insert', async () => {
+    transfers.refuseCreate = true;
+    expect(await service.create(CREATE)).toEqual({
+      outcome: 'INVALID',
+      field: 'transferNotAllowed',
+    });
     expect(transfers.rows).toHaveLength(0);
     expect(notices).toHaveLength(0);
   });
