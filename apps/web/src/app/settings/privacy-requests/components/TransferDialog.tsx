@@ -263,6 +263,7 @@ export function TransferDialog({
   const [toRevoke, setToRevoke] = useState<DsarTransferDto | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
   const [result, setResult] = useState<DsarCreateTransferResultDto | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -287,6 +288,7 @@ export function TransferDialog({
     const found = transferProblems(draft);
     setProblems(found);
     setError(null);
+    setRevokeError(null);
     if (found.length > 0) {
       document.getElementById(FIELD_IDS[found[0].field])?.focus();
       return;
@@ -330,12 +332,14 @@ export function TransferDialog({
   const revokeTransfer = async (transfer: DsarTransferDto) => {
     setProblems([]);
     setError(null);
+    setRevokeError(null);
     try {
       await revoke.mutateAsync({ id: transfer.id });
       if (result?.transfer.id === transfer.id) setResult(null);
       toast({ title: 'Link revoked' });
     } catch (failure) {
-      setError(errorMessage(failure));
+      // Shown in the history, next to the Revoke button that was pressed, not up in the form.
+      setRevokeError(errorMessage(failure));
     }
   };
 
@@ -360,9 +364,13 @@ export function TransferDialog({
   const mayCreate = canTransfer(request);
 
   return (
-    // While the transfer is being made the dialog stays: a one-time link that comes back after
-    // it has closed would have nowhere to be shown and could never be shown again.
-    <Dialog open onOpenChange={(next) => (next || create.isPending ? null : onClose())}>
+    // The dialog stays while the transfer is being made and while a one-time link is on screen:
+    // a link that comes back after it has closed has nowhere to be shown and cannot be shown
+    // again. Only the explicit buttons close it then, never Escape or a tap outside.
+    <Dialog
+      open
+      onOpenChange={(next) => (next || create.isPending || result?.manualLink ? null : onClose())}
+    >
       <DialogContent className="max-h-[90vh] overflow-y-auto" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{mayCreate ? 'Send to another controller' : 'Transfer history'}</DialogTitle>
@@ -422,7 +430,14 @@ export function TransferDialog({
                 {error}
               </p>
             )}
-            <Button type="button" variant="outline" onClick={() => setResult(null)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setResult(null);
+                setError(null);
+              }}
+            >
               {result.delivered ? 'Done' : 'Close without recording'}
             </Button>
           </div>
@@ -507,6 +522,11 @@ export function TransferDialog({
           <h3 id="transfer-history" className="text-sm font-semibold text-foreground">
             Transfers on this request
           </h3>
+          {revokeError && (
+            <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+              {revokeError}
+            </p>
+          )}
           {listQuery.isLoading && (
             <output className="text-sm text-muted-foreground">Loading</output>
           )}

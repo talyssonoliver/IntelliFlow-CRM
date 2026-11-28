@@ -638,6 +638,42 @@ describe('IFC-317 phone review fixes', () => {
     finish({ transfer: transfer(), delivered: true, manualLink: null });
   });
 
+  it('stays open on Escape while a one-time link is on screen, and Close still closes', async () => {
+    const link = `https://app.example.invalid/dsar/transfer#t=${'D'.repeat(43)}`;
+    h.create = mutation({ transfer: transfer(), delivered: false, manualLink: link });
+    const onClose = vi.fn();
+    render(<TransferDialog request={REQUEST} onClose={onClose} />);
+    const dialog = await screen.findByRole('dialog');
+    fill(dialog);
+    fireEvent.click(within(dialog).getByRole('checkbox'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create transfer and send link' }));
+    await within(dialog).findByText(/The email could not be sent/);
+    fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(dialog)
+        .getAllByRole('button', { name: 'Close' })
+        .find((b) => b.textContent === 'Close') as HTMLElement
+    );
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('shows a failed revoke in the history list, even when no new transfer can be made', async () => {
+    h.list.data = [transfer()];
+    h.revoke.mutateAsync.mockRejectedValue(new Error('This request has changed.'));
+    render(
+      <TransferDialog
+        request={{ ...(REQUEST as object), status: 'REJECTED' } as never}
+        onClose={vi.fn()}
+      />
+    );
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Revoke the link/ }));
+    await confirmRevoke();
+    const message = await within(dialog).findByText('This request has changed.');
+    expect(message.closest('section')?.getAttribute('aria-labelledby')).toBe('transfer-history');
+  });
+
   it('asks before revoking, names the recipient, says it cannot be undone, and can be cancelled', async () => {
     h.list.data = [transfer()];
     render(<TransferDialog request={REQUEST} onClose={vi.fn()} />);
