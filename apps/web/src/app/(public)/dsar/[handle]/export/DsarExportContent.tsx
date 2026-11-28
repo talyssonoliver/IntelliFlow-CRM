@@ -69,7 +69,24 @@ export function saveExport(data: DsarExportDto, doc: Document = document): void 
   URL.revokeObjectURL(url);
 }
 
-export function Summary({ data }: Readonly<{ data: DsarExportDto }>) {
+/**
+ * Wording for the other controller on /dsar/transfer (IFC-317): the file is about a person, not
+ * about the reader, so "your data", "you will receive it" and "your rights" would mislead.
+ */
+const RECIPIENT_SECTION_LABELS: Record<string, string> = {
+  bookings: 'Appointments booked',
+  feedback: 'Feedback given',
+  dataRequests: 'Data requests made',
+};
+const RECIPIENT_STAFF_TEXT =
+  'Tags, qualification notes, booking answers and staff notes on the person’s requests';
+export const RECIPIENT_WITHHELD_NOTE =
+  'The firm is still reviewing this information, so it is not in this file. Ask the firm if you need it.';
+
+export function Summary({
+  data,
+  forRecipient = false,
+}: Readonly<{ data: DsarExportDto; forRecipient?: boolean }>) {
   const info = data.processingInformation;
   const sections = Object.entries(data.data);
   return (
@@ -80,7 +97,9 @@ export function Summary({ data }: Readonly<{ data: DsarExportDto }>) {
         </h2>
         <ul className="mt-2 list-disc space-y-1 pl-5 text-foreground">
           {sections.map(([key, rows]) => (
-            <li key={key}>{`${SECTION_LABELS[key] ?? key}: ${rows.length}`}</li>
+            <li key={key}>
+              {`${(forRecipient ? RECIPIENT_SECTION_LABELS[key] : undefined) ?? SECTION_LABELS[key] ?? key}: ${rows.length}`}
+            </li>
           ))}
         </ul>
       </section>
@@ -90,31 +109,47 @@ export function Summary({ data }: Readonly<{ data: DsarExportDto }>) {
           <h2 id="export-withheld" className="text-lg font-semibold text-foreground">
             Not in this file yet
           </h2>
-          <p className="mt-1 text-sm text-muted-foreground">{data.withheld[0]!.note}</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {forRecipient ? RECIPIENT_WITHHELD_NOTE : data.withheld[0]!.note}
+          </p>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-foreground">
             {data.withheld.map((item) => (
               <li key={item.category}>
-                {`${WITHHELD_LABELS[item.category] ?? item.category}: ${item.count}`}
+                {`${(forRecipient && item.category === 'STAFF_TEXT' ? RECIPIENT_STAFF_TEXT : WITHHELD_LABELS[item.category]) ?? item.category}: ${item.count}`}
               </li>
             ))}
           </ul>
         </section>
       )}
 
-      <section aria-labelledby="export-info" className="space-y-3 text-sm text-foreground">
-        <h2 id="export-info" className="text-lg font-semibold text-foreground">
-          How your data is used
-        </h2>
-        <p>{`Controller: ${info.controller.name}`}</p>
-        <InfoList title="Purposes" items={info.purposes} />
-        <InfoList title="Categories of data" items={info.categories} />
-        <InfoList title="Who receives it" items={info.recipients} />
-        <p>{`Retention: ${info.retention}`}</p>
-        <p>{`Source: ${info.source}`}</p>
-        <InfoList title="Your rights" items={info.rights} />
-        <p>{info.automatedDecisions}</p>
-        <p>{info.complaint}</p>
-      </section>
+      {forRecipient ? (
+        <section aria-labelledby="export-info" className="space-y-3 text-sm text-foreground">
+          <h2 id="export-info" className="text-lg font-semibold text-foreground">
+            About the firm that sent this
+          </h2>
+          <p>{`Controller: ${info.controller.name}`}</p>
+          <p>
+            The file also holds the firm’s own description of how it uses the data (purposes,
+            recipients, retention, rights). It is written for the person the data is about, so read
+            “you” in it as that person.
+          </p>
+        </section>
+      ) : (
+        <section aria-labelledby="export-info" className="space-y-3 text-sm text-foreground">
+          <h2 id="export-info" className="text-lg font-semibold text-foreground">
+            How your data is used
+          </h2>
+          <p>{`Controller: ${info.controller.name}`}</p>
+          <InfoList title="Purposes" items={info.purposes} />
+          <InfoList title="Categories of data" items={info.categories} />
+          <InfoList title="Who receives it" items={info.recipients} />
+          <p>{`Retention: ${info.retention}`}</p>
+          <p>{`Source: ${info.source}`}</p>
+          <InfoList title="Your rights" items={info.rights} />
+          <p>{info.automatedDecisions}</p>
+          <p>{info.complaint}</p>
+        </section>
+      )}
     </div>
   );
 }

@@ -46,6 +46,10 @@ const AUTH_PAGES_NO_CHROME = [
   '/dsar/',
 ];
 
+// IFC-317: /dsar/transfer is read by another organisation, not by the firm's own client, so it
+// carries the product header and footer: they can see whose service sent them there.
+const WITH_CHROME = '/dsar/transfer';
+
 export function PublicLayoutShell({
   isAuthenticated: serverIsAuthenticated,
   footer,
@@ -58,7 +62,9 @@ export function PublicLayoutShell({
 }) {
   const pathname = usePathname();
   const { isAuthenticated: clientIsAuthenticated, isLoading: authLoading } = useAuth();
-  const isAuthPage = AUTH_PAGES_NO_CHROME.some((page) => pathname?.startsWith(page));
+  const isAuthPage =
+    !pathname?.startsWith(WITH_CHROME) &&
+    AUTH_PAGES_NO_CHROME.some((page) => pathname?.startsWith(page));
 
   const effectiveAuthenticated = serverIsAuthenticated || (!authLoading && clientIsAuthenticated);
   const showPublicHeader = !isAuthPage && !effectiveAuthenticated;

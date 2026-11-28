@@ -34,8 +34,17 @@ const EXPORT = {
     complaint: 'You can complain to the ICO.',
     automatedDecisions: 'No solely automated decisions.',
   },
-  data: { leads: [{ email: 'ada@example.invalid', firstName: '<img src=x onerror=alert(1)>' }] },
-  withheld: [],
+  data: {
+    leads: [{ email: 'ada@example.invalid', firstName: '<img src=x onerror=alert(1)>' }],
+    bookings: [],
+  },
+  withheld: [
+    {
+      category: 'STAFF_TEXT' as const,
+      count: 2,
+      note: 'Not included in this file while the firm reviews it. You will receive it, or a notice of what is withheld and why, by the due date.',
+    },
+  ],
 };
 
 async function axeClean(container: HTMLElement) {
@@ -61,12 +70,25 @@ describe('DsarTransferContent', () => {
     expect(window.location.pathname).toBe('/dsar/transfer');
     expect(h.download.mutateAsync).not.toHaveBeenCalled();
     expect(screen.getByText(/The link works once/)).toBeTruthy();
+    // Plain about what the button does: one download, save it at once. No "stored" talk.
+    expect(screen.getByText(/downloads the file, once\. Save it straight away/)).toBeTruthy();
+    expect(screen.queryByText(/not stored by your browser/)).toBeNull();
+    // The shell supplies the <main>; the page must not nest a second landmark.
+    expect(container.querySelector('main')).toBeNull();
     await axeClean(container);
     fireEvent.click(button);
     expect(await screen.findByText('Enquiry records: 1')).toBeTruthy();
     expect(h.download.mutateAsync).toHaveBeenCalledTimes(1);
     expect(h.download.mutateAsync).toHaveBeenCalledWith({ token: TOKEN });
     expect(screen.getByText(/The link is now used up/)).toBeTruthy();
+    // Worded for the other controller, never for the person ("your data", "you will receive").
+    expect(screen.getByText('About the firm that sent this')).toBeTruthy();
+    expect(screen.getByText('Controller: Smith Law')).toBeTruthy();
+    expect(screen.getByText(/read “you” in it as that person/)).toBeTruthy();
+    expect(screen.getByText(/staff notes on the person’s requests: 2/)).toBeTruthy();
+    expect(screen.getByText('Appointments booked: 0')).toBeTruthy();
+    expect(screen.getByText(/Ask the firm if you need it/)).toBeTruthy();
+    expect(screen.queryByText(/your data|You will receive|Your rights|Source: You/i)).toBeNull();
     expect(screen.getByRole('button', { name: 'Save as a file' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Save as spreadsheets (CSV)' })).toBeTruthy();
     // Data is text, never injected HTML.

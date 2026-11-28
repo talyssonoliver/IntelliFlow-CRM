@@ -96,8 +96,16 @@ export function dueDateLabel(iso: string): string {
   }).format(new Date(iso));
 }
 
-export function DsarPage({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <main className="mx-auto min-h-screen max-w-2xl px-4 py-10">{children}</main>;
+/**
+ * The page body. It is its own `<main>`, except under the public shell (IFC-317's /dsar/transfer
+ * shows the product header), where the shell already provides the landmark: `landmark={false}`.
+ */
+export function DsarPage({
+  children,
+  landmark = true,
+}: Readonly<{ children: React.ReactNode; landmark?: boolean }>) {
+  const Tag = landmark ? 'main' : 'div';
+  return <Tag className="mx-auto min-h-screen max-w-2xl px-4 py-10">{children}</Tag>;
 }
 
 /**
@@ -119,14 +127,20 @@ export function useFocusHeading(
 export function DsarNotice({
   title,
   focusOnShow = false,
+  landmark = true,
   children,
-}: Readonly<{ title: string; focusOnShow?: boolean; children: React.ReactNode }>) {
+}: Readonly<{
+  title: string;
+  focusOnShow?: boolean;
+  landmark?: boolean;
+  children: React.ReactNode;
+}>) {
   const headingRef = useFocusHeading(focusOnShow, title);
   useEffect(() => {
     if (focusOnShow) document.title = title;
   }, [focusOnShow, title]);
   return (
-    <DsarPage>
+    <DsarPage landmark={landmark}>
       <h1
         ref={headingRef}
         tabIndex={focusOnShow ? -1 : undefined}

@@ -8,7 +8,9 @@
  * server, and is read once and stripped. The link works once, so the page never fetches on load
  * (a mail scanner or a link preview would use it up): the data is requested only when the
  * visitor presses the button. It then stays in memory, to be saved as JSON or as CSV files in a
- * zip, and is never written to browser storage.
+ * zip, and is never written to browser storage. The page sits under the product header like the
+ * other public pages (the shell), so the recipient can see whose service sent them here; the
+ * header never names the person.
  */
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@intelliflow/ui';
@@ -53,14 +55,14 @@ export default function DsarTransferContent() {
 
   if (token === undefined) {
     return (
-      <DsarNotice title="Personal data sent to you">
+      <DsarNotice title="Personal data sent to you" landmark={false}>
         <output>Please wait</output>
       </DsarNotice>
     );
   }
   if (!token) {
     return (
-      <DsarNotice title="This link is incomplete" focusOnShow>
+      <DsarNotice title="This link is incomplete" focusOnShow landmark={false}>
         <p>Open the link from the email again, in full.</p>
       </DsarNotice>
     );
@@ -76,7 +78,7 @@ export default function DsarTransferContent() {
   };
 
   return (
-    <DsarPage>
+    <DsarPage landmark={false}>
       <h1
         ref={headingRef}
         tabIndex={-1}
@@ -105,7 +107,7 @@ export default function DsarTransferContent() {
             This file holds personal data. Once you hold it you are responsible for it as a
             controller.
           </p>
-          <Summary data={data} />
+          <Summary data={data} forRecipient />
         </>
       ) : (
         <>
@@ -113,8 +115,8 @@ export default function DsarTransferContent() {
             A person asked an organisation to send you their personal data (UK GDPR Article 20(2)).
           </p>
           <p className="mt-2 text-muted-foreground">
-            The link works once. Pressing the button below uses it up, so be ready to save the file.
-            The data is shown here and is not stored by your browser.
+            The link works once. Pressing the button below downloads the file, once. Save it
+            straight away: the link cannot be used again.
           </p>
           <Button
             type="button"
