@@ -49,6 +49,7 @@ import {
   eventLine,
   toCreateInput,
   transferProblem,
+  transferProblems,
 } from '../components/TransferDialog';
 
 const REQUEST = {
@@ -91,6 +92,12 @@ function transfer(overrides: Record<string, unknown> = {}) {
 async function axeClean(container: HTMLElement) {
   const results = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
   expect(results.violations).toEqual([]);
+}
+
+/** Revoke now asks first: press the row's button, then the confirmation's. */
+async function confirmRevoke() {
+  const confirm = await screen.findByRole('alertdialog');
+  fireEvent.click(within(confirm).getByRole('button', { name: 'Revoke link' }));
 }
 
 function fill(dialog: HTMLElement, overrides: Record<string, string> = {}) {
@@ -149,6 +156,17 @@ describe('helpers', () => {
     expect(transferProblem({ ...ok, recipientEmail: 'first.last@mail.example.co.uk' })).toBeNull();
     expect(transferProblem({ ...ok, basis: 'short' })?.field).toBe('basis');
     expect(transferProblem({ ...ok, confirmed: false })?.field).toBe('confirmed');
+  });
+
+  it('lists every problem at once, in field order', () => {
+    const empty = { recipientName: '', recipientEmail: '', basis: '', confirmed: false };
+    expect(transferProblems(empty).map((p) => p.field)).toEqual([
+      'recipientName',
+      'recipientEmail',
+      'basis',
+      'confirmed',
+    ]);
+    expect(transferProblems({ ...empty, recipientName: 'x', confirmed: true })).toHaveLength(2);
   });
 
   it('builds the input trimmed and lowercased, with the confirmation literal', () => {
@@ -384,6 +402,7 @@ describe('TransferDialog', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/Nobody has recorded sending this link/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke the link to Jones & Co' }));
+    await confirmRevoke();
     await waitFor(() =>
       expect(h.revoke.mutateAsync).toHaveBeenCalledWith({ id: 'clhtransfer00000000' })
     );
@@ -467,6 +486,7 @@ describe('TransferDialog', () => {
     render(<TransferDialog request={REQUEST} onClose={vi.fn()} />);
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /^Revoke the link/ }));
+    await confirmRevoke();
     expect(await within(dialog).findByText('This request has changed.')).toBeTruthy();
   });
 
@@ -488,6 +508,7 @@ describe('TransferDialog', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create transfer and send link' }));
     expect(await within(dialog).findByText(/Enter the name of the organisation/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: /^Revoke the link/ }));
+    await confirmRevoke();
     expect(await within(dialog).findByText('This request has changed.')).toBeTruthy();
     expect(within(dialog).queryByText(/Enter the name of the organisation/)).toBeNull();
   });
@@ -530,5 +551,94 @@ describe('TransferDialog', () => {
       .find((b) => b.textContent === 'Close')!;
     fireEvent.click(close);
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe('IFC-317 phone review fixes', () => {
+  it('moves the result into view and focuses it when a transfer is created', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    render(<TransferDialog request={REQUEST} onClose={vi.fn()} />);
+    const dialog = await screen.findByRole('dialog');
+    fill(dialog);
+    fireEvent.click(within(dialog).getByRole('checkbox'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create transfer and send link' }));
+    const message = await within(dialog).findByText(/was emailed to/);
+    const panel = message.closest('[aria-live]') as HTMLElement;
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.instances).toContain(panel);
+  });
+
+  it('shows every problem under its own field and focuses the first invalid one', async () => {
+    render(<TransferDialog request={REQUEST} onClose={vi.fn()} />);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create transfer and send link' }));
+    const name = within(dialog).getByLabelText('Recipient organisation');
+    const email = within(dialog).getByLabelText('Recipient contact email');
+    const basis = within(dialog).getByLabelText('How the person asked for this');
+    const confirmBox = within(dialog).getByRole('checkbox');
+    for (const [field, text] of [
+      [name, /Enter the name of the organisation/],
+      [email, /valid contact email/],
+      [basis, /Say how the person asked for this/],
+      [confirmBox, /Confirm that the person asked/],
+    ] as const) {
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      const message = await within(dialog).findByText(text);
+      expect(message.getAttribute('role')).toBe('alert');
+      expect(field.getAttribute('aria-describedby')?.split(' ')).toContain(message.id);
+    }
+    expect(document.activeElement).toBe(name);
+    // Fixing a field clears only its own message.
+    fireEvent.change(name, { target: { value: 'Jones' } });
+    expect(within(dialog).queryByText(/Enter the name of the organisation/)).toBeNull();
+    expect(name.getAttribute('aria-invalid')).toBeNull();
+    expect(email.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('keeps the transfer state on its own line above a long name and email', async () => {
+    h.list.data = [
+      transfer({
+        recipientName: 'A Very Long Recipient Organisation Name Incorporated Holdings Limited',
+        recipientEmail: 'data-protection-officer-for-international-transfers@long.example.invalid',
+      }),
+      transfer({ id: 'clhtransfer00000001', recipientName: 'Ox', recipientEmail: 'a@b.co' }),
+    ];
+    render(<TransferDialog request={REQUEST} onClose={vi.fn()} />);
+    const dialog = await screen.findByRole('dialog');
+    const badges = within(dialog).getAllByText('Link active');
+    expect(badges).toHaveLength(2);
+    for (const badge of badges) {
+      const group = badge.parentElement as HTMLElement;
+      // Same structure for short and long: the badge first, then name, then email, stacked.
+      expect(group.firstElementChild).toBe(badge);
+      expect(group.className).not.toMatch(/justify-between|flex/);
+      expect(group.children).toHaveLength(3);
+    }
+  });
+
+  it('asks before revoking, names the recipient, says it cannot be undone, and can be cancelled', async () => {
+    h.list.data = [transfer()];
+    render(<TransferDialog request={REQUEST} onClose={vi.fn()} />);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke the link to Jones & Co' }));
+    const confirm = await screen.findByRole('alertdialog');
+    expect(within(confirm).getByText('Revoke the link to Jones & Co?')).toBeTruthy();
+    expect(within(confirm).getByText(/privacy@jones.example.invalid/)).toBeTruthy();
+    expect(within(confirm).getByText(/can't be undone/)).toBeTruthy();
+    // Nothing has been revoked yet.
+    expect(h.revoke.mutateAsync).not.toHaveBeenCalled();
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(h.revoke.mutateAsync).not.toHaveBeenCalled();
+    // Confirming revokes exactly that link.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke the link to Jones & Co' }));
+    await confirmRevoke();
+    await waitFor(() =>
+      expect(h.revoke.mutateAsync).toHaveBeenCalledWith({ id: 'clhtransfer00000000' })
+    );
+    expect(h.toast).toHaveBeenCalledWith({ title: 'Link revoked' });
   });
 });

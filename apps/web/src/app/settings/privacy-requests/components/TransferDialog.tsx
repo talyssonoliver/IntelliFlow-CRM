@@ -14,11 +14,12 @@
  * hash of it, so it cannot be shown again. Nothing here polls; the list loads when the dialog
  * opens and after each action.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Button,
   Checkbox,
+  ConfirmationDialog,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -93,30 +94,36 @@ const FIELD_IDS: Record<TransferField, string> = {
   confirmed: 'transfer-confirm',
 };
 
-/** The first problem with the draft and the field it belongs to, or null. */
-export function transferProblem(draft: TransferDraft): TransferProblem | null {
+/** Every problem with the draft, in field order, each with the field it belongs to. */
+export function transferProblems(draft: TransferDraft): TransferProblem[] {
+  const found: TransferProblem[] = [];
   if (draft.recipientName.trim().length === 0) {
-    return {
+    found.push({
       field: 'recipientName',
       message: 'Enter the name of the organisation receiving the data.',
-    };
+    });
   }
   if (!looksLikeEmail(draft.recipientEmail.trim())) {
-    return {
+    found.push({
       field: 'recipientEmail',
       message: 'Enter a valid contact email address for the recipient.',
-    };
+    });
   }
   if (draft.basis.trim().length < BASIS_MIN) {
-    return {
+    found.push({
       field: 'basis',
       message: `Say how the person asked for this, in at least ${BASIS_MIN} characters.`,
-    };
+    });
   }
   if (!draft.confirmed) {
-    return { field: 'confirmed', message: 'Confirm that the person asked for this transfer.' };
+    found.push({ field: 'confirmed', message: 'Confirm that the person asked for this transfer.' });
   }
-  return null;
+  return found;
+}
+
+/** The first problem with the draft and the field it belongs to, or null. */
+export function transferProblem(draft: TransferDraft): TransferProblem | null {
+  return transferProblems(draft)[0] ?? null;
 }
 
 export function toCreateInput(requestId: string, draft: TransferDraft): DsarCreateTransferInput {
@@ -187,14 +194,18 @@ function TransferItem({
 }>) {
   return (
     <li className="space-y-2 py-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <p className="font-medium text-foreground">{transfer.recipientName}</p>
-          <p className="text-sm text-foreground">{transfer.recipientEmail}</p>
-        </div>
+      {/* The state badge always sits on its own line above the name, so a long name or email
+          never moves it (it used to jump from the right to under the email). */}
+      <div className="space-y-1">
         <Badge variant={transfer.state === 'ACTIVE' ? 'default' : 'secondary'}>
           {STATE_LABELS[transfer.state]}
         </Badge>
+        <p className="break-words font-medium text-foreground [overflow-wrap:anywhere]">
+          {transfer.recipientName}
+        </p>
+        <p className="break-words text-sm text-foreground [overflow-wrap:anywhere]">
+          {transfer.recipientEmail}
+        </p>
       </div>
       <p className="text-xs text-muted-foreground">{`How the person asked: ${transfer.basis}`}</p>
       {transfer.state === 'ACTIVE' && (
@@ -248,21 +259,36 @@ export function TransferDialog({
   const revoke = trpc.privacy.admin.revokeTransfer.useMutation({ onSettled: refresh });
 
   const [draft, setDraft] = useState<TransferDraft>(EMPTY_DRAFT);
-  const [problem, setProblem] = useState<TransferProblem | null>(null);
+  const [problems, setProblems] = useState<TransferProblem[]>([]);
+  const [toRevoke, setToRevoke] = useState<DsarTransferDto | null>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DsarCreateTransferResultDto | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const update = <K extends keyof TransferDraft>(key: K, value: TransferDraft[K]) =>
+  // A new result is what the administrator came for: bring it into view (the dialog keeps the
+  // scroll position of the form it replaced) and move focus to it for keyboard and screen reader
+  // users. The panel is also a live region.
+  useEffect(() => {
+    if (!result) return;
+    const panel = resultRef.current;
+    panel?.scrollIntoView?.({ block: 'nearest' });
+    panel?.focus({ preventScroll: true });
+  }, [result]);
+
+  const update = <K extends keyof TransferDraft>(key: K, value: TransferDraft[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
+    // An edit answers that field's own message.
+    setProblems((current) => current.filter((p) => p.field !== key));
+  };
 
   const submit = async () => {
     if (create.isPending) return;
-    const found = transferProblem(draft);
-    setProblem(found);
+    const found = transferProblems(draft);
+    setProblems(found);
     setError(null);
-    if (found) {
-      document.getElementById(FIELD_IDS[found.field])?.focus();
+    if (found.length > 0) {
+      document.getElementById(FIELD_IDS[found[0].field])?.focus();
       return;
     }
     try {
@@ -290,7 +316,7 @@ export function TransferDialog({
   };
 
   const recordSent = async (id: string) => {
-    setProblem(null);
+    setProblems([]);
     setError(null);
     try {
       await markSent.mutateAsync({ id });
@@ -302,7 +328,7 @@ export function TransferDialog({
   };
 
   const revokeTransfer = async (transfer: DsarTransferDto) => {
-    setProblem(null);
+    setProblems([]);
     setError(null);
     try {
       await revoke.mutateAsync({ id: transfer.id });
@@ -313,10 +339,23 @@ export function TransferDialog({
     }
   };
 
-  const invalid = (field: TransferField) => (problem?.field === field ? true : undefined);
+  const problemFor = (field: TransferField) => problems.find((p) => p.field === field);
+  const invalid = (field: TransferField) => (problemFor(field) ? true : undefined);
   const describedBy = (field: TransferField, ...ids: string[]) =>
-    [...ids, ...(problem?.field === field ? ['transfer-error'] : [])].join(' ') || undefined;
-  const shown = problem?.message ?? error;
+    [...ids, ...(problemFor(field) ? [`${FIELD_IDS[field]}-error`] : [])].join(' ') || undefined;
+  /** The message for one field, right under it. */
+  const fieldError = (field: TransferField) => {
+    const found = problemFor(field);
+    return found ? (
+      <p
+        id={`${FIELD_IDS[field]}-error`}
+        role="alert"
+        className="text-sm text-red-700 dark:text-red-300"
+      >
+        {found.message}
+      </p>
+    ) : null;
+  };
   const transfers = listQuery.data ?? [];
   const mayCreate = canTransfer(request);
 
@@ -333,7 +372,12 @@ export function TransferDialog({
         </DialogHeader>
 
         {result ? (
-          <div className="space-y-3" aria-live="polite">
+          <div
+            ref={resultRef}
+            tabIndex={-1}
+            className="space-y-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            aria-live="polite"
+          >
             {result.delivered ? (
               <p className="text-sm text-foreground">
                 {`The link was emailed to ${result.transfer.recipientEmail}. The email names your firm and the expiry only, never the person.`}
@@ -394,6 +438,7 @@ export function TransferDialog({
                 value={draft.recipientName}
                 onChange={(e) => update('recipientName', e.target.value)}
               />
+              {fieldError('recipientName')}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="transfer-email">Recipient contact email</Label>
@@ -406,6 +451,7 @@ export function TransferDialog({
                 value={draft.recipientEmail}
                 onChange={(e) => update('recipientEmail', e.target.value)}
               />
+              {fieldError('recipientEmail')}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="transfer-basis">How the person asked for this</Label>
@@ -421,28 +467,28 @@ export function TransferDialog({
                 value={draft.basis}
                 onChange={(e) => update('basis', e.target.value)}
               />
+              {fieldError('basis')}
             </div>
-            <div className="flex items-start gap-2">
-              <Checkbox
-                id="transfer-confirm"
-                aria-invalid={invalid('confirmed')}
-                aria-describedby={describedBy('confirmed')}
-                checked={draft.confirmed}
-                onCheckedChange={(checked) => update('confirmed', checked === true)}
-              />
-              <Label htmlFor="transfer-confirm" className="text-sm font-normal leading-snug">
-                The person asked for this transfer to this recipient, and I have checked the
-                recipient is who they asked for. The file holds the same data as their own export,
-                including anything you withhold from it.
-              </Label>
+            <div className="space-y-1.5">
+              <div className="flex items-start gap-2">
+                <Checkbox
+                  id="transfer-confirm"
+                  aria-invalid={invalid('confirmed')}
+                  aria-describedby={describedBy('confirmed')}
+                  checked={draft.confirmed}
+                  onCheckedChange={(checked) => update('confirmed', checked === true)}
+                />
+                <Label htmlFor="transfer-confirm" className="text-sm font-normal leading-snug">
+                  The person asked for this transfer to this recipient, and I have checked the
+                  recipient is who they asked for. The file holds the same data as their own export,
+                  including anything you withhold from it.
+                </Label>
+              </div>
+              {fieldError('confirmed')}
             </div>
-            {shown && (
-              <p
-                id="transfer-error"
-                role="alert"
-                className="text-sm text-red-700 dark:text-red-300"
-              >
-                {shown}
+            {error && (
+              <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+                {error}
               </p>
             )}
             <Button
@@ -486,7 +532,7 @@ export function TransferDialog({
                 transfer={transfer}
                 busy={revoke.isPending}
                 linkOnScreen={result?.transfer.id === transfer.id}
-                onRevoke={(t) => void revokeTransfer(t)}
+                onRevoke={setToRevoke}
               />
             ))}
           </ul>
@@ -498,6 +544,18 @@ export function TransferDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+      <ConfirmationDialog
+        open={toRevoke !== null}
+        onOpenChange={(next) => {
+          if (!next) setToRevoke(null);
+        }}
+        title={`Revoke the link to ${toRevoke?.recipientName ?? 'this recipient'}?`}
+        description={`The link sent to ${toRevoke?.recipientEmail ?? 'the recipient'} will stop working at once. This can't be undone: to send the data again you would have to create a new transfer.`}
+        confirmLabel="Revoke link"
+        variant="destructive"
+        icon="link_off"
+        onConfirm={() => (toRevoke ? revokeTransfer(toRevoke) : undefined)}
+      />
     </Dialog>
   );
 }
