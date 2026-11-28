@@ -360,7 +360,9 @@ export function TransferDialog({
   const mayCreate = canTransfer(request);
 
   return (
-    <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
+    // While the transfer is being made the dialog stays: a one-time link that comes back after
+    // it has closed would have nowhere to be shown and could never be shown again.
+    <Dialog open onOpenChange={(next) => (next || create.isPending ? null : onClose())}>
       <DialogContent className="max-h-[90vh] overflow-y-auto" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{mayCreate ? 'Send to another controller' : 'Transfer history'}</DialogTitle>
@@ -539,7 +541,7 @@ export function TransferDialog({
         </section>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" disabled={create.isPending} onClick={onClose}>
             Close
           </Button>
         </DialogFooter>

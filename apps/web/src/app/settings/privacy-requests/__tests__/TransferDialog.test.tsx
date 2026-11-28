@@ -619,6 +619,25 @@ describe('IFC-317 phone review fixes', () => {
     }
   });
 
+  it('stays open while the transfer is being made, so a one-time link cannot be lost', async () => {
+    let finish: (value: unknown) => void = () => {};
+    h.create = {
+      mutateAsync: vi.fn().mockReturnValue(new Promise((resolve) => (finish = resolve))),
+      isPending: true,
+    };
+    const onClose = vi.fn();
+    render(<TransferDialog request={REQUEST} onClose={onClose} />);
+    const dialog = await screen.findByRole('dialog');
+    const close = within(dialog)
+      .getAllByRole('button', { name: 'Close' })
+      .find((b) => b.textContent === 'Close') as HTMLButtonElement;
+    expect(close.disabled).toBe(true);
+    fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+    fireEvent.click(close);
+    expect(onClose).not.toHaveBeenCalled();
+    finish({ transfer: transfer(), delivered: true, manualLink: null });
+  });
+
   it('asks before revoking, names the recipient, says it cannot be undone, and can be cancelled', async () => {
     h.list.data = [transfer()];
     render(<TransferDialog request={REQUEST} onClose={vi.fn()} />);
