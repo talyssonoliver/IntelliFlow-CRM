@@ -48,7 +48,7 @@ const AUTH_PAGES_NO_CHROME = [
 
 // IFC-317: /dsar/transfer is read by another organisation, not by the firm's own client, so it
 // carries the product header and footer: they can see whose service sent them there.
-const WITH_CHROME = '/dsar/transfer';
+const TRANSFER_PAGE = '/dsar/transfer';
 
 export function PublicLayoutShell({
   isAuthenticated: serverIsAuthenticated,
@@ -62,15 +62,30 @@ export function PublicLayoutShell({
 }) {
   const pathname = usePathname();
   const { isAuthenticated: clientIsAuthenticated, isLoading: authLoading } = useAuth();
+  // The exact route only: a firm's handle can start with "transfer" (/dsar/transfer-law).
+  const isTransferPage = pathname === TRANSFER_PAGE;
   const isAuthPage =
-    !pathname?.startsWith(WITH_CHROME) &&
-    AUTH_PAGES_NO_CHROME.some((page) => pathname?.startsWith(page));
+    !isTransferPage && AUTH_PAGES_NO_CHROME.some((page) => pathname?.startsWith(page));
 
   const effectiveAuthenticated = serverIsAuthenticated || (!authLoading && clientIsAuthenticated);
   const showPublicHeader = !isAuthPage && !effectiveAuthenticated;
 
   if (isAuthPage) {
     return <>{children}</>;
+  }
+
+  // The same tree whoever is signed in, so a late auth update never remounts the page and loses
+  // the single-use link it already read or the data it already downloaded. No feedback button.
+  if (isTransferPage) {
+    return (
+      <div className="aurora-site">
+        <AuroraSiteHeader />
+        <main id="aurora-site-main" className="as-main" tabIndex={-1}>
+          {children}
+        </main>
+        {footer}
+      </div>
+    );
   }
 
   // The Aurora landing page carries its own header, footer and motion.
