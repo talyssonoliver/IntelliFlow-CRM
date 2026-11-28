@@ -113,7 +113,13 @@ describe('claim (using the link once)', () => {
     const { prisma, repo } = setup();
     await expect(repo.claim('tr1', NOW)).resolves.toBe(true);
     expect(prisma.dsarTransfer.updateMany).toHaveBeenCalledWith({
-      where: { id: 'tr1', usedAt: null, revokedAt: null, expiresAt: { gt: NOW } },
+      where: {
+        id: 'tr1',
+        usedAt: null,
+        revokedAt: null,
+        expiresAt: { gt: NOW },
+        request: { type: 'PORTABILITY', status: { in: ['VERIFIED', 'COMPLETED'] } },
+      },
       data: { usedAt: NOW },
     });
     expect(prisma.dsarTransferEvent.create.mock.calls[0]![0].data).toMatchObject({

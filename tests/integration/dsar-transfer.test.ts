@@ -687,6 +687,52 @@ describeDb('IFC-317 DSAR transfers (real DB)', () => {
     });
   });
 
+  describe('a download that was already running when the request was refused', () => {
+    it('is not counted, even when its link expired in between (the refusal skips expired links)', async () => {
+      const own = await new PrismaDsarRepository(prisma).createStaff({
+        tenantId: TENANT_A,
+        type: 'PORTABILITY',
+        subjectEmail: `${RUN}-${randomBytes(3).toString('hex')}@example.invalid`,
+        capEmailHash: randomBytes(32).toString('hex'),
+        details: null,
+        objectionScope: null,
+        identityMethod: 'IN_PERSON_ID',
+        identityNote: 'Photo ID seen at the office on 3 November',
+        receivedAt: new Date(),
+        receivedOnReason: null,
+        verifiedAt: new Date(),
+        slaDeadline: new Date(Date.now() + 30 * 24 * HOUR),
+        createdById: ADMIN_A,
+      });
+      // Made 169 hours ago, so by the time of the refusal (now) it has expired.
+      const created = new Date(Date.now() - (LINK_HOURS + 1) * HOUR);
+      const { transfer } = await createTransfer(created, { requestId: own.id });
+      // The download began an hour after the link was made, found it live and started building the
+      // export; the link expired meanwhile, and the refusal committed after that.
+      const downloadStartedAt = new Date(created.getTime() + HOUR);
+      expect(
+        (
+          await requestService.reject({
+            tenantId: TENANT_A,
+            id: own.id,
+            actorId: ADMIN_A,
+            reason: 'The request was not about personal data',
+            now: new Date(),
+          })
+        ).outcome
+      ).toBe('OK');
+      const row = await prisma.dsarTransfer.findUnique({ where: { id: transfer.id } });
+      expect(row.revokedAt).toBeNull(); // the expired link was skipped by the refusal
+      const claimed = await new PrismaDsarTransferRepository(prisma).claim(
+        transfer.id,
+        downloadStartedAt
+      );
+      expect(claimed).toBe(false);
+      const after = await prisma.dsarTransfer.findUnique({ where: { id: transfer.id } });
+      expect(after.usedAt).toBeNull();
+    });
+  });
+
   describe('a link cannot be inserted for a request refused in the meantime', () => {
     it('locks the request row and stores nothing when it is no longer transferable', async () => {
       const own = await new PrismaDsarRepository(prisma).createStaff({

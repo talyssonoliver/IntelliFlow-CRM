@@ -183,8 +183,18 @@ export class PrismaDsarTransferRepository implements DsarTransferRepositoryPort 
 
   async claim(id: string, now: Date): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
+      // The request must still be transferable at this instant, in the same statement. A link
+      // that expires while the export is being built is skipped by a refusal's revoke (it is
+      // expired by the refusal's clock) yet still passes the download's earlier clock, so the
+      // request's own status is what stops it.
       const updated = await tx.dsarTransfer.updateMany({
-        where: { id, usedAt: null, revokedAt: null, expiresAt: { gt: now } },
+        where: {
+          id,
+          usedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: now },
+          request: { type: 'PORTABILITY', status: { in: ['VERIFIED', 'COMPLETED'] } },
+        },
         data: { usedAt: now },
       });
       if (updated.count !== 1) return false;
