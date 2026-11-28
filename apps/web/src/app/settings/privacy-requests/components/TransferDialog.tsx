@@ -543,19 +543,19 @@ export function TransferDialog({
             Close
           </Button>
         </DialogFooter>
+        <ConfirmationDialog
+          open={toRevoke !== null}
+          onOpenChange={(next) => {
+            if (!next) setToRevoke(null);
+          }}
+          title={`Revoke the link to ${toRevoke?.recipientName ?? 'this recipient'}?`}
+          description={`The link sent to ${toRevoke?.recipientEmail ?? 'the recipient'} will stop working at once. This can't be undone: to send the data again you would have to create a new transfer.`}
+          confirmLabel="Revoke link"
+          variant="destructive"
+          icon="link_off"
+          onConfirm={() => (toRevoke ? revokeTransfer(toRevoke) : undefined)}
+        />
       </DialogContent>
-      <ConfirmationDialog
-        open={toRevoke !== null}
-        onOpenChange={(next) => {
-          if (!next) setToRevoke(null);
-        }}
-        title={`Revoke the link to ${toRevoke?.recipientName ?? 'this recipient'}?`}
-        description={`The link sent to ${toRevoke?.recipientEmail ?? 'the recipient'} will stop working at once. This can't be undone: to send the data again you would have to create a new transfer.`}
-        confirmLabel="Revoke link"
-        variant="destructive"
-        icon="link_off"
-        onConfirm={() => (toRevoke ? revokeTransfer(toRevoke) : undefined)}
-      />
     </Dialog>
   );
 }
