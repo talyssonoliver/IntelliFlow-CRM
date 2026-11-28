@@ -10,6 +10,7 @@ import type {
   DsarTransferActorType,
   DsarTransferDeliveryMethod,
   DsarTransferEventKind,
+  DsarTransferRevokeReason,
 } from '@intelliflow/domain';
 
 export interface DsarTransferRecord {
@@ -35,6 +36,7 @@ export interface DsarTransferEventRecord {
   /** The administrator's name (or email), for the audit view; null for the recipient or system. */
   actorLabel: string | null;
   via: DsarTransferDeliveryMethod | null;
+  reason: DsarTransferRevokeReason | null;
   occurredAt: Date;
 }
 

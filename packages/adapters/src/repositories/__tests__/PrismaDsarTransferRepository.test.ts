@@ -9,7 +9,10 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import type { PrismaClient } from '@intelliflow/db';
-import { PrismaDsarTransferRepository } from '../PrismaDsarTransferRepository';
+import {
+  PrismaDsarTransferRepository,
+  revokeTransfersOfRejectedRequest,
+} from '../PrismaDsarTransferRepository';
 
 const NOW = new Date('2026-11-28T10:00:00.000Z');
 const LATER = new Date('2026-12-05T10:00:00.000Z');
@@ -260,6 +263,35 @@ describe('recordEvent', () => {
         occurredAt: NOW,
       })
     ).resolves.toBe(false);
+  });
+});
+
+describe('revokeTransfersOfRejectedRequest', () => {
+  it('writes no event when no link was live', async () => {
+    const { prisma } = setup();
+    prisma.$queryRaw = vi.fn().mockResolvedValue([]);
+    await expect(revokeTransfersOfRejectedRequest(prisma as any, 't1', 'r1', NOW)).resolves.toBe(0);
+    expect(prisma.dsarTransferEvent.createMany).not.toHaveBeenCalled();
+  });
+
+  it('records one REVOKED event per link revoked, by the system, with the reason', async () => {
+    const { prisma } = setup();
+    prisma.$queryRaw = vi.fn().mockResolvedValue([{ id: 'tr1' }]);
+    await expect(revokeTransfersOfRejectedRequest(prisma as any, 't1', 'r1', NOW)).resolves.toBe(1);
+    expect(prisma.dsarTransferEvent.createMany.mock.calls[0]![0]).toMatchObject({
+      skipDuplicates: true,
+      data: [
+        {
+          tenantId: 't1',
+          requestId: 'r1',
+          transferId: 'tr1',
+          kind: 'REVOKED',
+          actorType: 'SYSTEM',
+          reason: 'REQUEST_REJECTED',
+          occurredAt: NOW,
+        },
+      ],
+    });
   });
 });
 

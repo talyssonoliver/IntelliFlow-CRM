@@ -161,7 +161,7 @@ describe('helpers', () => {
   });
 
   it('words each recorded step with who did it', () => {
-    const base = { actorType: 'ADMIN' as const, occurredAt: 'x' };
+    const base = { actorType: 'ADMIN' as const, occurredAt: 'x', reason: null };
     expect(eventLine({ ...base, kind: 'CREATED', actorLabel: 'Ada', via: null })).toBe(
       'Created by Ada'
     );
@@ -186,6 +186,16 @@ describe('helpers', () => {
     expect(eventLine({ ...base, kind: 'REVOKED', actorLabel: null, via: null })).toBe(
       'Revoked by an administrator'
     );
+    expect(
+      eventLine({
+        ...base,
+        actorType: 'SYSTEM',
+        kind: 'REVOKED',
+        actorLabel: null,
+        via: null,
+        reason: 'REQUEST_REJECTED',
+      })
+    ).toBe('Revoked: the request was refused');
   });
 });
 
@@ -239,6 +249,8 @@ describe('TransferDialog', () => {
       await within(dialog).findByText(/was emailed to privacy@jones.example.invalid/)
     ).toBeTruthy();
     expect(within(dialog).queryByLabelText('Transfer link')).toBeNull();
+    // One toast, and it is the real outcome.
+    expect(h.toast).toHaveBeenCalledTimes(1);
     expect(h.toast).toHaveBeenCalledWith({ title: 'Link emailed to the recipient' });
   });
 
@@ -254,6 +266,10 @@ describe('TransferDialog', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create transfer and send link' }));
 
     expect(await within(dialog).findByText(/The email could not be sent/)).toBeTruthy();
+    // One toast, and it agrees with the panel: never "emailed" when the email failed.
+    expect(h.toast).toHaveBeenCalledTimes(1);
+    expect(h.toast).toHaveBeenCalledWith({ title: 'Transfer created, send the link' });
+    expect(h.toast).not.toHaveBeenCalledWith({ title: 'Link emailed to the recipient' });
     expect(within(dialog).getByText(/shown once and is not kept/)).toBeTruthy();
     expect((within(dialog).getByLabelText('Transfer link') as HTMLInputElement).value).toBe(link);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Copy' }));

@@ -229,7 +229,10 @@ Only the firm's ADMIN users can do it, and only for their own firm's requests.
    link, a revoked link, and a link whose request was refused afterwards all get
    the same `404` and the same message, never saying which. The public route is
    rate limited per client (one attempt every two seconds).
-6. **Revoke.** An admin can revoke a link that has not been used yet.
+6. **Revoke.** An admin can revoke a link that has not been used yet. When a
+   request is refused, its unused links are revoked in the same database
+   transaction, each with a `REVOKED` step whose reason is "request refused"
+   (the system is the actor), so the dialog never lists a dead link as active.
 
 **Record on the request.** Every step is a row (`dsar_transfer_events`), at most
 one of each kind per transfer, with who and when: `CREATED` and `SENT` by the

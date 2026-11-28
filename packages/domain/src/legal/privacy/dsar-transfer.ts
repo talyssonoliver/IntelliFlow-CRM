@@ -27,6 +27,10 @@ export type DsarTransferActorType = (typeof DSAR_TRANSFER_ACTOR_TYPES)[number];
 export const DSAR_TRANSFER_DELIVERY_METHODS = ['EMAIL', 'MANUAL'] as const;
 export type DsarTransferDeliveryMethod = (typeof DSAR_TRANSFER_DELIVERY_METHODS)[number];
 
+/** Why a REVOKED step happened when no admin chose it. Only a refused request, today. */
+export const DSAR_TRANSFER_REVOKE_REASONS = ['REQUEST_REJECTED'] as const;
+export type DsarTransferRevokeReason = (typeof DSAR_TRANSFER_REVOKE_REASONS)[number];
+
 export const DSAR_TRANSFER_LIMITS = {
   /** Seven days: long enough for a recipient to act, short enough to be a transfer, not a store. */
   linkHours: 168,

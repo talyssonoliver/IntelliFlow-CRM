@@ -794,6 +794,12 @@ no existing column, constraint, trigger or row is touched; no new enum):
 - Both tables have RLS (`USING` and `WITH CHECK` on the tenant setting) and a
   tenant FK with cascade. User FKs are `ON DELETE SET NULL`.
 
+**Refusal revokes.** Refusing a request revokes its unused links in the same
+transaction (one `UPDATE ... RETURNING` on unused, unrevoked, unexpired rows,
+then one `REVOKED` event per link with `reason = REQUEST_REJECTED`, actor
+`SYSTEM`; the event `reason` column is CHECKed to `REVOKED` rows). A download
+that wins the race is not also revoked.
+
 **Token.** 32 random bytes, base64url (43 characters). Only its HMAC-SHA256 is
 stored, under the key already used for DSAR tokens (derived from the booking
 salt), so the stored value is useless without the salt and a rotation kills

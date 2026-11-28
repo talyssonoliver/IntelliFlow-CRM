@@ -24,6 +24,7 @@ import {
   type DsarStatus,
   type DsarTransferActorType,
   type DsarTransferDeliveryMethod,
+  type DsarTransferRevokeReason,
   type DsarTransferEventKind,
   type DsarTransferState,
   type DsarWithheldCategory,
@@ -297,6 +298,8 @@ export interface DsarTransferEventDto {
   /** The administrator's name; null for the recipient and the system. */
   actorLabel: string | null;
   via: DsarTransferDeliveryMethod | null;
+  /** REVOKED only, when no admin chose it. */
+  reason: DsarTransferRevokeReason | null;
   occurredAt: string;
 }
 

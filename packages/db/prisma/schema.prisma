@@ -2898,6 +2898,8 @@ model DsarTransferEvent {
   actor      User?        @relation("DsarTransferEventActor", fields: [actorId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   /// SENT only: EMAIL | MANUAL (CHECK)
   via        String?      @db.VarChar(10)
+  /// REVOKED only, when no admin chose it: REQUEST_REJECTED (CHECK)
+  reason     String?      @db.VarChar(30)
   /// When the step happened (an EXPIRED event carries the expiry time, not when it was noticed).
   occurredAt DateTime
   createdAt  DateTime     @default(now())

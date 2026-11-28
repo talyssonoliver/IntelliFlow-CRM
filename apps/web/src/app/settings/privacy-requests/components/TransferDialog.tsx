@@ -144,7 +144,9 @@ export function eventLine(event: DsarTransferDto['events'][number]): string {
     case 'EXPIRED':
       return 'Link expired unused';
     case 'REVOKED':
-      return `Revoked by ${who}`;
+      return event.reason === 'REQUEST_REJECTED'
+        ? 'Revoked: the request was refused'
+        : `Revoked by ${who}`;
   }
 }
 

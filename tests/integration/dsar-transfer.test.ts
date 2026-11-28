@@ -80,6 +80,7 @@ describeDb('IFC-317 DSAR transfers (real DB)', () => {
   let dbReady = false;
   let tokens: ReturnType<typeof createDsarTokenPort>;
   let service: DsarTransferService;
+  let requestService: DataSubjectRequestService;
   let sent: DsarNotice[];
   let emailAccepted: boolean;
   let requestA: string;
@@ -141,7 +142,7 @@ describeDb('IFC-317 DSAR transfers (real DB)', () => {
         return emailAccepted;
       },
     };
-    const requestService = new DataSubjectRequestService({
+    requestService = new DataSubjectRequestService({
       repo: dsars,
       subjectData: new PrismaSubjectDataRepository(prisma),
       restrictions: new PrismaProcessingRestrictionRepository(prisma),
@@ -558,6 +559,131 @@ describeDb('IFC-317 DSAR transfers (real DB)', () => {
       expect(await service.download({ token, now: new Date() })).toEqual({ outcome: 'NOT_FOUND' });
       const row = await prisma.dsarTransfer.findUnique({ where: { id: transfer.id } });
       expect(row.usedAt).toBeNull();
+    });
+  });
+
+  describe('a refused request revokes its links (same transaction)', () => {
+    const newRequest = (tenantId: string, createdById: string) =>
+      new PrismaDsarRepository(prisma).createStaff({
+        tenantId,
+        type: 'PORTABILITY',
+        subjectEmail: `${RUN}-${randomBytes(3).toString('hex')}@example.invalid`,
+        capEmailHash: randomBytes(32).toString('hex'),
+        details: null,
+        objectionScope: null,
+        identityMethod: 'IN_PERSON_ID',
+        identityNote: 'Photo ID seen at the office on 3 November',
+        receivedAt: new Date(),
+        receivedOnReason: null,
+        verifiedAt: new Date(),
+        slaDeadline: new Date(Date.now() + 30 * 24 * HOUR),
+        createdById,
+      });
+
+    it('revokes every live link, records REVOKED with the reason by the system, and leaves used, expired and other firms alone', async () => {
+      const own = await newRequest(TENANT_A, ADMIN_A);
+      const other = await newRequest(TENANT_B, ADMIN_B);
+      const now = new Date();
+      const live1 = await createTransfer(now, { requestId: own.id });
+      const live2 = await createTransfer(now, { requestId: own.id });
+      const used = await createTransfer(now, { requestId: own.id });
+      await service.download({ token: used.token, now });
+      const expired = await createTransfer(new Date(now.getTime() - 30 * 24 * HOUR), {
+        requestId: own.id,
+      });
+      const foreign = await service.create({
+        ...input(now),
+        tenantId: TENANT_B,
+        requestId: other.id,
+        actorId: ADMIN_B,
+      });
+      if (foreign.outcome !== 'OK') throw new Error('create failed');
+
+      const rejected = await requestService.reject({
+        tenantId: TENANT_A,
+        id: own.id,
+        actorId: ADMIN_A,
+        reason: 'The request was not about personal data',
+        now,
+      });
+      expect(rejected.outcome).toBe('OK');
+
+      const rows = await prisma.dsarTransfer.findMany({ where: { requestId: own.id } });
+      const byId = Object.fromEntries(rows.map((r: any) => [r.id, r]));
+      for (const t of [live1, live2]) {
+        expect(byId[t.transfer.id].revokedAt).not.toBeNull();
+        const revokes = (await eventsOf(t.transfer.id)).filter((e: any) => e.kind === 'REVOKED');
+        expect(revokes).toHaveLength(1);
+        expect(revokes[0]).toMatchObject({
+          actorType: 'SYSTEM',
+          actorId: null,
+          reason: 'REQUEST_REJECTED',
+        });
+      }
+      // Used and expired links keep their own end; neither is revoked.
+      expect(byId[used.transfer.id].revokedAt).toBeNull();
+      expect(byId[expired.transfer.id].revokedAt).toBeNull();
+      for (const t of [used, expired]) {
+        expect((await eventsOf(t.transfer.id)).map((e: any) => e.kind)).not.toContain('REVOKED');
+      }
+      // Another firm's link is untouched.
+      const foreignRow = await prisma.dsarTransfer.findUnique({
+        where: { id: foreign.transfer.id },
+      });
+      expect(foreignRow.revokedAt).toBeNull();
+    });
+
+    it('never lists a dead link as active, and the links no longer download', async () => {
+      const own = await newRequest(TENANT_A, ADMIN_A);
+      const now = new Date();
+      const { transfer, token } = await createTransfer(now, { requestId: own.id });
+      await requestService.reject({
+        tenantId: TENANT_A,
+        id: own.id,
+        actorId: ADMIN_A,
+        reason: 'The request was not about personal data',
+        now,
+      });
+      const listed = await service.list({ tenantId: TENANT_A, requestId: own.id, now });
+      if (listed.outcome !== 'OK') throw new Error('list failed');
+      expect(listed.transfers.map((t) => [t.id, t.state])).toEqual([[transfer.id, 'REVOKED']]);
+      expect(await service.download({ token, now })).toEqual({ outcome: 'NOT_FOUND' });
+      expect(
+        await service.markSent({ tenantId: TENANT_A, id: transfer.id, actorId: ADMIN_A, now })
+      ).toEqual({ outcome: 'CONFLICT' });
+    });
+
+    it('a refusal that loses the race revokes nothing, and the CHECK ties a reason to REVOKED', async () => {
+      const own = await newRequest(TENANT_A, ADMIN_A);
+      const now = new Date();
+      const { transfer } = await createTransfer(now, { requestId: own.id });
+      const args = {
+        tenantId: TENANT_A,
+        id: own.id,
+        actorId: ADMIN_A,
+        reason: 'The request was not about personal data',
+        now,
+      };
+      expect((await requestService.reject(args)).outcome).toBe('OK');
+      expect((await requestService.reject(args)).outcome).toBe('CONFLICT');
+      expect((await eventsOf(transfer.id)).filter((e: any) => e.kind === 'REVOKED')).toHaveLength(
+        1
+      );
+      await expectRejected(
+        prisma.dsarTransferEvent.create({
+          data: {
+            tenantId: TENANT_A,
+            requestId: own.id,
+            transferId: transfer.id,
+            kind: 'SENT',
+            actorType: 'ADMIN',
+            via: 'EMAIL',
+            reason: 'REQUEST_REJECTED',
+            occurredAt: new Date(),
+          },
+        }),
+        CHECK
+      );
     });
   });
 

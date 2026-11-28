@@ -126,6 +126,7 @@ export function toTransferDto(view: DsarTransferView): DsarTransferDto {
       actorType: e.actorType,
       actorLabel: e.actorLabel,
       via: e.via,
+      reason: e.reason,
       occurredAt: e.occurredAt.toISOString(),
     })),
     awaitingSend: view.state === 'ACTIVE' && !view.events.some((e) => e.kind === 'SENT'),

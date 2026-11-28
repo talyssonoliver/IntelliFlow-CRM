@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-11-28T07:31:10.433Z",
+  "timestamp": "2026-11-28T15:26:39.844Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1534,7 +1534,7 @@
   },
   "database_inventory": {
     "total_tables": 224,
-    "total_fields": 3353,
+    "total_fields": 3354,
     "total_indexes": 985,
     "total_relations": 333,
     "tables_with_embeddings": 4,
@@ -2178,6 +2178,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "DsarTransferEvent",
+        "fields": 13,
+        "indexes": 3,
+        "relations": 2,
+        "hasEmbedding": false
+      },
+      {
         "name": "EmailAttachment",
         "fields": 13,
         "indexes": 3,
@@ -2266,13 +2273,6 @@
         "fields": 12,
         "indexes": 4,
         "relations": 3,
-        "hasEmbedding": false
-      },
-      {
-        "name": "DsarTransferEvent",
-        "fields": 12,
-        "indexes": 3,
-        "relations": 2,
         "hasEmbedding": false
       },
       {

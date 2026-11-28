@@ -38,6 +38,7 @@ const EVENT = {
   actorType: true,
   actorId: true,
   via: true,
+  reason: true,
   occurredAt: true,
   actor: { select: { name: true, email: true } },
 } as const;
@@ -49,6 +50,7 @@ type EventRow = {
   actorType: string;
   actorId: string | null;
   via: string | null;
+  reason: string | null;
   occurredAt: Date;
   actor: { name: string | null; email: string } | null;
 };
@@ -62,6 +64,7 @@ function toEvent(row: EventRow): DsarTransferEventRecord {
     actorId: row.actorId,
     actorLabel: row.actor ? row.actor.name || row.actor.email : null,
     via: row.via as DsarTransferEventRecord['via'],
+    reason: row.reason as DsarTransferEventRecord['reason'],
     occurredAt: row.occurredAt,
   };
 }
@@ -79,6 +82,39 @@ function byTimeThenStep(a: DsarTransferEventRecord, b: DsarTransferEventRecord):
   return (
     a.occurredAt.getTime() - b.occurredAt.getTime() || STEP_ORDER[a.kind]! - STEP_ORDER[b.kind]!
   );
+}
+
+/**
+ * Revoke every live link of a request that was just refused, and record each as REVOKED with the
+ * reason, in the caller's transaction. One UPDATE ... RETURNING (unused, not revoked, not expired),
+ * so a download that wins the race is not also revoked. The system is the actor.
+ */
+export async function revokeTransfersOfRejectedRequest(
+  tx: Pick<PrismaClient, '$queryRaw' | 'dsarTransferEvent'>,
+  tenantId: string,
+  requestId: string,
+  now: Date
+): Promise<number> {
+  const revoked = await tx.$queryRaw<Array<{ id: string }>>`
+    UPDATE dsar_transfers
+       SET "revokedAt" = ${now}, "updatedAt" = ${now}
+     WHERE "tenantId" = ${tenantId} AND "requestId" = ${requestId}
+       AND "usedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > ${now}
+    RETURNING id`;
+  if (revoked.length === 0) return 0;
+  await tx.dsarTransferEvent.createMany({
+    data: revoked.map((t) => ({
+      tenantId,
+      requestId,
+      transferId: t.id,
+      kind: 'REVOKED',
+      actorType: 'SYSTEM',
+      reason: 'REQUEST_REJECTED',
+      occurredAt: now,
+    })),
+    skipDuplicates: true,
+  });
+  return revoked.length;
 }
 
 export class PrismaDsarTransferRepository implements DsarTransferRepositoryPort {

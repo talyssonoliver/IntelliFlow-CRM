@@ -1,6 +1,8 @@
 -- IFC-317: direct transfer of a portability export to another controller (UK GDPR Art 20(2)).
 --
 -- Class A (ADR-069 / docs/operations/agent-autonomy-policy.md): additive only.
+--   * When a request is refused, its unused links are revoked in the same transaction (REVOKED
+--     event, reason REQUEST_REJECTED), so the record never shows a dead link as active.
 --   * Two NEW tables (dsar_transfers, dsar_transfer_events) with their own constraints, indexes,
 --     FKs and RLS. No existing table, column, constraint, trigger or row is read, altered,
 --     copied or rewritten. No new enum: the closed sets are CHECKs, as in dsar_requests.
@@ -73,6 +75,7 @@ CREATE TABLE "dsar_transfer_events" (
     "actorType" VARCHAR(20) NOT NULL,
     "actorId" TEXT,
     "via" VARCHAR(10),
+    "reason" VARCHAR(30),
     "occurredAt" TIMESTAMP(3) NOT NULL,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -84,7 +87,10 @@ CREATE TABLE "dsar_transfer_events" (
     -- Only a SENT event says how; the IS NOT NULL guard keeps a NULL from passing the CHECK.
     CONSTRAINT "dsar_transfer_events_via_check" CHECK (
         ("kind" = 'SENT' AND "via" IS NOT NULL AND "via" IN ('EMAIL', 'MANUAL'))
-        OR ("kind" <> 'SENT' AND "via" IS NULL))
+        OR ("kind" <> 'SENT' AND "via" IS NULL)),
+    -- Only a REVOKED step carries a reason (a refused request revokes its links itself).
+    CONSTRAINT "dsar_transfer_events_reason_check" CHECK (
+        "reason" IS NULL OR ("kind" = 'REVOKED' AND "reason" IN ('REQUEST_REJECTED')))
 );
 
 -- At most one step of each kind per transfer: a link is created, sent, used or ended once.
