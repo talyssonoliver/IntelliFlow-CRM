@@ -1474,18 +1474,7 @@ export const opportunityRouter = createTRPCRouter({
       orderBy: { timestamp: 'asc' },
     });
 
-    // Stage probability defaults (mirrors frontend STAGE_PROBABILITIES)
-    const STAGE_DEFAULTS: Record<string, number> = {
-      PROSPECTING: 10,
-      QUALIFICATION: 20,
-      NEEDS_ANALYSIS: 40,
-      PROPOSAL: 60,
-      NEGOTIATION: 80,
-      CLOSED_WON: 100,
-      CLOSED_LOST: 0,
-    };
-
-    const stageDefault = STAGE_DEFAULTS[opportunity.stage] ?? 50;
+    const stageDefault = DEFAULT_STAGE_PROBABILITIES[opportunity.stage] ?? 50;
 
     const lastActivity = activities.length > 0 ? (activities.at(-1) ?? null) : null;
     const daysSinceActivity = lastActivity
@@ -1501,7 +1490,7 @@ export const opportunityRouter = createTRPCRouter({
       lastActivity
     );
     const recommendations = deriveDealRecommendations(opportunity, stageDefault, daysSinceActivity);
-    const history = deriveProbabilityHistory(activities, STAGE_DEFAULTS);
+    const history = deriveProbabilityHistory(activities, DEFAULT_STAGE_PROBABILITIES);
     const confidenceScore = computeConfidenceScore(activities.length, opportunity, stageDefault);
 
     const ownerName = opportunity.owner?.name || 'Unassigned';

@@ -97,15 +97,7 @@ export const PIPELINE_STAGE_CONFIG: Record<OpportunityStage, { label: string; co
  * Default probability for each stage — matches domain Opportunity.getDefaultProbabilityForStage()
  * Used for optimistic updates during drag-drop stage changes (IFC-064 AC-010).
  */
-export const STAGE_PROBABILITIES: Record<OpportunityStage, number> = {
-  PROSPECTING: 10,
-  QUALIFICATION: 20,
-  NEEDS_ANALYSIS: 40,
-  PROPOSAL: 60,
-  NEGOTIATION: 80,
-  CLOSED_WON: 100,
-  CLOSED_LOST: 0,
-};
+export { DEFAULT_STAGE_PROBABILITIES as STAGE_PROBABILITIES } from '@intelliflow/domain';
 
 /** All opportunity stages re-exported for convenience */
 export { OPPORTUNITY_STAGES } from '@intelliflow/domain';
