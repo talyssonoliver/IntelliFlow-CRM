@@ -185,7 +185,7 @@ export function DealForm({
     setFormData((prev) => ({
       ...prev,
       stage: typedStage,
-      probability: DEFAULT_STAGE_PROBABILITIES[typedStage] ?? prev.probability,
+      probability: DEFAULT_STAGE_PROBABILITIES[typedStage],
     }));
   }, []);
 

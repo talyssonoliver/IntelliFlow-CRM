@@ -53,12 +53,16 @@ vi.mock('@intelliflow/ui', () => ({
   Select: ({
     children,
     value,
+    onValueChange,
   }: {
     children: React.ReactNode;
     value?: string;
     onValueChange?: (value: string) => void;
   }) => (
     <div data-testid="stage-select" data-value={value}>
+      <button type="button" onClick={() => onValueChange?.('NEEDS_ANALYSIS')}>
+        Pick needs analysis
+      </button>
       {children}
     </div>
   ),
@@ -153,6 +157,14 @@ describe('DealForm', () => {
     expect(screen.getByLabelText(/probability/i)).toHaveValue(10);
     expect(screen.getByText(/select an account before linking a contact/i)).toBeInTheDocument();
     expect(screen.getByTestId('entity-search-contact')).toHaveAttribute('data-disabled', 'true');
+  });
+
+  it("sets the stage's default probability when the stage changes", () => {
+    renderDealForm();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pick needs analysis' }));
+
+    expect(screen.getByLabelText(/probability/i)).toHaveValue(40);
   });
 
   it('reports dirty state when the user edits the form', async () => {
