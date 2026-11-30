@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { OPPORTUNITY_STAGES } from '@intelliflow/domain';
+import { OPPORTUNITY_STAGES, DEFAULT_STAGE_PROBABILITIES } from '@intelliflow/domain';
 import { createOpportunitySchema } from '@intelliflow/validators/opportunity';
 import {
   Card,
@@ -52,14 +52,6 @@ export interface DealFormProps {
 }
 
 // ── Constants ──────────────────────────────────────────────────────────────────
-
-const STAGE_PROBABILITIES: Record<string, number> = {
-  PROSPECTING: 10,
-  QUALIFICATION: 20,
-  NEEDS_ANALYSIS: 40,
-  PROPOSAL: 60,
-  NEGOTIATION: 80,
-};
 
 /** Stages available for deal creation — exclude terminal stages */
 const CREATE_STAGES = OPPORTUNITY_STAGES.filter((s) => s !== 'CLOSED_WON' && s !== 'CLOSED_LOST');
@@ -193,7 +185,7 @@ export function DealForm({
     setFormData((prev) => ({
       ...prev,
       stage: typedStage,
-      probability: STAGE_PROBABILITIES[typedStage] ?? prev.probability,
+      probability: DEFAULT_STAGE_PROBABILITIES[typedStage] ?? prev.probability,
     }));
   }, []);
 

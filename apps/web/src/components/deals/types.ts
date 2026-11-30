@@ -5,7 +5,7 @@
  * Extracted from apps/web/src/app/deals/(list)/page.tsx.
  */
 
-import { type OpportunityStage } from '@intelliflow/domain';
+import { DEFAULT_STAGE_PROBABILITIES, type OpportunityStage } from '@intelliflow/domain';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@intelliflow/api-client';
 import { formatMoney, formatMoneyCompact } from '@/lib/format/money';
@@ -97,15 +97,7 @@ export const PIPELINE_STAGE_CONFIG: Record<OpportunityStage, { label: string; co
  * Default probability for each stage — matches domain Opportunity.getDefaultProbabilityForStage()
  * Used for optimistic updates during drag-drop stage changes (IFC-064 AC-010).
  */
-export const STAGE_PROBABILITIES: Record<OpportunityStage, number> = {
-  PROSPECTING: 10,
-  QUALIFICATION: 20,
-  NEEDS_ANALYSIS: 40,
-  PROPOSAL: 60,
-  NEGOTIATION: 80,
-  CLOSED_WON: 100,
-  CLOSED_LOST: 0,
-};
+export const STAGE_PROBABILITIES = DEFAULT_STAGE_PROBABILITIES;
 
 /** All opportunity stages re-exported for convenience */
 export { OPPORTUNITY_STAGES } from '@intelliflow/domain';
