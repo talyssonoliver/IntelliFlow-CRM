@@ -141,16 +141,21 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
     const result = await this.prisma.$queryRawUnsafe<
       Array<{
         period: string;
-        avg_nps: number | null;
-        avg_csat: number | null;
-        avg_ces: number | null;
+        nps_score: number | string | null;
+        csat_score: number | string | null;
+        avg_ces: number | string | null;
         response_count: bigint;
       }>
     >(
       `SELECT
         date_trunc('${granularity}', "createdAt")::text AS period,
-        AVG(CASE WHEN type = 'NPS' THEN score END) AS avg_nps,
-        AVG(CASE WHEN type = 'CSAT' THEN score END) AS avg_csat,
+        -- The same scores as the cards above the chart (domain calculateNPS / calculateCSAT):
+        -- NPS = % promoters (9-10) minus % detractors (0-6); CSAT = % of answers scoring 4-5.
+        100.0 * (COUNT(*) FILTER (WHERE type = 'NPS' AND score >= 9)
+          - COUNT(*) FILTER (WHERE type = 'NPS' AND score <= 6))
+          / NULLIF(COUNT(*) FILTER (WHERE type = 'NPS'), 0) AS nps_score,
+        100.0 * COUNT(*) FILTER (WHERE type = 'CSAT' AND score >= 4)
+          / NULLIF(COUNT(*) FILTER (WHERE type = 'CSAT'), 0) AS csat_score,
         AVG(CASE WHEN type = 'CES' THEN score END) AS avg_ces,
         COUNT(*) AS response_count
       FROM "feedback_surveys"
@@ -168,9 +173,10 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
 
     return result.map((row) => ({
       period: row.period,
-      nps: row.avg_nps === null ? null : Math.round(row.avg_nps),
-      csat: row.avg_csat === null ? null : Math.round(row.avg_csat),
-      ces: row.avg_ces === null ? null : Number(row.avg_ces.toFixed(2)),
+      // Postgres numeric can arrive as a string, so every value goes through Number().
+      nps: row.nps_score === null ? null : Math.round(Number(row.nps_score)),
+      csat: row.csat_score === null ? null : Math.round(Number(row.csat_score)),
+      ces: row.avg_ces === null ? null : Number(Number(row.avg_ces).toFixed(2)),
       responseCount: Number(row.response_count),
     }));
   }
@@ -208,12 +214,14 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
 
     for (const row of result) {
       const count = Number(row.count);
-      switch (row.sentiment) {
-        case 'positive':
-          positive = count;
+      // The column is the Prisma enum Sentiment (POSITIVE, NEUTRAL, NEGATIVE); upper-casing keeps
+      // any older lowercase rows counted too.
+      switch (row.sentiment?.toUpperCase()) {
+        case 'POSITIVE':
+          positive += count;
           break;
-        case 'negative':
-          negative = count;
+        case 'NEGATIVE':
+          negative += count;
           break;
         default:
           neutral += count;
@@ -230,7 +238,8 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
     >`
       SELECT
         type,
-        COUNT(*) AS total_sent,
+        -- A row whose email failed stays PENDING with no sentAt: it was never sent.
+        COUNT(*) FILTER (WHERE "sentAt" IS NOT NULL) AS total_sent,
         COUNT(*) FILTER (WHERE status IN ('RESPONDED', 'FOLLOWED_UP', 'CLOSED')) AS total_responded
       FROM "feedback_surveys"
       WHERE "tenantId" = ${tenantId}
