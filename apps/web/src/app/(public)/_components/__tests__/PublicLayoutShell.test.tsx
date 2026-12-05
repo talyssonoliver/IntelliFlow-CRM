@@ -199,6 +199,34 @@ describe('authLoading=false & unauthenticated → overlays mounted', () => {
     expect(screen.queryByTestId('public-feedback-fab')).toBeNull();
   });
 
+  it('gives /dsar/transfer the product header and footer, unlike the firm-facing DSAR pages (IFC-317)', () => {
+    mockAuthLoading = false;
+    mockClientAuthenticated = false;
+    renderShell({ isAuthenticated: false, pathname: '/dsar/transfer' });
+    expect(screen.getByTestId('public-header')).toBeDefined();
+    expect(screen.getByTestId('site-footer')).toBeDefined();
+    expect(screen.getByTestId('child-content')).toBeDefined();
+  });
+
+  it('keeps firm-facing DSAR pages free of Aurora chrome, even for a handle starting with transfer', () => {
+    mockAuthLoading = false;
+    mockClientAuthenticated = false;
+    for (const pathname of ['/dsar/smith-law', '/dsar/transfer-law', '/dsar/transfer-law/export']) {
+      const { unmount } = renderShell({ isAuthenticated: false, pathname });
+      expect(screen.queryByTestId('public-header')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('renders /dsar/transfer the same way for a signed-in visitor, with no feedback button', () => {
+    mockAuthLoading = false;
+    mockClientAuthenticated = true;
+    renderShell({ isAuthenticated: true, pathname: '/dsar/transfer' });
+    expect(screen.getByTestId('public-header')).toBeDefined();
+    expect(screen.getByTestId('child-content')).toBeDefined();
+    expect(screen.queryByTestId('public-feedback-fab')).toBeNull();
+  });
+
   it('renders PublicHeader on non-auth pages for unauthenticated visitor', () => {
     mockAuthLoading = false;
     mockClientAuthenticated = false;

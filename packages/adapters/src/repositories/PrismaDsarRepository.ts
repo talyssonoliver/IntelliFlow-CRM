@@ -21,6 +21,7 @@ import type {
 } from '@intelliflow/application';
 import { DSAR_LIMITS, type DsarStatus } from '@intelliflow/domain';
 import { upsertActiveRestriction } from './PrismaProcessingRestrictionRepository';
+import { revokeTransfersOfRejectedRequest } from './PrismaDsarTransferRepository';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -286,7 +287,10 @@ export class PrismaDsarRepository implements DsarRepositoryPort {
       ...(condition?.onlyIfNotExtended ? { extendedUntil: null } : {}),
     };
     const restrict = condition?.restrict;
-    if (!restrict) {
+    // A refused request cannot be transferred (the download refuses it), so its links are revoked
+    // in the same transaction and the record never shows a dead link as active (IFC-317).
+    const rejecting = patch.status === 'REJECTED';
+    if (!restrict && !rejecting) {
       const updated = await this.prisma.dsarRequest.updateMany({ where, data: patch });
       if (updated.count === 0) return null;
       return this.findForTenant(tenantId, id);
@@ -294,13 +298,16 @@ export class PrismaDsarRepository implements DsarRepositoryPort {
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.dsarRequest.updateMany({ where, data: patch });
       if (updated.count === 0) return null;
-      await upsertActiveRestriction(tx, {
-        tenantId,
-        subjectEmail: restrict.subjectEmail,
-        blocksMarketing: restrict.blocksMarketing,
-        dsarRequestIds: [id],
-        createdById: restrict.createdById,
-      });
+      if (restrict) {
+        await upsertActiveRestriction(tx, {
+          tenantId,
+          subjectEmail: restrict.subjectEmail,
+          blocksMarketing: restrict.blocksMarketing,
+          dsarRequestIds: [id],
+          createdById: restrict.createdById,
+        });
+      }
+      if (rejecting) await revokeTransfersOfRejectedRequest(tx, tenantId, id, new Date());
       const row = await tx.dsarRequest.findFirst({ where: { id, tenantId }, select: RECORD });
       return row ? toRecord(row) : null;
     });
