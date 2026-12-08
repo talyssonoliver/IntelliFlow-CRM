@@ -6,6 +6,14 @@
  * delivery/billing facts (tier, signature, the setup-fee instalment set) so the
  * client dashboard reflects where things stand.
  *
+ * **Release gate (LAOS WP-W1-05).** The portal is released only when the deal's
+ * `DealRelease` record holds the acceptance, the signed and countersigned contract
+ * and the deposit, or an owner start-unpaid approval id (`evaluateDealRelease`).
+ * Otherwise nothing is provisioned or pushed, the reason is written to the deal and
+ * the event completes; recording the facts enqueues `opportunity.release_requested`,
+ * which runs this handler again. `signedAt` comes from the signature record only,
+ * never from the close date.
+ *
  * Only fires for **portal deals** — opportunities whose `tenantSlug` was set at
  * close-time. Legacy / non-portal deals are skipped (grandfathering).
  *
@@ -22,12 +30,22 @@
  * @task IFC-314 - CRM->portal delivery/billing sync (steps 7 + 8)
  */
 
+import {
+  contractSignedAt,
+  dealReleaseBlockedReason,
+  evaluateDealRelease,
+  isContractInForce,
+  type DealReleaseDecision,
+  type DealReleaseFacts,
+} from '@intelliflow/domain';
 import type { OutboxEvent } from '../outbox/event-dispatcher';
 
 type DeliveryTierDb = 'CORE' | 'PREMIUM' | 'PILOT';
 type DeliveryTierApi = 'core' | 'premium' | 'pilot';
 
 interface OpportunityRoutingRow {
+  tenantId: string;
+  stage: string;
   tenantSlug: string | null;
   deliveryTier: DeliveryTierDb | null;
   name: string;
@@ -41,6 +59,8 @@ export interface PortalSyncPrismaLike {
     findUnique(args: {
       where: { id: string };
       select: {
+        tenantId: true;
+        stage: true;
         tenantSlug: true;
         deliveryTier: true;
         name: true;
@@ -49,6 +69,38 @@ export interface PortalSyncPrismaLike {
       };
     }): Promise<OpportunityRoutingRow | null>;
   };
+  dealRelease: {
+    findUnique(args: { where: { opportunityId: string } }): Promise<DealReleaseRow | null>;
+    upsert(args: {
+      where: { opportunityId: string };
+      create: DealReleaseOutcome & { opportunityId: string; tenantId: string };
+      update: DealReleaseOutcome;
+    }): Promise<unknown>;
+  };
+  activityEvent: {
+    create(args: {
+      data: {
+        type: 'SYSTEM';
+        title: string;
+        description: string;
+        opportunityId: string;
+        tenantId: string;
+      };
+    }): Promise<unknown>;
+  };
+}
+
+/** The stored release record as the gate reads it. */
+export interface DealReleaseRow extends DealReleaseFacts {
+  tenantId: string;
+  blockedReason: string | null;
+  releasedAt: Date | null;
+}
+
+interface DealReleaseOutcome {
+  blockedReason: string | null;
+  releasedAt?: Date;
+  releaseBasis?: string;
 }
 
 interface InstalmentRow {
@@ -127,7 +179,6 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
     const payload = event.payload as {
       opportunityId?: string;
       tenantId?: string;
-      closedAt?: string;
       opportunityName?: string;
     };
     const opportunityId = payload.opportunityId ?? event.aggregateId;
@@ -144,6 +195,8 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
     const opp = await deps.prisma.opportunity.findUnique({
       where: { id: opportunityId },
       select: {
+        tenantId: true,
+        stage: true,
         tenantSlug: true,
         deliveryTier: true,
         name: true,
@@ -160,6 +213,14 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
       return;
     }
 
+    if (opp.tenantId !== tenantId || opp.stage !== 'CLOSED_WON') {
+      deps.logger.warn(
+        { opportunityId, stage: opp.stage },
+        '[portal-sync] deal is not a won deal of this tenant; skipping'
+      );
+      return;
+    }
+
     const slug = opp.tenantSlug;
     const ownerEmail = opp.contact?.email;
     if (!ownerEmail) {
@@ -167,6 +228,17 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
         { opportunityId, slug },
         '[portal-sync] no contact email to own the portal; cannot provision; skipping'
       );
+      return;
+    }
+
+    // 0. The release gate. Reading it can throw: the outbox retries and nothing is released.
+    const record = await deps.prisma.dealRelease.findUnique({ where: { opportunityId } });
+    const facts = record?.tenantId === tenantId ? record : null;
+    const rows = await deps.setupInstalments.findByOpportunity(opportunityId, tenantId);
+    const deposit = rows.find((r) => r.n === 1);
+    const decision = evaluateDealRelease(facts, deposit ? deposit.amountCents : null);
+    if (!decision.released) {
+      await holdRelease(deps, { opportunityId, tenantId, slug, facts, decision });
       return;
     }
 
@@ -187,16 +259,16 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
       throw new Error(`[portal-sync] provision failed for ${slug}: ${provision.error?.message}`);
     }
 
-    // 2. Read the persisted instalment plan → portal payload (whole set, not deltas).
-    const rows = await deps.setupInstalments.findByOpportunity(opportunityId, tenantId);
+    // 2. The persisted instalment plan → portal payload (whole set, not deltas).
     const setupInstalments = toPortalInstalments(rows);
 
     // 3. Push the CRM-owned delivery/billing facts. CRM sets phase only once.
     const push = await deps.portalSync.pushDelivery({
       slug,
       tier,
-      phase: 'pending_onboarding',
-      signedAt: payload.closedAt ?? null,
+      // CRM sets the phase once: a re-run after the first release must not rewind it.
+      ...(facts?.releasedAt ? {} : { phase: 'pending_onboarding' as const }),
+      signedAt: contractSignedAt(facts)?.toISOString() ?? null,
       crmDealId: opportunityId,
       setupInstalments,
     });
@@ -204,26 +276,114 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
       throw new Error(`[portal-sync] delivery push failed for ${slug}: ${push.error?.message}`);
     }
 
+    await recordRelease(deps, { opportunityId, tenantId, facts, decision });
+
     deps.logger.info(
-      { opportunityId, slug, instalments: setupInstalments.length },
+      { opportunityId, slug, instalments: setupInstalments.length, basis: decision.basis },
       '[portal-sync] provisioned + pushed delivery'
     );
 
-    // 4. IFC-314 step 8: bill the setup-fee instalments (best-effort; the helper
-    // swallows its own errors, but guard here too so a throw can never undo the
-    // already-succeeded provision + push).
-    if (deps.invoiceSetupFee) {
-      try {
-        await deps.invoiceSetupFee({ opportunityId, tenantId });
-        await rePushPaymentUrls(deps, { opportunityId, tenantId, slug });
-      } catch (err) {
-        deps.logger.error(
-          { opportunityId, slug, error: err instanceof Error ? err.message : String(err) },
-          '[portal-sync] setup-fee invoicing threw (non-fatal)'
-        );
-      }
+    // 4. IFC-314 step 8: bill the setup-fee instalments.
+    if (await invoiceSafely(deps, { opportunityId, tenantId, slug })) {
+      await rePushPaymentUrls(deps, { opportunityId, tenantId, slug });
     }
   };
+}
+
+/**
+ * Best-effort billing: the helper swallows its own errors, but guard here too so a throw can never
+ * undo an already-succeeded step. True when the invoicing ran.
+ */
+async function invoiceSafely(
+  deps: PortalDeliverySyncHandlerDeps,
+  ctx: { opportunityId: string; tenantId: string; slug: string }
+): Promise<boolean> {
+  if (!deps.invoiceSetupFee) return false;
+  const { opportunityId, tenantId, slug } = ctx;
+  try {
+    await deps.invoiceSetupFee({ opportunityId, tenantId });
+    return true;
+  } catch (err) {
+    deps.logger.error(
+      { opportunityId, slug, error: err instanceof Error ? err.message : String(err) },
+      '[portal-sync] setup-fee invoicing threw (non-fatal)'
+    );
+    return false;
+  }
+}
+
+/**
+ * Hold the release and show why on the deal. With a contract in force only the deposit is missing,
+ * so the deposit invoice is still raised; without one, no invoice (LEG-01.02.02.03).
+ */
+async function holdRelease(
+  deps: PortalDeliverySyncHandlerDeps,
+  ctx: {
+    opportunityId: string;
+    tenantId: string;
+    slug: string;
+    facts: DealReleaseRow | null;
+    decision: DealReleaseDecision;
+  }
+): Promise<void> {
+  const { opportunityId, tenantId, slug, facts, decision } = ctx;
+  const blockedReason = dealReleaseBlockedReason(decision.missing);
+  // The activity goes first: if the upsert then fails, the retry repeats the note rather than
+  // losing it. An unchanged reason is not repeated.
+  if (facts?.blockedReason !== blockedReason) {
+    await deps.prisma.activityEvent.create({
+      data: {
+        type: 'SYSTEM',
+        title: 'Client portal held',
+        description: blockedReason,
+        opportunityId,
+        tenantId,
+      },
+    });
+  }
+  await deps.prisma.dealRelease.upsert({
+    where: { opportunityId },
+    create: { opportunityId, tenantId, blockedReason },
+    update: { blockedReason },
+  });
+  deps.logger.warn(
+    { opportunityId, slug, missing: decision.missing },
+    '[portal-sync] release held'
+  );
+  if (isContractInForce(facts)) await invoiceSafely(deps, { opportunityId, tenantId, slug });
+}
+
+/** Store the first release (and the basis it happened on) and note it on the deal. */
+async function recordRelease(
+  deps: PortalDeliverySyncHandlerDeps,
+  ctx: {
+    opportunityId: string;
+    tenantId: string;
+    facts: DealReleaseRow | null;
+    decision: DealReleaseDecision;
+  }
+): Promise<void> {
+  const { opportunityId, tenantId, facts, decision } = ctx;
+  if (facts?.releasedAt) return;
+  const releaseBasis = decision.basis ?? 'complete';
+  await deps.prisma.activityEvent.create({
+    data: {
+      type: 'SYSTEM',
+      title: 'Client portal released',
+      description:
+        releaseBasis === 'start_unpaid'
+          ? `Owner start-unpaid approval ${facts?.startUnpaidApprovalId}. Not yet recorded: ${decision.missing.join(', ')}.`
+          : `Acceptance, signatures and deposit recorded. Payment reference ${facts?.depositPaymentRef}.`,
+      opportunityId,
+      tenantId,
+    },
+  });
+  const outcome = { blockedReason: null, releasedAt: new Date(), releaseBasis };
+  await deps.prisma.dealRelease.upsert({
+    where: { opportunityId },
+    create: { opportunityId, tenantId, ...outcome },
+    update: outcome,
+  });
 }
 
 /** Map persisted instalment rows to the portal push payload (whole set, not deltas). */

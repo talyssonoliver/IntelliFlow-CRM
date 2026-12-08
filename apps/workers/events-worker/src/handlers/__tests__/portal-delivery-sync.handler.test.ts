@@ -23,20 +23,52 @@ function makeEvent(overrides: Record<string, unknown> = {}): OutboxEvent {
   } as unknown as OutboxEvent;
 }
 
+/** Every condition of the release gate recorded; the deposit equals instalment 1. */
+const RELEASE = {
+  tenantId: TENANT,
+  acceptanceRef: 'msg-1',
+  proposalVersion: 'v2',
+  acceptedAt: new Date('2026-05-28T00:00:00.000Z'),
+  contractDocumentRef: 'doc-1',
+  termsVersion: 'terms-1',
+  clientSignedAt: new Date('2026-05-29T00:00:00.000Z'),
+  countersignedAt: new Date('2026-05-30T00:00:00.000Z'),
+  depositInvoiceRef: 'in_1',
+  depositPaymentRef: 'pay-1',
+  depositAmountCents: 16700,
+  depositConfirmedAt: new Date('2026-05-31T00:00:00.000Z'),
+  startUnpaidApprovalId: null,
+  blockedReason: null,
+  releasedAt: null,
+};
+
+/** A won deal of TENANT, as the routing query returns it. */
+function wonDeal(over: Record<string, unknown>) {
+  return { tenantId: TENANT, stage: 'CLOSED_WON', ...over };
+}
+
 function makeDeps(): {
+  findRelease: ReturnType<typeof vi.fn>;
+  upsertRelease: ReturnType<typeof vi.fn>;
+  createActivity: ReturnType<typeof vi.fn>;
   deps: PortalDeliverySyncHandlerDeps;
   findUnique: ReturnType<typeof vi.fn>;
   findByOpportunity: ReturnType<typeof vi.fn>;
   provisionTenant: ReturnType<typeof vi.fn>;
   pushDelivery: ReturnType<typeof vi.fn>;
 } {
-  const findUnique = vi.fn().mockResolvedValue({
-    tenantSlug: 'acme',
-    deliveryTier: 'CORE',
-    name: 'Acme Opportunity',
-    account: { name: 'Acme Ltd' },
-    contact: { email: 'owner@acme.com' },
-  });
+  const findUnique = vi.fn().mockResolvedValue(
+    wonDeal({
+      tenantSlug: 'acme',
+      deliveryTier: 'CORE',
+      name: 'Acme Opportunity',
+      account: { name: 'Acme Ltd' },
+      contact: { email: 'owner@acme.com' },
+    })
+  );
+  const findRelease = vi.fn().mockResolvedValue(RELEASE);
+  const upsertRelease = vi.fn().mockResolvedValue({});
+  const createActivity = vi.fn().mockResolvedValue({});
   const findByOpportunity = vi.fn().mockResolvedValue([
     {
       n: 1,
@@ -59,12 +91,25 @@ function makeDeps(): {
   const pushDelivery = vi.fn().mockResolvedValue({ isFailure: false });
 
   const deps: PortalDeliverySyncHandlerDeps = {
-    prisma: { opportunity: { findUnique } } as any,
+    prisma: {
+      opportunity: { findUnique },
+      dealRelease: { findUnique: findRelease, upsert: upsertRelease },
+      activityEvent: { create: createActivity },
+    } as any,
     setupInstalments: { findByOpportunity } as any,
     portalSync: { provisionTenant, pushDelivery } as any,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   };
-  return { deps, findUnique, findByOpportunity, provisionTenant, pushDelivery };
+  return {
+    deps,
+    findUnique,
+    findByOpportunity,
+    provisionTenant,
+    pushDelivery,
+    findRelease,
+    upsertRelease,
+    createActivity,
+  };
 }
 
 describe('createPortalDeliverySyncHandler', () => {
@@ -89,7 +134,8 @@ describe('createPortalDeliverySyncHandler', () => {
     expect(pushArg.slug).toBe('acme');
     expect(pushArg.tier).toBe('core'); // DB 'CORE' -> api 'core'
     expect(pushArg.phase).toBe('pending_onboarding');
-    expect(pushArg.signedAt).toBe('2026-06-01T00:00:00.000Z');
+    // The later of the two signatures, not the close date carried by the event.
+    expect(pushArg.signedAt).toBe('2026-05-30T00:00:00.000Z');
     expect(pushArg.crmDealId).toBe(OPP);
     expect(pushArg.setupInstalments).toHaveLength(2);
     expect(pushArg.setupInstalments[0]).toEqual({
@@ -118,13 +164,15 @@ describe('createPortalDeliverySyncHandler', () => {
   });
 
   it('skips entirely when the opportunity has no tenantSlug (not a portal deal)', async () => {
-    h.findUnique.mockResolvedValue({
-      tenantSlug: null,
-      deliveryTier: null,
-      name: 'X',
-      account: null,
-      contact: { email: 'x@y.com' },
-    });
+    h.findUnique.mockResolvedValue(
+      wonDeal({
+        tenantSlug: null,
+        deliveryTier: null,
+        name: 'X',
+        account: null,
+        contact: { email: 'x@y.com' },
+      })
+    );
     await createPortalDeliverySyncHandler(h.deps)(makeEvent());
     expect(h.provisionTenant).not.toHaveBeenCalled();
     expect(h.pushDelivery).not.toHaveBeenCalled();
@@ -137,13 +185,15 @@ describe('createPortalDeliverySyncHandler', () => {
   });
 
   it('skips (no provision/push) when there is no contact email to own the portal', async () => {
-    h.findUnique.mockResolvedValue({
-      tenantSlug: 'acme',
-      deliveryTier: 'CORE',
-      name: 'Acme',
-      account: { name: 'Acme Ltd' },
-      contact: null,
-    });
+    h.findUnique.mockResolvedValue(
+      wonDeal({
+        tenantSlug: 'acme',
+        deliveryTier: 'CORE',
+        name: 'Acme',
+        account: { name: 'Acme Ltd' },
+        contact: null,
+      })
+    );
     await createPortalDeliverySyncHandler(h.deps)(makeEvent());
     expect(h.provisionTenant).not.toHaveBeenCalled();
     expect(h.pushDelivery).not.toHaveBeenCalled();
@@ -160,13 +210,15 @@ describe('createPortalDeliverySyncHandler', () => {
   });
 
   it('falls back to opportunity name then slug when account name is absent', async () => {
-    h.findUnique.mockResolvedValue({
-      tenantSlug: 'acme',
-      deliveryTier: null,
-      name: 'Opp Name',
-      account: null,
-      contact: { email: 'o@a.com' },
-    });
+    h.findUnique.mockResolvedValue(
+      wonDeal({
+        tenantSlug: 'acme',
+        deliveryTier: null,
+        name: 'Opp Name',
+        account: null,
+        contact: { email: 'o@a.com' },
+      })
+    );
     await createPortalDeliverySyncHandler(h.deps)(makeEvent());
     expect(h.provisionTenant.mock.calls[0][0].name).toBe('Opp Name');
     // deliveryTier null -> tier omitted
@@ -214,5 +266,121 @@ describe('createPortalDeliverySyncHandler', () => {
     ).resolves.toBeUndefined();
     expect(h.provisionTenant).toHaveBeenCalled();
     expect(h.pushDelivery).toHaveBeenCalled();
+  });
+});
+
+describe('release gate (LAOS WP-W1-05)', () => {
+  let h: ReturnType<typeof makeDeps>;
+  let invoiceSetupFee: ReturnType<typeof vi.fn>;
+  const run = () =>
+    createPortalDeliverySyncHandler({ ...h.deps, invoiceSetupFee: invoiceSetupFee as any })(
+      makeEvent()
+    );
+
+  beforeEach(() => {
+    h = makeDeps();
+    invoiceSetupFee = vi.fn().mockResolvedValue(undefined);
+  });
+
+  function expectHeld() {
+    expect(h.provisionTenant).not.toHaveBeenCalled();
+    expect(h.pushDelivery).not.toHaveBeenCalled();
+  }
+
+  it('holds a won deal with no release record, shows why, and raises no invoice', async () => {
+    h.findRelease.mockResolvedValue(null);
+    await run();
+
+    expectHeld();
+    expect(invoiceSetupFee).not.toHaveBeenCalled();
+    const note = h.createActivity.mock.calls[0][0].data;
+    expect(note).toMatchObject({ opportunityId: OPP, tenantId: TENANT, type: 'SYSTEM' });
+    expect(note.description).toContain('client signature');
+    expect(h.upsertRelease.mock.calls[0][0].update.blockedReason).toBe(note.description);
+  });
+
+  it('holds without a signature', async () => {
+    h.findRelease.mockResolvedValue({ ...RELEASE, countersignedAt: null });
+    await run();
+
+    expectHeld();
+    expect(invoiceSetupFee).not.toHaveBeenCalled();
+    expect(h.createActivity.mock.calls[0][0].data.description).toContain('countersignature');
+  });
+
+  it('holds without the deposit, and still raises the deposit invoice', async () => {
+    h.findRelease.mockResolvedValue({ ...RELEASE, depositPaymentRef: null });
+    await run();
+
+    expectHeld();
+    expect(invoiceSetupFee).toHaveBeenCalledWith({ opportunityId: OPP, tenantId: TENANT });
+  });
+
+  it('holds when the recorded deposit differs from the invoiced amount', async () => {
+    h.findRelease.mockResolvedValue({ ...RELEASE, depositAmountCents: 100 });
+    await run();
+
+    expectHeld();
+    expect(h.createActivity.mock.calls[0][0].data.description).toContain(
+      'deposit amount matching the invoice'
+    );
+  });
+
+  it('does not repeat an unchanged reason on the deal', async () => {
+    h.findRelease.mockResolvedValue({
+      ...RELEASE,
+      depositPaymentRef: null,
+      blockedReason: 'Client portal held. Not recorded: deposit payment reference.',
+    });
+    await run();
+
+    expectHeld();
+    expect(h.createActivity).not.toHaveBeenCalled();
+  });
+
+  it('releases on an owner start-unpaid approval id, records the id and shows not signed', async () => {
+    h.findRelease.mockResolvedValue({ tenantId: TENANT, startUnpaidApprovalId: 'owner-ok-7' });
+    await run();
+
+    expect(h.provisionTenant).toHaveBeenCalled();
+    expect(h.pushDelivery.mock.calls[0][0].signedAt).toBeNull();
+    expect(h.createActivity.mock.calls[0][0].data.description).toContain('owner-ok-7');
+    expect(h.upsertRelease.mock.calls[0][0].update).toMatchObject({
+      releaseBasis: 'start_unpaid',
+      blockedReason: null,
+    });
+  });
+
+  it("ignores another tenant's release record", async () => {
+    h.findRelease.mockResolvedValue({ ...RELEASE, tenantId: 'tenant_other' });
+    await run();
+    expectHeld();
+  });
+
+  it.each([
+    ['a deal that is not won', { stage: 'NEGOTIATION' }],
+    ["another tenant's deal", { tenantId: 'tenant_other' }],
+  ])('releases nothing for %s', async (_label, over) => {
+    h.findUnique.mockResolvedValue(
+      wonDeal({ tenantSlug: 'acme', contact: { email: 'o@a.com' }, ...over })
+    );
+    await run();
+    expectHeld();
+    expect(h.findRelease).not.toHaveBeenCalled();
+  });
+
+  it('throws for a retry, releasing nothing, when the record cannot be read', async () => {
+    h.findRelease.mockRejectedValue(new Error('db down'));
+    await expect(run()).rejects.toThrow('db down');
+    expectHeld();
+  });
+
+  it('a later run after release neither rewinds the phase nor releases twice', async () => {
+    h.findRelease.mockResolvedValue({ ...RELEASE, releasedAt: new Date() });
+    await run();
+
+    expect(h.pushDelivery.mock.calls[0][0].phase).toBeUndefined();
+    expect(h.createActivity).not.toHaveBeenCalled();
+    expect(h.upsertRelease).not.toHaveBeenCalled();
   });
 });

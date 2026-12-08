@@ -338,6 +338,8 @@ export const DOMAIN_EVENT_TYPES = {
   OPPORTUNITY_DESCRIPTION_UPDATED: 'opportunity.description_updated',
   // IFC-314: enriched deal-won event → portal delivery/billing sync
   DEAL_WON_ENRICHED: 'opportunity.deal_won_enriched',
+  // LAOS WP-W1-05: release facts recorded on a held deal → run the release gate again
+  DEAL_RELEASE_REQUESTED: 'opportunity.release_requested',
   // Stripe engine-subscription status → portal push, enqueued by the API webhook
   SUBSCRIPTION_PORTAL_SYNC_REQUESTED: 'subscription.portal_sync_requested',
 

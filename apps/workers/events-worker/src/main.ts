@@ -869,6 +869,12 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
       this.createHandler('opportunity.deal_won_enriched', handler),
       'portal-delivery-sync-handler'
     );
+    // LAOS WP-W1-05: the same gated handler, re-run when release facts are recorded.
+    this.eventDispatcher.register(
+      DOMAIN_EVENT_TYPES.DEAL_RELEASE_REQUESTED,
+      this.createHandler('opportunity.release_requested', handler),
+      'portal-release-request-handler'
+    );
     this.logger.info('Portal delivery sync handler registered');
 
     // Engine-subscription status pushes enqueued by the API's Stripe webhook.
