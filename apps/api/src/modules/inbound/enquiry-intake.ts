@@ -12,6 +12,7 @@ import type { Prisma, PrismaClient } from '@intelliflow/db';
 
 export const REPLY_WINDOW_MS = 2 * 60 * 60 * 1000;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
+const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const ENQUIRY_EVENT_TYPE = 'enquiry.received';
 
 type IntakePrisma = Pick<PrismaClient, 'domainEvent' | 'task'>;
@@ -25,7 +26,7 @@ export interface Enquiry {
 export const inboxEventId = (tenantId: string, submissionId: string): string =>
   `inbox:${tenantId}:website:${submissionId}`;
 
-/** The source's own submit time; now when it is missing, unreadable or in the future. */
+/** The source's own submit time; now when missing, unreadable, in the future or over 30 days old. */
 export function receivedAtOf(
   payload: Record<string, unknown> | undefined,
   now: Date = new Date()
@@ -33,9 +34,8 @@ export function receivedAtOf(
   const raw = payload?.receivedAt;
   if (typeof raw !== 'string') return now;
   const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime()) || parsed.getTime() > now.getTime() + CLOCK_SKEW_MS) {
-    return now;
-  }
+  const age = now.getTime() - parsed.getTime();
+  if (Number.isNaN(age) || age < -CLOCK_SKEW_MS || age > MAX_AGE_MS) return now;
   return parsed;
 }
 

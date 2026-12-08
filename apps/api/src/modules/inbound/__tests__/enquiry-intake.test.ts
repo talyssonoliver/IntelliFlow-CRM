@@ -131,6 +131,7 @@ describe('website enquiry intake', () => {
     [{ receivedAt: 12 }],
     [{ receivedAt: 'yesterday' }],
     [{ receivedAt: '2027-01-01T00:00:00.000Z' }],
+    [{ receivedAt: '-004714-01-01T00:00:00.000Z' }],
   ])('uses now for an unusable receivedAt: %j', (payload) => {
     expect(receivedAtOf(payload, receivedAt)).toEqual(receivedAt);
   });
