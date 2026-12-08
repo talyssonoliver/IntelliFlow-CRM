@@ -101,6 +101,14 @@ scan_messages() {
   return 1
 }
 
+# A config with no rules makes every scan pass. Prove this one still finds a
+# value, built here from parts, before trusting any result.
+printf 'sk%s%s\n' - "$(printf '%040d' 0 | tr 0 x)" >"$work/canary"
+if gl stdin <"$work/canary" >/dev/null 2>&1 || ! grep -q '\[' "$report"; then
+  echo "secret-scan: $conf does not detect a test value (empty or without [extend]?); blocking." >&2
+  exit 1
+fi
+
 mode=${1:-staged}
 case "$mode" in
   staged)
@@ -125,8 +133,10 @@ case "$mode" in
       /* | [A-Za-z]:*) file=$2 ;;
       *) file="$root/$2" ;;
     esac
-    # `git commit -v` appends the diff below a scissors line; git cuts it.
-    sed '/^# -\{24\} >8 -\{24\}$/,$d' "$file" >"$work/message" ||
+    # `git commit -v` appends the diff below a scissors line and git cuts it, but
+    # a message given with -m keeps that text. So below the line only the diff's
+    # removed lines are left out.
+    sed '/^# -\{24\} >8 -\{24\}$/,${/^-/d;}' "$file" >"$work/message" ||
       { echo "secret-scan: cannot read the commit message; blocking." >&2; exit 1; }
     [ -f "$file" ] || { echo "secret-scan: no commit message file; blocking." >&2; exit 1; }
     gl stdin <"$work/message" || { echo "  (in the commit message)" >&2; exit 1; }
@@ -151,7 +161,9 @@ case "$mode" in
       done
       tip=$(git rev-parse -q --verify "$lsha^{commit}") || { echo "secret-scan: $lref is not a commit; blocking." >&2; bad=1; continue; }
       # Commits the remote does not have yet.
-      set -- "$tip" --not "--remotes=$remote"
+      set -- "$tip" --not
+      # A URL or path given instead of a remote name has no tracking refs.
+      if git config --get "remote.$remote.url" >/dev/null 2>&1; then set -- "$@" "--remotes=$remote"; fi
       if known=$(git rev-parse -q --verify "$rsha^{commit}"); then set -- "$@" "$known"; fi
       count=$(git rev-list --count "$@") || { echo "secret-scan: cannot list the commits for $lref; blocking." >&2; bad=1; continue; }
       [ "$count" = 0 ] && continue
