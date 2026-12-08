@@ -107,6 +107,7 @@ describe('record', () => {
     ['a null signature date', { countersignedAt: null }],
     ['a date in the future', { countersignedAt: '2999-01-01T00:00:00.000Z' }],
     ['a date that is not a date', { acceptedAt: 'yesterday' }],
+    ['an epoch date', { countersignedAt: '1970-01-01T00:00:00.000Z' }],
     ['a blank reference', { acceptanceRef: '  ' }],
     ['a negative deposit', { depositAmountCents: -1 }],
     ['an approval id smuggled in', { startUnpaidApprovalId: 'a1' }],

@@ -836,7 +836,11 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
     // is skipped (the handler treats `invoiceSetupFee` as optional + best-effort).
     const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
     const invoiceSetupFee = stripeSecretKey
-      ? async (args: { opportunityId: string; tenantId: string }): Promise<void> => {
+      ? async (args: {
+          opportunityId: string;
+          tenantId: string;
+          onlyInstalment?: number;
+        }): Promise<void> => {
           const stripe = new StripeAdapter({
             secretKey: stripeSecretKey,
             webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,

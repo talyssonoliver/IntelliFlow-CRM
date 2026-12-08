@@ -313,7 +313,11 @@ describe('release gate (LAOS WP-W1-05)', () => {
     await run();
 
     expectHeld();
-    expect(invoiceSetupFee).toHaveBeenCalledWith({ opportunityId: OPP, tenantId: TENANT });
+    expect(invoiceSetupFee).toHaveBeenCalledWith({
+      opportunityId: OPP,
+      tenantId: TENANT,
+      onlyInstalment: 1,
+    });
   });
 
   it('holds when the recorded deposit differs from the invoiced amount', async () => {
@@ -344,11 +348,22 @@ describe('release gate (LAOS WP-W1-05)', () => {
 
     expect(h.provisionTenant).toHaveBeenCalled();
     expect(h.pushDelivery.mock.calls[0][0].signedAt).toBeNull();
+    expect(h.pushDelivery.mock.calls[0][0]).not.toHaveProperty('signatureRef');
+    expect(invoiceSetupFee).not.toHaveBeenCalled(); // no contract, no invoice
     expect(h.createActivity.mock.calls[0][0].data.description).toContain('owner-ok-7');
     expect(h.upsertRelease.mock.calls[0][0].update).toMatchObject({
       releaseBasis: 'start_unpaid',
       blockedReason: null,
     });
+  });
+
+  it('names the filed contract behind the signature date it pushes', async () => {
+    await run();
+    expect(h.pushDelivery.mock.calls[0][0]).toMatchObject({
+      signedAt: '2026-05-30T00:00:00.000Z',
+      signatureRef: 'doc-1',
+    });
+    expect(invoiceSetupFee).toHaveBeenCalledWith({ opportunityId: OPP, tenantId: TENANT });
   });
 
   it("ignores another tenant's release record", async () => {

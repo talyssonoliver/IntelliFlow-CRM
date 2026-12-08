@@ -137,6 +137,7 @@ export interface PortalSyncClient {
     tier?: DeliveryTierApi;
     phase?: 'pending_onboarding';
     signedAt?: string | null;
+    signatureRef?: string;
     crmDealId?: string | null;
     setupInstalments?: Array<{
       n: number;
@@ -167,7 +168,11 @@ export interface PortalDeliverySyncHandlerDeps {
    * (e.g. in unit tests / when Stripe is unconfigured) the deal still provisions +
    * pushes; only the charging is skipped.
    */
-  invoiceSetupFee?: (args: { opportunityId: string; tenantId: string }) => Promise<void>;
+  invoiceSetupFee?: (args: {
+    opportunityId: string;
+    tenantId: string;
+    onlyInstalment?: number;
+  }) => Promise<void>;
 }
 
 /**
@@ -263,12 +268,17 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
     const setupInstalments = toPortalInstalments(rows);
 
     // 3. Push the CRM-owned delivery/billing facts. CRM sets phase only once.
+    const signedAt = contractSignedAt(facts);
     const push = await deps.portalSync.pushDelivery({
       slug,
       tier,
       // CRM sets the phase once: a re-run after the first release must not rewind it.
       ...(facts?.releasedAt ? {} : { phase: 'pending_onboarding' as const }),
-      signedAt: contractSignedAt(facts)?.toISOString() ?? null,
+      signedAt: signedAt?.toISOString() ?? null,
+      // The portal stores a signature date only with the filed contract it came from.
+      ...(signedAt && facts?.contractDocumentRef
+        ? { signatureRef: facts.contractDocumentRef }
+        : {}),
       crmDealId: opportunityId,
       setupInstalments,
     });
@@ -283,8 +293,12 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
       '[portal-sync] provisioned + pushed delivery'
     );
 
-    // 4. IFC-314 step 8: bill the setup-fee instalments.
-    if (await invoiceSafely(deps, { opportunityId, tenantId, slug })) {
+    // 4. IFC-314 step 8: bill the setup-fee instalments. A start-unpaid approval releases the
+    // portal only: with no contract in force nothing is invoiced.
+    if (
+      isContractInForce(facts) &&
+      (await invoiceSafely(deps, { opportunityId, tenantId, slug }))
+    ) {
       await rePushPaymentUrls(deps, { opportunityId, tenantId, slug });
     }
   };
@@ -296,12 +310,16 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
  */
 async function invoiceSafely(
   deps: PortalDeliverySyncHandlerDeps,
-  ctx: { opportunityId: string; tenantId: string; slug: string }
+  ctx: { opportunityId: string; tenantId: string; slug: string; onlyInstalment?: number }
 ): Promise<boolean> {
   if (!deps.invoiceSetupFee) return false;
-  const { opportunityId, tenantId, slug } = ctx;
+  const { opportunityId, tenantId, slug, onlyInstalment } = ctx;
   try {
-    await deps.invoiceSetupFee({ opportunityId, tenantId });
+    await deps.invoiceSetupFee({
+      opportunityId,
+      tenantId,
+      ...(onlyInstalment === undefined ? {} : { onlyInstalment }),
+    });
     return true;
   } catch (err) {
     deps.logger.error(
@@ -350,7 +368,9 @@ async function holdRelease(
     { opportunityId, slug, missing: decision.missing },
     '[portal-sync] release held'
   );
-  if (isContractInForce(facts)) await invoiceSafely(deps, { opportunityId, tenantId, slug });
+  if (isContractInForce(facts)) {
+    await invoiceSafely(deps, { opportunityId, tenantId, slug, onlyInstalment: 1 });
+  }
 }
 
 /** Store the first release (and the basis it happened on) and note it on the deal. */

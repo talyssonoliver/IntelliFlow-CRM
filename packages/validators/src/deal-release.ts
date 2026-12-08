@@ -5,6 +5,8 @@ import { z } from 'zod';
 
 /** Clock skew allowed on a "this already happened" date. */
 const SKEW_MS = 5 * 60 * 1000;
+/** No deal is older than this, so an earlier date is a typo or an epoch default. */
+const EARLIEST_MS = Date.UTC(2020, 0, 1);
 
 const reference = z.string().trim().min(1).max(500);
 // A string only: `z.coerce.date()` would turn null into 1970 and record it as a signature.
@@ -12,7 +14,8 @@ const pastDate = z
   .string()
   .datetime({ offset: true })
   .transform((v) => new Date(v))
-  .refine((d) => d.getTime() <= Date.now() + SKEW_MS, 'This date is in the future');
+  .refine((d) => d.getTime() <= Date.now() + SKEW_MS, 'This date is in the future')
+  .refine((d) => d.getTime() >= EARLIEST_MS, 'This date is too old');
 
 export const dealReleaseOpportunitySchema = z.object({ opportunityId: z.string().min(1) });
 
