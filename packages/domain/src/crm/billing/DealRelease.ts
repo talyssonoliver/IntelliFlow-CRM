@@ -15,6 +15,8 @@ export interface DealReleaseFacts {
   acceptanceRef?: string | null;
   proposalVersion?: string | null;
   acceptedAt?: Date | null;
+  /** Open owner question when the acceptance is ambiguous. Holds the deal until cleared. */
+  acceptanceQuestion?: string | null;
   /** The filed executed contract (document id or file reference). */
   contractDocumentRef?: string | null;
   termsVersion?: string | null;
@@ -45,6 +47,7 @@ function missingBeforeDeposit(facts: DealReleaseFacts): string[] {
   if (!hasText(facts.acceptanceRef)) missing.push('acceptance reference');
   if (!hasText(facts.proposalVersion)) missing.push('accepted proposal version');
   if (!hasDate(facts.acceptedAt)) missing.push('acceptance date');
+  if (hasText(facts.acceptanceQuestion)) missing.push('answer to the acceptance question');
   if (!hasText(facts.contractDocumentRef)) missing.push('filed contract');
   if (!hasText(facts.termsVersion)) missing.push('terms version');
   if (!hasDate(facts.clientSignedAt)) missing.push('client signature');
@@ -104,6 +107,43 @@ export function evaluateDealRelease(
     return { released: true, basis: 'start_unpaid', missing };
   }
   return { released: false, basis: null, missing };
+}
+
+export type DealReleaseState = 'released' | 'accepted_unpaid' | 'held';
+
+/** `accepted_unpaid`: an unambiguous acceptance is recorded and the deposit is not. */
+export function dealReleaseState(
+  facts: DealReleaseFacts | null,
+  expectedDepositCents: number | null
+): DealReleaseState {
+  const recorded = facts ?? {};
+  if (evaluateDealRelease(recorded, expectedDepositCents).released) return 'released';
+  const accepted =
+    hasText(recorded.acceptanceRef) &&
+    hasDate(recorded.acceptedAt) &&
+    !hasText(recorded.acceptanceQuestion);
+  return accepted && missingDeposit(recorded, expectedDepositCents).length > 0
+    ? 'accepted_unpaid'
+    : 'held';
+}
+
+/**
+ * Whether a paid invoice is the deposit it claims to be. Amount and currency must equal the
+ * first instalment, and a recorded deposit invoice reference must be this invoice. Anything
+ * missing is a mismatch.
+ */
+export function depositPaymentMismatch(args: {
+  expected: { amountCents: number; currency: string; invoiceRef?: string | null };
+  paid: { invoiceId: string; amountCents: number | null; currency: string | null };
+}): string[] {
+  const { expected, paid } = args;
+  const wrong: string[] = [];
+  if (paid.amountCents !== expected.amountCents) wrong.push('amount');
+  if (paid.currency?.toUpperCase() !== expected.currency.toUpperCase()) wrong.push('currency');
+  if (hasText(expected.invoiceRef) && expected.invoiceRef?.trim() !== paid.invoiceId) {
+    wrong.push('invoice reference');
+  }
+  return wrong;
 }
 
 /** The one-line reason shown on a held deal. */

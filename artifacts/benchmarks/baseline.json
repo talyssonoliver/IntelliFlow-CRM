@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-08T05:10:23.369Z",
+  "timestamp": "2026-12-08T06:09:10.859Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1540,7 +1540,7 @@
   },
   "database_inventory": {
     "total_tables": 223,
-    "total_fields": 3347,
+    "total_fields": 3349,
     "total_indexes": 980,
     "total_relations": 328,
     "tables_with_embeddings": 4,
@@ -1681,7 +1681,7 @@
       },
       {
         "name": "DealRelease",
-        "fields": 25,
+        "fields": 27,
         "indexes": 3,
         "relations": 2,
         "hasEmbedding": false

@@ -53,6 +53,10 @@ interface SetupInstalmentPaidWriter {
   markPaidByStripeInvoiceId(args: {
     stripeInvoiceId: string;
     paidAt: Date;
+    /** What Stripe says was paid: the deposit counts only when it matches. */
+    amountPaidCents: number | null;
+    currency: string | null;
+    paymentRef: string | null;
   }): Promise<{ opportunityId: string; tenantId: string; tenantSlug: string | null } | null>;
   /** Optional: re-read the whole set so the paid status reflects on the portal. */
   findByOpportunity?(opportunityId: string, tenantId: string): Promise<InstalmentRow[]>;
@@ -195,7 +199,13 @@ async function handleInvoicePaid(
 ): Promise<void> {
   const invoice = (
     event.payload as {
-      object?: { id?: string; status_transitions?: { paid_at?: number | null } };
+      object?: {
+        id?: string;
+        amount_paid?: number;
+        currency?: string;
+        payment_intent?: string | null;
+        status_transitions?: { paid_at?: number | null };
+      };
     }
   ).object;
   if (!invoice?.id) {
@@ -209,6 +219,9 @@ async function handleInvoicePaid(
   const ctx = await deps.setupInstalments.markPaidByStripeInvoiceId({
     stripeInvoiceId: invoice.id,
     paidAt,
+    amountPaidCents: invoice.amount_paid ?? null,
+    currency: invoice.currency ?? null,
+    paymentRef: typeof invoice.payment_intent === 'string' ? invoice.payment_intent : null,
   });
   // Only log a "marked paid" line when a row was actually updated (ctx !== null),
   // so a renewal invoice does not produce a misleading log.

@@ -11,7 +11,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import { evaluateDealRelease } from '@intelliflow/domain';
+import { dealReleaseState, evaluateDealRelease } from '@intelliflow/domain';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
 import {
   dealReleaseOpportunitySchema,
@@ -86,31 +86,43 @@ export const dealReleaseRouter = createTRPCRouter({
       where: { opportunityId: input.opportunityId, tenantId, n: 1 },
       select: { amountCents: true },
     });
-    const decision = evaluateDealRelease(record, deposit?.amountCents ?? null);
-    return { record, ...decision };
+    const expected = deposit?.amountCents ?? null;
+    const decision = evaluateDealRelease(record, expected);
+    return { record, state: dealReleaseState(record, expected), ...decision };
   }),
 
   record: platformAdminTenantProcedure
     .input(dealReleaseRecordSchema)
     .mutation(async ({ ctx, input }) => {
-      const { opportunityId, ...facts } = input;
+      const { opportunityId, promises, ...facts } = input;
       const { tenantId, userId } = ctx.user;
+      const recorded = Object.keys(input).filter((k) => k !== 'opportunityId');
       const deal = await requireDeal(ctx.prismaWithTenant, opportunityId, tenantId);
       await ctx.prismaWithTenant.$transaction(async (tx) => {
+        const data: typeof facts & { promises?: Prisma.InputJsonObject } = { ...facts };
+        if (promises) {
+          const existing = await tx.dealRelease.findFirst({
+            where: { opportunityId, tenantId },
+            select: { promises: true },
+          });
+          data.promises = { ...(existing?.promises as Prisma.JsonObject | null), ...promises };
+        }
         await tx.dealRelease.upsert({
           where: { opportunityId },
-          create: { ...facts, opportunityId, tenantId, updatedById: userId },
-          update: { ...facts, updatedById: userId },
+          create: { ...data, opportunityId, tenantId, updatedById: userId },
+          update: { ...data, updatedById: userId },
         });
         await afterWrite(tx, {
           opportunityId,
           tenantId,
           userId,
           won: deal.stage === 'CLOSED_WON',
-          note: `Recorded: ${Object.keys(facts).join(', ')}`,
+          note: facts.acceptanceQuestion
+            ? `Owner question on the acceptance: ${facts.acceptanceQuestion}`
+            : `Recorded: ${recorded.join(', ')}`,
         });
       });
-      return { recorded: Object.keys(facts) };
+      return { recorded };
     }),
 
   approveStartUnpaid: platformAdminTenantProcedure
