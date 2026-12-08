@@ -103,10 +103,14 @@ describe('record', () => {
     mocks.dealRelease.findFirst.mockResolvedValue({ promises: { 'msg-1': 'old' } });
     await owner().record({ opportunityId: ID, promises: { 'msg-2': 'launch in May' } });
 
-    expect(mocks.dealRelease.upsert.mock.calls[0][0].update.promises).toEqual({
+    expect(mocks.dealRelease.updateMany.mock.calls[0][0].data.promises).toEqual({
       'msg-1': 'old',
       'msg-2': 'launch in May',
     });
+    // The merge reads only after the upsert has locked the row.
+    expect(mocks.dealRelease.upsert.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.dealRelease.findFirst.mock.invocationCallOrder.at(-1)!
+    );
   });
 
   it('writes an ambiguous acceptance on the deal as an owner question', async () => {

@@ -99,19 +99,25 @@ export const dealReleaseRouter = createTRPCRouter({
       const recorded = Object.keys(input).filter((k) => k !== 'opportunityId');
       const deal = await requireDeal(ctx.prismaWithTenant, opportunityId, tenantId);
       await ctx.prismaWithTenant.$transaction(async (tx) => {
-        const data: typeof facts & { promises?: Prisma.InputJsonObject } = { ...facts };
+        await tx.dealRelease.upsert({
+          where: { opportunityId },
+          create: { ...facts, opportunityId, tenantId, updatedById: userId },
+          update: { ...facts, updatedById: userId },
+        });
+        // Merged after the upsert: it holds the row lock until commit, so a concurrent
+        // request reads these promises before it adds its own.
         if (promises) {
           const existing = await tx.dealRelease.findFirst({
             where: { opportunityId, tenantId },
             select: { promises: true },
           });
-          data.promises = { ...(existing?.promises as Prisma.JsonObject | null), ...promises };
+          await tx.dealRelease.updateMany({
+            where: { opportunityId, tenantId },
+            data: {
+              promises: { ...(existing?.promises as Prisma.JsonObject | null), ...promises },
+            },
+          });
         }
-        await tx.dealRelease.upsert({
-          where: { opportunityId },
-          create: { ...data, opportunityId, tenantId, updatedById: userId },
-          update: { ...data, updatedById: userId },
-        });
         await afterWrite(tx, {
           opportunityId,
           tenantId,
