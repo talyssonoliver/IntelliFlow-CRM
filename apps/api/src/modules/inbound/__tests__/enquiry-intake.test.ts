@@ -1,3 +1,4 @@
+import { taskIdSchema } from '@intelliflow/validators';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { inboxEventId, receivedAtOf, recordEnquiry, startReplyTimer } from '../enquiry-intake';
 
@@ -6,6 +7,9 @@ type Row = Record<string, unknown> & { id: string };
 let events: Row[];
 let tasks: Record<string, unknown>[];
 let taskFails: boolean;
+
+const matching = (where: Row): Row[] =>
+  events.filter((e) => Object.entries(where).every(([key, value]) => e[key] === value));
 
 const prisma = {
   domainEvent: {
@@ -16,10 +20,9 @@ const prisma = {
       events.push({ ...data });
       return data;
     }),
+    count: vi.fn(async ({ where }: { where: Row }) => matching(where).length),
     updateMany: vi.fn(async ({ where, data }: { where: Row; data: Record<string, unknown> }) => {
-      const hits = events.filter((e) =>
-        Object.entries(where).every(([key, value]) => e[key] === value)
-      );
+      const hits = matching(where);
       hits.forEach((e) => Object.assign(e, data));
       return { count: hits.length };
     }),
@@ -27,6 +30,9 @@ const prisma = {
   task: {
     create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
       if (taskFails) throw new Error('database down');
+      if (tasks.some((t) => t.id === data.id)) {
+        throw Object.assign(new Error('unique'), { code: 'P2002' });
+      }
       tasks.push(data);
       return { id: `task-${tasks.length}` };
     }),
@@ -80,6 +86,22 @@ describe('website enquiry intake', () => {
     await process();
     expect(events[0]).toMatchObject({ status: 'PROCESSED' });
     expect(tasks).toHaveLength(1);
+  });
+
+  it('finishes an enquiry after a crash between the task and closing the event', async () => {
+    await process();
+    Object.assign(events[0] as Row, { status: 'PROCESSING' });
+    await process();
+    expect(tasks).toHaveLength(1);
+    expect(events[0]).toMatchObject({ status: 'PROCESSED' });
+  });
+
+  it('makes one task from two concurrent retries, with an id the API accepts', async () => {
+    await recordEnquiry(prisma, enquiry);
+    await Promise.all([startReplyTimer(prisma, full), startReplyTimer(prisma, full)]);
+    expect(tasks).toHaveLength(1);
+    expect(taskIdSchema.safeParse(tasks[0]?.id).success).toBe(true);
+    expect(console.error).not.toHaveBeenCalled();
   });
 
   it('never claims another tenant event', async () => {

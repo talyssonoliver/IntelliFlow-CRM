@@ -7,6 +7,7 @@
  * and becomes PROCESSED once the reply task exists. A row left PROCESSING is an
  * enquiry still waiting for its timer; the next retry finishes it.
  */
+import { createHash } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
 
 export const REPLY_WINDOW_MS = 2 * 60 * 60 * 1000;
@@ -64,7 +65,7 @@ export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Pro
     });
   } catch (err) {
     if (isDuplicate(err)) return;
-    // Without the event there is no claim to take, so no reply task either.
+    // Without the event nothing is marked as waiting, so no reply task either.
     console.error('[inbound.enquiry] inbox event not stored, LEAD WAITING WITHOUT A CLOCK:', {
       submissionId,
       error: reason(err),
@@ -72,9 +73,17 @@ export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Pro
   }
 }
 
+/** A valid UUID that is the same for every retry of one enquiry. */
+export function replyTaskId(tenantId: string, submissionId: string): string {
+  const hex = createHash('sha256').update(inboxEventId(tenantId, submissionId)).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 /**
- * Create the reply task due 2 h after the enquiry arrived, once. Claiming the
- * event first means two concurrent retries cannot both create a task.
+ * Create the reply task due 2 h after the enquiry arrived, once. The task comes
+ * first and the event is closed after it, so a crash in between leaves the event
+ * PROCESSING for the next retry. The derived task id makes the primary key refuse
+ * a second task from a concurrent or repeated run.
  */
 export async function startReplyTimer(
   prisma: IntakePrisma,
@@ -85,15 +94,13 @@ export async function startReplyTimer(
     id: inboxEventId(tenantId, submissionId),
     tenantId,
   };
+  const waiting: Prisma.DomainEventWhereInput = { ...where, status: 'PROCESSING' };
   try {
-    const claimed = await prisma.domainEvent.updateMany({
-      where: { ...where, status: 'PROCESSING' },
-      data: { status: 'PROCESSED', processedAt: new Date(), aggregateId: leadId },
-    });
-    if (claimed.count === 0) return;
+    if ((await prisma.domainEvent.count({ where: waiting })) === 0) return;
     try {
       await prisma.task.create({
         data: {
+          id: replyTaskId(tenantId, submissionId),
           title: 'Reply to website enquiry',
           description: `Enquiry ${submissionId}, received ${receivedAt.toISOString()}. Reply within 2 hours.`,
           dueDate: new Date(receivedAt.getTime() + REPLY_WINDOW_MS),
@@ -106,13 +113,18 @@ export async function startReplyTimer(
         select: { id: true },
       });
     } catch (err) {
-      // Release the claim so the next retry creates the task.
-      await prisma.domainEvent.updateMany({
-        where,
-        data: { status: 'PROCESSING', processedAt: null, lastError: reason(err).slice(0, 500) },
-      });
-      throw err;
+      if (!isDuplicate(err)) {
+        await prisma.domainEvent.updateMany({
+          where: waiting,
+          data: { lastError: reason(err).slice(0, 500) },
+        });
+        throw err;
+      }
     }
+    await prisma.domainEvent.updateMany({
+      where: waiting,
+      data: { status: 'PROCESSED', processedAt: new Date(), aggregateId: leadId },
+    });
   } catch (err) {
     console.error('[inbound.enquiry] LEAD WAITING WITHOUT A CLOCK:', {
       leadId,
