@@ -440,6 +440,9 @@ const tenantMiddleware = t.middleware(async ({ ctx, next }) => {
 
 export const tenantProcedure = protectedProcedure.use(tenantMiddleware);
 
+/** Platform-admin allow-list with the tenant-scoped client. */
+export const platformAdminTenantProcedure = tenantProcedure.use(isPlatformAdminMiddleware);
+
 // ============================================
 // Module-Entitlement Guard (closes the frontend-only gating gap)
 // ============================================

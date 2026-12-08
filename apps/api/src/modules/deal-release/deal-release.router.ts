@@ -2,7 +2,7 @@
  * Deal release record (LAOS WP-W1-05; SAL-10.01.01.*, LEG-01.02.02.*).
  *
  * `get` is how sales and finance read the contract record. Writing it is an allow-list:
- * `platformAdminProcedure` only (verified email on PLATFORM_ADMIN_EMAILS, closed when unset).
+ * `platformAdminTenantProcedure` only (verified email on PLATFORM_ADMIN_EMAILS, closed when unset).
  * Tenant ADMIN is not enough, because every self-serve sign-up is the ADMIN of its own tenant.
  * Nothing here signs or countersigns anything: the dates record what already happened.
  *
@@ -18,7 +18,7 @@ import {
   dealReleaseRecordSchema,
   dealReleaseStartUnpaidSchema,
 } from '@intelliflow/validators';
-import { createTRPCRouter, platformAdminProcedure, tenantProcedure } from '../../trpc';
+import { createTRPCRouter, platformAdminTenantProcedure, tenantProcedure } from '../../trpc';
 
 /** Must match DOMAIN_EVENT_TYPES.DEAL_RELEASE_REQUESTED in the events-worker. */
 export const DEAL_RELEASE_REQUESTED_EVENT = 'opportunity.release_requested';
@@ -87,34 +87,36 @@ export const dealReleaseRouter = createTRPCRouter({
     return { record, ...decision };
   }),
 
-  record: platformAdminProcedure.input(dealReleaseRecordSchema).mutation(async ({ ctx, input }) => {
-    const { opportunityId, ...facts } = input;
-    const { tenantId, userId } = ctx.user;
-    const deal = await requireDeal(ctx.prisma, opportunityId, tenantId);
-    await ctx.prisma.$transaction(async (tx) => {
-      await tx.dealRelease.upsert({
-        where: { opportunityId },
-        create: { ...facts, opportunityId, tenantId, updatedById: userId },
-        update: { ...facts, updatedById: userId },
+  record: platformAdminTenantProcedure
+    .input(dealReleaseRecordSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { opportunityId, ...facts } = input;
+      const { tenantId, userId } = ctx.user;
+      const deal = await requireDeal(ctx.prismaWithTenant, opportunityId, tenantId);
+      await ctx.prismaWithTenant.$transaction(async (tx) => {
+        await tx.dealRelease.upsert({
+          where: { opportunityId },
+          create: { ...facts, opportunityId, tenantId, updatedById: userId },
+          update: { ...facts, updatedById: userId },
+        });
+        await afterWrite(tx, {
+          opportunityId,
+          tenantId,
+          userId,
+          won: deal.stage === 'CLOSED_WON',
+          note: `Recorded: ${Object.keys(facts).join(', ')}`,
+        });
       });
-      await afterWrite(tx, {
-        opportunityId,
-        tenantId,
-        userId,
-        won: deal.stage === 'CLOSED_WON',
-        note: `Recorded: ${Object.keys(facts).join(', ')}`,
-      });
-    });
-    return { recorded: Object.keys(facts) };
-  }),
+      return { recorded: Object.keys(facts) };
+    }),
 
-  approveStartUnpaid: platformAdminProcedure
+  approveStartUnpaid: platformAdminTenantProcedure
     .input(dealReleaseStartUnpaidSchema)
     .mutation(async ({ ctx, input }) => {
       const { opportunityId, approvalId } = input;
       const { tenantId, userId } = ctx.user;
-      const deal = await requireDeal(ctx.prisma, opportunityId, tenantId);
-      await ctx.prisma.$transaction(async (tx) => {
+      const deal = await requireDeal(ctx.prismaWithTenant, opportunityId, tenantId);
+      await ctx.prismaWithTenant.$transaction(async (tx) => {
         const existing = await tx.dealRelease.findFirst({
           where: { opportunityId, tenantId },
           select: { startUnpaidApprovalId: true },
