@@ -161,22 +161,35 @@ describe('PrismaFeedbackSurveyRepository', () => {
   describe('getTrendData()', () => {
     it('returns mapped trend data with correct types', async () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
-        { period: '2025-01-01', avg_nps: 8.5, avg_csat: 4.2, avg_ces: 3.14, response_count: 50n },
+        // Postgres numeric arrives as text: the NPS and CSAT percentages.
+        {
+          period: '2025-01-01',
+          nps_score: '24.5',
+          csat_score: '70.0',
+          avg_ces: 3.14,
+          response_count: 50n,
+        },
       ]);
 
       const result = await repository.getTrendData(tenantId, from, to, 'month');
 
       expect(result).toHaveLength(1);
       expect(result[0].period).toBe('2025-01-01');
-      expect(result[0].nps).toBe(9); // Math.round(8.5)
-      expect(result[0].csat).toBe(4); // Math.round(4.2)
+      expect(result[0].nps).toBe(25); // the NPS, rounded, as on the NPS card
+      expect(result[0].csat).toBe(70); // % satisfied, as on the CSAT card
       expect(result[0].ces).toBe(3.14); // toFixed(2)
       expect(result[0].responseCount).toBe(50);
     });
 
     it('handles null averages in trend data', async () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
-        { period: '2025-01-01', avg_nps: null, avg_csat: null, avg_ces: null, response_count: 0n },
+        {
+          period: '2025-01-01',
+          nps_score: null,
+          csat_score: null,
+          avg_ces: null,
+          response_count: 0n,
+        },
       ]);
 
       const result = await repository.getTrendData(tenantId, from, to, 'month');
@@ -189,13 +202,31 @@ describe('PrismaFeedbackSurveyRepository', () => {
 
     it('converts BigInt response_count to Number', async () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
-        { period: '2025-01-01', avg_nps: 7, avg_csat: null, avg_ces: null, response_count: 42n },
+        {
+          period: '2025-01-01',
+          nps_score: -10,
+          csat_score: null,
+          avg_ces: null,
+          response_count: 42n,
+        },
       ]);
 
       const result = await repository.getTrendData(tenantId, from, to, 'day');
 
       expect(typeof result[0].responseCount).toBe('number');
       expect(result[0].responseCount).toBe(42);
+    });
+
+    it('computes NPS and CSAT per period the way the score cards do', async () => {
+      mockPrisma.$queryRawUnsafe.mockResolvedValue([]);
+
+      await repository.getTrendData(tenantId, from, to, 'month');
+
+      const sql = mockPrisma.$queryRawUnsafe.mock.calls[0][0] as string;
+      expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'NPS' AND score >= 9)");
+      expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'NPS' AND score <= 6)");
+      expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'CSAT' AND score >= 4)");
+      expect(sql).not.toContain("AVG(CASE WHEN type = 'NPS'");
     });
 
     it('throws for invalid granularity (SQL injection prevention)', async () => {
@@ -229,8 +260,8 @@ describe('PrismaFeedbackSurveyRepository', () => {
   describe('getSentimentBreakdown()', () => {
     it('returns correct sentiment counts', async () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
-        { sentiment: 'positive', count: 20n },
-        { sentiment: 'negative', count: 5n },
+        { sentiment: 'POSITIVE', count: 20n },
+        { sentiment: 'NEGATIVE', count: 5n },
         { sentiment: null, count: 10n },
       ]);
 
@@ -240,6 +271,19 @@ describe('PrismaFeedbackSurveyRepository', () => {
       expect(result.neutral).toBe(10);
       expect(result.negative).toBe(5);
       expect(result.total).toBe(35);
+    });
+
+    it('counts the stored enum values, not only lowercase ones', async () => {
+      mockPrisma.$queryRawUnsafe.mockResolvedValue([
+        { sentiment: 'POSITIVE', count: 7n },
+        { sentiment: 'positive', count: 1n },
+        { sentiment: 'NEUTRAL', count: 2n },
+        { sentiment: 'NEGATIVE', count: 3n },
+      ]);
+
+      const result = await repository.getSentimentBreakdown(tenantId, from, to);
+
+      expect(result).toEqual({ positive: 8, neutral: 2, negative: 3, total: 13 });
     });
 
     it('maps null sentiment to neutral', async () => {
@@ -290,6 +334,15 @@ describe('PrismaFeedbackSurveyRepository', () => {
   });
 
   describe('getResponseRateByType()', () => {
+    it('counts as sent only surveys whose email went out', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([]);
+
+      await repository.getResponseRateByType(tenantId, from, to);
+
+      const sql = (mockPrisma.$queryRaw.mock.calls[0][0] as readonly string[]).join('?');
+      expect(sql).toContain('COUNT(*) FILTER (WHERE "sentAt" IS NOT NULL) AS total_sent');
+    });
+
     it('returns correct response rates', async () => {
       mockPrisma.$queryRaw.mockResolvedValue([
         { type: 'NPS', total_sent: 100n, total_responded: 75n },
@@ -331,6 +384,34 @@ describe('PrismaFeedbackSurveyRepository', () => {
       const result = await repository.getResponseRateByType(tenantId, from, to);
 
       expect(result).toEqual([]);
+    });
+  });
+
+  describe('MVP-012 answers written by the public survey page', () => {
+    it('reads the Sentiment enum values the answer page stores (upper case)', async () => {
+      mockPrisma.$queryRawUnsafe.mockResolvedValue([
+        { sentiment: 'POSITIVE', count: 4n },
+        { sentiment: 'NEGATIVE', count: 1n },
+        { sentiment: 'NEUTRAL', count: 2n },
+      ]);
+
+      const result = await repository.getSentimentBreakdown(tenantId, from, to);
+
+      expect(result).toEqual({ positive: 4, neutral: 2, negative: 1, total: 7 });
+    });
+
+    it('keeps dateFrom and dateTo together in one createdAt filter', async () => {
+      mockPrisma.feedbackSurvey.findMany.mockResolvedValue([]);
+
+      await repository.getDashboardSummary(tenantId, {
+        granularity: 'month',
+        dateFrom: from,
+        dateTo: to,
+      });
+
+      const where = mockPrisma.feedbackSurvey.findMany.mock.calls[0][0].where;
+      expect(where.tenantId).toBe(tenantId);
+      expect(where.createdAt).toEqual({ gte: from, lte: to });
     });
   });
 });
