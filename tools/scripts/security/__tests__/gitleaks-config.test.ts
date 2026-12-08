@@ -42,6 +42,26 @@ function sharedRuleRegex(id: string): RegExp {
   return new RegExp(body, flags);
 }
 
+/**
+ * The only line shapes the repo config may hold. gitleaks also reads indented,
+ * quoted and multi-line spellings, which the per-entry checks would not see.
+ */
+const LINE_SHAPES = [
+  /^$/,
+  /^#/,
+  /^\[extend\]$/,
+  /^path = "\.gitleaks\/shared\.toml"$/,
+  /^\[\[allowlists\]\]$/,
+  /^description = "(?:[^"\\]|\\.)*"$/,
+  /^targetRules = \["[a-z-]+"\]$/,
+  /^condition = "AND"$/,
+  /^regexTarget = "match"$/,
+  /^(?:paths|regexes) = \[$/,
+  /^(?:paths|regexes) = \['''[^']*(?:'{1,2}[^']+)*'''\]$/,
+  /^ {2}'''.*''',$/,
+  /^\]$/,
+];
+
 /** The `'''...'''` items of one array key inside an allowlist entry. */
 function items(entry: string, key: string): string[] {
   const array = new RegExp(String.raw`^${key}\s*=\s*\[\s*('''[\s\S]*?'''),?\s*\]`, 'm').exec(entry);
@@ -78,6 +98,15 @@ describe('repo gitleaks configuration', () => {
     expect(fs.existsSync(path.join(REPO_ROOT, '.gitleaksignore'))).toBe(false);
   });
 
+  it('holds only known line shapes', () => {
+    const unknown = repoToml
+      .split(/\r?\n/)
+      .map((line, i) => (LINE_SHAPES.some((shape) => shape.test(line)) ? 0 : i + 1))
+      .filter(Boolean);
+    // line numbers only: a failing line may hold matched text
+    expect(unknown).toEqual([]);
+  });
+
   it('scopes every allowlist entry to named rules and exact files', () => {
     const entries = repoToml.split('[[allowlists]]').slice(1);
     expect(entries.length).toBeGreaterThan(0);
@@ -87,9 +116,8 @@ describe('repo gitleaks configuration', () => {
       const paths = items(entry, 'paths');
       expect(paths.length).toBeGreaterThan(0);
       for (const p of paths) {
-        // exact file: anchored, no wildcard quantifiers or alternation
-        expect(p.startsWith('^') && p.endsWith('$')).toBe(true);
-        expect(/\.\*|\.\+|\|/.test(p)).toBe(false);
+        // exact file: anchored literal, no classes, wildcards or alternation
+        expect(isAnchoredLiteral(p)).toBe(true);
       }
     }
   });
