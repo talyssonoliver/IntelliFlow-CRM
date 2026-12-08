@@ -36,6 +36,9 @@ async function requireDeal(
   return deal;
 }
 
+const alreadyApproved = () =>
+  new TRPCError({ code: 'CONFLICT', message: 'This deal already has a start-unpaid approval' });
+
 /** Note the change on the deal and, once won, ask the worker to run the gate again. */
 async function afterWrite(
   tx: Prisma.TransactionClient,
@@ -122,10 +125,7 @@ export const dealReleaseRouter = createTRPCRouter({
           select: { startUnpaidApprovalId: true },
         });
         if (existing?.startUnpaidApprovalId && existing.startUnpaidApprovalId !== approvalId) {
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: 'This deal already has a start-unpaid approval',
-          });
+          throw alreadyApproved();
         }
         if (existing?.startUnpaidApprovalId === approvalId) return;
         const approval = {
@@ -134,11 +134,17 @@ export const dealReleaseRouter = createTRPCRouter({
           startUnpaidApprovedAt: new Date(),
           updatedById: userId,
         };
-        await tx.dealRelease.upsert({
-          where: { opportunityId },
-          create: { ...approval, opportunityId, tenantId },
-          update: approval,
-        });
+        // Two requests can both read "no approval", so the write repeats the condition: the loser
+        // matches no row, or hits the one-record-per-deal constraint on create.
+        if (existing) {
+          const { count } = await tx.dealRelease.updateMany({
+            where: { opportunityId, tenantId, startUnpaidApprovalId: null },
+            data: approval,
+          });
+          if (count !== 1) throw alreadyApproved();
+        } else {
+          await tx.dealRelease.create({ data: { ...approval, opportunityId, tenantId } });
+        }
         await afterWrite(tx, {
           opportunityId,
           tenantId,

@@ -28,6 +28,8 @@ beforeEach(() => {
   mocks.opportunity.findFirst.mockResolvedValue({ id: ID, stage: 'CLOSED_WON' });
   mocks.dealRelease.findFirst.mockResolvedValue(null);
   mocks.dealRelease.upsert.mockResolvedValue({});
+  mocks.dealRelease.create.mockResolvedValue({});
+  mocks.dealRelease.updateMany.mockResolvedValue({ count: 1 });
   mocks.setupInstalment.findFirst.mockResolvedValue({ amountCents: 5000 });
   mocks.activityEvent.create.mockResolvedValue({});
   mocks.domainEvent.create.mockResolvedValue({});
@@ -39,6 +41,8 @@ afterEach(() => {
 
 function expectNothingWritten() {
   expect(mocks.dealRelease.upsert).not.toHaveBeenCalled();
+  expect(mocks.dealRelease.create).not.toHaveBeenCalled();
+  expect(mocks.dealRelease.updateMany).not.toHaveBeenCalled();
   expect(mocks.domainEvent.create).not.toHaveBeenCalled();
 }
 
@@ -121,12 +125,31 @@ describe('record', () => {
 describe('approveStartUnpaid', () => {
   it('records the id with who and when', async () => {
     await owner().approveStartUnpaid({ opportunityId: ID, approvalId: 'a1' });
-    expect(mocks.dealRelease.upsert.mock.calls[0][0].update).toMatchObject({
+    expect(mocks.dealRelease.create.mock.calls[0][0].data).toMatchObject({
       startUnpaidApprovalId: 'a1',
       startUnpaidApprovedById: TEST_UUIDS.admin1,
       startUnpaidApprovedAt: expect.any(Date),
     });
     expect(mocks.domainEvent.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes onto an existing record only while it still has no approval', async () => {
+    mocks.dealRelease.findFirst.mockResolvedValue({ startUnpaidApprovalId: null });
+    await owner().approveStartUnpaid({ opportunityId: ID, approvalId: 'a1' });
+    expect(mocks.dealRelease.updateMany.mock.calls[0][0].where).toEqual({
+      opportunityId: ID,
+      tenantId: TEST_UUIDS.tenant,
+      startUnpaidApprovalId: null,
+    });
+  });
+
+  it('refuses the loser of two simultaneous approvals', async () => {
+    mocks.dealRelease.findFirst.mockResolvedValue({ startUnpaidApprovalId: null });
+    mocks.dealRelease.updateMany.mockResolvedValue({ count: 0 });
+    await expect(
+      owner().approveStartUnpaid({ opportunityId: ID, approvalId: 'a2' })
+    ).rejects.toThrow('already has a start-unpaid approval');
+    expect(mocks.domainEvent.create).not.toHaveBeenCalled();
   });
 
   it('never replaces an existing approval, and repeating it changes nothing', async () => {
