@@ -80,3 +80,40 @@ paths = [
 description = "Vendored SonarQube rule corpus (rule metadata and UUID rule keys), generated third-party data, not credentials."
 targetRules = ["generic-api-key"]
 paths = ['''^sonar-small-rules\.json$''']
+
+[[allowlists]]
+description = "Checked 2026-12-08: every flagged pair is two field names, route or property paths, a JSON value followed by the next key, or a made-up example-host test input. No credential. Files enumerated, one per path."
+targetRules = ["password-call-pair"]
+paths = [
+  '''^\.specify/sprints/sprint\-18/context/IFC\-074/round2\-lead\-draft\.md$''',
+  '''^\.specify/sprints/sprint\-18/execution/IFC\-074/20261022194925\-cdddf208/logs/19\-codex\-review\-iter3\.txt$''',
+  '''^\.specify/sprints/sprint\-18/execution/PG\-205/20261017163533\-a216d1f1/matop/gates/step19\-coverage\-after\.txt$''',
+  '''^\.specify/sprints/sprint\-18/planning/IFC\-074\-plan\.md$''',
+  '''^\.specify/sprints/sprint\-18/specifications/IFC\-074\-spec\.md$''',
+  '''^\.specify/sprints/sprint\-18/specifications/IFC\-117\-discussion\.md$''',
+  '''^\.specify/sprints/sprint\-18/specifications/PG\-207\-spec\.md$''',
+  '''^apps/api/src/modules/integrations/integrations\.router\.ts$''',
+  '''^apps/project\-tracker/docs/metrics/_global/flows/flow\-index\.md$''',
+  '''^apps/web/src/app/email/email\-settings/__tests__/no\-secret\-in\-client\.test\.ts$''',
+  '''^apps/web/src/lib/auth/__tests__/AuthContext\.status\-snapshot\.test\.tsx$''',
+  '''^artifacts/lighthouse/PG\-196/account\-tiers\-r1\.report\.json$''',
+  '''^artifacts/lighthouse/PG\-204/cases\-case\-types\-r2\.report\.json$''',
+  '''^artifacts/lighthouse/PG\-204/cases\-new\-r2\.report\.json$''',
+  '''^artifacts/lighthouse/PG\-205/contacts\-contact\-types\-r1\.report\.json$''',
+  '''^artifacts/lighthouse/PG\-205/contacts\-new\-r1\.report\.json$''',
+  '''^artifacts/reports/content\-audit\-results\.json$''',
+  '''^artifacts/reports/sprint\-19/baseline/tool\-runs/test\-coverage\.txt$''',
+  '''^docs/company/brand/style\-guide\.md$''',
+  '''^docs/compliance\-and\-governance/compliance/accessibility\-gap\-assessment\.md$''',
+  '''^docs/compliance\-and\-governance/compliance/vpat\-2\.5\.md$''',
+  '''^docs/compliance\-and\-governance/compliance/wcag\-conformance\-statement\.md$''',
+  '''^docs/design/UI_DEVELOPMENT_PROMPT\.md$''',
+  '''^docs/design/navigation\-reachability\-audit\.md$''',
+  '''^docs/design/ui\-flow\-mapping\.md$''',
+  '''^docs/operations/credential\-coverage\-remediation\-2026\-06\-07\.md$''',
+  '''^packages/adapters/src/workspace\-export/__tests__/hardening\.test\.ts$''',
+  '''^packages/adapters/src/workspace\-export/deny\-list\.ts$''',
+  '''^packages/db/prisma/migrations/20261020120000_email_mailboxes/migration\.sql$''',
+  '''^packages/db/src/__tests__/field\-encryption\.test\.ts$''',
+  '''^packages/db/src/field\-encryption\.ts$''',
+]
