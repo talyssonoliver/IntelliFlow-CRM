@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-08T05:10:23.369Z",
+  "timestamp": "2026-12-10T14:34:33.335Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1539,16 +1539,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 223,
-    "total_fields": 3347,
-    "total_indexes": 980,
-    "total_relations": 328,
+    "total_tables": 224,
+    "total_fields": 3365,
+    "total_indexes": 982,
+    "total_relations": 330,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 200,
+        "fields": 201,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1583,7 +1583,7 @@
       },
       {
         "name": "DsarRequest",
-        "fields": 39,
+        "fields": 40,
         "indexes": 6,
         "relations": 3,
         "hasEmbedding": false
@@ -1681,7 +1681,7 @@
       },
       {
         "name": "DealRelease",
-        "fields": 25,
+        "fields": 27,
         "indexes": 3,
         "relations": 2,
         "hasEmbedding": false
@@ -2083,6 +2083,13 @@
         "fields": 14,
         "indexes": 4,
         "relations": 3,
+        "hasEmbedding": false
+      },
+      {
+        "name": "DsarStoredObject",
+        "fields": 14,
+        "indexes": 2,
+        "relations": 2,
         "hasEmbedding": false
       },
       {

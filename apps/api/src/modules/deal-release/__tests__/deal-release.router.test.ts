@@ -99,6 +99,28 @@ describe('record', () => {
     });
   });
 
+  it('merges new promises with the stored ones, keyed by message id', async () => {
+    mocks.dealRelease.findFirst.mockResolvedValue({ promises: { 'msg-1': 'old' } });
+    await owner().record({ opportunityId: ID, promises: { 'msg-2': 'launch in May' } });
+
+    expect(mocks.dealRelease.updateMany.mock.calls[0][0].data.promises).toEqual({
+      'msg-1': 'old',
+      'msg-2': 'launch in May',
+    });
+    // The merge reads only after the upsert has locked the row.
+    expect(mocks.dealRelease.upsert.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.dealRelease.findFirst.mock.invocationCallOrder.at(-1)!
+    );
+  });
+
+  it('writes an ambiguous acceptance on the deal as an owner question', async () => {
+    await owner().record({ opportunityId: ID, acceptanceQuestion: 'Is "sounds good" a yes?' });
+
+    expect(mocks.activityEvent.create.mock.calls[0][0].data.description).toContain(
+      'Owner question on the acceptance: Is "sounds good" a yes?'
+    );
+  });
+
   it('requests no release for a deal that is not won yet', async () => {
     mocks.opportunity.findFirst.mockResolvedValue({ id: ID, stage: 'NEGOTIATION' });
     await owner().record({ opportunityId: ID, acceptanceRef: 'msg-1' });

@@ -25,6 +25,10 @@ export const dealReleaseRecordSchema = z
     acceptanceRef: reference.optional(),
     proposalVersion: reference.optional(),
     acceptedAt: pastDate.optional(),
+    // null closes the question.
+    acceptanceQuestion: reference.nullable().optional(),
+    // Merged into the stored promises: message id -> what was promised in it.
+    promises: z.record(reference, z.string().trim().min(1).max(2000)).optional(),
     contractDocumentRef: reference.optional(),
     termsVersion: reference.optional(),
     clientSignedAt: pastDate.optional(),

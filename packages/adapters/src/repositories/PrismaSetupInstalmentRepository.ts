@@ -8,7 +8,9 @@
  * @task IFC-314 - CRM->portal delivery/billing sync
  */
 
+import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@intelliflow/db';
+import { depositPaymentMismatch } from '@intelliflow/domain';
 import type {
   SetupInstalmentRepository,
   SetupInstalmentSpec,
@@ -99,6 +101,9 @@ export class PrismaSetupInstalmentRepository implements SetupInstalmentRepositor
   async markPaidByStripeInvoiceId(args: {
     stripeInvoiceId: string;
     paidAt: Date;
+    amountPaidCents?: number | null;
+    currency?: string | null;
+    paymentRef?: string | null;
   }): Promise<{ opportunityId: string; tenantId: string; tenantSlug: string | null } | null> {
     // Resolve the row first (the invoice id is globally @unique) to return the
     // identifiers + portal slug the caller needs to re-push the paid set. Null
@@ -106,20 +111,130 @@ export class PrismaSetupInstalmentRepository implements SetupInstalmentRepositor
     const row = await this.prisma.setupInstalment.findFirst({
       where: { stripeInvoiceId: args.stripeInvoiceId },
       select: {
+        n: true,
+        amountCents: true,
+        currency: true,
         opportunityId: true,
         tenantId: true,
-        opportunity: { select: { tenantSlug: true } },
+        opportunity: {
+          select: {
+            tenantSlug: true,
+            stage: true,
+            release: { select: { depositInvoiceRef: true } },
+          },
+        },
       },
     });
     if (!row) return null;
-    await this.prisma.setupInstalment.updateMany({
+    const markPaid = this.prisma.setupInstalment.updateMany({
       where: { stripeInvoiceId: args.stripeInvoiceId },
       data: { status: TO_DB.paid, paidAt: args.paidAt },
     });
+    // Instalment 1 is the deposit: it counts only when it matches its invoice.
+    if (row.n !== 1) {
+      await markPaid;
+    } else if (!(await this.recordDeposit(row, args, markPaid))) {
+      return null;
+    }
     return {
       opportunityId: row.opportunityId,
       tenantId: row.tenantId,
       tenantSlug: row.opportunity?.tenantSlug ?? null,
     };
+  }
+
+  /**
+   * Match the deposit and store its payment reference, then ask for the release gate to run.
+   * A mismatch leaves the instalment unpaid and asks FIN-02 to check it.
+   */
+  private async recordDeposit(
+    row: {
+      amountCents: number;
+      currency: string;
+      opportunityId: string;
+      tenantId: string;
+      opportunity: {
+        stage: string;
+        release: { depositInvoiceRef: string | null } | null;
+      } | null;
+    },
+    args: {
+      stripeInvoiceId: string;
+      paidAt: Date;
+      amountPaidCents?: number | null;
+      currency?: string | null;
+      paymentRef?: string | null;
+    },
+    markPaid: ReturnType<PrismaClient['setupInstalment']['updateMany']>
+  ): Promise<boolean> {
+    const { opportunityId, tenantId } = row;
+    const wrong = depositPaymentMismatch({
+      expected: {
+        amountCents: row.amountCents,
+        currency: row.currency,
+        invoiceRef: row.opportunity?.release?.depositInvoiceRef,
+      },
+      paid: {
+        invoiceId: args.stripeInvoiceId,
+        amountCents: args.amountPaidCents ?? null,
+        currency: args.currency ?? null,
+      },
+    });
+    const event = (eventType: string, payload: Record<string, string>) =>
+      this.prisma.domainEvent.create({
+        data: {
+          eventType,
+          aggregateType: 'Opportunity',
+          aggregateId: opportunityId,
+          payload: { opportunityId, tenantId, ...payload },
+          metadata: { tenantId, correlationId: randomUUID(), version: '1.0' },
+          tenantId,
+        },
+      });
+
+    if (wrong.length > 0) {
+      const detail = `Invoice ${args.stripeInvoiceId} does not match the deposit: ${wrong.join(', ')}.`;
+      const asked = await this.prisma.activityEvent.findFirst({
+        where: { opportunityId, tenantId, description: detail },
+        select: { id: true },
+      });
+      if (asked) return false;
+      await this.prisma.$transaction([
+        this.prisma.activityEvent.create({
+          data: {
+            type: 'SYSTEM',
+            title: 'Deposit needs a finance check',
+            description: detail,
+            opportunityId,
+            tenantId,
+          },
+        }),
+        event('finance.deposit_check_requested', {
+          invoiceId: args.stripeInvoiceId,
+          mismatch: wrong.join(', '),
+        }),
+      ]);
+      return false;
+    }
+
+    const deposit = {
+      depositInvoiceRef: args.stripeInvoiceId,
+      depositPaymentRef: args.paymentRef ?? args.stripeInvoiceId,
+      depositAmountCents: row.amountCents,
+      depositConfirmedAt: args.paidAt,
+    };
+    await this.prisma.$transaction([
+      markPaid,
+      this.prisma.dealRelease.upsert({
+        where: { opportunityId },
+        create: { ...deposit, opportunityId, tenantId },
+        update: deposit,
+      }),
+      // Only a won deal has anything to release.
+      ...(row.opportunity?.stage === 'CLOSED_WON'
+        ? [event('opportunity.release_requested', {})]
+        : []),
+    ]);
+    return true;
   }
 }
