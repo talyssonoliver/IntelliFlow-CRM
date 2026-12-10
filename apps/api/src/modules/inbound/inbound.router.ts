@@ -52,6 +52,7 @@ import type { Prisma, PrismaClient } from '@intelliflow/db';
 import type { Context } from '../../context';
 import { createTenantScopedPrisma, serviceTenantContext } from '../../security/tenant-context';
 import { describePipelineSyncCopy } from './pipeline-sync-copy';
+import { receivedAtOf, recordEnquiry, startReplyTimer } from './enquiry-intake';
 import { applyLastContact, isCoaReplyStage } from './pipeline-last-contact';
 import { enqueueLeadAiById } from '../lead/lead-scoring-enqueue';
 import { restrictionReader } from '../privacy/restriction-reader';
@@ -1243,6 +1244,16 @@ export const inboundRouter = createTRPCRouter({
       const { tenantId, ownerId } = ctx.inbound;
       const leadService = getLeadService(ctx);
 
+      // The inbox event is stored before any processing (one per submission id).
+      const enquiry = {
+        tenantId,
+        submissionId: input.submissionId,
+        receivedAt: receivedAtOf(input.submissionPayload),
+      };
+      await recordEnquiry(ctx.prismaWithTenant, enquiry);
+      const startTimer = (leadId: string) =>
+        startReplyTimer(ctx.prismaWithTenant, { ...enquiry, ownerId, leadId });
+
       // Idempotency: check for an existing Lead with the same email + the
       // submissionId tag. We use the email index first (cheap) and fall
       // through to tag match. (LeadService.createLead also rejects
@@ -1258,6 +1269,7 @@ export const inboundRouter = createTRPCRouter({
           select: { id: true },
         });
         if (existing) {
+          await startTimer(existing.id);
           return {
             leadId: existing.id,
             tenantId,
@@ -1298,6 +1310,7 @@ export const inboundRouter = createTRPCRouter({
           });
           if (existing) {
             await recordSubmission(ctx, input, existing.id, tenantId, true);
+            await startTimer(existing.id);
             return {
               leadId: existing.id,
               tenantId,
@@ -1308,6 +1321,8 @@ export const inboundRouter = createTRPCRouter({
         }
         throw new TRPCError({ code: 'BAD_REQUEST', message });
       }
+
+      await startTimer(result.value.id.value);
 
       queueInboundLeadAi(
         ctx,

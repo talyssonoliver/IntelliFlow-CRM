@@ -7,6 +7,8 @@
  *   - the repo config extends the shared rule file and keeps no legacy blanket
  *     allowlist (`[allowlist]`, global regexes, commit list) or `.gitleaksignore`;
  *   - every allowlist entry names its rules and lists exact files;
+ *   - an entry may also name matched text, only as file AND literal text, and
+ *     every password-call-pair entry must do so;
  *   - the shared uri-credentials / password-literal rules catch credential-shaped
  *     strings that this repo's old custom `postgres-literal-in-workflow` rule
  *     targeted, and do not flag env or template references.
@@ -40,6 +42,63 @@ function sharedRuleRegex(id: string): RegExp {
   return new RegExp(body, flags);
 }
 
+/** One `'''...'''` string that opens and closes on the same line. */
+const ITEM = String.raw`'''[^']*(?:'{1,2}[^']+)*'''`;
+
+/**
+ * The only lines the repo config may hold, outside and inside an array. gitleaks
+ * reads TOML, so anything that makes a line mean something else there (indented
+ * or quoted keys, multi-line strings, comments inside arrays) is refused.
+ */
+const OUTSIDE_ARRAY = [
+  /^$/,
+  /^#/,
+  /^\[extend\]$/,
+  /^path = "\.gitleaks\/shared\.toml"$/,
+  /^\[\[allowlists\]\]$/,
+  /^description = "(?:[^"\\]|\\.)*"$/,
+  /^targetRules = \["[a-z-]+"\]$/,
+  /^condition = "AND"$/,
+  /^regexTarget = "match"$/,
+  /^(?:paths|regexes) = \[$/,
+  new RegExp(String.raw`^(?:paths|regexes) = \[${ITEM}\]$`),
+];
+const INSIDE_ARRAY = [new RegExp(String.raw`^ {2}${ITEM},$`), /^\]$/];
+
+/** Line numbers that are not allowed where they stand. */
+function unknownLines(toml: string): number[] {
+  const unknown: number[] = [];
+  let inArray = false;
+  for (const [i, line] of toml.split(/\r?\n/).entries()) {
+    const shapes = inArray ? INSIDE_ARRAY : OUTSIDE_ARRAY;
+    if (!shapes.some((shape) => shape.test(line))) unknown.push(i + 1);
+    if (line.endsWith('= [')) inArray = true;
+    else if (line === ']') inArray = false;
+  }
+  return unknown;
+}
+
+/** The allowlist entries, split on real table headers only. */
+function allowlistEntries(toml: string): string[] {
+  return toml.split(/^\[\[allowlists\]\]$/m);
+}
+
+/** The `'''...'''` items of one array key inside an allowlist entry. */
+function items(entry: string, key: string): string[] {
+  const array = new RegExp(String.raw`^${key}\s*=\s*\[\s*('''[\s\S]*?'''),?\s*\]`, 'm').exec(entry);
+  return array ? [...array[1].matchAll(/'''([\s\S]*?)'''/g)].map((m) => m[1]) : [];
+}
+
+/** True for `^literal text$`, where only `\s+` and `[,]` are not literal. */
+function isAnchoredLiteral(regex: string): boolean {
+  if (!regex.startsWith('^') || !regex.endsWith('$')) return false;
+  const rest = regex
+    .slice(1, -1)
+    .replace(/\\s\+|\[,\]/g, '')
+    .replace(/\\[^A-Za-z0-9]/g, '');
+  return !/[.*+?()|[\]{}^$\\]/.test(rest);
+}
+
 /** Assemble a connection URI with embedded credentials at runtime. */
 function uri(scheme: string, user: string, pass: string, host: string): string {
   return [scheme, '://', user, ':', pass, '@', host].join('');
@@ -47,29 +106,52 @@ function uri(scheme: string, user: string, pass: string, host: string): string {
 
 describe('repo gitleaks configuration', () => {
   it('extends the shared rule file', () => {
-    expect(/\[extend\][\s\S]*path\s*=\s*"\.gitleaks\/shared\.toml"/.test(repoToml)).toBe(true);
+    expect(/^\[extend\]\r?\npath = "\.gitleaks\/shared\.toml"\r?$/m.test(repoToml)).toBe(true);
   });
 
   it('keeps no legacy blanket exemptions', () => {
     expect(/^\[allowlist\]/m.test(repoToml)).toBe(false);
     const keys = repoToml.split('\n').map((l) => l.trim().split('=')[0].trim());
     expect(keys.includes('commits')).toBe(false);
-    expect(keys.includes('regexes')).toBe(false);
+    // matched-text regexes belong to a file entry, never above the entries
+    const preamble = allowlistEntries(repoToml)[0].split('\n');
+    expect(preamble.some((l) => l.trim().startsWith('regexes'))).toBe(false);
     expect(fs.existsSync(path.join(REPO_ROOT, '.gitleaksignore'))).toBe(false);
   });
 
+  it('holds only known lines, each where it belongs', () => {
+    // line numbers only: a failing line may hold matched text
+    expect(unknownLines(repoToml)).toEqual([]);
+  });
+
   it('scopes every allowlist entry to named rules and exact files', () => {
-    const entries = repoToml.split('[[allowlists]]').slice(1);
+    const entries = allowlistEntries(repoToml).slice(1);
     expect(entries.length).toBeGreaterThan(0);
     for (const entry of entries) {
-      expect(/description\s*=\s*".{20,}"/.test(entry)).toBe(true);
-      expect(/targetRules\s*=\s*\[\s*"[a-z-]+"/.test(entry)).toBe(true);
-      const paths = [...entry.matchAll(/'''\^([^']*)\$'''/g)].map((m) => m[1]);
+      expect(/^description = ".{20,}"/m.test(entry)).toBe(true);
+      expect(/^targetRules = \["[a-z-]+"/m.test(entry)).toBe(true);
+      const paths = items(entry, 'paths');
       expect(paths.length).toBeGreaterThan(0);
       for (const p of paths) {
-        // exact file: no wildcard quantifiers or alternation
-        expect(/\.\*|\.\+|\|/.test(p)).toBe(false);
+        // exact file: anchored literal, no classes, wildcards or alternation
+        expect(isAnchoredLiteral(p)).toBe(true);
       }
+    }
+  });
+
+  it('narrows matched-text entries to one file AND literal text', () => {
+    for (const entry of allowlistEntries(repoToml).slice(1)) {
+      const hasRegexes = /^regexes\s*=/m.test(entry);
+      // without regexes the whole file is exempt: never for the call-pair rule
+      const isCallPair = /^targetRules\s*=.*"password-call-pair"/m.test(entry);
+      expect(hasRegexes || !isCallPair).toBe(true);
+      if (!hasRegexes) continue;
+      expect(/^condition\s*=\s*"AND"/m.test(entry)).toBe(true);
+      expect(/^regexTarget\s*=\s*"match"/m.test(entry)).toBe(true);
+      expect(items(entry, 'paths')).toHaveLength(1);
+      const regexes = items(entry, 'regexes');
+      expect(regexes.length).toBeGreaterThan(0);
+      for (const regex of regexes) expect(isAnchoredLiteral(regex)).toBe(true);
     }
   });
 });
