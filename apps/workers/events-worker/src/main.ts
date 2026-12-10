@@ -14,7 +14,7 @@ import '@intelliflow/validators/enforce-license';
 import { Job } from 'bullmq';
 import pino from 'pino';
 import { BaseWorker, type ComponentHealth } from '@intelliflow/worker-shared';
-import { PrismaClient, disconnectPrisma } from '@intelliflow/db';
+import { PrismaClient, disconnectPrisma, assertHostedDbAllowed } from '@intelliflow/db';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { QUEUE_NAMES, STORED_LEAD_FOR_AI_SELECT, claimStoreFromRedis } from '@intelliflow/platform';
 import { queueLeadAiForCreatedLead } from './handlers/lead-ai-backstop';
@@ -836,7 +836,11 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
     // is skipped (the handler treats `invoiceSetupFee` as optional + best-effort).
     const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
     const invoiceSetupFee = stripeSecretKey
-      ? async (args: { opportunityId: string; tenantId: string }): Promise<void> => {
+      ? async (args: {
+          opportunityId: string;
+          tenantId: string;
+          onlyInstalment?: number;
+        }): Promise<void> => {
           const stripe = new StripeAdapter({
             secretKey: stripeSecretKey,
             webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
@@ -868,6 +872,12 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
       DOMAIN_EVENT_TYPES.DEAL_WON_ENRICHED,
       this.createHandler('opportunity.deal_won_enriched', handler),
       'portal-delivery-sync-handler'
+    );
+    // LAOS WP-W1-05: the same gated handler, re-run when release facts are recorded.
+    this.eventDispatcher.register(
+      DOMAIN_EVENT_TYPES.DEAL_RELEASE_REQUESTED,
+      this.createHandler('opportunity.release_requested', handler),
+      'portal-release-request-handler'
     );
     this.logger.info('Portal delivery sync handler registered');
 
@@ -931,6 +941,8 @@ const poolMax = Number.parseInt(
   process.env.DATABASE_POOL_MAX || process.env.DB_POOL_MAX || '5',
   10
 );
+// Refuse a hosted Supabase DATABASE_URL outside a deployed runtime (incident 2026-11-27).
+if (useDatabase) assertHostedDbAllowed(process.env.DATABASE_URL, { variableName: 'DATABASE_URL' });
 const prismaClient = useDatabase
   ? new PrismaClient({
       adapter: new PrismaPg({

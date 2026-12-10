@@ -75,6 +75,8 @@ export interface PortalDeliveryPushInput {
   phase?: 'pending_onboarding';
   /** Contract signature date (ISO) — drives instalment due dates. */
   signedAt?: string | null;
+  /** The filed contract behind `signedAt`; the portal drops a date without it. */
+  signatureRef?: string;
   /** intelliFlow `Opportunity` id, for traceability. */
   crmDealId?: string | null;
   /** The full instalment set, re-sent whole on each change (not deltas). */

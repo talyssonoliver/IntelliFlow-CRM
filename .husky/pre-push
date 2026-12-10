@@ -34,6 +34,11 @@
 # data.
 refs=$(cat)
 
+# Secret scan of everything this push adds, diffs and messages (LAOS WP-W4-03).
+# Also covers pushes that never reach pre-ship (tags). A scan that cannot run
+# refuses the push.
+printf '%s\n' "$refs" | sh "$(git rev-parse --show-toplevel)/.gitleaks/scan.sh" push "$1" || exit 1
+
 echo "$refs" | while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "$remote_ref" ] && continue
   case "$remote_ref" in

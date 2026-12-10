@@ -4244,3 +4244,22 @@ IFC-036:
     - 'webhook-test-results.json holds real provider responses; processing (webhook accepted to message stored) is under 1s for 99.9% of deliveries; the first delivery after the API wakes from idle sleep is measured and reported separately; a replay of 1,000 deliveries stores each exactly once'
     - 'The live deployment rejects unsigned and wrongly signed requests on every inbound path'
     - "The owner's screenshots show the lead with the message as Received and the reply on the phone"
+IFC-338:
+  tier: A
+  gate_profile:
+    - typecheck
+    - lint
+    - unit
+    - build
+    - integration_test
+  acceptance_owner: 'Tech Lead'
+  debt_allowed: no
+  evidence_required:
+    - .specify/sprints/sprint-27/attestations/IFC-338/attestation.json
+  acceptance_criteria:
+    - 'The 5 opportunity handlers in the events worker write the timeline entry or send the notification instead of a log line'
+    - 'A redelivered event writes nothing twice (idempotent by event id)'
+    - 'The API no longer does the same work in the request: one change gives exactly one timeline entry and one notification'
+    - 'A handler failure reaches the outbox retry and dead-letter path, never only a log line'
+    - 'Notifications respect the user notification settings (deal_stage_changed, deal_won, deal_lost)'
+  notes: 'Follow-up to IFC-283 found by the S-0717 review'

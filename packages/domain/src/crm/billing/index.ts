@@ -11,4 +11,5 @@ export * from './ReceiptRepository';
 export * from './Invoice';
 export * from './Receipt';
 export * from './SetupInstalment';
+export * from './DealRelease';
 export * from './SubscriptionStatus';

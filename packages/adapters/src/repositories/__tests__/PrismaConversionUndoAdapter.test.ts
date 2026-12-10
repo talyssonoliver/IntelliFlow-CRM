@@ -8,6 +8,7 @@ const COUNTED = [
   'task',
   'dealProduct',
   'setupInstalment',
+  'dealRelease',
   'dealFile',
   'activityEvent',
   'emailRecord',

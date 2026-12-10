@@ -10,6 +10,9 @@
 # "feat(ai-worker): OpenRouter…" passed locally and only reddened in CI (#340).
 # Routing the hook + pre-ship + CI through one linter makes that drift impossible.
 
+# Secret scan on the message first. Fails closed.
+sh "$(git rev-parse --show-toplevel)/.gitleaks/scan.sh" message "$1" || exit 1
+
 echo "📝 Validating commit message..."
 COMMIT_MSG_FILE=$1
 

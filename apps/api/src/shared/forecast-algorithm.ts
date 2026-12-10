@@ -10,7 +10,7 @@
  * Target KPI: Forecast accuracy >= 85%
  */
 
-import type { OpportunityStage } from '@intelliflow/domain';
+import { DEFAULT_STAGE_PROBABILITIES, type OpportunityStage } from '@intelliflow/domain';
 
 // ============================================
 // TYPE DEFINITIONS
@@ -86,15 +86,7 @@ export interface AccuracyReport {
 // STAGE PROBABILITY DEFAULTS
 // ============================================
 
-export const DEFAULT_STAGE_PROBABILITIES: Record<OpportunityStage, number> = {
-  PROSPECTING: 10,
-  QUALIFICATION: 20,
-  NEEDS_ANALYSIS: 40,
-  PROPOSAL: 60,
-  NEGOTIATION: 80,
-  CLOSED_WON: 100,
-  CLOSED_LOST: 0,
-};
+export { DEFAULT_STAGE_PROBABILITIES };
 
 // ============================================
 // FORECAST ALGORITHMS
