@@ -40,6 +40,11 @@ import {
 } from '@intelliflow/domain';
 import type { OutboxEvent } from '../outbox/event-dispatcher';
 
+/** Consumed by sales hand-over (CLS-01) and delivery (DLV-01): carries the deposit reference. */
+export const DEAL_RELEASED_EVENT = 'opportunity.released';
+/** FIN-02: raise the deposit invoice. Alerted after 24 h if nothing was raised. */
+export const DEPOSIT_INVOICE_REQUESTED_EVENT = 'finance.deposit_invoice_requested';
+
 type DeliveryTierDb = 'CORE' | 'PREMIUM' | 'PILOT';
 type DeliveryTierApi = 'core' | 'premium' | 'pilot';
 
@@ -75,6 +80,18 @@ export interface PortalSyncPrismaLike {
       where: { opportunityId: string };
       create: DealReleaseOutcome & { opportunityId: string; tenantId: string };
       update: DealReleaseOutcome;
+    }): Promise<unknown>;
+  };
+  domainEvent: {
+    create(args: {
+      data: {
+        eventType: string;
+        aggregateType: 'Opportunity';
+        aggregateId: string;
+        payload: Record<string, string | number | null>;
+        metadata: Record<string, string>;
+        tenantId: string;
+      };
     }): Promise<unknown>;
   };
   activityEvent: {
@@ -243,7 +260,7 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
     const deposit = rows.find((r) => r.n === 1);
     const decision = evaluateDealRelease(facts, deposit ? deposit.amountCents : null);
     if (!decision.released) {
-      await holdRelease(deps, { opportunityId, tenantId, slug, facts, decision });
+      await holdRelease(deps, { opportunityId, tenantId, slug, facts, decision, deposit });
       return;
     }
 
@@ -342,9 +359,10 @@ async function holdRelease(
     slug: string;
     facts: DealReleaseRow | null;
     decision: DealReleaseDecision;
+    deposit: InstalmentRow | undefined;
   }
 ): Promise<void> {
-  const { opportunityId, tenantId, slug, facts, decision } = ctx;
+  const { opportunityId, tenantId, slug, facts, decision, deposit } = ctx;
   const blockedReason = dealReleaseBlockedReason(decision.missing);
   // The activity goes first: if the upsert then fails, the retry repeats the note rather than
   // losing it. An unchanged reason is not repeated.
@@ -359,6 +377,23 @@ async function holdRelease(
       },
     });
   }
+  // Asked once, when the hold first changes to a contract in force with no deposit invoice.
+  if (
+    isContractInForce(facts) &&
+    !facts?.depositInvoiceRef &&
+    facts?.blockedReason !== blockedReason
+  ) {
+    await emit(
+      deps,
+      DEPOSIT_INVOICE_REQUESTED_EVENT,
+      { opportunityId, tenantId },
+      {
+        amountCents: deposit?.amountCents ?? null,
+        currency: deposit?.currency ?? null,
+        termsVersion: facts?.termsVersion ?? null,
+      }
+    );
+  }
   await deps.prisma.dealRelease.upsert({
     where: { opportunityId },
     create: { opportunityId, tenantId, blockedReason },
@@ -371,6 +406,25 @@ async function holdRelease(
   if (isContractInForce(facts)) {
     await invoiceSafely(deps, { opportunityId, tenantId, slug, onlyInstalment: 1 });
   }
+}
+
+/** Queue a domain event about this deal in the outbox. */
+async function emit(
+  deps: PortalDeliverySyncHandlerDeps,
+  eventType: string,
+  ids: { opportunityId: string; tenantId: string },
+  payload: Record<string, string | number | null>
+): Promise<void> {
+  await deps.prisma.domainEvent.create({
+    data: {
+      eventType,
+      aggregateType: 'Opportunity',
+      aggregateId: ids.opportunityId,
+      payload: { ...ids, ...payload },
+      metadata: { tenantId: ids.tenantId, timestamp: new Date().toISOString(), version: '1.0' },
+      tenantId: ids.tenantId,
+    },
+  });
 }
 
 /** Store the first release (and the basis it happened on) and note it on the deal. */
@@ -398,6 +452,16 @@ async function recordRelease(
       tenantId,
     },
   });
+  await emit(
+    deps,
+    DEAL_RELEASED_EVENT,
+    { opportunityId, tenantId },
+    {
+      basis: releaseBasis,
+      depositPaymentRef: facts?.depositPaymentRef ?? null,
+      startUnpaidApprovalId: facts?.startUnpaidApprovalId ?? null,
+    }
+  );
   const outcome = { blockedReason: null, releasedAt: new Date(), releaseBasis };
   await deps.prisma.dealRelease.upsert({
     where: { opportunityId },

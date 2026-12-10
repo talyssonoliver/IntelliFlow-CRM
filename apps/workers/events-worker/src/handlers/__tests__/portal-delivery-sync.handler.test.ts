@@ -51,6 +51,7 @@ function makeDeps(): {
   findRelease: ReturnType<typeof vi.fn>;
   upsertRelease: ReturnType<typeof vi.fn>;
   createActivity: ReturnType<typeof vi.fn>;
+  createEvent: ReturnType<typeof vi.fn>;
   deps: PortalDeliverySyncHandlerDeps;
   findUnique: ReturnType<typeof vi.fn>;
   findByOpportunity: ReturnType<typeof vi.fn>;
@@ -69,6 +70,7 @@ function makeDeps(): {
   const findRelease = vi.fn().mockResolvedValue(RELEASE);
   const upsertRelease = vi.fn().mockResolvedValue({});
   const createActivity = vi.fn().mockResolvedValue({});
+  const createEvent = vi.fn().mockResolvedValue({});
   const findByOpportunity = vi.fn().mockResolvedValue([
     {
       n: 1,
@@ -95,6 +97,7 @@ function makeDeps(): {
       opportunity: { findUnique },
       dealRelease: { findUnique: findRelease, upsert: upsertRelease },
       activityEvent: { create: createActivity },
+      domainEvent: { create: createEvent },
     } as any,
     setupInstalments: { findByOpportunity } as any,
     portalSync: { provisionTenant, pushDelivery } as any,
@@ -109,6 +112,7 @@ function makeDeps(): {
     findRelease,
     upsertRelease,
     createActivity,
+    createEvent,
   };
 }
 
@@ -286,6 +290,44 @@ describe('release gate (LAOS WP-W1-05)', () => {
     expect(h.provisionTenant).not.toHaveBeenCalled();
     expect(h.pushDelivery).not.toHaveBeenCalled();
   }
+
+  const emitted = () => h.createEvent.mock.calls.map((c) => c[0].data);
+
+  it('requests the deposit invoice with amount and terms version', async () => {
+    h.findRelease.mockResolvedValue({
+      ...RELEASE,
+      depositInvoiceRef: null,
+      depositPaymentRef: null,
+      depositConfirmedAt: null,
+    });
+    await run();
+
+    expect(emitted()).toEqual([
+      expect.objectContaining({
+        eventType: 'finance.deposit_invoice_requested',
+        payload: expect.objectContaining({
+          amountCents: 16700,
+          currency: 'GBP',
+          termsVersion: 'terms-1',
+        }),
+      }),
+    ]);
+  });
+
+  it('the released event carries the deposit reference, once', async () => {
+    await run();
+    expect(emitted()).toEqual([
+      expect.objectContaining({
+        eventType: 'opportunity.released',
+        payload: expect.objectContaining({ depositPaymentRef: 'pay-1', basis: 'complete' }),
+      }),
+    ]);
+
+    h.createEvent.mockClear();
+    h.findRelease.mockResolvedValue({ ...RELEASE, releasedAt: new Date() });
+    await run();
+    expect(h.createEvent).not.toHaveBeenCalled();
+  });
 
   it('holds a won deal with no release record, shows why, and raises no invoice', async () => {
     h.findRelease.mockResolvedValue(null);

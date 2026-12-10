@@ -16,6 +16,7 @@
 
 import type { Logger } from 'pino';
 import { writeStaleLeadDigests } from './stale-lead-digest';
+import { alertOverdueDepositInvoices } from './deposit-invoice-alert';
 import type { PrismaClient, EncryptedPrismaClient } from '@intelliflow/db';
 import { runWithEgressJob } from '@intelliflow/db';
 
@@ -86,6 +87,13 @@ export class MaintenanceScheduler {
         this.config.staleDealCheckIntervalMs
       ),
       setInterval(
+        () =>
+          this.runSafe('deposit-invoice-alert', async () => {
+            await alertOverdueDepositInvoices(this.prisma);
+          }),
+        this.config.staleDealCheckIntervalMs
+      ),
+      setInterval(
         () => this.runSafe('session-cleanup', () => this.cleanupSessions()),
         this.config.sessionCleanupIntervalMs
       ),
@@ -101,11 +109,12 @@ export class MaintenanceScheduler {
           `sla-breach-check (every ${this.config.slaCheckIntervalMs / 1000}s)`,
           `follow-up-reminders (every ${this.config.followUpCheckIntervalMs / 60000}min)`,
           `stale-deal-scan (every ${this.config.staleDealCheckIntervalMs / 60000}min)`,
+          `deposit-invoice-alert (every ${this.config.staleDealCheckIntervalMs / 60000}min)`,
           `session-cleanup (every ${this.config.sessionCleanupIntervalMs / 60000}min)`,
           `appointment-reminders (every ${this.config.appointmentReminderIntervalMs / 60000}min)`,
         ],
       },
-      'Maintenance scheduler started with 5 jobs'
+      'Maintenance scheduler started with 6 jobs'
     );
   }
 

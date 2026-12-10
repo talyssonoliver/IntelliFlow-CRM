@@ -3,6 +3,8 @@ import {
   contractSignedAt,
   dealReleaseBlockedReason,
   evaluateDealRelease,
+  dealReleaseState,
+  depositPaymentMismatch,
   isContractInForce,
   type DealReleaseFacts,
 } from '../DealRelease';
@@ -96,5 +98,43 @@ describe('contract state', () => {
 
   it('writes the missing items into the reason', () => {
     expect(dealReleaseBlockedReason(['a', 'b'])).toBe('Client portal held. Not recorded: a, b.');
+  });
+});
+
+describe('dealReleaseState', () => {
+  const accepted = { acceptanceRef: 'msg-1', acceptedAt: new Date('2026-01-02T00:00:00Z') };
+
+  it('is accepted_unpaid with an acceptance and no deposit', () => {
+    expect(dealReleaseState(accepted, 5000)).toBe('accepted_unpaid');
+  });
+
+  it('is held with nothing recorded or with an open acceptance question', () => {
+    expect(dealReleaseState(null, 5000)).toBe('held');
+    expect(dealReleaseState({ ...accepted, acceptanceQuestion: 'Which one?' }, 5000)).toBe('held');
+    expect(
+      evaluateDealRelease({ ...complete, acceptanceQuestion: 'Which one?' }, 5000).released
+    ).toBe(false);
+  });
+
+  it('is released when complete', () => {
+    expect(dealReleaseState(complete, 5000)).toBe('released');
+  });
+});
+
+describe('depositPaymentMismatch', () => {
+  const expected = { amountCents: 5000, currency: 'GBP', invoiceRef: 'in_1' };
+
+  it('matches the same amount, currency and invoice', () => {
+    const paid = { invoiceId: 'in_1', amountCents: 5000, currency: 'gbp' };
+    expect(depositPaymentMismatch({ expected, paid })).toEqual([]);
+  });
+
+  it('names everything that is wrong or unknown', () => {
+    const paid = { invoiceId: 'in_2', amountCents: null, currency: null };
+    expect(depositPaymentMismatch({ expected, paid })).toEqual([
+      'amount',
+      'currency',
+      'invoice reference',
+    ]);
   });
 });

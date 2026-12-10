@@ -1551,6 +1551,9 @@ model DealRelease {
   acceptanceRef           String?
   proposalVersion         String?
   acceptedAt              DateTime?
+  acceptanceQuestion      String?
+  // Promises made to the client, keyed by the message id that made them
+  promises                Json?
 
   // Executed contract (filed copy, terms version, both signature dates)
   contractDocumentRef     String?

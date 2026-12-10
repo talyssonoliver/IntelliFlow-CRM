@@ -96,6 +96,9 @@ describe('processStripeWebhook', () => {
     expect(h.markPaidByStripeInvoiceId).toHaveBeenCalledWith({
       stripeInvoiceId: 'in_42',
       paidAt: new Date(1_780_000_000 * 1000),
+      amountPaidCents: null,
+      currency: null,
+      paymentRef: null,
     });
     // an invoice event must not be treated as a subscription
     expect(h.upsertFromWebhook).not.toHaveBeenCalled();
