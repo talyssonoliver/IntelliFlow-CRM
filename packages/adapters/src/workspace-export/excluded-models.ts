@@ -96,10 +96,12 @@ export const EXCLUDED_MODELS: Readonly<Record<string, string>> = {
   // Billing, plan and legal acceptance
   StripeSubscription: BILLING,
   SetupInstalment: BILLING,
+  DealRelease: 'release gate written by the platform operator for its own delivery billing',
   PortalPmDelivery: BILLING,
   TenantModule: 'plan module switches set by the operator',
   TermsAcceptance: 'record of the platform terms the workspace accepted',
   WorkspaceExportRequest: 'the export requests themselves',
+  WaitingDismissal: 'screen state: which waiting-for-reply people a user hid, not customer data',
 
   // Delivery plumbing and platform access control
   EmailBounceReceipt: PLUMBING,

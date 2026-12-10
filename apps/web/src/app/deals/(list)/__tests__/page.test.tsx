@@ -26,7 +26,8 @@ vi.mock('next/navigation', () => ({
 }));
 
 // Mock @intelliflow/domain
-vi.mock('@intelliflow/domain', () => ({
+vi.mock('@intelliflow/domain', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@intelliflow/domain')>()),
   OPPORTUNITY_STAGES: [
     'PROSPECTING',
     'QUALIFICATION',
@@ -161,6 +162,8 @@ vi.mock('@/lib/trpc', () => ({
 // Mock @intelliflow/ui
 const mockToast = vi.fn();
 vi.mock('@intelliflow/ui', () => ({
+  // Charts' empty state is the shared EmptyState (owner 23/11).
+  EmptyState: ({ title }: { title?: string }) => <div data-testid="empty-state">{title}</div>,
   Card: ({
     children,
     className,
@@ -844,3 +847,5 @@ describe('DealsPage', { timeout: 10000 }, () => {
     });
   });
 });
+
+vi.mock('@/lib/format/useTenantCurrency', () => ({ useTenantCurrency: () => 'GBP' }));

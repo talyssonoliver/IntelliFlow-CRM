@@ -12,21 +12,21 @@
       "file": "tests/integration/rls-tenant-isolation.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 5,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #1117 — CI's Integration Tests job applies the migrations since #1114 and runs this suite 5/5. The local pre-ship coverage step cannot resolve @intelliflow/db from tests/integration/setup.ts, so createIsolatedTestPrismaClient() returns null and the suite skips there. Remove this entry when #1117 makes the coverage run load the client."
     },
     {
       "file": "tests/integration/inherited-membership.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 16,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #1117 — CI's Integration Tests job applies the migrations since #1114 and runs this ADR-071 suite 16/16. The local pre-ship coverage step cannot resolve @intelliflow/db from tests/integration/setup.ts, so the suite skips there. Remove this entry when #1117 makes the coverage run load the client."
     },
     {
       "file": "tests/integration/tenant-filter.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 13,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #1117 — added by #1278 with the same skip as rls-tenant-isolation and inherited-membership: CI's Integration Tests job runs it against the migrated database, while the local pre-ship coverage step cannot resolve @intelliflow/db from tests/integration/setup.ts, so createIsolatedTestPrismaClient() returns null and all 13 tests skip there. Surfaced by the first full local run after #1278 (a lockfile change widens pre-ship to the full suite). Remove this entry when #1117 makes the coverage run load the client."
     },
     {
@@ -47,49 +47,49 @@
       "file": "tests/integration/auth-session-revocation.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 4,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #1117 — runs 4/4 in CI's Integration Tests job and in the pre-ship integration-tests step. The local pre-ship coverage step cannot resolve @intelliflow/db from tests/integration/setup.ts, so the suite skips there. Remove this entry when #1117 makes the coverage run load the client."
     },
     {
       "file": "tests/integration/tenant-filter.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 13,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #1117 — runs 13/13 in CI's Integration Tests job and in the pre-ship integration-tests step. The local pre-ship coverage step cannot resolve @intelliflow/db from tests/integration/setup.ts, so createIsolatedTestPrismaClient() returns null and the suite skips there. Remove this entry when #1117 makes the coverage run load the client."
     },
     {
       "file": "tests/integration/chain-runs.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 2,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #1117 — runs 2/2 in CI's Integration Tests job and in the pre-ship integration-tests step. The local pre-ship coverage step cannot resolve @intelliflow/db from tests/integration/setup.ts, so createIsolatedTestPrismaClient() returns null and the suite skips there. Remove this entry when #1117 makes the coverage run load the client."
     },
     {
       "file": "tests/integration/inbound-tenant-scope.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 5,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #1117 — runs 5/5 in CI's Integration Tests job and in the pre-ship integration-tests step. The local pre-ship coverage step cannot resolve @intelliflow/db from tests/integration/setup.ts, so createIsolatedTestPrismaClient() returns null and the suite skips there. Remove this entry when #1117 makes the coverage run load the client."
     },
     {
       "file": "tests/integration/tier-module-gating.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 9,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #1117 — the local pre-ship coverage step cannot resolve @intelliflow/db from tests/integration/setup.ts, so createIsolatedTestPrismaClient() returns null and the suite skips 9/9 on every full-scope push (seen on 2026-11-01 for feat/embeddings-openrouter-free at aeac17a68). It runs in the integration-tests step and in CI. #1115 removed this entry; remove it again when #1117 makes the coverage run load the client."
     },
     {
       "file": "apps/ai-worker/src/chains/__tests__/ollama-benchmark.integration.test.ts",
       "kind": "infra-gated",
       "maxSkipped": 8,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: #658 — IFC-174 accuracy benchmark. Double-gated on RUN_INTEGRATION_TESTS=true AND a live Ollama instance serving mistral at localhost:11434, neither of which exists on a dev box or in CI. Found by this gate's first full 16-project run, not by the original issue triage."
     },
     {
       "file": "apps/api/src/modules/contact/__tests__/contact-merge.bench.test.ts",
       "kind": "ci-inverse",
       "maxSkipped": 4,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: IFC-310 Step 9.5 — the NF-002 merge p95 benchmark is gated behind describe.skipIf(IS_CI) because the timing loop is flaky on shared CI runners, so it executes only on a developer machine via `pnpm --filter @intelliflow/api test contact-merge.bench`. Declared rather than forced to run: making a wall-clock benchmark gate CI would reintroduce exactly the flake the skip exists to avoid. Results land in artifacts/benchmarks/IFC-310-merge.json.",
       "$comment": "Surfaced by this gate on the 2026-07-28..07-30 nightlies (runs 30327556629 / 30421163884 / 30512699969) as the only R1 violation."
     },
@@ -97,7 +97,7 @@
       "file": "tests/integration/connectors/erp.test.ts",
       "kind": "pending-deletion",
       "maxSkipped": 19,
-      "reviewBy": "2026-11-30",
+      "reviewBy": "2026-12-31",
       "reason": "ADR-054: ENG-OPS-002.R17 — the SAP ERP adapter suite is scheduled for deletion under R17 and is already declared in tools/scripts/flaky-test-gate.allowlist.json for the same reason. R17 is still Backlog in Sprint_plan.csv on 2026-11-01, and the suite still skips 19/19 (CI main run 41239235781). Remove this entry together with that one when R17 lands."
     },
     {

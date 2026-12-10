@@ -26,7 +26,8 @@ vi.mock('next/navigation', () => ({
 }));
 
 // ─── Mock @intelliflow/domain ────────────────────────────────────────────────
-vi.mock('@intelliflow/domain', () => ({
+vi.mock('@intelliflow/domain', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@intelliflow/domain')>()),
   OPPORTUNITY_STAGES: [
     'PROSPECTING',
     'QUALIFICATION',
@@ -1469,3 +1470,5 @@ describe('TrashList - mutation onSuccess waits for fresh data', () => {
     expect(settled).toBe(true);
   });
 });
+
+vi.mock('@/lib/format/useTenantCurrency', () => ({ useTenantCurrency: () => 'GBP' }));
