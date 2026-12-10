@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { idSchema, paginationSchema, moneySchema, percentageSchema, nameSchema } from './common';
-import { OPPORTUNITY_STAGES } from '@intelliflow/domain';
+import {
+  OPPORTUNITY_STAGES,
+  DEFAULT_STAGE_PROBABILITIES as DOMAIN_STAGE_PROBABILITIES,
+} from '@intelliflow/domain';
 
 // Re-export common schemas used by API routers
 export { idSchema } from './common';
@@ -60,6 +63,8 @@ export const opportunityQuerySchema = paginationSchema.extend({
   maxProbability: z.number().int().min(0).max(100).optional(),
   dateFrom: z.coerce.date().optional(),
   dateTo: z.coerce.date().optional(),
+  /** Only deals not updated since this moment (the Deals sidebar's "Stalled" segment). */
+  updatedBefore: z.coerce.date().optional(),
 });
 
 export type OpportunityQueryInput = z.infer<typeof opportunityQuerySchema>;
@@ -199,16 +204,11 @@ export const DEFAULT_STAGE_COLORS: Record<string, string> = {
  * Default probabilities for opportunity stages (0-100)
  */
 export const DEFAULT_STAGE_PROBABILITIES: Record<string, number> = {
-  PROSPECTING: 10,
-  QUALIFICATION: 20,
-  NEEDS_ANALYSIS: 30,
+  // Display-only keys that are not pipeline stages in the domain
   VALUE_PROPOSITION: 40,
   ID_DECISION_MAKERS: 50,
   PERCEPTION_ANALYSIS: 60,
-  PROPOSAL: 70,
-  NEGOTIATION: 80,
-  CLOSED_WON: 100,
-  CLOSED_LOST: 0,
+  ...DOMAIN_STAGE_PROBABILITIES,
 };
 
 /**

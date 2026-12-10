@@ -16,6 +16,20 @@ export const OPPORTUNITY_STAGES = [
 export type OpportunityStage = (typeof OPPORTUNITY_STAGES)[number];
 
 /**
+ * Default probability (0-100) of each stage. The only copy: forecasting, pipeline settings,
+ * validators, the deal form and the board all read it (IFC-284 B-08).
+ */
+export const DEFAULT_STAGE_PROBABILITIES: Readonly<Record<OpportunityStage, number>> = {
+  PROSPECTING: 10,
+  QUALIFICATION: 20,
+  NEEDS_ANALYSIS: 40,
+  PROPOSAL: 60,
+  NEGOTIATION: 80,
+  CLOSED_WON: 100,
+  CLOSED_LOST: 0,
+};
+
+/**
  * Stage transition rules: the stages a deal can move to from each stage. They live here, with the
  * stages, so the API (OpportunityService.changeStage) and the deal page (which offers only these
  * moves) read the same table.

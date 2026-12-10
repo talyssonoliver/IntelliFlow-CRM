@@ -86,6 +86,7 @@ model Tenant {
   modules              TenantModule[]             @ignore
   dealProducts         DealProduct[]              @ignore
   setupInstalments     SetupInstalment[]          @ignore
+  dealReleases         DealRelease[]              @ignore
   dealFiles            DealFile[]                 @ignore
   agentActions         AgentAction[]              @ignore
   activityEvents       ActivityEvent[]            @ignore
@@ -218,6 +219,7 @@ model Tenant {
   processingRestrictions    ProcessingRestriction[]   @ignore // PG-203 DSAR
   dsarStoredObjects         DsarStoredObject[]        @ignore // IFC-316
   reportSettings            ReportSettings[]          @ignore
+  waitingDismissals         WaitingDismissal[]
   reportTemplates           ReportTemplate[]          @ignore
   reportScheduleTags        ReportScheduleTag[]       @ignore
   taskSettings              TaskSettings[]            @ignore
@@ -1405,6 +1407,7 @@ model Opportunity {
   // this column → deal-owner `User.stripeCustomerId` → create-at-deal-won (stamped back here).
   stripeCustomerId String?
   setupInstalments SetupInstalment[]
+  release          DealRelease?
 
   @@index([stage])
   @@index([ownerId])
@@ -1534,6 +1537,55 @@ model SetupInstalment {
   @@index([tenantId])
   @@index([status])
   @@map("setup_instalments")
+}
+
+// ============================================
+// DEAL RELEASE GATE
+// LAOS WP-W1-05: a won deal releases the client portal only on acceptance, signature and deposit
+// ============================================
+
+model DealRelease {
+  id                      String    @id @default(cuid())
+
+  // Acceptance (message id or signed terms, proposal version, date)
+  acceptanceRef           String?
+  proposalVersion         String?
+  acceptedAt              DateTime?
+
+  // Executed contract (filed copy, terms version, both signature dates)
+  contractDocumentRef     String?
+  termsVersion            String?
+  clientSignedAt          DateTime?
+  countersignedAt         DateTime?
+
+  // Deposit, matched against its invoice
+  depositInvoiceRef       String?
+  depositPaymentRef       String?
+  depositAmountCents      Int?
+  depositConfirmedAt      DateTime?
+
+  // Owner-only exception: start before the conditions are met
+  startUnpaidApprovalId   String?
+  startUnpaidApprovedById String?
+  startUnpaidApprovedAt   DateTime?
+
+  // Outcome of the last gate run
+  blockedReason           String?
+  releasedAt              DateTime?
+  releaseBasis            String?   // 'complete' | 'start_unpaid'
+
+  updatedById             String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  opportunityId           String    @unique
+  opportunity             Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+
+  tenantId                String
+  tenant                  Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("deal_releases")
 }
 
 // IFC-314: persisted Stripe subscription status (the audit's step 4). Today the
@@ -2913,7 +2965,7 @@ model ReportSettings {
   id                String   @id @default(cuid())
   tenantId          String   @unique
   defaultRange      String   @default("30d")
-  currency          String   @default("USD")
+  currency          String   @default("GBP")
   scheduledDelivery Json     @default("{\"enabled\":false,\"frequency\":\"weekly\",\"dayOfWeek\":1,\"time\":\"09:00\",\"recipients\":[],\"format\":\"pdf\"}")
   tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   createdAt         DateTime @default(now())
@@ -7466,4 +7518,24 @@ model ComplianceSnapshot {
   @@unique([tenantId, day, frameworkId])
   @@index([tenantId, frameworkId, day])
   @@map("compliance_snapshots")
+}
+
+/// MVP-012: "handled without a reply" for the dashboard's Waiting-for-reply rows. One row per
+/// (tenant, person) where personKey is `lead:<id>` or `contact:<id>`. It hides the wait it was
+/// made for: `since` and `unanswered` are the values when it was dismissed, so a newer inbound
+/// email (a later `since`, or more unanswered mails) brings the person back.
+model WaitingDismissal {
+  id            String   @id @default(cuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  personKey     String
+  since         DateTime
+  unanswered    Int
+  latestAt      DateTime
+  dismissedById String?
+  createdAt     DateTime @default(now())
+
+  @@unique([tenantId, personKey])
+  @@index([tenantId])
+  @@map("waiting_dismissals")
 }
