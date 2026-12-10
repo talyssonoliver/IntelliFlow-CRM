@@ -836,7 +836,11 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
     // is skipped (the handler treats `invoiceSetupFee` as optional + best-effort).
     const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
     const invoiceSetupFee = stripeSecretKey
-      ? async (args: { opportunityId: string; tenantId: string }): Promise<void> => {
+      ? async (args: {
+          opportunityId: string;
+          tenantId: string;
+          onlyInstalment?: number;
+        }): Promise<void> => {
           const stripe = new StripeAdapter({
             secretKey: stripeSecretKey,
             webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
@@ -868,6 +872,12 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
       DOMAIN_EVENT_TYPES.DEAL_WON_ENRICHED,
       this.createHandler('opportunity.deal_won_enriched', handler),
       'portal-delivery-sync-handler'
+    );
+    // LAOS WP-W1-05: the same gated handler, re-run when release facts are recorded.
+    this.eventDispatcher.register(
+      DOMAIN_EVENT_TYPES.DEAL_RELEASE_REQUESTED,
+      this.createHandler('opportunity.release_requested', handler),
+      'portal-release-request-handler'
     );
     this.logger.info('Portal delivery sync handler registered');
 

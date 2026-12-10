@@ -97,6 +97,7 @@ export const TENANT_MODELS: Readonly<Record<string, TenantModelInfo>> = {
   DealDuplicateRule: { nullable: false, defaulted: false, relation: 'tenant' },
   DealFile: { nullable: false, defaulted: false, relation: 'tenant' },
   DealProduct: { nullable: false, defaulted: false, relation: 'tenant' },
+  DealRelease: { nullable: false, defaulted: false, relation: 'tenant' },
   DealRenewal: { nullable: false, defaulted: false, relation: 'tenant' },
   DealRequiredField: { nullable: false, defaulted: false, relation: 'tenant' },
   DealScoringRule: { nullable: false, defaulted: false, relation: 'tenant' },

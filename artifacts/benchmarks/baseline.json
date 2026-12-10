@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-11-27T19:25:04.353Z",
+  "timestamp": "2026-12-08T05:10:23.369Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1015,10 +1015,10 @@
     ]
   },
   "api_inventory": {
-    "total_routers": 85,
-    "total_endpoints": 629,
+    "total_routers": 86,
+    "total_endpoints": 630,
     "total_queries": 270,
-    "total_mutations": 359,
+    "total_mutations": 360,
     "routers": [
       {
         "name": "contact",
@@ -1489,6 +1489,12 @@
         "mutations": 1
       },
       {
+        "name": "dealRelease",
+        "endpoints": 1,
+        "queries": 0,
+        "mutations": 1
+      },
+      {
         "name": "emailInbound",
         "endpoints": 1,
         "queries": 0,
@@ -1533,16 +1539,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 222,
-    "total_fields": 3320,
-    "total_indexes": 977,
-    "total_relations": 326,
+    "total_tables": 223,
+    "total_fields": 3347,
+    "total_indexes": 980,
+    "total_relations": 328,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 199,
+        "fields": 200,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1640,7 +1646,7 @@
       },
       {
         "name": "Opportunity",
-        "fields": 30,
+        "fields": 31,
         "indexes": 14,
         "relations": 4,
         "hasEmbedding": false
@@ -1671,6 +1677,13 @@
         "fields": 28,
         "indexes": 10,
         "relations": 1,
+        "hasEmbedding": false
+      },
+      {
+        "name": "DealRelease",
+        "fields": 25,
+        "indexes": 3,
+        "relations": 2,
         "hasEmbedding": false
       },
       {
@@ -3459,12 +3472,12 @@
     ]
   },
   "validators_inventory": {
-    "total_validators": 75,
-    "total_schemas": 697,
+    "total_validators": 76,
+    "total_schemas": 699,
     "by_complexity": {
       "complex": 39,
       "moderate": 27,
-      "simple": 9
+      "simple": 10
     },
     "validators": [
       {
@@ -3832,6 +3845,12 @@
         "file": "contact-form.ts",
         "schemas": 2,
         "complexity": "moderate"
+      },
+      {
+        "name": "deal-release",
+        "file": "deal-release.ts",
+        "schemas": 2,
+        "complexity": "simple"
       },
       {
         "name": "mailbox-fields",
@@ -5228,6 +5247,13 @@
         "name": "customNodeType.list",
         "method": "POST",
         "description": "List customNodeTypes with pagination"
+      }
+    ],
+    "dealRelease": [
+      {
+        "name": "dealRelease.get",
+        "method": "POST",
+        "description": "Get"
       }
     ],
     "emailInbound": [

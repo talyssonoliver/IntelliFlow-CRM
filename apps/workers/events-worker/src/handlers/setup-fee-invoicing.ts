@@ -131,18 +131,20 @@ async function resolveStripeCustomerId(
 }
 
 /**
- * Invoice every DUE, not-yet-invoiced setup-fee instalment for an opportunity.
+ * Invoice every DUE, not-yet-invoiced setup-fee instalment for an opportunity, or only
+ * `onlyInstalment` (a held portal bills the deposit and nothing else).
  * Returns the count actually invoiced. Never throws.
  */
 export async function invoiceSetupInstalments(
   deps: SetupFeeInvoicingDeps,
-  args: { opportunityId: string; tenantId: string }
+  args: { opportunityId: string; tenantId: string; onlyInstalment?: number }
 ): Promise<{ invoiced: number }> {
-  const { opportunityId, tenantId } = args;
+  const { opportunityId, tenantId, onlyInstalment } = args;
   try {
     const rows = await deps.instalments.findByOpportunity(opportunityId, tenantId);
     const pending = rows
       .filter((r) => r.status === 'due' && !r.stripeInvoiceId)
+      .filter((r) => onlyInstalment === undefined || r.n === onlyInstalment)
       .sort((a, b) => a.n - b.n);
     if (pending.length === 0) return { invoiced: 0 };
 

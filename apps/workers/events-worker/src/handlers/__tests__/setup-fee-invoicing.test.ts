@@ -237,3 +237,16 @@ describe('invoiceSetupInstalments', () => {
     expect(deps.logger.error).toHaveBeenCalled();
   });
 });
+
+describe('invoiceSetupInstalments, deposit only', () => {
+  it('bills instalment 1 and leaves the rest of the plan alone', async () => {
+    const deps = makeDeps({
+      instalmentRows: [makeInstalment({ n: 2 }), makeInstalment({ n: 1 })],
+    });
+    const res = await invoiceSetupInstalments(deps, { ...ARGS, onlyInstalment: 1 });
+    expect(res.invoiced).toBe(1);
+    expect(deps.instalments.setStripeInvoiceId).toHaveBeenCalledWith(
+      expect.objectContaining({ n: 1 })
+    );
+  });
+});
