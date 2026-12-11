@@ -1,58 +1,20 @@
 # OSV Scanner configuration.
 #
 # WHY THIS FILE EXISTS. `pnpm audit` and OSV Scanner are separate tools reading
-# separate databases, and they do not share configuration. Two advisories with
-# no fixed version were ignored for pnpm in `pnpm.auditConfig.ignoreGhsas`;
-# OSV does not read that, so it kept failing the `OSV Scanner` check on the
-# same two. This mirrors that decision in the one place OSV reads.
+# separate databases, and they do not share configuration. OSV does not read
+# `pnpm.auditConfig.ignoreGhsas`, so an advisory that has to be ignored for both
+# tools is listed in both places.
 #
-# THE ENTRIES BELOW EXPIRE ON PURPOSE. `ignoreUntil` makes each one lapse and
-# the finding return, rather than becoming a permanent hole nobody revisits. An
+# THE ENTRIES EXPIRE ON PURPOSE. `ignoreUntil` makes each one lapse and the
+# finding return, rather than becoming a permanent hole nobody revisits. An
 # exemption with no end date is how a real advisory hides in plain sight — the
 # two unauthenticated Next.js RCEs that sat in this repo behind a version
 # override are the same shape of mistake.
-
-[[IgnoredVulns]]
-id = "GHSA-jmr9-qjv8-65gv"
-ignoreUntil = 2026-12-10
-reason = """
-extract-zip unvalidated symlink path traversal. Reports patched: <0.0.0 — no
-fixed version exists anywhere as of 10/09/2026. Reached only through
-@lhci/cli > lighthouse > puppeteer-core > @puppeteer/browsers > extract-zip:
-Lighthouse CI, a dev/CI-only tool, extracting a browser archive at install
-time. Exploiting it needs a hostile archive from that source; it is not in the
-production runtime. Re-check on expiry — if a patched extract-zip has shipped
-by then, take it and delete this entry.
-"""
-
-[[IgnoredVulns]]
-id = "GHSA-7pqw-9j4j-h8q3"
-ignoreUntil = 2026-12-10
-reason = """
-extract-zip arbitrary file write. Same package, same dev-only path, also
-patched: <0.0.0. Same reasoning and same expiry as the entry above.
-"""
-
-[[IgnoredVulns]]
-id = "GHSA-g3hv-75wg-m249"
-ignoreUntil = 2026-12-10
-reason = """
-minimatch denial of service through attacker-controlled glob patterns. The fix
-is 11.0.1, a major version, and the tree holds several versions, some pinned by
-overrides for lint tooling, so forcing it risks breaking those tools. Most paths
-are build and lint tooling. It also reaches @sentry/nextjs' bundler plugin and
-otel's gaxios > rimraf, but no path was found for outside input to become a glob
-pattern. Tracked in #1171. Re-check on expiry: take 11.x once the parents allow it.
-"""
-
-[[IgnoredVulns]]
-id = "GHSA-3g3m-2fjr-6pw4"
-ignoreUntil = 2026-12-10
-reason = """
-glob keeps reading directories after an aborted walk (moderate). It only matters
-to a caller that passes `signal`. glob isn't imported in apps or packages source,
-and the tools/ files that import it don't pass one. The other paths are the
-@sentry/nextjs bundler plugin at build time, and otel's gaxios > rimraf, which
-gaxios' built code doesn't load. The fix is 14.0.2, a major version. Tracked in
-#1171. Re-check on expiry: take it once the parents allow it.
-"""
+#
+# NO ENTRIES TODAY. The four that lapsed on 10/12/2026 (GHSA-jmr9-qjv8-65gv,
+# GHSA-7pqw-9j4j-h8q3, GHSA-g3hv-75wg-m249, GHSA-3g3m-2fjr-6pw4) were removed
+# on 11/12/2026: OSV reports each as an unused ignore, and an unused ignore is
+# itself an error (exit 1). The minimatch and glob ones were fixed by upgrading
+# (glob 14.0.9, minimatch 11.0.10); the two extract-zip ones no longer match
+# anything in the lockfile. Add a `[[IgnoredVulns]]` block here only for a
+# finding that has no fixed version, with a reason and an `ignoreUntil` date.
