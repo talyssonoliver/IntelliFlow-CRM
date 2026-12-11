@@ -203,6 +203,10 @@ export async function startReplyTimer(
  * only while its column is still NULL, so a retry or a replay never moves it. Best effort:
  * the lead is already safe, so a failure is logged, never thrown, and the next retry fills it.
  */
+/** The original event is written just before its lead: the lead dates from this window after it. */
+const ORIGINAL_EVENT_SKEW_MS = 60 * 1000;
+const ORIGINAL_EVENT_WINDOW_MS = 10 * 60 * 1000;
+
 export interface StampOptions {
   /** The lead was found, not created by this call: stamp it only from a real source time. */
   readonly existingLead?: boolean;
@@ -220,22 +224,35 @@ export async function stampLead(
   options: StampOptions = {}
 ): Promise<void> {
   try {
-    // A replay of a lead stored before the columns must not invent a time.
-    if (options.existingLead === true && options.sourceTimeKnown !== true) return;
     // The FIRST delivery's event holds the enquiry's own time and class: a retry that
     // arrives later must not stamp its own arrival.
     let receivedAt = enquiry.receivedAt;
     let actor = enquiry.actor;
+    let first: { occurredAt: Date; payload: unknown } | null = null;
     if (enquiry.submissionId !== undefined && prisma.domainEvent !== undefined) {
-      const first = await prisma.domainEvent.findFirst({
-        where: { id: inboxEventId(tenantId, enquiry.submissionId), tenantId },
-        select: { occurredAt: true, payload: true },
-      });
+      first =
+        (await prisma.domainEvent.findFirst({
+          where: { id: inboxEventId(tenantId, enquiry.submissionId), tenantId },
+          select: { occurredAt: true, payload: true },
+        })) ?? null;
       if (first) {
         receivedAt = first.occurredAt;
         const p = (first.payload ?? {}) as { actorClass?: unknown; actorReason?: unknown };
         actor = normaliseActor(p.actorClass, p.actorReason);
       }
+    }
+    // A replay of a lead stored before the columns must not invent a time. Without a source
+    // time on this call, only the ORIGINAL delivery's event can vouch for one: it was written
+    // just before the lead (the lead was created after it). An event written by a later replay
+    // of an older lead is dated after the lead and is refused by the window below.
+    const createdAt: { lt?: Date; gte?: Date; lte?: Date } = {};
+    if (options.existingLead === true && options.sourceTimeKnown !== true) {
+      if (!first) return;
+      createdAt.gte = new Date(first.occurredAt.getTime() - ORIGINAL_EVENT_SKEW_MS);
+      createdAt.lte = new Date(first.occurredAt.getTime() + ORIGINAL_EVENT_WINDOW_MS);
+    }
+    if (options.minLeadAgeMs !== undefined) {
+      createdAt.lt = new Date(Date.now() - options.minLeadAgeMs);
     }
     // ONE conditional write: both columns come from the same enquiry or neither is written,
     // so two concurrent submissions can never mix one's time with the other's class.
@@ -245,9 +262,7 @@ export async function stampLead(
         tenantId,
         receivedAt: null,
         actorClass: null,
-        ...(options.minLeadAgeMs !== undefined
-          ? { createdAt: { lt: new Date(Date.now() - options.minLeadAgeMs) } }
-          : {}),
+        ...(Object.keys(createdAt).length > 0 ? { createdAt } : {}),
       },
       data: {
         receivedAt,

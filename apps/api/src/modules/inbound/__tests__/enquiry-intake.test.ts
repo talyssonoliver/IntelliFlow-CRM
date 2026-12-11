@@ -262,6 +262,28 @@ describe('stampLead from the first inbox event', () => {
     expect(updateMany).not.toHaveBeenCalled();
   });
 
+  it('a retry with no source time recovers a failed stamp from the original event', async () => {
+    const { updateMany, prisma: p } = build({
+      occurredAt: first,
+      payload: { actorClass: 'likely_human', actorReason: null },
+    });
+    await stampLead(
+      p,
+      'lead-1',
+      't1',
+      { submissionId: 'sub-1', receivedAt: new Date('2026-12-08T15:00:00.000Z') },
+      { existingLead: true }
+    );
+    const call = updateMany.mock.calls[0]![0] as {
+      where: { createdAt: { gte: Date; lte: Date } };
+      data: Record<string, unknown>;
+    };
+    expect(call.data).toMatchObject({ receivedAt: first, actorClass: 'likely_human' });
+    // Only a lead created just after that event: a later replay's event is refused.
+    expect(call.where.createdAt.gte.getTime()).toBeLessThan(first.getTime());
+    expect(call.where.createdAt.lte.getTime()).toBeGreaterThan(first.getTime());
+  });
+
   it('skips a lead younger than the window so its creating call stamps it', async () => {
     const { updateMany, prisma: p } = build(null);
     await stampLead(p, 'lead-1', 't1', { receivedAt }, { minLeadAgeMs: 120_000 });
