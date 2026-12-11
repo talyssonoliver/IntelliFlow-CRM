@@ -114,6 +114,9 @@ export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Pro
           source: 'website',
           submissionId,
           receivedAt: receivedAt.toISOString(),
+          // When this row was written (occurredAt is the SOURCE time and may be days older):
+          // the lead of this enquiry is created just after it.
+          recordedAt: new Date().toISOString(),
           actorClass: actor?.actorClass ?? 'unknown',
           actorReason: actor?.actorReason ?? null,
         },
@@ -248,8 +251,13 @@ export async function stampLead(
     const createdAt: { lt?: Date; gte?: Date; lte?: Date } = {};
     if (options.existingLead === true && options.sourceTimeKnown !== true) {
       if (!first) return;
-      createdAt.gte = new Date(first.occurredAt.getTime() - ORIGINAL_EVENT_SKEW_MS);
-      createdAt.lte = new Date(first.occurredAt.getTime() + ORIGINAL_EVENT_WINDOW_MS);
+      const recorded = Date.parse(
+        String((first.payload as { recordedAt?: unknown } | null)?.recordedAt ?? '')
+      );
+      // An event with no write time cannot vouch for the lead's age: leave the lead alone.
+      if (Number.isNaN(recorded)) return;
+      createdAt.gte = new Date(recorded - ORIGINAL_EVENT_SKEW_MS);
+      createdAt.lte = new Date(recorded + ORIGINAL_EVENT_WINDOW_MS);
     }
     if (options.minLeadAgeMs !== undefined) {
       createdAt.lt = new Date(Date.now() - options.minLeadAgeMs);

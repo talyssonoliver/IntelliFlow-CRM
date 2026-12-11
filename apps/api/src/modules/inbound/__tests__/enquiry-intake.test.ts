@@ -129,6 +129,7 @@ describe('website enquiry intake', () => {
       'actorClass',
       'actorReason',
       'receivedAt',
+      'recordedAt',
       'source',
       'submissionId',
     ]);
@@ -262,10 +263,48 @@ describe('stampLead from the first inbox event', () => {
     expect(updateMany).not.toHaveBeenCalled();
   });
 
+  it('a delayed delivery (source time 3 days old) still recovers: the window follows the write time', async () => {
+    const recordedAt = new Date('2026-12-11T10:00:00.000Z');
+    const { updateMany, prisma: p } = build({
+      occurredAt: first,
+      payload: {
+        actorClass: 'likely_human',
+        actorReason: null,
+        recordedAt: recordedAt.toISOString(),
+      },
+    });
+    await stampLead(
+      p,
+      'lead-1',
+      't1',
+      { submissionId: 'sub-1', receivedAt: new Date('2026-12-11T12:00:00.000Z') },
+      { existingLead: true }
+    );
+    const call = updateMany.mock.calls[0]![0] as {
+      where: { createdAt: { gte: Date; lte: Date } };
+      data: Record<string, unknown>;
+    };
+    expect(call.data).toMatchObject({ receivedAt: first });
+    expect(call.where.createdAt.gte.getTime()).toBeLessThan(recordedAt.getTime());
+    expect(call.where.createdAt.lte.getTime()).toBeGreaterThan(recordedAt.getTime());
+  });
+
+  it('an event with no write time cannot vouch for an existing lead', async () => {
+    const { updateMany, prisma: p } = build({ occurredAt: first, payload: {} });
+    await stampLead(
+      p,
+      'lead-1',
+      't1',
+      { submissionId: 'sub-1', receivedAt },
+      { existingLead: true }
+    );
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
   it('a retry with no source time recovers a failed stamp from the original event', async () => {
     const { updateMany, prisma: p } = build({
       occurredAt: first,
-      payload: { actorClass: 'likely_human', actorReason: null },
+      payload: { actorClass: 'likely_human', actorReason: null, recordedAt: first.toISOString() },
     });
     await stampLead(
       p,
