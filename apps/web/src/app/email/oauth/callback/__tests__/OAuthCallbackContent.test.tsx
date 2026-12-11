@@ -13,8 +13,10 @@ vi.mock('next/navigation', () => ({
 }));
 const complete = vi.hoisted(() => ({ mutateAsync: vi.fn(), isPending: false }));
 const restart = vi.hoisted(() => ({ mutateAsync: vi.fn(), isPending: false }));
+const completeCalendar = vi.hoisted(() => ({ mutateAsync: vi.fn(), isPending: false }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    calendarConnection: { oauthComplete: { useMutation: () => completeCalendar } },
     emailMailbox: {
       oauthComplete: { useMutation: () => complete },
       oauthStart: { useMutation: () => restart },
@@ -44,6 +46,51 @@ beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
   complete.mutateAsync.mockResolvedValue({ id: 'mb1' });
+  completeCalendar.mutateAsync.mockResolvedValue({ connection: { state: 'ON' } });
+});
+
+describe('the calendar sign-in returns to the same page (INT-02)', () => {
+  const CAL_STATE = 'cal_' + 's'.repeat(43);
+
+  it('completes the calendar connection, never the mailbox, and returns to Calendar settings', async () => {
+    renderAt(`code=${CODE}&state=${CAL_STATE}`);
+
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/calendar/calendar-settings?calendar=connected')
+    );
+    expect(completeCalendar.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(completeCalendar.mutateAsync).toHaveBeenCalledWith({
+      provider: 'GOOGLE',
+      code: CODE,
+      state: CAL_STATE,
+    });
+    expect(complete.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('says the user declined, in Calendar settings', async () => {
+    renderAt(`error=access_denied&state=${CAL_STATE}`);
+
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/calendar/calendar-settings?calendar=denied')
+    );
+    expect(completeCalendar.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('names the allowlist when it refuses the account, and any other failure plainly', async () => {
+    completeCalendar.mutateAsync.mockRejectedValueOnce(new Error('MAILBOX_NOT_ALLOWED: nope'));
+    renderAt(`code=${CODE}&state=${CAL_STATE}`);
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/calendar/calendar-settings?calendar=not-allowed')
+    );
+  });
+
+  it('reports a failed completion', async () => {
+    completeCalendar.mutateAsync.mockRejectedValueOnce(new Error('boom'));
+    renderAt(`code=${CODE}&state=${CAL_STATE}`);
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/calendar/calendar-settings?calendar=failed')
+    );
+  });
 });
 
 describe('OAuthCallbackContent', () => {

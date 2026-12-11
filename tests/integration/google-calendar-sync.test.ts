@@ -1,13 +1,16 @@
 /**
- * MVP-013 Google Calendar sync on a real database. The unit suites run the sync against an in-memory
+ * MVP-013 / INT-03 Google Calendar sync on a real database. The unit suites run the sync against an in-memory
  * stand-in for the database; only a real Postgres proves what the sync leans on:
- * - the lease claim (`FOR UPDATE SKIP LOCKED`) hands one mailbox to one worker;
+ * - the lease claim (`FOR UPDATE SKIP LOCKED`, calendar_connections joined to provider_connections)
+ *   hands one connection to one worker;
  * - the link table's unique keys keep an event or an appointment to one link, and the composite
  *   tenant keys hold;
  * - the "edited in Aurora" query (a raw join of appointments and links) returns only the edited ones;
  * - tenant scoping: one tenant's appointments never go to another tenant's calendar, and events read
- *   from Google land in the mailbox's own tenant;
- * - a withdrawn permission stops the sync (NEEDS_RECONNECT) and the claim leaves the mailbox alone.
+ *   from Google land in the connection's own tenant;
+ * - a withdrawn permission stops the sync (NEEDS_RECONNECT) and the claim leaves the connection alone;
+ * - the calendar does not depend on mail: a user whose mailbox is Zoho syncs, and the mailbox row is
+ *   never written (INT-03).
  * Google itself is a fake that numbers its changes (the same one the unit suites use).
  *
  * Skips cleanly when DATABASE_URL is not set.
@@ -17,7 +20,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../packages/db/generated/prisma/client';
 
-// The mailbox's own token helper needs the encryption keys and Google: the fake gateway needs neither.
+// The shared token helper needs the encryption keys and Google: the fake gateway needs neither.
 const mocks = vi.hoisted(() => ({
   getOAuthAccess: vi.fn(),
   hasOAuthClient: vi.fn(),
@@ -43,7 +46,7 @@ import {
 
 const DB_URL = process.env.DATABASE_URL;
 const describeDb = DB_URL ? describe : describe.skip;
-// Never used to sign in anywhere: the mailboxes only need to exist.
+// Never used to sign in anywhere: the connections only need to exist.
 const PLACEHOLDER = 'x'.repeat(12);
 const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 const HOUR = 3_600_000;
@@ -52,38 +55,42 @@ describeDb('google calendar sync on a real database', () => {
   const run = randomUUID().slice(0, 8);
   const tenantA = `gcal-a-${run}`;
   const tenantB = `gcal-b-${run}`;
-  const tenantC = `gcal-c-${run}`; // other due mailboxes that must stay untouched
+  const tenantC = `gcal-c-${run}`; // other due connections that must stay untouched
   const userA = `${tenantA}-user`;
   const userB = `${tenantB}-user`;
   let prisma: PrismaClient;
-  let mailboxA: string;
-  let mailboxB: string;
+  let connA: string;
+  let connB: string;
+  let zohoMailbox: string;
   let googleA: FakeGoogle;
   let googleB: FakeGoogle;
   let sync: CalendarSyncDeps;
 
-  /** What the sync did to the mailbox rows, kept for a failing test's diagnostics. */
+  /** What the sync did to the connection rows, kept for a failing test's diagnostics. */
   const trace: unknown[] = [];
 
   const soon = (hours: number) => new Date(Date.now() + hours * HOUR);
 
-  const addMailbox = async (tenantId: string, userId: string, sub: string) =>
-    (
-      await prisma.emailMailbox.create({
-        data: {
-          tenantId,
-          scope: 'USER',
-          userId,
-          kind: 'GMAIL',
-          status: 'ACTIVE',
-          fromAddress: `${userId}@example.invalid`,
-          accountAddress: `${userId}@example.invalid`,
-          oauthAccountId: sub,
-          refreshToken: PLACEHOLDER,
-          grantedScopes: ['openid', CALENDAR_SCOPE],
-        },
+  /** A calendar connection and its Google credential: no mailbox involved. Returns the connection id. */
+  const addConnection = async (tenantId: string, userId: string, sub: string) => {
+    const credential = await prisma.providerConnection.create({
+      data: {
+        tenantId,
+        scope: 'USER',
+        userId,
+        provider: 'GOOGLE',
+        accountAddress: `${userId}@example.invalid`,
+        providerAccountId: sub,
+        refreshToken: PLACEHOLDER,
+        grantedScopes: ['openid', CALENDAR_SCOPE],
+      },
+    });
+    return (
+      await prisma.calendarConnection.create({
+        data: { tenantId, userId, connectionId: credential.id },
       })
     ).id;
+  };
 
   const addAppointment = (tenantId: string, organizerId: string, title: string, hours = 24) =>
     prisma.appointment.create({
@@ -96,11 +103,11 @@ describeDb('google calendar sync on a real database', () => {
       },
     });
 
-  /** Every mailbox due now, then one tick. */
+  /** Every connection due now, then one tick. */
   async function round() {
-    await prisma.emailMailbox.updateMany({
-      where: { id: { in: [mailboxA, mailboxB] } },
-      data: { calendarNextSyncAt: null, calendarLockedUntil: null },
+    await prisma.calendarConnection.updateMany({
+      where: { id: { in: [connA, connB] } },
+      data: { nextSyncAt: null, lockedUntil: null },
     });
     googleA.now = new Date();
     googleB.now = new Date();
@@ -108,30 +115,30 @@ describeDb('google calendar sync on a real database', () => {
   }
 
   /**
-   * The sync claims any due mailbox in the database, and other integration files run beside this one
-   * against the same database: their Google mailboxes must neither use up this tick's claims nor be
-   * written to by it. The claim is narrowed to this file's two mailboxes; nothing else is changed.
+   * The sync claims any due connection in the database, and other integration files run beside this one
+   * against the same database: their Google connections must neither use up this tick's claims nor be
+   * written to by it. The claim is narrowed to this file's two connections; nothing else is changed.
    */
-  function onlyMyMailboxes(): PrismaClient {
+  function onlyMyConnections(): PrismaClient {
     const claim = async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const text = strings.reduce(
         (acc, part, i) => acc + part + (i < values.length ? `$${i + 1}` : ''),
         ''
       );
-      if (!text.includes('email_mailboxes')) return prisma.$queryRaw(strings, ...values);
+      if (!text.includes('calendar_connections')) return prisma.$queryRaw(strings, ...values);
       const narrowed = text.replace(
-        'ORDER BY "calendarNextSyncAt"',
-        `AND id = ANY($${values.length + 1}::text[]) ORDER BY "calendarNextSyncAt"`
+        'ORDER BY cc."nextSyncAt"',
+        `AND cc.id = ANY($${values.length + 1}::text[]) ORDER BY cc."nextSyncAt"`
       );
       if (narrowed === text) throw new Error('the claim query changed: narrow it again here');
-      const claimed = await prisma.$queryRawUnsafe(narrowed, ...values, [mailboxA, mailboxB]);
+      const claimed = await prisma.$queryRawUnsafe(narrowed, ...values, [connA, connB]);
       trace.push({ claimed });
       return claimed;
     };
     return new Proxy(prisma, {
       get(target, prop) {
         if (prop === '$queryRaw') return claim;
-        if (prop === 'emailMailbox') {
+        if (prop === 'calendarConnection') {
           const model = Reflect.get(target, prop, target);
           return new Proxy(model, {
             get(m, method) {
@@ -159,21 +166,28 @@ describeDb('google calendar sync on a real database', () => {
     });
   }
 
-  const linksOf = (mailboxId: string) =>
-    prisma.calendarEventLink.findMany({ where: { mailboxId }, orderBy: { createdAt: 'asc' } });
+  const linksOf = (calendarConnectionId: string) =>
+    prisma.calendarEventLink.findMany({
+      where: { calendarConnectionId },
+      orderBy: { createdAt: 'asc' },
+    });
 
   beforeAll(async () => {
     prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: DB_URL }) });
     for (const id of [tenantA, tenantB, tenantC]) {
       await prisma.tenant.create({ data: { id, name: id, slug: id } });
     }
-    // More due Google mailboxes than one tick claims: they must neither starve nor be written by this run.
+    // More due Google connections than one tick claims: they must neither starve nor be written by this run.
     for (let n = 0; n < 12; n++) {
       const userId = `${tenantC}-user-${n}`;
       await prisma.user.create({
         data: { id: userId, tenantId: tenantC, email: `c${n}-${run}@example.invalid` },
       });
-      await addMailbox(tenantC, userId, `3${String(n).padStart(2, '0')}${run.replace(/\D/g, '0')}`);
+      await addConnection(
+        tenantC,
+        userId,
+        `3${String(n).padStart(2, '0')}${run.replace(/\D/g, '0')}`
+      );
     }
     await prisma.user.create({
       data: { id: userA, tenantId: tenantA, email: `a-${run}@example.invalid` },
@@ -181,14 +195,34 @@ describeDb('google calendar sync on a real database', () => {
     await prisma.user.create({
       data: { id: userB, tenantId: tenantB, email: `b-${run}@example.invalid` },
     });
-    mailboxA = await addMailbox(tenantA, userA, `1${run.replace(/\D/g, '0')}01`);
-    mailboxB = await addMailbox(tenantB, userB, `2${run.replace(/\D/g, '0')}02`);
+    connA = await addConnection(tenantA, userA, `1${run.replace(/\D/g, '0')}01`);
+    connB = await addConnection(tenantB, userB, `2${run.replace(/\D/g, '0')}02`);
+    // Tenant A's user sends mail through Zoho: a mailbox that is not Google and has no calendar columns
+    // in play. The calendar sync must work for them and must never write this row.
+    zohoMailbox = (
+      await prisma.emailMailbox.create({
+        data: {
+          tenantId: tenantA,
+          scope: 'USER',
+          userId: userA,
+          kind: 'ZOHO',
+          status: 'ACTIVE',
+          fromAddress: `${userA}@example.invalid`,
+          accountAddress: `${userA}@example.invalid`,
+          refreshToken: PLACEHOLDER,
+          oauthAccountId: `zoho-${run}`,
+          oauthApiDomain: 'mail.zoho.example.invalid',
+        },
+      })
+    ).id;
   });
 
   afterAll(async () => {
     const tenants = [tenantA, tenantB, tenantC];
     await prisma.calendarEventLink.deleteMany({ where: { tenantId: { in: tenants } } });
     await prisma.appointment.deleteMany({ where: { tenantId: { in: tenants } } });
+    await prisma.calendarConnection.deleteMany({ where: { tenantId: { in: tenants } } });
+    await prisma.providerConnection.deleteMany({ where: { tenantId: { in: tenants } } });
     await prisma.emailMailbox.deleteMany({ where: { tenantId: { in: tenants } } });
     await prisma.user.deleteMany({ where: { tenantId: { in: tenants } } });
     await prisma.tenant.deleteMany({ where: { id: { in: tenants } } });
@@ -198,9 +232,9 @@ describeDb('google calendar sync on a real database', () => {
   beforeEach(async ({ onTestFailed }) => {
     mocks.hasOAuthClient.mockReturnValue(true);
     mocks.getOAuthAccess.mockImplementation(
-      async (_p: unknown, mailbox: { tokenVersion: number }) => ({
+      async (_p: unknown, credential: { tokenVersion: number }) => ({
         accessToken: 'access',
-        tokenVersion: mailbox.tokenVersion,
+        tokenVersion: credential.tokenVersion,
       })
     );
     // Quiet, but kept: a failing test prints what the sync warned about and the state it left.
@@ -208,22 +242,22 @@ describeDb('google calendar sync on a real database', () => {
     const warnings: unknown[][] = [];
     vi.spyOn(console, 'warn').mockImplementation((...args) => void warnings.push(args));
     onTestFailed(async () => {
-      const mailboxes = await prisma.emailMailbox.findMany({
-        where: { id: { in: [mailboxA, mailboxB] } },
+      const connections = await prisma.calendarConnection.findMany({
+        where: { id: { in: [connA, connB] } },
         select: {
           id: true,
-          calendarStatus: true,
-          calendarNextSyncAt: true,
-          calendarLockedUntil: true,
-          calendarFailureCount: true,
-          calendarSyncToken: true,
+          status: true,
+          nextSyncAt: true,
+          lockedUntil: true,
+          failureCount: true,
+          syncToken: true,
         },
       });
       console.error(
         'DIAG calendar sync',
         JSON.stringify({
           warnings,
-          mailboxes,
+          connections,
           trace: trace.slice(-12),
           tz: process.env.TZ,
           node: process.version,
@@ -231,30 +265,33 @@ describeDb('google calendar sync on a real database', () => {
         })
       );
     });
-    // A clean slate for each test: both calendars empty, both mailboxes healthy and unsynced.
+    // A clean slate for each test: both calendars empty, both connections healthy and unsynced.
     await prisma.calendarEventLink.deleteMany({ where: { tenantId: { in: [tenantA, tenantB] } } });
     await prisma.appointment.deleteMany({ where: { tenantId: { in: [tenantA, tenantB] } } });
-    await prisma.emailMailbox.updateMany({
-      where: { id: { in: [mailboxA, mailboxB] } },
+    await prisma.calendarConnection.updateMany({
+      where: { id: { in: [connA, connB] } },
       data: {
-        calendarStatus: 'ACTIVE',
-        calendarSyncToken: null,
-        calendarFailureCount: 0,
-        calendarNextSyncAt: null,
-        calendarLockedUntil: null,
-        grantedScopes: ['openid', CALENDAR_SCOPE],
+        status: 'ACTIVE',
+        syncToken: null,
+        failureCount: 0,
+        nextSyncAt: null,
+        lockedUntil: null,
       },
+    });
+    await prisma.providerConnection.updateMany({
+      where: { tenantId: { in: [tenantA, tenantB] } },
+      data: { status: 'ACTIVE', grantedScopes: ['openid', CALENDAR_SCOPE] },
     });
     googleA = new FakeGoogle();
     googleB = new FakeGoogle();
     const calendars: Record<string, FakeGoogle> = {};
-    calendars[mailboxA] = googleA;
-    calendars[mailboxB] = googleB;
+    calendars[connA] = googleA;
+    calendars[connB] = googleB;
     sync = {
-      prisma: onlyMyMailboxes(),
+      prisma: onlyMyConnections(),
       transports: {} as never,
       now: () => new Date(),
-      gatewayFor: (mailbox) => calendars[mailbox.id],
+      gatewayFor: (connection) => calendars[connection.id],
     };
   });
 
@@ -265,7 +302,7 @@ describeDb('google calendar sync on a real database', () => {
       const first = await round();
       const second = await round();
 
-      const id = eventIdFor(mailboxA, appointment.id);
+      const id = eventIdFor(connA, appointment.id);
       expect(first.pushedCreated).toBe(1);
       expect(second.pushedCreated).toBe(0);
       expect(googleA.events.get(id)).toMatchObject({
@@ -273,7 +310,7 @@ describeDb('google calendar sync on a real database', () => {
         auroraAppointmentId: appointment.id,
       });
       expect(googleA.log.filter((l) => l.startsWith('createEvent'))).toHaveLength(1);
-      const links = await linksOf(mailboxA);
+      const links = await linksOf(connA);
       expect(links).toHaveLength(1);
       expect(links[0]).toMatchObject({
         tenantId: tenantA,
@@ -294,8 +331,8 @@ describeDb('google calendar sync on a real database', () => {
 
       expect([...googleA.events.values()].map((e) => e.title)).toEqual(['A only']);
       expect([...googleB.events.values()].map((e) => e.title)).toEqual(['B only']);
-      expect((await linksOf(mailboxA)).every((l) => l.tenantId === tenantA)).toBe(true);
-      expect((await linksOf(mailboxB)).every((l) => l.tenantId === tenantB)).toBe(true);
+      expect((await linksOf(connA)).every((l) => l.tenantId === tenantA)).toBe(true);
+      expect((await linksOf(connB)).every((l) => l.tenantId === tenantB)).toBe(true);
     });
 
     it('patches only the edited appointment among many, and the event follows', async () => {
@@ -311,7 +348,7 @@ describeDb('google calendar sync on a real database', () => {
 
       expect(report.pushedUpdated).toBe(1);
       expect(again.pushedUpdated).toBe(0);
-      expect(googleA.events.get(eventIdFor(mailboxA, rows[3].id))?.title).toBe('Moved');
+      expect(googleA.events.get(eventIdFor(connA, rows[3].id))?.title).toBe('Moved');
       expect(googleA.log.filter((l) => l.startsWith('patchEvent'))).toHaveLength(1);
     });
 
@@ -353,7 +390,7 @@ describeDb('google calendar sync on a real database', () => {
       googleA.failNext.set('createEvent', refusal());
 
       const failed = await round();
-      const [link] = await linksOf(mailboxA);
+      const [link] = await linksOf(connA);
 
       expect(failed.itemFailures).toBe(1);
       expect(link).toMatchObject({ pending: true, pushAttempts: 1 });
@@ -368,14 +405,14 @@ describeDb('google calendar sync on a real database', () => {
       const retried = await round();
 
       expect(retried.pushedCreated).toBe(1);
-      const [settled] = await linksOf(mailboxA);
+      const [settled] = await linksOf(connA);
       expect(settled).toMatchObject({ pending: false, pushAttempts: 0, nextPushAt: null });
-      expect(googleA.events.get(eventIdFor(mailboxA, appointment.id))?.title).toBe('Refused once');
+      expect(googleA.events.get(eventIdFor(connA, appointment.id))?.title).toBe('Refused once');
     });
   });
 
   describe('Google to Aurora', () => {
-    it('makes an appointment for the mailbox’s user in the mailbox’s tenant, once', async () => {
+    it('makes an appointment for the connection’s user in the connection’s tenant, once', async () => {
       googleA.put('ev-1', { title: 'Lunch with Ada', start: soon(30), end: soon(31) });
 
       const first = await round();
@@ -393,7 +430,7 @@ describeDb('google calendar sync on a real database', () => {
         title: 'Lunch with Ada',
         externalCalendarId: 'ev-1',
       });
-      expect((await linksOf(mailboxA))[0]).toMatchObject({
+      expect((await linksOf(connA))[0]).toMatchObject({
         origin: 'GOOGLE',
         googleEventId: 'ev-1',
       });
@@ -442,10 +479,10 @@ describeDb('google calendar sync on a real database', () => {
       const appointment = await addAppointment(tenantA, userA, 'Original');
       await round();
       googleA.now = new Date(Date.now() + 10 * 60_000);
-      googleA.put(eventIdFor(mailboxA, appointment.id), { title: 'Edited in Google' });
-      await prisma.emailMailbox.update({
-        where: { id: mailboxA },
-        data: { calendarNextSyncAt: null },
+      googleA.put(eventIdFor(connA, appointment.id), { title: 'Edited in Google' });
+      await prisma.calendarConnection.update({
+        where: { id: connA },
+        data: { nextSyncAt: null },
       });
 
       await runCalendarSync(sync);
@@ -457,7 +494,7 @@ describeDb('google calendar sync on a real database', () => {
     it('sends Aurora’s edit over the event when it is the later one', async () => {
       const appointment = await addAppointment(tenantA, userA, 'Original');
       await round();
-      const id = eventIdFor(mailboxA, appointment.id);
+      const id = eventIdFor(connA, appointment.id);
       googleA.now = new Date(Date.now() - 30 * 60_000);
       googleA.put(id, { title: 'Older Google edit' });
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -479,18 +516,18 @@ describeDb('google calendar sync on a real database', () => {
     it('is made again from the event’s own marker, and no second appointment appears', async () => {
       const appointment = await addAppointment(tenantA, userA, 'Pushed once');
       await round();
-      await prisma.calendarEventLink.deleteMany({ where: { mailboxId: mailboxA } });
-      await prisma.emailMailbox.update({
-        where: { id: mailboxA },
-        data: { calendarSyncToken: null },
+      await prisma.calendarEventLink.deleteMany({ where: { calendarConnectionId: connA } });
+      await prisma.calendarConnection.update({
+        where: { id: connA },
+        data: { syncToken: null },
       });
 
       const report = await round();
 
       expect(report.imported).toBe(0);
       expect(await prisma.appointment.count({ where: { tenantId: tenantA } })).toBe(1);
-      expect(await linksOf(mailboxA)).toHaveLength(1);
-      expect((await linksOf(mailboxA))[0]).toMatchObject({
+      expect(await linksOf(connA)).toHaveLength(1);
+      expect((await linksOf(connA))[0]).toMatchObject({
         appointmentId: appointment.id,
         origin: 'AURORA',
       });
@@ -499,13 +536,13 @@ describeDb('google calendar sync on a real database', () => {
     it('refuses a second link for one appointment or one event at the database', async () => {
       const appointment = await addAppointment(tenantA, userA, 'Linked');
       await round();
-      const [link] = await linksOf(mailboxA);
+      const [link] = await linksOf(connA);
 
       await expect(
         prisma.calendarEventLink.create({
           data: {
             tenantId: tenantA,
-            mailboxId: mailboxA,
+            calendarConnectionId: connA,
             googleAccount: link.googleAccount,
             appointmentId: appointment.id,
             googleEventId: 'another-event',
@@ -517,7 +554,7 @@ describeDb('google calendar sync on a real database', () => {
         prisma.calendarEventLink.create({
           data: {
             tenantId: tenantA,
-            mailboxId: mailboxA,
+            calendarConnectionId: connA,
             googleAccount: link.googleAccount,
             googleEventId: link.googleEventId,
             origin: 'GOOGLE',
@@ -528,47 +565,47 @@ describeDb('google calendar sync on a real database', () => {
   });
 
   describe('the lease and the reconnect card', () => {
-    it('claims one mailbox at a time: after a tick that found several due, none is left locked', async () => {
+    it('claims one connection at a time: after a tick that found several due, none is left locked', async () => {
       await addAppointment(tenantA, userA, 'A visit');
       await addAppointment(tenantB, userB, 'B visit');
 
       const report = await round();
 
-      // A claim that locked every due mailbox but synced only the first would leave the others locked for
+      // A claim that locked every due connection but synced only the first would leave the others locked for
       // the lease (five minutes) with nothing synced: both must have been synced and released.
       expect(report.mailboxesSynced).toBe(2);
-      const rows = await prisma.emailMailbox.findMany({
-        where: { id: { in: [mailboxA, mailboxB] } },
+      const rows = await prisma.calendarConnection.findMany({
+        where: { id: { in: [connA, connB] } },
       });
-      expect(rows.map((r) => r.calendarLockedUntil)).toEqual([null, null]);
-      expect(rows.every((r) => r.calendarSyncedAt !== null)).toBe(true);
+      expect(rows.map((r) => r.lockedUntil)).toEqual([null, null]);
+      expect(rows.every((r) => r.syncedAt !== null)).toBe(true);
       expect([...googleA.events.values()].map((e) => e.title)).toEqual(['A visit']);
       expect([...googleB.events.values()].map((e) => e.title)).toEqual(['B visit']);
     });
 
-    it('does not touch the mailboxes that are not part of the run', async () => {
+    it('does not touch the connections that are not part of the run', async () => {
       await addAppointment(tenantA, userA, 'Only mine');
 
       await round();
 
-      const others = await prisma.emailMailbox.findMany({ where: { tenantId: tenantC } });
+      const others = await prisma.calendarConnection.findMany({ where: { tenantId: tenantC } });
       expect(others).toHaveLength(12);
       for (const other of others) {
         expect(other).toMatchObject({
-          calendarStatus: 'ACTIVE',
-          calendarNextSyncAt: null,
-          calendarLockedUntil: null,
-          calendarSyncedAt: null,
+          status: 'ACTIVE',
+          nextSyncAt: null,
+          lockedUntil: null,
+          syncedAt: null,
         });
       }
       expect([...googleA.events.values()].map((e) => e.title)).toEqual(['Only mine']);
     });
 
-    it('hands a due mailbox to one worker when two ticks run at once', async () => {
+    it('hands a due connection to one worker when two ticks run at once', async () => {
       googleA.put('ev-9', { title: 'Once', start: soon(30), end: soon(31) });
-      await prisma.emailMailbox.update({
-        where: { id: mailboxB },
-        data: { calendarStatus: 'NEEDS_RECONNECT' },
+      await prisma.calendarConnection.update({
+        where: { id: connB },
+        data: { status: 'NEEDS_RECONNECT' },
       });
 
       const [one, two] = await Promise.all([runCalendarSync(sync), runCalendarSync(sync)]);
@@ -584,13 +621,15 @@ describeDb('google calendar sync on a real database', () => {
       );
 
       const first = await round();
-      const mailbox = await prisma.emailMailbox.findUniqueOrThrow({ where: { id: mailboxA } });
+      const connection = await prisma.calendarConnection.findUniqueOrThrow({
+        where: { id: connA },
+      });
       vi.mocked(googleA.fetchChanges).mockClear();
       const second = await round();
 
       expect(first.reconnects).toBe(1);
-      expect(mailbox.calendarStatus).toBe('NEEDS_RECONNECT');
-      expect(mailbox.calendarLockedUntil).toBeNull();
+      expect(connection.status).toBe('NEEDS_RECONNECT');
+      expect(connection.lockedUntil).toBeNull();
       expect(second.mailboxesSynced).toBe(1); // tenant B's calendar still syncs
       expect(googleA.fetchChanges).not.toHaveBeenCalled(); // tenant A's is left alone until the user reconnects
     });
@@ -599,17 +638,45 @@ describeDb('google calendar sync on a real database', () => {
       googleA.failNext.set('fetchChanges', refusal());
 
       const failed = await round();
-      const backedOff = await prisma.emailMailbox.findUniqueOrThrow({ where: { id: mailboxA } });
+      const backedOff = await prisma.calendarConnection.findUniqueOrThrow({
+        where: { id: connA },
+      });
 
       expect(failed.failures).toBe(1);
-      expect(backedOff.calendarFailureCount).toBe(1);
-      expect(backedOff.calendarNextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 4 * 60_000);
+      expect(backedOff.failureCount).toBe(1);
+      expect(backedOff.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 4 * 60_000);
 
       const good = await round();
-      const healed = await prisma.emailMailbox.findUniqueOrThrow({ where: { id: mailboxA } });
+      const healed = await prisma.calendarConnection.findUniqueOrThrow({
+        where: { id: connA },
+      });
       expect(good.failures).toBe(0);
-      expect(healed.calendarFailureCount).toBe(0);
-      expect(healed.calendarSyncedAt).not.toBeNull();
+      expect(healed.failureCount).toBe(0);
+      expect(healed.syncedAt).not.toBeNull();
+    });
+    it('syncs a user whose mail is Zoho, and never writes their mailbox row (INT-03)', async () => {
+      await addAppointment(tenantA, userA, 'Zoho user visit');
+      const before = await prisma.emailMailbox.findUniqueOrThrow({ where: { id: zohoMailbox } });
+
+      const report = await round();
+
+      expect(report.mailboxesSynced).toBeGreaterThanOrEqual(1);
+      expect([...googleA.events.values()].map((e) => e.title)).toEqual(['Zoho user visit']);
+      const after = await prisma.emailMailbox.findUniqueOrThrow({ where: { id: zohoMailbox } });
+      expect(after).toEqual(before);
+    });
+
+    it('leaves a connection whose credential needs a reconnect, or that is disconnected, alone', async () => {
+      await prisma.providerConnection.updateMany({
+        where: { tenantId: tenantB },
+        data: { status: 'NEEDS_RECONNECT' },
+      });
+      googleB.put('ev-skip', { title: 'Not read', start: soon(30), end: soon(31) });
+
+      await round();
+
+      expect(googleB.log).toEqual([]);
+      expect(await prisma.appointment.count({ where: { tenantId: tenantB } })).toBe(0);
     });
   });
 });

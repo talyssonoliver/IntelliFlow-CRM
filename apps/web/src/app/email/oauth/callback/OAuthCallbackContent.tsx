@@ -17,6 +17,10 @@ import { oauthProviderKey, oauthSendOnlyKey } from '../oauth-session';
 import { PERSONAL_MAILBOX_NOTICE, parsePersonalRefusal } from '../personal-mailbox';
 
 const SETTINGS_PATH = '/email/email-settings';
+/** INT-02: the calendar's own sign-in returns here too (one redirect address), tagged by its state. */
+// Mirrors CALENDAR_STATE_PREFIX in @intelliflow/validators (not imported: this page stays light).
+const CALENDAR_STATE_PREFIX = 'cal_';
+const CALENDAR_SETTINGS_PATH = '/calendar/calendar-settings';
 const RETURN_NAME = { GMAIL: 'google', MICROSOFT: 'microsoft', ZOHO: 'zoho' } as const;
 
 type Provider = keyof typeof RETURN_NAME;
@@ -35,6 +39,7 @@ export default function OAuthCallbackContent() {
   const params = useSearchParams();
   const router = useRouter();
   const complete = trpc.emailMailbox.oauthComplete.useMutation();
+  const completeCalendar = trpc.calendarConnection.oauthComplete.useMutation();
   const restart = trpc.emailMailbox.oauthStart.useMutation();
   // A personal mailbox was signed in: ask once, then sign in again with the confirmation given.
   const [personal, setPersonal] = useState<{
@@ -52,6 +57,23 @@ export default function OAuthCallbackContent() {
 
     const code = params.get('code');
     const state = params.get('state');
+    const forCalendar = Boolean(state?.startsWith(CALENDAR_STATE_PREFIX));
+    if (forCalendar && state) {
+      if (params.get('error') || !code) {
+        router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=denied`);
+        return;
+      }
+      completeCalendar
+        .mutateAsync({ provider: 'GOOGLE', code, state })
+        .then(() => router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=connected`))
+        .catch((error: unknown) => {
+          const refused = /MAILBOX_NOT_ALLOWED/.test(String((error as Error)?.message));
+          router.replace(
+            `${CALENDAR_SETTINGS_PATH}?calendar=${refused ? 'not-allowed' : 'failed'}`
+          );
+        });
+      return;
+    }
     if (params.get('error')) {
       // MVP-011: Google refuses reading for a Workspace domain that does not trust Aurora yet.
       const google = state && sessionStorage.getItem(oauthProviderKey(state)) === 'GMAIL';
@@ -90,7 +112,7 @@ export default function OAuthCallbackContent() {
           'The mailbox could not be connected. The sign-in may have expired or already been used.'
         );
       });
-  }, [authLoading, isAuthenticated, params, router, complete]);
+  }, [authLoading, isAuthenticated, params, router, complete, completeCalendar]);
 
   const continueWithPersonal = async () => {
     if (!personal) return;

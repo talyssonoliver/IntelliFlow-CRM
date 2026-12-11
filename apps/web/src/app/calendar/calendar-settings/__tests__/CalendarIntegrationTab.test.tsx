@@ -26,6 +26,10 @@ vi.mock('@intelliflow/ui', () => ({
   SelectValue: ({ placeholder }: any) => <span>{placeholder}</span>,
 }));
 
+vi.mock('../components/GoogleCalendarConnection', () => ({
+  GoogleCalendarConnection: () => <div data-testid="google-calendar-connection" />,
+}));
+
 import { CalendarIntegrationTab } from '../components/CalendarIntegrationTab';
 import type { CalendarIntegrationSettings } from '../components/CalendarIntegrationTab';
 
