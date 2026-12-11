@@ -722,3 +722,44 @@ describe('createGate: the codex config model is rejected too', () => {
     expect(g.metrics().at(-1)).toMatchObject({ verdict: 'DEFERRED' });
   });
 });
+
+describe('createGate: the reviewer is named before the review (release binding)', () => {
+  function withScript(dir: string, body: string) {
+    const script = path.join(dir, 'ops', 'release', 'release-record.mjs');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, body);
+  }
+
+  it('records the assignment before the model is called and writes the identities', () => {
+    const { dir } = makeRepo({ 'apps/web/src/a.ts': text(A1) });
+    withScript(dir, `console.log('assigned')`);
+    const g = gate(dir);
+    expect(g.run()).toBe(0);
+    expect(g.out()).toMatch(/release assignment: codex\/.*\/review-/);
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(dir, 'artifacts/codex-review/release-assignment.json'), 'utf8')
+    );
+    expect(saved.reviewer).toMatch(/^codex\//);
+    expect(saved.head).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('does not call the model when the assignment is refused', () => {
+    const { dir } = makeRepo({ 'apps/web/src/a.ts': text(A1) });
+    withScript(
+      dir,
+      `console.log('release-record: review not started: the builder and the reviewer are the same.'); process.exitCode = 1`
+    );
+    const g = gate(dir);
+    expect(g.run()).toBe(1);
+    expect(g.codex).not.toHaveBeenCalled();
+    expect(g.claude).not.toHaveBeenCalled();
+    expect(g.out()).toMatch(/REVIEW_REFUSED/);
+  });
+
+  it('a PC without the release guard reviews as before', () => {
+    const { dir } = makeRepo({ 'apps/web/src/a.ts': text(A1) });
+    const g = gate(dir);
+    expect(g.run()).toBe(0);
+    expect(g.out()).toMatch(/release guard not installed/);
+  });
+});

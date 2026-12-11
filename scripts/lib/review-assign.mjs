@@ -1,0 +1,43 @@
+/**
+ * Release binding (LAOS WP-W4-01): name the reviewer BEFORE the model reviews.
+ *
+ * The release guard refuses a merge whose review was made by the session that built the change, or by
+ * a reviewer who was not assigned before the review. So the gate records the assignment first, with
+ * `ops/release/release-record.mjs assign`. That command exits 1 when builder and reviewer are the same
+ * session: the review then does not start.
+ *
+ * Builder: RELEASE_BUILDER ("agent/model/session"), else the branch under a "builder" session.
+ * Reviewer: always a new session of its own: "<codex|claude>/<model>/review-<head12>-<time>".
+ *
+ * A PC without the release guard installed (no release-record.mjs) is a recorded skip, not a failure.
+ * Any other error from the script is shown and does not stop the review: only a refusal does.
+ */
+import path from 'node:path';
+
+export const REPO_NAME = 'IntelliFlow-CRM';
+
+/** @returns {{ok: boolean, refused: boolean, line: string, builder?: string, reviewer?: string}} */
+export function assignReviewer({ spawn, fs, homedir, env, head, branch, reviewer, model, now = () => Date.now() }) {
+  const script = env.RELEASE_RECORD_SCRIPT || path.join(homedir(), 'ops', 'release', 'release-record.mjs');
+  if (!/^[0-9a-f]{40}$/.test(head ?? '')) {
+    return { ok: true, refused: false, line: '[codex-review] release assignment: skipped (no full head commit)\n' };
+  }
+  if (!fs.existsSync(script)) {
+    return { ok: true, refused: false, line: '[codex-review] release assignment: skipped (release guard not installed here)\n' };
+  }
+  const clean = (s) => String(s ?? 'unknown').replace(/[^A-Za-z0-9._-]+/g, '-');
+  const builder = env.RELEASE_BUILDER || `claude/unknown/builder-${clean(branch)}`;
+  const who = `${clean(reviewer)}/${clean(model ?? 'config')}/review-${head.slice(0, 12)}-${now()}`;
+  const r = spawn(process.execPath, [script, 'assign', REPO_NAME, head, '--builder', builder, '--reviewer', who], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+    timeout: 20_000,
+  });
+  const said = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n')[0] ?? '';
+  if (r.status === 0) return { ok: true, refused: false, builder, reviewer: who, line: `[codex-review] release assignment: ${who} reviews ${head.slice(0, 12)}\n` };
+  if (/same/.test(said)) {
+    return { ok: false, refused: true, line: `[codex-review] REVIEW_REFUSED: the reviewer is the same session as the builder (${said}). Set RELEASE_BUILDER to the builder's own session id, or review from another session.\n` };
+  }
+  return { ok: true, refused: false, line: `[codex-review] release assignment: not recorded (${said || `exit ${r.status}`}); the review goes on\n` };
+}
