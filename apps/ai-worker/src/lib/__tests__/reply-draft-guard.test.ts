@@ -1,0 +1,96 @@
+import { describe, it, expect } from 'vitest';
+import {
+  findPlaceholders,
+  findUnsupportedClaims,
+  guardFlags,
+  stripPlaceholders,
+} from '../reply-draft-guard.js';
+
+const NONE = { thread: 'Hello, can you help me?' };
+
+describe('reply-draft guard (register #67-69)', () => {
+  describe('the three real failures are caught', () => {
+    it('flags "[Your name]" and "[Company name]"', () => {
+      expect(findPlaceholders('Best regards,\n[Your name]\n[Company name]')).toEqual([
+        '[Your name]',
+        '[Company name]',
+      ]);
+      expect(guardFlags('Thanks.\n[Your name]', NONE)).toContain('placeholder');
+    });
+
+    it('flags an availability promise that is not in the thread', () => {
+      const body = 'Thanks for getting in touch. We have availability later this week.';
+      expect(guardFlags(body, { thread: 'My boiler is leaking, can someone come?' })).toContain(
+        'availability'
+      );
+    });
+
+    it('flags a plan tier and billing offer that is not in the thread', () => {
+      const body = 'We can look at a smaller plan tier and also monthly billing.';
+      const flags = guardFlags(body, { thread: 'Is there something cheaper for two people?' });
+      expect(flags).toContain('plan');
+    });
+
+    it('flags a currency amount that is not in the thread', () => {
+      expect(guardFlags('The fee is £120 per month.', NONE)).toContain('amount');
+    });
+  });
+
+  describe('the passing drafts stay clean', () => {
+    const drafts: Array<[string, string, string]> = [
+      [
+        'salon reschedule',
+        'Hi Maya, thanks for letting us know. I will check the diary and confirm a new time for your appointment shortly.\n\nBest regards,\nSam',
+        'Hi, I need to move my appointment, I am ill.',
+      ],
+      [
+        'late-delivery apology',
+        'Dear Mr Okoye, I am sorry your order has not arrived. I will look into it with the courier and come back to you.\n\nBest regards',
+        'My order is late and nobody has replied to me.',
+      ],
+      [
+        'vague enquiry',
+        'Thanks for your message. Could you tell me a little more about what you need so I can help?\n\nBest regards,\nSam',
+        'Hi, I have a question about your services.',
+      ],
+    ];
+    it.each(drafts)('%s', (_name, body, thread) => {
+      expect(guardFlags(body, { thread })).toEqual([]);
+    });
+  });
+
+  describe('a claim the thread or the facts support passes', () => {
+    it('price in the thread', () => {
+      const thread = 'You quoted £120 last time, is that still right?';
+      expect(findUnsupportedClaims('Yes, £120 is still right.', { thread })).toEqual([]);
+    });
+    it('slot in the thread', () => {
+      const thread = 'Could you come tomorrow?';
+      expect(findUnsupportedClaims('Yes, tomorrow works.', { thread })).toEqual([]);
+    });
+    it('price or plan in the workspace facts', () => {
+      const facts = { thread: 'How much?', facts: ['Starter plan costs £20 a month'] };
+      expect(findUnsupportedClaims('The Starter plan costs £20 a month.', facts)).toEqual([]);
+    });
+    it('weekday with a time needs the thread or facts', () => {
+      expect(guardFlags('We can do Friday at 3pm.', NONE)).toContain('availability');
+      expect(guardFlags('We can do Friday at 3pm.', { thread: 'Friday at 3pm suits me' })).toEqual(
+        []
+      );
+    });
+  });
+
+  describe('stripPlaceholders', () => {
+    it('drops lines that are only placeholders', () => {
+      expect(stripPlaceholders('Thanks.\n\nBest regards,\n[Your name]\n[Company name]')).toBe(
+        'Thanks.\n\nBest regards,'
+      );
+    });
+    it('strips inline tokens and keeps the rest', () => {
+      expect(stripPlaceholders('Best regards, [Your name] at Acme')).toBe('Best regards, at Acme');
+    });
+    it('leaves a clean body unchanged', () => {
+      expect(stripPlaceholders('Hello.\nBest regards')).toBe('Hello.\nBest regards');
+    });
+  });
+});

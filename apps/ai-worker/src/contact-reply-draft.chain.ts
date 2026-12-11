@@ -11,6 +11,7 @@ import { z } from 'zod';
 import pino from 'pino';
 import { createLLMForTenant } from './lib/llm-factory.js';
 import { sanitizeStringField } from './utils/input-sanitizer.js';
+import { guardFlags, stripPlaceholders, type GuardFlag } from './lib/reply-draft-guard.js';
 
 const logger = pino({
   name: 'contact-reply-draft.chain',
@@ -42,6 +43,10 @@ export interface DraftContactReplyInput {
   tenantId: string;
   emailThread: EmailThreadEntry[];
   userInstructions?: string;
+  /** Who sends the reply and for which business (both optional; read tenant-scoped by the job). */
+  sender?: { name?: string | undefined; company?: string | undefined };
+  /** Workspace facts (prices, hours, plans) the reply may state besides what the thread says. */
+  facts?: string[];
 }
 
 export interface ReplyDraftPayload {
@@ -52,6 +57,8 @@ export interface ReplyDraftPayload {
   modelVersion: string;
   source: 'llm' | 'fallback';
   requiresReview: boolean;
+  /** Names of the guard checks the draft tripped (no draft text); empty when it is clean. */
+  guardFlags?: GuardFlag[];
 }
 
 export type DraftContactReplyResult =
@@ -91,10 +98,40 @@ function buildFallback(thread: EmailThreadEntry[]): ReplyDraftPayload {
   };
 }
 
+/** Rules every draft follows; the sender line is added when the name or company is known. */
+export function buildSystemPrompt(
+  sender: DraftContactReplyInput['sender'],
+  instructions: string | undefined
+): string {
+  const who = [
+    sender?.name ? `The reply is sent by ${sender.name}.` : '',
+    sender?.company ? `They write for the business "${sender.company}".` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const signing = sender?.name
+    ? `Sign off with the name ${sender.name}.`
+    : 'No sender name is known: end with "Best regards" alone.';
+  return [
+    'You draft an email reply to a CRM contact. Return: draftSubject, draftBody, ' +
+      'tone (formal|friendly|direct), confidence (0-1).',
+    'Drafts are reviewed by humans before sending — never imply auto-send.',
+    who,
+    'Rules:',
+    '- Reply in the language of the latest inbound message.',
+    '- Answer every question the contact asked.',
+    '- Never state prices, fees, availability, dates, services, policies or offers that are not in the thread; say you will confirm them instead.',
+    `- Never write bracketed placeholders such as [Your name] or [Company name]. ${signing}`,
+    instructions ? `User instructions: ${instructions}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 export async function draftContactReply(
   input: DraftContactReplyInput
 ): Promise<DraftContactReplyResult> {
-  const { tenantId, emailThread, userInstructions } = input;
+  const { tenantId, emailThread, userInstructions, sender, facts } = input;
 
   if (!emailThread || emailThread.length === 0) {
     return { success: false, reason: 'no-thread-context' };
@@ -109,11 +146,7 @@ export async function draftContactReply(
     const raw = await structured.invoke([
       {
         role: 'system',
-        content:
-          'You draft an email reply to a CRM contact. Return: draftSubject, draftBody, ' +
-          'tone (formal|friendly|direct), confidence (0-1). ' +
-          'Drafts are reviewed by humans before sending — never imply auto-send. ' +
-          (instructions ? `User instructions: ${instructions}` : ''),
+        content: buildSystemPrompt(sender, instructions),
       },
       {
         role: 'user',
@@ -128,16 +161,24 @@ export async function draftContactReply(
     }
 
     const confidence = clamp01(parsed.data.confidence);
+    // Backstop: placeholders never reach the owner; unsupported claims flag the draft for review.
+    const draftBody = stripPlaceholders(parsed.data.draftBody);
+    const flags = guardFlags(parsed.data.draftBody, {
+      thread: sanitized.map((e) => `${e.subject ?? ''} ${e.body}`).join('\n'),
+      facts: [...(facts ?? []), sender?.company ?? ''],
+    });
+    if (flags.length > 0) logger.warn({ tenantId, flags }, 'reply-draft guard flags');
     return {
       success: true,
       draft: {
         draftSubject: parsed.data.draftSubject,
-        draftBody: parsed.data.draftBody,
+        draftBody,
         tone: parsed.data.tone,
         confidence,
         modelVersion: parsed.data.modelVersion ?? DEFAULT_MODEL_VERSION,
         source: 'llm',
-        requiresReview: confidence < 0.6,
+        requiresReview: confidence < 0.6 || flags.some((f) => f !== 'placeholder'),
+        guardFlags: flags,
       },
     };
   } catch (err) {

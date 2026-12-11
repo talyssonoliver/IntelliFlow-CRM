@@ -140,4 +140,71 @@ describe('ContactReplyDraftChain (IFC-312)', () => {
     const joined = JSON.stringify(messages);
     expect(joined).toContain('short and professional');
   });
+
+  describe('MVP-012 prompt and guard', () => {
+    const thread = [
+      { from: 'c@example.invalid', subject: 'Hi', body: 'Can you help?', at: '2026-01-01' },
+    ];
+    async function run(payload: object, extra: object = {}) {
+      const invoke = vi.fn().mockResolvedValue({ ...LLM_PAYLOAD, ...payload });
+      createLLMForTenant.mockResolvedValueOnce({ withStructuredOutput: vi.fn(() => ({ invoke })) });
+      const mod = await import('../contact-reply-draft.chain.js');
+      const out = await mod.draftContactReply({
+        contactId: 'c-1',
+        tenantId: 't-1',
+        emailThread: thread,
+        ...extra,
+      });
+      return { out, system: String(invoke.mock.calls[0]?.[0]?.[0]?.content ?? '') };
+    }
+
+    it('puts the sender name and company in the prompt when given', async () => {
+      const { system } = await run(
+        {},
+        { sender: { name: 'Ana Silva', company: 'Silva Plumbing' } }
+      );
+      expect(system).toContain('Ana Silva');
+      expect(system).toContain('Silva Plumbing');
+      expect(system).not.toContain('Best regards" alone');
+    });
+
+    it('omits them and signs "Best regards" alone when absent', async () => {
+      const { system } = await run({});
+      expect(system).not.toContain('The reply is sent by');
+      expect(system).not.toContain('for the business');
+      expect(system).toContain('end with "Best regards" alone');
+    });
+
+    it('carries the language, answer-all, no-invention and no-placeholder rules', async () => {
+      const { system } = await run({});
+      expect(system).toContain('language of the latest inbound message');
+      expect(system).toContain('Answer every question');
+      expect(system).toContain(
+        'Never state prices, fees, availability, dates, services, policies or offers'
+      );
+      expect(system).toContain('Never write bracketed placeholders');
+    });
+
+    it('strips placeholders from the stored body', async () => {
+      const { out } = await run({
+        draftBody: 'Happy to help.\n\nBest regards,\n[Your name]\n[Company name]',
+      });
+      expect(out.success && out.draft.draftBody).toBe('Happy to help.\n\nBest regards,');
+    });
+
+    it('flags an unsupported claim and requires review', async () => {
+      const { out } = await run({
+        draftBody: 'We have availability later this week.',
+        confidence: 0.9,
+      });
+      expect(out.success && out.draft.guardFlags).toContain('availability');
+      expect(out.success && out.draft.requiresReview).toBe(true);
+    });
+
+    it('a clean draft has no flags', async () => {
+      const { out } = await run({ draftBody: 'Happy to help, tell me more.', confidence: 0.9 });
+      expect(out.success && out.draft.guardFlags).toEqual([]);
+      expect(out.success && out.draft.requiresReview).toBe(false);
+    });
+  });
 });
