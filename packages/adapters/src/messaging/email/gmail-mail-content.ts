@@ -16,8 +16,8 @@ import {
   type MailAttachmentMeta,
 } from './mail-content';
 import { firstPart, type GmailApiMessage, type GmailApiPart } from './gmail-mail-reader';
+import { googleEndpoints } from './oauth-endpoints';
 
-const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const REQUEST_TIMEOUT_MS = 30_000;
 /** Gmail's 403 reasons that mean a quota, not a dead token (reconnecting cannot fix them). */
 const GMAIL_THROTTLED = /rateLimitExceeded|dailyLimitExceeded|userRateLimitExceeded/i;
@@ -121,7 +121,7 @@ export async function gmailHtml(
 async function get(fetchImpl: typeof fetch, accessToken: string, path: string): Promise<Response> {
   let response: Response;
   try {
-    response = await fetchImpl(`${GMAIL_API}${path}`, {
+    response = await fetchImpl(`${googleEndpoints().gmailApi}${path}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });

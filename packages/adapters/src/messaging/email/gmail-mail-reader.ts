@@ -20,8 +20,8 @@ import { MailboxTransportError } from './mailbox-errors';
 import { displayName, zohoAddresses as headerAddresses, zohoBodyText } from './zoho-text';
 import { safeSegment, type MailContent } from './mail-content';
 import { gmailAttachmentMeta, gmailHtml, gmailHtmlPart } from './gmail-mail-content';
+import { googleEndpoints } from './oauth-endpoints';
 
-const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const REQUEST_TIMEOUT_MS = 30_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HEADERS = [
@@ -143,7 +143,7 @@ async function apiError(response: Response): Promise<Error> {
 async function gmailGet<T>(fetchImpl: typeof fetch, accessToken: string, path: string): Promise<T> {
   let response: Response;
   try {
-    response = await fetchImpl(`${GMAIL_API}${path}`, {
+    response = await fetchImpl(`${googleEndpoints().gmailApi}${path}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
