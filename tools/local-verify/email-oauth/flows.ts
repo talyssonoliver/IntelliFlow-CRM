@@ -7,7 +7,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserContext, Page, Request } from '@playwright/test';
 import type { FakeIdentity, FakeProvider, ProviderId } from './fake-provider';
-import { type Seeder, type TestUser, trpcMutation, trpcQuery } from './seed';
+import type { Seeder, TestUser } from './seed';
+import { trpcMutation, trpcQuery } from './trpc';
+import {
+  type FlowFacts,
+  PROVIDER_LABEL,
+  type Recorder,
+  newRecorder,
+  recorderHandlers,
+  withinWindow,
+} from './verdicts';
+
+export { PROVIDER_LABEL };
 
 /** The "My mailbox" card; the page has a second one for the company mailbox with its own buttons. */
 export function myMailbox(page: Page) {
@@ -22,12 +33,6 @@ export async function declineCookies(page: Page): Promise<void> {
     .catch(() => undefined);
 }
 
-export const PROVIDER_LABEL: Record<ProviderId, string> = {
-  GMAIL: 'Google',
-  MICROSOFT: 'Microsoft',
-  ZOHO: 'Zoho Mail',
-};
-
 const VIEWPORTS = {
   '390': { width: 390, height: 844 },
   desktop: { width: 1440, height: 900 },
@@ -35,43 +40,22 @@ const VIEWPORTS = {
 
 type ViewportName = keyof typeof VIEWPORTS;
 
-export interface Recorder {
-  failed: Array<{ method: string; url: string; failure: string }>;
-  aborted: number;
-  badStatus: Array<{ status: number; url: string }>;
-  requests: number;
-}
-
-export function newRecorder(): Recorder {
-  return { failed: [], aborted: 0, badStatus: [], requests: 0 };
-}
-
-/** Counts failed requests and 4xx/5xx answers from this run's web app and API (not the fake). */
+/** Wires the pure request recorder (verdicts.ts) to a Playwright page. */
 export function watch(page: Page, recorder: Recorder, origins: string[]): () => void {
-  const ours = (url: string) => origins.some((origin) => url.startsWith(origin));
-  const onRequest = () => {
-    recorder.requests += 1;
-  };
-  const onFailed = (request: Request) => {
-    if (!ours(request.url())) return;
-    const failure = request.failure()?.errorText ?? 'unknown';
-    // A page that navigates away cancels its own in-flight fetches; that is not a failed request.
-    if (failure === 'net::ERR_ABORTED') {
-      recorder.aborted += 1;
-      return;
-    }
-    recorder.failed.push({ method: request.method(), url: request.url(), failure });
-  };
-  const onResponse = (response: { status(): number; url(): string }) => {
-    if (ours(response.url()) && response.status() >= 400) {
-      recorder.badStatus.push({ status: response.status(), url: response.url() });
-    }
-  };
-  page.on('request', onRequest);
+  const h = recorderHandlers(recorder, origins);
+  const onFailed = (request: Request) =>
+    h.onFailed({
+      url: request.url(),
+      method: request.method(),
+      failure: request.failure()?.errorText ?? null,
+    });
+  const onResponse = (response: { status(): number; url(): string }) =>
+    h.onResponse({ status: response.status(), url: response.url() });
+  page.on('request', h.onRequest);
   page.on('requestfailed', onFailed);
   page.on('response', onResponse);
   return () => {
-    page.off('request', onRequest);
+    page.off('request', h.onRequest);
     page.off('requestfailed', onFailed);
     page.off('response', onResponse);
   };
@@ -143,22 +127,7 @@ export interface FlowContext {
   captures: Capture[];
 }
 
-export interface FlowResult {
-  provider: ProviderId;
-  address: string;
-  connected: boolean;
-  recorder: Recorder;
-  sentFrom: string | null;
-  sentFromMatches: boolean;
-  replyLatencyMs: number | null;
-  replyWithinInterval: boolean;
-  threadMessagesInApi: number;
-  threadShownInUi: boolean;
-  revokedAtProvider: boolean;
-  disconnectedInDb: boolean;
-  tokenClearedInDb: boolean;
-  detail: string[];
-}
+export type FlowResult = FlowFacts;
 
 interface MailboxRow {
   status: string;
@@ -320,8 +289,7 @@ export async function runProviderFlow(
       ctx.syncWindowMs * 2 + 10_000
     );
     result.replyLatencyMs = arrived ? Date.now() - repliedAt : null;
-    result.replyWithinInterval =
-      result.replyLatencyMs !== null && result.replyLatencyMs <= ctx.syncWindowMs;
+    result.replyWithinInterval = withinWindow(result.replyLatencyMs, ctx.syncWindowMs);
     if (!arrived) {
       detail.push('the reply was not stored by the inbox sync');
       return result;

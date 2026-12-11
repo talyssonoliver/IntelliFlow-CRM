@@ -21,7 +21,6 @@ import {
   declineCookies,
   mailboxRow,
   myMailbox,
-  PROVIDER_LABEL,
   runProviderFlow,
   signIn,
   type Capture,
@@ -40,16 +39,22 @@ import {
   waitForApi,
   waitForWeb,
 } from './infra';
-import { Seeder, trpcMutation, trpcQuery, type TestUser } from './seed';
+import { Seeder, type TestUser } from './seed';
+import { trpcMutation, trpcQuery } from './trpc';
 import type { Managed } from './stack';
-
-const PROVIDERS: ProviderId[] = ['GMAIL', 'MICROSOFT', 'ZOHO'];
-
-interface Check {
-  name: string;
-  passed: boolean;
-  evidence: string;
-}
+import {
+  buildAttestation,
+  bundleVerdict,
+  evaluateIsolation,
+  notAvailableVerdict,
+  onlyGoogle,
+  PROVIDER_LABEL,
+  PROVIDERS,
+  reportFlow,
+  syncWindowMs,
+  type Check,
+  type ListedMail,
+} from './verdicts';
 
 function repoRoot(): string {
   return process.cwd();
@@ -88,68 +93,12 @@ function relaunchUnderSlot(): boolean {
   return true;
 }
 
-type CheckFn = (name: string, passed: boolean, evidence: string) => void;
-
-function reportFlow(r: FlowResult, syncWindowMs: number, check: CheckFn): void {
-  const label = PROVIDER_LABEL[r.provider];
-  check(
-    `${label}: connect through the fake sign-in`,
-    r.connected,
-    `Connected badge and ${r.address} shown`
+function needsBuild(config: RunConfig, root: string, argv: string[]): boolean {
+  return (
+    argv.includes('--build') ||
+    !hasWebBuild(config) ||
+    !fs.existsSync(path.join(root, 'apps/api/dist/main.js'))
   );
-  check(
-    `${label}: send from the connected mailbox`,
-    r.sentFrom !== null && r.sentFromMatches,
-    `provider received the mail, From ${r.sentFrom ?? 'none'}`
-  );
-  check(
-    `${label}: reply appears within one sync interval`,
-    r.replyWithinInterval,
-    `reply stored ${latencyText(r.replyLatencyMs)} after it reached the provider (window ${String(syncWindowMs)} ms)`
-  );
-  check(
-    `${label}: the thread shows both messages`,
-    r.threadShownInUi && r.threadMessagesInApi >= 2,
-    `API thread has ${String(r.threadMessagesInApi)} messages; sent text and reply text visible in the page: ${String(r.threadShownInUi)}`
-  );
-  check(
-    `${label}: disconnect`,
-    r.disconnectedInDb && r.tokenClearedInDb,
-    `mailbox DISCONNECTED ${String(r.disconnectedInDb)}, refresh token cleared ${String(r.tokenClearedInDb)}, provider told to revoke ${String(r.revokedAtProvider)}`
-  );
-  check(
-    `${label}: 0 failed requests`,
-    r.recorder.failed.length === 0 && r.recorder.badStatus.length === 0,
-    `${String(r.recorder.requests)} requests to the web app and API, ${String(r.recorder.failed.length)} failed, ` +
-      `${String(r.recorder.badStatus.length)} answered 4xx or 5xx, ${String(r.recorder.aborted)} cancelled by navigation` +
-      failureList(r)
-  );
-  for (const line of r.detail) console.log(`      ${line}`);
-}
-
-function latencyText(ms: number | null): string {
-  return ms === null ? 'never' : String(ms) + ' ms';
-}
-
-function failureList(r: FlowResult): string {
-  const lines = [
-    ...r.recorder.failed.map((f) => [f.method, new URL(f.url).pathname, f.failure].join(' ')),
-    ...r.recorder.badStatus.map((b) => String(b.status) + ' ' + new URL(b.url).pathname),
-  ];
-  return lines.length === 0 ? '' : ': ' + lines.slice(0, 6).join('; ');
-}
-
-function onlyGoogle(env: Record<string, string>): Record<string, string> {
-  const copy = { ...env };
-  for (const key of Object.keys(copy)) {
-    if (
-      key.startsWith('EMAIL_OAUTH_MICROSOFT_CLIENT') ||
-      key.startsWith('EMAIL_OAUTH_ZOHO_CLIENT')
-    ) {
-      delete copy[key];
-    }
-  }
-  return copy;
 }
 
 async function main(): Promise<number> {
@@ -157,11 +106,7 @@ async function main(): Promise<number> {
   const config = loadConfig(process.env, root);
   if (relaunchUnderSlot()) return relaunchResult;
   // The slot queue removes apps/*/.next when an exclusive hold ends, so the builds happen inside this hold.
-  if (
-    process.argv.includes('--build') ||
-    !hasWebBuild(config) ||
-    !fs.existsSync(path.join(root, 'apps/api/dist/main.js'))
-  ) {
+  if (needsBuild(config, root, process.argv)) {
     console.log('building the API and the web app (this takes several minutes)');
     buildAll(config);
     if (process.argv.includes('--build')) return 0;
@@ -184,13 +129,9 @@ async function main(): Promise<number> {
 
   // Before any browser: the built web app must call this run's API and no other host.
   const bundle = checkWebBundle(config);
-  check(
-    'The web bundle calls only this run (local API, no deployed host)',
-    bundle.apiHostFound && bundle.forbidden.length === 0,
-    `${String(bundle.filesScanned)} files scanned, local API host ${bundle.apiHostFound ? 'found' : 'MISSING'}, ` +
-      `${String(bundle.forbidden.length)} deployed hosts found`
-  );
-  if (!bundle.apiHostFound || bundle.forbidden.length > 0) {
+  const bundleCheck = bundleVerdict(bundle);
+  check(bundleCheck.name, bundleCheck.passed, bundleCheck.evidence);
+  if (!bundleCheck.passed) {
     console.error(bundle.forbidden.slice(0, 5).join('\n'));
     return 1;
   }
@@ -287,25 +228,16 @@ async function main(): Promise<number> {
       .first()
       .textContent({ timeout: 10_000 })
       .catch(() => null);
-    const googleOnly = {
-      googleButton: true,
-      microsoftButton: await myMailbox(page)
+    const notAvailable = notAvailableVerdict({
+      copy: notYetText,
+      microsoftButtons: await myMailbox(page)
         .getByRole('button', { name: 'Connect Microsoft', exact: true })
         .count(),
-      zohoButton: await myMailbox(page)
+      zohoButtons: await myMailbox(page)
         .getByRole('button', { name: 'Connect Zoho Mail', exact: true })
         .count(),
-    };
-    check(
-      'Not-available copy appears when a provider is not configured',
-      notYetText !== null &&
-        /Microsoft/.test(notYetText) &&
-        /Zoho/.test(notYetText) &&
-        !/Google/.test(notYetText) &&
-        googleOnly.microsoftButton === 0 &&
-        googleOnly.zohoButton === 0,
-      `with only Google configured: copy "${notYetText ?? 'ABSENT'}", Connect Microsoft buttons ${String(googleOnly.microsoftButton)}, Connect Zoho Mail buttons ${String(googleOnly.zohoButton)}`
-    );
+    });
+    check(notAvailable.name, notAvailable.passed, notAvailable.evidence);
     await page.screenshot({ path: path.join(shotsDir, 'not-configured-desktop.png') });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(400);
@@ -351,7 +283,7 @@ async function main(): Promise<number> {
       webUrl: u.web,
       apiUrl: u.api,
       shotsDir,
-      syncWindowMs: config.mailboxIntervalMs + config.tickIntervalMs,
+      syncWindowMs: syncWindowMs(config.mailboxIntervalMs, config.tickIntervalMs),
       captures,
     };
 
@@ -375,7 +307,10 @@ async function main(): Promise<number> {
       );
     }
 
-    for (const r of results) reportFlow(r, flow.syncWindowMs, check);
+    for (const r of results) {
+      reportFlow(r, flow.syncWindowMs, check);
+      for (const line of r.detail) console.log(`      ${line}`);
+    }
     check(
       'Tenant B (Gmail) connected, sent and received',
       resultB.connected && resultB.replyLatencyMs !== null,
@@ -383,18 +318,16 @@ async function main(): Promise<number> {
     );
 
     // ---- stage 4: tenant isolation --------------------------------------------------------------
-    await runIsolation({
+    for (const c of await gatherIsolation({
       seeder,
       users,
       userB,
-      identities,
       identityB,
-      customers,
-      results,
-      resultB,
+      customer: customers.GMAIL,
       api: u.api,
-      check,
-    });
+    })) {
+      check(c.name, c.passed, c.evidence);
+    }
 
     // Tenant B disconnects through the API (its UI path is the same as A's).
     await trpcMutation(u.api, userB, 'emailMailbox.disconnect', { scope: 'USER' });
@@ -406,17 +339,7 @@ async function main(): Promise<number> {
     );
 
     // ---- evidence ---------------------------------------------------------------------------------
-    writeAttestation({
-      config,
-      checks,
-      results,
-      resultB,
-      captures,
-      shotsDir,
-      startedAt,
-      bundle,
-      flow,
-    });
+    writeAttestation({ config, checks, shotsDir, startedAt, windowMs: flow.syncWindowMs });
     const failed = checks.filter((c) => !c.passed);
     console.log(
       `\n${String(checks.length - failed.length)} of ${String(checks.length)} checks passed`
@@ -431,227 +354,87 @@ interface IsolationArgs {
   seeder: Seeder;
   users: Record<ProviderId, TestUser>;
   userB: TestUser;
-  identities: Record<ProviderId, FakeIdentity>;
   identityB: FakeIdentity;
-  customers: Record<ProviderId, FakeIdentity>;
-  results: FlowResult[];
-  resultB: FlowResult;
+  customer: FakeIdentity;
   api: string;
-  check: (name: string, passed: boolean, evidence: string) => void;
 }
 
-async function runIsolation(args: IsolationArgs): Promise<void> {
-  const { seeder, users, userB, check, api } = args;
+/** Reads the database and the API for the two workspaces; the verdicts are in verdicts.ts. */
+async function gatherIsolation(args: IsolationArgs): Promise<Check[]> {
+  const { seeder, users, userB, api } = args;
   const tenantA = users.GMAIL.tenantId;
   const tenantB = userB.tenantId;
-
-  // Mail: nothing of one tenant in the other; the same customer address exists in both.
   const rows = await seeder.query<{ tenantId: string; n: bigint }>(
     `SELECT "tenantId", count(*) AS n FROM email_records WHERE "fromEmail" = $1 OR "toEmail" = $1 GROUP BY "tenantId"`,
-    args.customers.GMAIL.address
+    args.customer.address
   );
-  const counts = new Map(rows.map((r) => [r.tenantId, Number(r.n)]));
-  check(
-    'Isolation: the same customer address has mail in both workspaces, kept apart',
-    (counts.get(tenantA) ?? 0) >= 2 && (counts.get(tenantB) ?? 0) >= 2,
-    `rows for ${args.customers.GMAIL.address}: workspace A ${String(counts.get(tenantA) ?? 0)}, workspace B ${String(counts.get(tenantB) ?? 0)}`
-  );
-
   const crossing = await seeder.query<{ n: bigint }>(
     `SELECT count(*) AS n FROM email_records r
        JOIN email_mailboxes m ON m.id = r."mailboxId"
       WHERE r."tenantId" <> m."tenantId"`
   );
-  check(
-    "Isolation: no mail row points at another workspace's mailbox",
-    Number(crossing[0]?.n ?? 0) === 0,
-    `${String(crossing[0]?.n ?? 0)} crossing rows`
-  );
-
-  // Mail seen through the API: A never lists B's subjects, B never lists A's.
-  type Listed = { emails: Array<{ id: string; subject: string; threadId?: string | null }> };
-  const listA = await trpcQuery<Listed>(api, users.GMAIL, 'email.listEmails', {
+  const listA = await trpcQuery<ListedMail>(api, users.GMAIL, 'email.listEmails', {
     limit: 100,
     offset: 0,
   });
-  const listB = await trpcQuery<Listed>(api, userB, 'email.listEmails', { limit: 100, offset: 0 });
-  const subjectsA = new Set(listA.emails.map((e) => e.subject));
-  const subjectsB = new Set(listB.emails.map((e) => e.subject));
-  const overlap = [...subjectsA].filter((s) => subjectsB.has(s));
-  check(
-    'Isolation: each workspace lists only its own mail through the API',
-    listA.emails.length > 0 && listB.emails.length > 0 && overlap.length === 0,
-    `workspace A lists ${String(listA.emails.length)} mails, workspace B ${String(listB.emails.length)}, subjects in both: ${String(overlap.length)}`
-  );
-
-  // Threads: B asks for A's thread id and gets nothing.
-  const aReply = listA.emails.find((e) => e.subject.toLowerCase().startsWith('re:'));
-  const aThread = aReply?.threadId ?? aReply?.id ?? '';
+  const listB = await trpcQuery<ListedMail>(api, userB, 'email.listEmails', {
+    limit: 100,
+    offset: 0,
+  });
+  const reply = listA.emails.find((e) => e.subject.toLowerCase().startsWith('re:'));
+  const threadId = reply?.threadId ?? reply?.id ?? '';
   // A refusal counts as nothing returned.
-  const leaked = await trpcQuery<{ emails: unknown[] }>(api, userB, 'email.getThread', {
-    threadId: aThread,
+  const leakedMessages = await trpcQuery<{ emails: unknown[] }>(api, userB, 'email.getThread', {
+    threadId,
   }).then(
     (t) => t.emails.length,
     () => 0
   );
-  check(
-    "Isolation: workspace B cannot read workspace A's thread",
-    aThread !== '' && leaked === 0,
-    `asked for A's thread ${aThread === '' ? '(none found)' : 'by id'}: ${String(leaked)} messages returned`
-  );
-
-  // Tokens: every connected mailbox has its own encrypted token, and none is readable by SQL as a plain secret.
-  const tokens = await seeder.query<{
-    tenantId: string;
-    refreshToken: string | null;
-    status: string;
-  }>(
-    `SELECT "tenantId", "refreshToken", status FROM email_mailboxes WHERE "tenantId" IN ($1, $2)`,
+  const mailboxes = await seeder.query<{ tenantId: string; refreshToken: string | null }>(
+    `SELECT "tenantId", "refreshToken" FROM email_mailboxes WHERE "tenantId" IN ($1, $2)`,
     tenantA,
     tenantB
   );
-  const stored = tokens.map((t) => t.refreshToken).filter((t): t is string => !!t);
-  const bToken = tokens.find((t) => t.tenantId === tenantB)?.refreshToken ?? null;
-  const aTokens = tokens.filter((t) => t.tenantId === tenantA).map((t) => t.refreshToken);
-  check(
-    'Isolation: tokens are separate per mailbox and stored encrypted (v1: format)',
-    bToken !== null &&
-      !aTokens.includes(bToken) &&
-      new Set(stored).size === stored.length &&
-      stored.every((t) => t.startsWith('v1:')),
-    `${String(stored.length)} stored tokens still held, ${String(new Set(stored).size)} distinct, B's token not in A's rows: ${String(bToken !== null && !aTokens.includes(bToken))}`
-  );
-
   const mine = await trpcQuery<{ mailbox?: { fromAddress?: string } | null }>(
     api,
     userB,
     'emailMailbox.getMine'
   );
-  check(
-    'Isolation: workspace B sees only its own mailbox',
-    mine.mailbox?.fromAddress === args.identityB.address,
-    `getMine for B returns ${mine.mailbox?.fromAddress ?? 'none'}`
-  );
+  return evaluateIsolation({
+    tenantA,
+    tenantB,
+    customerAddress: args.customer.address,
+    identityBAddress: args.identityB.address,
+    rowsPerTenant: rows.map((r) => ({ tenantId: r.tenantId, n: Number(r.n) })),
+    crossingRows: Number(crossing[0]?.n ?? 0),
+    listA,
+    listB,
+    leakedMessages,
+    mailboxes,
+    mineForB: mine.mailbox?.fromAddress,
+  });
 }
 
 interface AttestationArgs {
   config: RunConfig;
   checks: Check[];
-  results: FlowResult[];
-  resultB: FlowResult;
-  captures: Capture[];
   shotsDir: string;
   startedAt: Date;
-  bundle: ReturnType<typeof checkWebBundle>;
-  flow: FlowContext;
+  windowMs: number;
 }
 
 function writeAttestation(a: AttestationArgs): void {
-  const byName = (prefix: string) => a.checks.filter((c) => c.name.startsWith(prefix));
-  const allPass = (list: Check[]) => list.length > 0 && list.every((c) => c.passed);
-  const failedRequests = a.checks.filter((c) => c.name.endsWith('0 failed requests'));
-  const replies = a.checks.filter((c) => c.name.endsWith('reply appears within one sync interval'));
-  const perProvider = PROVIDERS.map((p) => PROVIDER_LABEL[p]).map((label) =>
-    a.checks.filter((c) => c.name.startsWith(`${label}:`))
-  );
-  const notAvail = a.checks.filter((c) => c.name.includes('Not-available copy'));
-  const isolation = a.checks.filter((c) => c.name.startsWith('Isolation'));
-
-  const files = fs
-    .readdirSync(a.shotsDir)
-    .filter((f) => f.endsWith('.png') && !f.startsWith('_'))
-    .sort();
-  const hashes: Record<string, string> = {};
-  for (const f of files) {
-    hashes[`.specify/sprints/sprint-26/attestations/MVP-001/screenshots/${f}`] = sha256(
-      path.join(a.shotsDir, f)
-    );
-  }
-  const kpi = (name: string, target: string, list: Check[]) => ({
-    kpi: name,
-    target,
-    actual: list.map((c) => `${c.name}: ${c.passed ? 'yes' : 'NO'} (${c.evidence})`).join(' | '),
-    met: allPass(list),
+  const files = fs.readdirSync(a.shotsDir).filter((f) => f.endsWith('.png') && !f.startsWith('_'));
+  const attestation = buildAttestation({
+    checks: a.checks,
+    mailboxIntervalMs: a.config.mailboxIntervalMs,
+    tickIntervalMs: a.config.tickIntervalMs,
+    windowMs: a.windowMs,
+    startedAt: a.startedAt,
+    now: new Date(),
+    screenshotFiles: files,
+    hashOf: (f) => sha256(path.join(a.shotsDir, f)),
   });
-  const kpis = [
-    kpi(
-      '0 failed requests on Email Settings across the three connect flows in the end-to-end run',
-      '0',
-      failedRequests
-    ),
-    kpi(
-      'A reply appears in the thread within one sync interval',
-      `within ${String(a.flow.syncWindowMs)} ms in this run (mailbox interval ${String(a.config.mailboxIntervalMs)} ms plus a ${String(a.config.tickIntervalMs)} ms tick); the product default is 5 minutes`,
-      replies
-    ),
-    kpi(
-      'Each provider has an automated connect, send, receive and disconnect test',
-      '3 of 3',
-      perProvider.flat()
-    ),
-    kpi(
-      "The 'not available' copy shows only when a provider is not configured",
-      'only when not configured',
-      notAvail
-    ),
-  ];
-  const met = kpis.filter((k) => k.met).length;
-  const allChecksPass = a.checks.every((c) => c.passed);
-  const attestation = {
-    $schema: '../../../../../apps/project-tracker/docs/metrics/schemas/attestation.schema.json',
-    schema_version: '1.0.0',
-    task_id: 'MVP-001',
-    run_id: `mvp-001-e2e-${a.startedAt.toISOString().slice(0, 10)}`,
-    attestor: 'Claude Code (claude-sonnet-5-5), MVP-001 closing-proof lane for Aurora',
-    attestation_timestamp: new Date().toISOString(),
-    verdict: allChecksPass ? 'PASS' : 'PARTIAL',
-    context_acknowledgment: {
-      files_read: [],
-      invariants_acknowledged: [
-        'Run on a local build (next build and next start for the web app; the built API node dist/main.js in development mode, because production mode needs the licensed IFC_LICENSE_KEY) with a made-up workspace; the sign-in provider and the mail APIs are a fake (tools/local-verify/email-oauth/fake-provider.ts) behind the EMAIL_OAUTH_*_BASE_URL overrides. No real account, no deployed URL, no production database.',
-        'The fake checks client id and secret, redirect URI, PKCE S256, one-use codes, bearer scopes and revoked refresh tokens, and the real adapters run against it (7 unit tests). A real-account smoke test per provider does not block the row (owner ruling 11/12/2026) and was not run.',
-        `The mailbox sync wait was shortened for the run with EMAIL_INBOX_SYNC_MAILBOX_INTERVAL_MS (${String(a.config.mailboxIntervalMs)} ms) and the tick with EMAIL_INBOX_SYNC_INTERVAL_MS (${String(a.config.tickIntervalMs)} ms). The product default stays 5 minutes.`,
-      ],
-      acknowledged_at: new Date().toISOString(),
-    },
-    evidence_summary: {
-      artifacts_verified: files.length,
-      kpis_met: met,
-      kpis_missed: kpis.length - met,
-    },
-    artifact_hashes: hashes,
-    manual_verification: {
-      performed_by: 'Claude Code (claude-sonnet-5-5), MVP-001 lane',
-      performed_at: new Date().toISOString(),
-      review_notes:
-        'Screenshots are of the made-up workspace on the local build, at 390px and 1440px, per provider: connect button, connected, sent, thread, disconnected.',
-      items_checked: a.checks.map((c) => `${c.passed ? 'PASS' : 'FAIL'} ${c.name}: ${c.evidence}`),
-    },
-    validation_results: [
-      {
-        name: 'MVP-001 email end-to-end run (Google, Microsoft, Zoho; fake provider; local production build)',
-        command: 'pnpm e2e:email-oauth',
-        exit_code: allChecksPass ? 0 : 1,
-        passed: allChecksPass,
-        timestamp: new Date().toISOString(),
-      },
-    ],
-    gate_results: [
-      { gate_id: 'local-production-build-e2e', passed: allChecksPass },
-      { gate_id: 'isolation-two-tenants', passed: allPass(isolation) },
-    ],
-    kpi_results: kpis,
-    definition_of_done_items: [
-      {
-        criterion:
-          'Screenshots at 390px and desktop of connect, the sent message and the thread, per provider',
-        met: files.length >= 30,
-      },
-      { criterion: 'A real-account smoke test per provider does not block the row', met: true },
-    ],
-    notes:
-      'Generated by tools/local-verify/email-oauth/run.ts. Rerun with pnpm e2e:email-oauth (needs a local test database, local Supabase and Redis; see the README next to the script).',
-  };
   fs.writeFileSync(
     path.join(a.config.evidenceDir, 'attestation.json'),
     `${JSON.stringify(attestation, null, 2)}\n`
