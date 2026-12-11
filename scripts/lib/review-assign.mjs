@@ -35,6 +35,18 @@ export function assignReviewer({ spawn, fs, homedir, env, head, branch }) {
     return { ok: false, refused: true, line: `[codex-review] REVIEW_REFUSED: RELEASE_BUILDER must be agent/model/session (got "${String(env.RELEASE_BUILDER).slice(0, 40)}"), or the review can never be bound to its builder.\n` };
   }
   const who = `codex-review/gate/review-${head.slice(0, 12)}`;
+  // The guard's `assign` stamps a new time on every call, and a stamp later than a recorded review makes the
+  // head unmergeable. So an assignment already on the head's record, for this builder and reviewer, is kept as it is.
+  const dir = env.RELEASE_AGENTS_DIR || path.join(homedir(), 'ops', 'agents');
+  try {
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, 'release-records', `${REPO_NAME}-${head}.json`), 'utf8').replace(/^\uFEFF/, ''));
+    const last = (id) => String(id?.session ?? '').trim().toLowerCase();
+    if (stored.assignment?.head === head && last(stored.assignment.reviewer) === last({ session: who.split('/').slice(2).join('/') }) && last(stored.assignment.builder) === last({ session: builder.split('/').slice(2).join('/') })) {
+      return { ok: true, refused: false, builder, reviewer: who, line: `[codex-review] release assignment: already recorded for ${head.slice(0, 12)}, kept\n` };
+    }
+  } catch {
+    // no record yet, or one that cannot be read: assign below
+  }
   const r = spawn(process.execPath, [script, 'assign', REPO_NAME, head, '--builder', builder, '--reviewer', who], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],

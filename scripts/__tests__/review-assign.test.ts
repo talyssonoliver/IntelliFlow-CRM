@@ -139,6 +139,39 @@ describe('assignReviewer', () => {
     expect(r.refused).toBe(true);
   });
 
+  it('keeps an assignment already on the record: the guard would stamp a later time and unbind the review', () => {
+    const t = setup('throw new Error("must not run")');
+    const dir = path.join(t.home, 'ops', 'agents', 'release-records');
+    fs.mkdirSync(dir, { recursive: true });
+    const who = { agent: 'codex-review', model: 'gate', session: `review-${HEAD.slice(0, 12)}` };
+    const builder = { agent: 'claude', model: 'unknown', session: 'builder-feat-x' };
+    fs.writeFileSync(
+      path.join(dir, `IntelliFlow-CRM-${HEAD}.json`),
+      JSON.stringify({ assignment: { head: HEAD, at: 'x', builder, reviewer: who } })
+    );
+    const r = t.call();
+    expect(r.ok).toBe(true);
+    expect(r.line).toMatch(/already recorded/);
+  });
+
+  it('assigns again when the recorded assignment is for another builder or head', () => {
+    const t = setup('');
+    fs.writeFileSync(t.script, echoArgs(t.home));
+    const dir = path.join(t.home, 'ops', 'agents', 'release-records');
+    fs.mkdirSync(dir, { recursive: true });
+    const stored = {
+      head: HEAD,
+      builder: { session: 'someone-else' },
+      reviewer: { session: `review-${HEAD.slice(0, 12)}` },
+    };
+    fs.writeFileSync(
+      path.join(dir, `IntelliFlow-CRM-${HEAD}.json`),
+      JSON.stringify({ assignment: stored })
+    );
+    t.call();
+    expect(fs.existsSync(path.join(t.home, 'args.json'))).toBe(true);
+  });
+
   it('a failure whose text merely contains "same" is not a refusal', () => {
     const t = setup(
       `console.log('release-record: C:/Users/samedi/ops/agents/x.json is locked (EEXIST)'); process.exitCode = 1`
