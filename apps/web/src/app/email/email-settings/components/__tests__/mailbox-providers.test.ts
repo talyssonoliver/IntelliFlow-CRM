@@ -4,6 +4,9 @@ import { connectionFailureHelp } from '../connection-help';
 import {
   isPersonalMicrosoftAddress,
   MAILBOX_PROVIDERS,
+  MICROSOFT_PERSONAL_ADDRESS_MESSAGE,
+  microsoftPersonalAddressMessage,
+  microsoftPersonalNote,
   oneClickNotYet,
   providerById,
   providerByServer,
@@ -54,6 +57,15 @@ describe('MAILBOX_PROVIDERS', () => {
     ['pat@mylive.example.invalid', false],
   ])('recognises %s as a personal Microsoft address: %s', (address, expected) => {
     expect(isPersonalMicrosoftAddress(address)).toBe(expected);
+  });
+
+  it('drives the Outlook, Hotmail or Live copy from whether Microsoft sign-in is set up', () => {
+    expect(microsoftPersonalNote(false)).toBe('Not available yet');
+    expect(microsoftPersonalNote(true)).toBeUndefined();
+    expect(microsoftPersonalAddressMessage(false)).toBe(MICROSOFT_PERSONAL_ADDRESS_MESSAGE);
+    expect(microsoftPersonalAddressMessage(false)).toContain("isn't available yet");
+    expect(microsoftPersonalAddressMessage(true)).toContain('Use Connect Microsoft instead.');
+    expect(microsoftPersonalAddressMessage(true)).not.toContain("isn't available yet");
   });
 
   it('keeps the wording for what is not offered yet in one place, with no date', () => {

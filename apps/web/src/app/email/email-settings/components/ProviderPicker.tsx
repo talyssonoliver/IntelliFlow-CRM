@@ -4,10 +4,11 @@
  * Step one of mailbox setup: who provides your email. The route for a business
  * address on the customer's own domain comes first, because that is most people.
  */
-import { Label, cn } from '@intelliflow/ui';
+import { Button, Label, cn } from '@intelliflow/ui';
 import {
   MAILBOX_PROVIDERS,
   MICROSOFT_PERSONAL,
+  microsoftPersonalNote,
   oneClickNotYet,
   type MailboxProvider,
   type MailboxProviderId,
@@ -24,6 +25,8 @@ export interface ProviderPickerProps {
   idPrefix: string;
   value: MailboxProviderId | null;
   onChange: (id: MailboxProviderId) => void;
+  /** Microsoft sign-in is set up on this server (drives the Outlook, Hotmail or Live choice). */
+  microsoftAvailable?: boolean;
 }
 
 function Option({
@@ -82,7 +85,12 @@ function Option({
   );
 }
 
-export function ProviderPicker({ idPrefix, value, onChange }: Readonly<ProviderPickerProps>) {
+export function ProviderPicker({
+  idPrefix,
+  value,
+  onChange,
+  microsoftAvailable = false,
+}: Readonly<ProviderPickerProps>) {
   const name = `${idPrefix}-provider`;
   const option = (
     p: Pick<MailboxProvider, 'label' | 'hint'> & { id: MailboxProviderId; note?: string }
@@ -104,15 +112,57 @@ export function ProviderPicker({ idPrefix, value, onChange }: Readonly<ProviderP
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {option(CUSTOM)}
         {MAILBOX_PROVIDERS.flatMap((p) =>
-          p.id === 'microsoft365' ? [option(p), option(MICROSOFT_PERSONAL)] : [option(p)]
+          p.id === 'microsoft365'
+            ? [
+                option(p),
+                option({ ...MICROSOFT_PERSONAL, note: microsoftPersonalNote(microsoftAvailable) }),
+              ]
+            : [option(p)]
         )}
       </div>
     </fieldset>
   );
 }
 
+export interface MicrosoftPersonalGuideProps {
+  /** Microsoft sign-in is set up on this server. */
+  available?: boolean;
+  onConnect?: () => void;
+  pending?: boolean;
+}
+
 /** Personal Microsoft mail: nothing to fill in, because no password can work. */
-export function MicrosoftPersonalGuide() {
+export function MicrosoftPersonalGuide({
+  available = false,
+  onConnect,
+  pending = false,
+}: Readonly<MicrosoftPersonalGuideProps>) {
+  if (available && onConnect) {
+    return (
+      <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+        <p className="font-medium text-foreground">
+          Outlook, Hotmail and Live need Microsoft sign-in
+        </p>
+        <p className="text-muted-foreground">
+          Microsoft only accepts its own sign-in for these addresses, so no password is needed. Sign
+          in with Microsoft and Aurora sends from your address.
+        </p>
+        <Button type="button" size="sm" disabled={pending} onClick={onConnect}>
+          Connect Microsoft
+        </Button>
+        <p>
+          <a
+            href={MICROSOFT_PERSONAL.docsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary underline underline-offset-4"
+          >
+            Microsoft help
+          </a>
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
       <p className="font-medium text-foreground">

@@ -48,6 +48,14 @@ export const GMAIL_MAILBOX_SCOPES = [
   GOOGLE_CALENDAR_EVENTS_SCOPE,
 ] as const;
 
+/** MVP-011: the permissions a re-test asks for; sending stays as already granted. */
+export const GMAIL_READ_CHECK_SCOPES = [
+  'openid',
+  'email',
+  'https://www.googleapis.com/auth/gmail.readonly',
+  GOOGLE_CALENDAR_EVENTS_SCOPE,
+] as const;
+
 export const MICROSOFT_MAILBOX_SCOPES = [
   'offline_access',
   'User.Read',
@@ -200,10 +208,21 @@ export class OAuthMailboxClient {
     return this.config.clientId;
   }
 
-  /** `sendOnly` (Gmail): ask for sending only, after a domain refused the read permission. */
-  authorizationUrl(args: { state: string; codeChallenge: string; sendOnly?: boolean }): string {
-    const scopes =
-      this.provider === 'GMAIL' && args.sendOnly ? GMAIL_SEND_ONLY_SCOPES : this.scopes;
+  /**
+   * `sendOnly` (Gmail): ask for sending only, after a domain refused the read permission.
+   * `readCheck` (Gmail): ask only for the read and calendar permissions and keep what the account
+   * already granted (include_granted_scopes), to re-test once the domain's admin trusted Aurora.
+   */
+  authorizationUrl(args: {
+    state: string;
+    codeChallenge: string;
+    sendOnly?: boolean;
+    readCheck?: boolean;
+  }): string {
+    const readCheck = this.provider === 'GMAIL' && args.readCheck === true && !args.sendOnly;
+    let scopes = this.scopes;
+    if (this.provider === 'GMAIL' && args.sendOnly) scopes = GMAIL_SEND_ONLY_SCOPES;
+    if (readCheck) scopes = GMAIL_READ_CHECK_SCOPES;
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,
@@ -217,6 +236,7 @@ export class OAuthMailboxClient {
       // A refresh token is only issued with offline access + consent.
       params.set('access_type', 'offline');
       params.set('prompt', 'consent');
+      if (readCheck) params.set('include_granted_scopes', 'true');
       return `${googleEndpoints().authorize}?${params.toString()}`;
     }
     params.set('response_mode', 'query');
