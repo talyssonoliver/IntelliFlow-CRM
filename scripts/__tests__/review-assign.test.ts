@@ -121,14 +121,18 @@ describe('assignReviewer', () => {
     expect(r.refused).toBe(true);
   });
 
-  it.each([['claude/opus'], ['x'], ['//']])(
-    'refuses a malformed RELEASE_BUILDER %j before the review',
-    (b) => {
-      const t = setup('throw new Error("must not run")');
-      const r = t.call({ env: { RELEASE_BUILDER: b } });
-      expect(r.refused).toBe(true);
-    }
-  );
+  it.each([
+    ['claude/opus'],
+    ['x'],
+    ['//'],
+    ['claude//session/child'],
+    ['/opus/s'],
+    ['claude/opus/ '],
+  ])('refuses a malformed RELEASE_BUILDER %j before the review', (b) => {
+    const t = setup('throw new Error("must not run")');
+    const r = t.call({ env: { RELEASE_BUILDER: b } });
+    expect(r.refused).toBe(true);
+  });
 
   it('refuses when RELEASE_BUILDER is the reviewer identity in another case or with spaces', () => {
     const t = setup(
