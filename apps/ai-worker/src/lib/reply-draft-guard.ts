@@ -22,12 +22,17 @@ const PLAN =
 const WEEKDAY = '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?';
 const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
 const TIME = String.raw`\d{1,2}(?::\d{2})?\s?(?:am|pm)\b`;
+/** A time after a weekday: "4pm", "4:00 pm", "16:00", or a bare hour after at/after/before/from. */
+const SLOT_TIME = String.raw`(?:\b(?:at|after|before|from|around|by|until)\s+\d{1,2}(?::\d{2})?(?:\s?[ap]m)?|\b\d{1,2}(?::\d{2})?\s?[ap]m|\b\d{2}:\d{2})\b`;
+const WEEKDAY_SLOT = new RegExp(`\\b${WEEKDAY}\\b[^.\\n]{0,40}?${SLOT_TIME}`, 'gi');
+/** A sentence that only defers ("I will check / confirm / look into / get back to you"). */
+const DEFERRAL =
+  /\b(?:i|we)(?:'ll|'m| will| am| shall| can)?\s+(?:be\s+)?(?:check|checking|confirm|confirming|look|looking|find out|finding out|get back|getting back|see|seeing|come back)\b/i;
 /**
  * A stated slot or offer, not a deferral: a weekday or date with a time, "we have availability /
  * space / a slot", or "available on/at". "I will check this week's availability" is not flagged.
  */
 const AVAILABILITY = [
-  new RegExp(`\\b${WEEKDAY}\\b[^.\\n]{0,20}\\b${TIME}`, 'gi'),
   new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s(?:of\\s)?${MONTH}\\b[^.\\n]{0,20}\\b${TIME}`, 'gi'),
   /\bwe (?:do )?have (?:some |good )?(?:availability|space|a slot|slots|openings?)\b/gi,
   /\bavailable (?:on|at)\b/gi,
@@ -69,24 +74,61 @@ export function stripPlaceholders(body: string): string {
     .trim();
 }
 
+/** The hour and minute of a time written 4, 4pm, 4 pm, 16:00 or 4:00pm (12-hour clock). */
+function timeKey(hours: string, minutes: string | undefined): string {
+  return `${Number(hours) % 12}:${minutes ?? '00'}`;
+}
+
+/** Every time the thread and facts mention, normalised. */
+function timesIn(haystack: string): Set<string> {
+  const keys = new Set<string>();
+  for (const m of haystack.matchAll(/\b(\d{1,2})(?::(\d{2}))?\s?(?:am|pm)?\b/g)) {
+    keys.add(timeKey(m[1] ?? '0', m[2]));
+  }
+  return keys;
+}
+
+/** A weekday-and-time slot is supported when its weekday and its normalised time are both there. */
+function slotSupported(slot: string, haystack: string, times: Set<string>): boolean {
+  const days = slot.match(new RegExp(WEEKDAY, 'gi')) ?? [];
+  const time = [...slot.matchAll(/(\d{1,2})(?::(\d{2}))?\s?(?:am|pm)?\b/gi)].pop();
+  if (!time) return false;
+  const dayOk = days.every((d) => haystack.includes(normalise(d).replace(/s$/, '')));
+  return dayOk && times.has(timeKey(time[1] ?? '0', time[2]));
+}
+
+/** The sentences of the draft that are not deferrals ("I will check our availability ..."). */
+function statedSentences(body: string): string {
+  return body
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((sentence) => !DEFERRAL.test(sentence))
+    .join(' ');
+}
+
 /** Claims in the draft that appear neither in the thread nor in the facts. */
 export function findUnsupportedClaims(
   body: string,
   facts: GuardFacts
 ): Array<{ flag: GuardFlag; text: string }> {
   const haystack = normalise([facts.thread, ...(facts.facts ?? [])].join('\n'));
-  const groups: Array<[GuardFlag, RegExp[]]> = [
-    ['amount', [AMOUNT]],
-    ['plan', [PLAN]],
-    ['availability', AVAILABILITY],
+  const stated = statedSentences(body);
+  const groups: Array<[GuardFlag, RegExp[], string]> = [
+    ['amount', [AMOUNT], body],
+    ['plan', [PLAN], body],
+    ['availability', AVAILABILITY, stated],
   ];
   const found: Array<{ flag: GuardFlag; text: string }> = [];
-  for (const [flag, patterns] of groups) {
+  for (const [flag, patterns, text] of groups) {
     for (const re of patterns) {
-      for (const match of body.match(new RegExp(re.source, re.flags)) ?? []) {
+      for (const match of text.match(new RegExp(re.source, re.flags)) ?? []) {
         if (!haystack.includes(normalise(match))) found.push({ flag, text: match.trim() });
       }
     }
+  }
+  const times = timesIn(haystack);
+  for (const slot of stated.match(new RegExp(WEEKDAY_SLOT.source, 'gi')) ?? []) {
+    if (!slotSupported(slot, haystack, times))
+      found.push({ flag: 'availability', text: slot.trim() });
   }
   return found;
 }

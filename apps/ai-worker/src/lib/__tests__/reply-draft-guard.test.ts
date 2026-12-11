@@ -129,4 +129,38 @@ describe('reply-draft guard (register #67-69)', () => {
       ).toEqual([]);
     });
   });
+
+  describe('times are compared normalised (register #71)', () => {
+    const salon = 'I will check our availability for next week on Tuesday or Wednesday after 4pm.';
+    const thread = 'Hi, I need to rebook my colour, ideally Tuesday or Wednesday after 4';
+
+    it('the salon sentence does not flag against its thread', () => {
+      expect(guardFlags(salon, { thread })).toEqual([]);
+    });
+
+    it('a stated slot (not a deferral) is supported by the same weekday and time in other forms', () => {
+      const stated = 'We can do Tuesday at 4pm.';
+      for (const form of ['Tuesday after 4', 'Tuesday 4 pm', 'tuesday 16:00', 'Tuesday 4:00PM']) {
+        expect(guardFlags(stated, { thread: `Could you do ${form}?` })).toEqual([]);
+      }
+    });
+
+    it('a different time is not supported', () => {
+      expect(guardFlags('We can do Tuesday at 5pm.', { thread: 'Tuesday after 4' })).toContain(
+        'availability'
+      );
+    });
+
+    it('a slot on a weekday and time the thread lacks still flags', () => {
+      expect(
+        guardFlags('We have a slot on Thursday at 10am.', {
+          thread: 'Can you fit me in on Monday?',
+        })
+      ).toContain('availability');
+    });
+
+    it('the deferral form never flags, even with a weekday and time', () => {
+      expect(guardFlags(salon, NONE)).toEqual([]);
+    });
+  });
 });
