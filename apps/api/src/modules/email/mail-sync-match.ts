@@ -25,6 +25,18 @@ export interface MatchMailbox {
 }
 
 /**
+ * `ada+invoices@client.example` is `ada@client.example` for the many providers that ignore a `+tag`
+ * (Gmail, Google Workspace, Microsoft 365, Zoho, Fastmail ...): the person who writes from a tagged
+ * address is the one the CRM knows by the plain one. Null when the address has no tag.
+ */
+export function withoutPlusTag(email: string): string | null {
+  const at = email.lastIndexOf('@');
+  const plus = email.indexOf('+');
+  if (at < 1 || plus < 1 || plus > at) return null;
+  return `${email.slice(0, plus)}${email.slice(at)}`;
+}
+
+/**
  * The lead or contact the sender is, in the mailbox's tenant; null when neither. A personal mailbox
  * (`ownerId` set) matches only the people its owner owns (register #64): mail is linked to a lead or
  * contact, and so becomes visible to whoever can see them, so it must never be linked to a person
@@ -36,15 +48,20 @@ async function matchSender(
   email: string,
   ownerId?: string | null
 ): Promise<{ contactId: string | null; leadId: string | null } | null> {
-  const where = {
-    tenantId,
-    email: { equals: email, mode: 'insensitive' },
-    ...(ownerId ? { ownerId } : {}),
-  };
-  const contact = await deps.prisma.contact.findFirst({ where, select: { id: true } });
-  if (contact) return { contactId: contact.id, leadId: null };
-  const lead = await deps.prisma.lead.findFirst({ where, select: { id: true } });
-  return lead ? { contactId: null, leadId: lead.id } : null;
+  // The address as written first, then without its +tag: an exact match is never overruled.
+  for (const address of [email, withoutPlusTag(email)]) {
+    if (!address) continue;
+    const where = {
+      tenantId,
+      email: { equals: address, mode: 'insensitive' },
+      ...(ownerId ? { ownerId } : {}),
+    };
+    const contact = await deps.prisma.contact.findFirst({ where, select: { id: true } });
+    if (contact) return { contactId: contact.id, leadId: null };
+    const lead = await deps.prisma.lead.findFirst({ where, select: { id: true } });
+    if (lead) return { contactId: null, leadId: lead.id };
+  }
+  return null;
 }
 
 /**
@@ -76,7 +93,11 @@ export async function anyoneRestricted(
   const own = (mailbox.accountAddress ?? mailbox.fromAddress).toLowerCase();
   const people = new Set([message.fromAddress, ...message.to, ...message.cc]);
   for (const email of people) {
-    if (email && email !== own && (await deps.isRestricted(mailbox.tenantId, email))) return true;
+    if (!email || email === own) continue;
+    // A restriction on ada@x also covers ada+tag@x, which counterparty() treats as the same person.
+    for (const address of [email, withoutPlusTag(email)]) {
+      if (address && (await deps.isRestricted(mailbox.tenantId, address))) return true;
+    }
   }
   return false;
 }
