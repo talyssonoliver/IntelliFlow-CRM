@@ -1,0 +1,12 @@
+# Same run AFTER the fix (ai-worker rebuilt from the fixed job): Ollama still unreachable. The job completed and stored nothing.
+"msg":"reply-draft skipped — no model answer, placeholder not stored"
+ stored_drafts 
+---------------
+             0
+(1 row)
+
+ enquiry_mails 
+---------------
+             1
+(1 row)
+

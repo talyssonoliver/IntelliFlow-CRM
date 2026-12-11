@@ -166,7 +166,10 @@ export default function LeadList({ initialData: serverData }: LeadListProps = {}
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [scoreFilter, setScoreFilter] = useState<string>('');
-  const [sortOrder, setSortOrder] = useState<string>('newest');
+  // MVP-014: the "Waiting for reply" list opens oldest first, like the dashboard card.
+  const [sortOrder, setSortOrder] = useState<string>(() =>
+    searchParams?.get('segment') === 'waiting' ? 'oldest' : 'newest'
+  );
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 10;
 
@@ -192,6 +195,7 @@ export default function LeadList({ initialData: serverData }: LeadListProps = {}
   // Reset to page 1 whenever the scope (view/segment) changes.
   useEffect(() => {
     setCurrentPage(1);
+    if (scope.segment === 'waiting') setSortOrder('oldest');
   }, [scope.view, scope.segment]);
 
   const [showConvertDialog, setShowConvertDialog] = useState(false);
