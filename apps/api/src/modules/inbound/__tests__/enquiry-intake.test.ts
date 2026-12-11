@@ -263,45 +263,24 @@ describe('stampLead from the first inbox event', () => {
     expect(updateMany).not.toHaveBeenCalled();
   });
 
-  it('a delayed delivery (source time 3 days old) still recovers: the window follows the write time', async () => {
-    const recordedAt = new Date('2026-12-11T10:00:00.000Z');
+  it('a lead not proven to belong to this submission is never stamped, whatever the event says', async () => {
+    // Another submission for the same email, even with an event and a known source time:
+    // creation-time proximity proves nothing about who owns the lead.
     const { updateMany, prisma: p } = build({
       occurredAt: first,
-      payload: {
-        actorClass: 'likely_human',
-        actorReason: null,
-        recordedAt: recordedAt.toISOString(),
-      },
+      payload: { actorClass: 'likely_human', actorReason: null, recordedAt: first.toISOString() },
     });
     await stampLead(
       p,
       'lead-1',
       't1',
-      { submissionId: 'sub-1', receivedAt: new Date('2026-12-11T12:00:00.000Z') },
-      { existingLead: true }
-    );
-    const call = updateMany.mock.calls[0]![0] as {
-      where: { createdAt: { gte: Date; lte: Date } };
-      data: Record<string, unknown>;
-    };
-    expect(call.data).toMatchObject({ receivedAt: first });
-    expect(call.where.createdAt.gte.getTime()).toBeLessThan(recordedAt.getTime());
-    expect(call.where.createdAt.lte.getTime()).toBeGreaterThan(recordedAt.getTime());
-  });
-
-  it('an event with no write time cannot vouch for an existing lead', async () => {
-    const { updateMany, prisma: p } = build({ occurredAt: first, payload: {} });
-    await stampLead(
-      p,
-      'lead-1',
-      't1',
-      { submissionId: 'sub-1', receivedAt },
-      { existingLead: true }
+      { submissionId: 'sub-2', receivedAt },
+      { existingLead: true, sourceTimeKnown: true }
     );
     expect(updateMany).not.toHaveBeenCalled();
   });
 
-  it('a retry with no source time recovers a failed stamp from the original event', async () => {
+  it('a retry of the same submission recovers a failed stamp from its first event', async () => {
     const { updateMany, prisma: p } = build({
       occurredAt: first,
       payload: { actorClass: 'likely_human', actorReason: null, recordedAt: first.toISOString() },
@@ -311,32 +290,22 @@ describe('stampLead from the first inbox event', () => {
       'lead-1',
       't1',
       { submissionId: 'sub-1', receivedAt: new Date('2026-12-08T15:00:00.000Z') },
-      { existingLead: true }
+      { existingLead: true, sameSubmission: true }
     );
     const call = updateMany.mock.calls[0]![0] as {
-      where: { createdAt: { gte: Date; lte: Date } };
+      where: Record<string, unknown>;
       data: Record<string, unknown>;
     };
     expect(call.data).toMatchObject({ receivedAt: first, actorClass: 'likely_human' });
-    // Only a lead created just after that event: a later replay's event is refused.
-    expect(call.where.createdAt.gte.getTime()).toBeLessThan(first.getTime());
-    expect(call.where.createdAt.lte.getTime()).toBeGreaterThan(first.getTime());
+    expect(call.where).toEqual({
+      id: 'lead-1',
+      tenantId: 't1',
+      receivedAt: null,
+      actorClass: null,
+    });
   });
 
-  it('a duplicate-email call with a known source time still needs the event window', async () => {
-    const { updateMany, prisma: p } = build({ occurredAt: first, payload: {} });
-    await stampLead(
-      p,
-      'lead-1',
-      't1',
-      { submissionId: 'sub-2', receivedAt },
-      { existingLead: true, sourceTimeKnown: true }
-    );
-    // The event has no write time, and this is another enquiry: nothing may be written.
-    expect(updateMany).not.toHaveBeenCalled();
-  });
-
-  it('the same submission with its own source time stamps without the window', async () => {
+  it('the same submission with no event but its own source time stamps from this call', async () => {
     const { updateMany, prisma: p } = build(null);
     await stampLead(
       p,
@@ -345,19 +314,19 @@ describe('stampLead from the first inbox event', () => {
       { submissionId: 'sub-1', receivedAt },
       { existingLead: true, sourceTimeKnown: true, sameSubmission: true }
     );
-    const call = updateMany.mock.calls[0]![0] as {
-      where: Record<string, unknown>;
-      data: Record<string, unknown>;
-    };
-    expect(call.data).toMatchObject({ receivedAt });
-    expect(call.where.createdAt).toBeUndefined();
+    expect(data(updateMany)).toMatchObject({ receivedAt });
   });
 
-  it('skips a lead younger than the window so its creating call stamps it', async () => {
+  it('the same submission with no event and no source time is left alone', async () => {
     const { updateMany, prisma: p } = build(null);
-    await stampLead(p, 'lead-1', 't1', { receivedAt }, { minLeadAgeMs: 120_000 });
-    const where = (updateMany.mock.calls[0]![0] as { where: Record<string, unknown> }).where;
-    expect(where.createdAt).toEqual({ lt: expect.any(Date) });
+    await stampLead(
+      p,
+      'lead-1',
+      't1',
+      { submissionId: 'sub-1', receivedAt },
+      { existingLead: true, sameSubmission: true }
+    );
+    expect(updateMany).not.toHaveBeenCalled();
   });
 
   it('logs the error name only, never its message', async () => {

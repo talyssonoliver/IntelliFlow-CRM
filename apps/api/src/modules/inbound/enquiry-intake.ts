@@ -206,19 +206,13 @@ export async function startReplyTimer(
  * only while its column is still NULL, so a retry or a replay never moves it. Best effort:
  * the lead is already safe, so a failure is logged, never thrown, and the next retry fills it.
  */
-/** The original event is written just before its lead: the lead dates from this window after it. */
-const ORIGINAL_EVENT_SKEW_MS = 60 * 1000;
-const ORIGINAL_EVENT_WINDOW_MS = 10 * 60 * 1000;
-
 export interface StampOptions {
-  /** The lead was found, not created by this call: stamp it only from a real source time. */
+  /** The lead was found, not created by this call. */
   readonly existingLead?: boolean;
   /** The payload carried a usable source time (not a fallback to now). */
   readonly sourceTimeKnown?: boolean;
-  /** This call carries the same submission that created the lead (a replay, not a duplicate). */
+  /** The lead was found by this submission's own tag: it belongs to this enquiry. */
   readonly sameSubmission?: boolean;
-  /** Skip a lead younger than this: its creating call stamps it with its own time. */
-  readonly minLeadAgeMs?: number;
 }
 
 export async function stampLead(
@@ -246,27 +240,14 @@ export async function stampLead(
         actor = normaliseActor(p.actorClass, p.actorReason);
       }
     }
-    // A replay of a lead stored before the columns must not invent a time. Without a source
-    // time on this call, only the ORIGINAL delivery's event can vouch for one: it was written
-    // just before the lead (the lead was created after it). An event written by a later replay
-    // of an older lead is dated after the lead and is refused by the window below.
-    const createdAt: { lt?: Date; gte?: Date; lte?: Date } = {};
-    // The same submission again with its own source time vouches for itself. Any other
-    // existing-lead call (a duplicate email from another enquiry, or no source time) must
-    // be vouched for by the event's write time: never stamp another enquiry's time or class.
-    const selfVouched = options.sameSubmission === true && options.sourceTimeKnown === true;
-    if (options.existingLead === true && !selfVouched) {
-      if (!first) return;
-      const recorded = Date.parse(
-        String((first.payload as { recordedAt?: unknown } | null)?.recordedAt ?? '')
-      );
-      // An event with no write time cannot vouch for the lead's age: leave the lead alone.
-      if (Number.isNaN(recorded)) return;
-      createdAt.gte = new Date(recorded - ORIGINAL_EVENT_SKEW_MS);
-      createdAt.lte = new Date(recorded + ORIGINAL_EVENT_WINDOW_MS);
-    }
-    if (options.minLeadAgeMs !== undefined) {
-      createdAt.lt = new Date(Date.now() - options.minLeadAgeMs);
+    // A lead that already existed is stamped only when it is PROVEN to belong to this
+    // submission (found by the submission's own tag: `sameSubmission`). Creation-time
+    // proximity proves nothing, so a duplicate-email enquiry never stamps an older lead.
+    // The first event of this submission holds its time and class; without one, this call's
+    // own time counts only when it is a real source time (not a fallback to now).
+    if (options.existingLead === true) {
+      if (options.sameSubmission !== true) return;
+      if (!first && options.sourceTimeKnown !== true) return;
     }
     // ONE conditional write: both columns come from the same enquiry or neither is written,
     // so two concurrent submissions can never mix one's time with the other's class.
@@ -276,7 +257,6 @@ export async function stampLead(
         tenantId,
         receivedAt: null,
         actorClass: null,
-        ...(Object.keys(createdAt).length > 0 ? { createdAt } : {}),
       },
       data: {
         receivedAt,

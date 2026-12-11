@@ -1334,13 +1334,8 @@ export const inboundRouter = createTRPCRouter({
           });
           if (existing) {
             await recordSubmission(ctx, input, existing.id, tenantId, true);
-            // NULL-only: an older enquiry's received time and class are never moved.
-            // A lead made seconds ago by a concurrent submission is stamped by its creator.
-            await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry, {
-              existingLead: true,
-              sourceTimeKnown,
-              minLeadAgeMs: 2 * 60 * 1000,
-            });
+            // A duplicate email is ANOTHER enquiry: the older lead keeps its own received time
+            // and class (its creating call, or a replay of that submission, stamps them).
             await startTimer(existing.id);
             return {
               leadId: existing.id,
