@@ -163,4 +163,22 @@ describe('reply-draft guard (register #67-69)', () => {
       expect(guardFlags(salon, NONE)).toEqual([]);
     });
   });
+
+  describe('a deferral clause does not exempt a clause that asserts a slot', () => {
+    it.each([
+      'I will check, and we have a slot on Thursday at 10am.',
+      "I'll confirm the price but we are available on Friday at 9.",
+    ])('flags: %s', (body) => {
+      expect(guardFlags(body, NONE)).toContain('availability');
+    });
+
+    it.each([
+      "I will check this week's availability and confirm whether we can visit this week.",
+      'I will confirm availability once I have them.',
+      "I'm checking our availability for this Thursday and Friday morning and will confirm which appointment times are open.",
+      'I will check our availability for next week on Tuesday or Wednesday after 4pm.',
+    ])('still does not flag the deferral: %s', (body) => {
+      expect(guardFlags(body, NONE)).toEqual([]);
+    });
+  });
 });

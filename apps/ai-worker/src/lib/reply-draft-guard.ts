@@ -97,11 +97,24 @@ function slotSupported(slot: string, haystack: string, times: Set<string>): bool
   return dayOk && times.has(timeKey(time[1] ?? '0', time[2]));
 }
 
-/** The sentences of the draft that are not deferrals ("I will check our availability ..."). */
+/** A clause that asserts a slot or offer; a deferral elsewhere in the sentence never exempts it. */
+const ASSERTS_SLOT = /\b(?:we have|there is|there's|(?:available|free) (?:on|at))\b/i;
+const CLAUSE_SPLIT = /, and |, but | and | but |; | - /i;
+
+/**
+ * The text the availability check reads: whole sentences, except that in a sentence holding a
+ * deferral ("I will check ...") each clause is judged alone; a deferral clause is skipped unless it
+ * also asserts a slot, and every other clause is kept.
+ */
 function statedSentences(body: string): string {
   return body
     .split(/(?<=[.!?])\s+|\n+/)
-    .filter((sentence) => !DEFERRAL.test(sentence))
+    .flatMap((sentence) => {
+      if (!DEFERRAL.test(sentence)) return [sentence];
+      return sentence
+        .split(CLAUSE_SPLIT)
+        .filter((clause) => !DEFERRAL.test(clause) || ASSERTS_SLOT.test(clause));
+    })
     .join(' ');
 }
 
