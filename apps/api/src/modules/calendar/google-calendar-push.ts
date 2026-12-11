@@ -10,7 +10,7 @@
  *   own event alone. An event Google no longer has is not a reason to cancel the appointment here:
  *   the pull cancels it when Google reports the deletion.
  * - No guests are written, so Google never emails anyone on the user's behalf.
- * - Every query carries the mailbox's tenant and the user: only the user's own appointments go out.
+ * - Every query carries the connection's tenant and the user: only the user's own appointments go out.
  *
  * One item failing on its own (Google refused one event) is counted and the round goes on; a
  * withdrawn permission or a rate limit stops the round and is thrown for the caller to handle.
@@ -51,13 +51,13 @@ const RETRY_MAX_MS = 24 * 60 * 60_000;
 const IN_FLIGHT_MS = 60_000;
 
 /**
- * The id an Aurora appointment's event is created with in a mailbox's calendar. Google keeps ids
+ * The id an Aurora appointment's event is created with in a connection's calendar. Google keeps ids
  * unique per calendar and accepts the characters 0-9 and a-v (base32hex), 5 to 1024 of them: a sha-256
  * in hex fits. The same appointment always gets the same id, so a create whose answer was lost and is
  * tried again finds its own event (409) instead of making a second one.
  */
-export function eventIdFor(mailboxId: string, appointmentId: string): string {
-  return createHash('sha256').update(`${mailboxId}:${appointmentId}`).digest('hex');
+export function eventIdFor(calendarConnectionId: string, appointmentId: string): string {
+  return createHash('sha256').update(`${calendarConnectionId}:${appointmentId}`).digest('hex');
 }
 
 /**
@@ -153,7 +153,7 @@ function eligible(ctx: SyncContext, link: any): boolean {
 }
 
 /**
- * Pages the mailbox's links that match `where` by id and runs `work` on each one `wants` and that is
+ * Pages the connection's links that match `where` by id and runs `work` on each one `wants` and that is
  * eligible, as it is found: a scan cannot use up the round's time before anything is written, and a
  * backlog is not hidden behind rows already in step. A failing item is remembered on its link (it waits,
  * later each time) and the round goes on.
@@ -165,14 +165,14 @@ async function scanLinks(
   wants: (link: any) => boolean,
   work: (link: any) => Promise<void>
 ): Promise<StepResult> {
-  const { tenantId, id: mailboxId } = ctx.mailbox;
+  const { tenantId, id: calendarConnectionId } = ctx.connection;
   let writes = 0;
   let after = '';
   for (;;) {
     const page: any[] = await ctx.prisma.calendarEventLink.findMany({
       where: {
         tenantId,
-        mailboxId,
+        calendarConnectionId,
         ...activeAccountLinks(ctx),
         id: { gt: after },
         ...where,
@@ -203,7 +203,7 @@ async function scanLinks(
 function qualifiesForCreate(appointment: any, ctx: SyncContext, cutoff: Date): boolean {
   return (
     !!appointment &&
-    appointment.organizerId === ctx.mailbox.userId &&
+    appointment.organizerId === ctx.connection.userId &&
     (ACTIVE_STATUSES as readonly string[]).includes(appointment.status) &&
     appointment.endTime.getTime() >= cutoff.getTime() &&
     (appointment.recurrence ?? null) === null
@@ -212,10 +212,10 @@ function qualifiesForCreate(appointment: any, ctx: SyncContext, cutoff: Date): b
 
 /**
  * Events to take down: the event of an appointment that was cancelled or deleted, or is no longer the
- * mailbox user's (reassigned), when Aurora made that event.
+ * connection user's (reassigned), when Aurora made that event.
  */
 async function removeEvents(ctx: SyncContext, cutoff: Date, budget: number): Promise<StepResult> {
-  const { tenantId, userId } = ctx.mailbox;
+  const { tenantId, userId } = ctx.connection;
   const where = {
     origin: 'AURORA',
     remoteCancelledAt: null,
@@ -265,7 +265,7 @@ async function failedAttempt(ctx: SyncContext, link: any, error: unknown): Promi
   const attempts = link.pushAttempts ?? 0;
   const wait = Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_MAX_MS);
   await ctx.prisma.calendarEventLink.update({
-    where: { id: link.id, tenantId: ctx.mailbox.tenantId },
+    where: { id: link.id, tenantId: ctx.connection.tenantId },
     data: { pushAttempts: attempts + 1, nextPushAt: new Date(ctx.now.getTime() + wait) },
   });
 }
@@ -288,7 +288,7 @@ function sameContent(event: any, row: any): boolean {
  * unlinked.
  */
 async function createEvents(ctx: SyncContext, cutoff: Date, budget: number): Promise<StepResult> {
-  const { tenantId, id: mailboxId, userId } = ctx.mailbox;
+  const { tenantId, id: calendarConnectionId, userId } = ctx.connection;
   const live = {
     tenantId,
     organizerId: userId,
@@ -300,7 +300,7 @@ async function createEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
   };
   // Creates that did not finish first, by the same rule as every other write: not while waiting after a
   // failure, unless the appointment was edited since (which may be what fixes it).
-  const { id: mbx } = ctx.mailbox;
+  const { id: mbx } = ctx.connection;
   const pendingWhere = { pending: true, remoteCancelledAt: null, appointment: live };
   const finishing = await scanLinks(
     ctx,
@@ -314,9 +314,9 @@ async function createEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
   }
   const room = budget - finishing.writes;
   const fresh: any[] = await ctx.prisma.appointment.findMany({
-    // No link under ANY account of this mailbox: an appointment linked under another Google account is not
+    // No link under ANY account of this connection: an appointment linked under another Google account is not
     // exported here (see forgetOtherAccount in the pull), so an account switch never duplicates it.
-    where: { ...live, calendarLinks: { none: { mailboxId: mbx } } },
+    where: { ...live, calendarLinks: { none: { calendarConnectionId: mbx } } },
     orderBy: { startTime: 'asc' },
     take: room,
   });
@@ -339,17 +339,17 @@ async function createEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
 }
 /**
  * The pending link of an appointment; null when it has a link already (made meanwhile). The event id is
- * made from the mailbox and the appointment; if an old tombstone holds that id (the appointment was
+ * made from the connection and the appointment; if an old tombstone holds that id (the appointment was
  * reassigned away and has come back), a new one is made, so it gets a new event.
  */
 async function startLink(ctx: SyncContext, row: any): Promise<any | null> {
-  const { tenantId, id: mailboxId } = ctx.mailbox;
+  const { tenantId, id: calendarConnectionId } = ctx.connection;
   const make = (googleEventId: string) =>
     ctx.prisma.calendarEventLink.create({
       data: {
         tenantId,
-        mailboxId,
-        googleAccount: ctx.mailbox.account,
+        calendarConnectionId,
+        googleAccount: ctx.connection.account,
         appointmentId: row.id,
         googleEventId,
         origin: 'AURORA',
@@ -357,15 +357,15 @@ async function startLink(ctx: SyncContext, row: any): Promise<any | null> {
       },
     });
   try {
-    return await make(eventIdFor(mailboxId, row.id));
+    return await make(eventIdFor(calendarConnectionId, row.id));
   } catch (error) {
     if (prismaCode(error) !== 'P2002') throw error;
   }
   const linked = await ctx.prisma.calendarEventLink.findFirst({
-    where: { tenantId, mailboxId, appointmentId: row.id },
+    where: { tenantId, calendarConnectionId, appointmentId: row.id },
   });
   if (linked) return null;
-  return make(eventIdFor(mailboxId, `${row.id}:${ctx.now.getTime()}`));
+  return make(eventIdFor(calendarConnectionId, `${row.id}:${ctx.now.getTime()}`));
 }
 /** Creates the event of a pending link, then settles the link. */
 async function makeEvent(ctx: SyncContext, link: any, row: any): Promise<void> {
@@ -375,7 +375,7 @@ async function makeEvent(ctx: SyncContext, link: any, row: any): Promise<void> {
   const sent: Date = link.localSyncedAt ?? row.updatedAt;
   if (!link.localSyncedAt) {
     await ctx.prisma.calendarEventLink.update({
-      where: { id: link.id, tenantId: ctx.mailbox.tenantId },
+      where: { id: link.id, tenantId: ctx.connection.tenantId },
       data: { localSyncedAt: sent },
     });
   }
@@ -389,7 +389,7 @@ async function makeEvent(ctx: SyncContext, link: any, row: any): Promise<void> {
   // is there with older content (the appointment was edited between the tries) is patched next.
   const gone = event.status === 'cancelled';
   const hidden = !gone && isPersonal(event);
-  const { tenantId } = ctx.mailbox;
+  const { tenantId } = ctx.connection;
   const settled = {
     pending: false,
     etag: event.etag ?? null,
@@ -452,14 +452,14 @@ function isEdited(link: any): boolean {
  * which on its own would spend the egress budget). Same rules as `isEdited` and `eligible`.
  */
 async function editedLinkIds(ctx: SyncContext, cutoff: Date): Promise<string[]> {
-  const { tenantId, id: mailboxId, userId } = ctx.mailbox;
+  const { tenantId, id: calendarConnectionId, userId } = ctx.connection;
   const rows: Array<{ id: string }> = await ctx.prisma.$queryRaw`
     SELECT l.id
     FROM calendar_event_links l
     JOIN appointments a ON a.id = l."appointmentId"
     WHERE l."tenantId" = ${tenantId}
-      AND l."mailboxId" = ${mailboxId}
-      AND l."googleAccount" = ${ctx.mailbox.account}
+      AND l."calendarConnectionId" = ${calendarConnectionId}
+      AND l."googleAccount" = ${ctx.connection.account}
       AND l."remoteCancelledAt" IS NULL
       AND l.pending = false
       AND a."tenantId" = ${tenantId}
@@ -475,7 +475,7 @@ async function editedLinkIds(ctx: SyncContext, cutoff: Date): Promise<string[]> 
 
 /** Events to change: linked live appointments of the user edited in Aurora since they were last synced. */
 async function patchEvents(ctx: SyncContext, cutoff: Date, budget: number): Promise<StepResult> {
-  const { tenantId, userId } = ctx.mailbox;
+  const { tenantId, userId } = ctx.connection;
   const ids = await editedLinkIds(ctx, cutoff);
   if (ids.length === 0) return { writes: 0, complete: true };
   const where = {
@@ -516,7 +516,7 @@ async function patchOne(
     // is tried again only when the appointment changes.
     if (result.error instanceof CalendarEventNotFoundError) {
       await ctx.prisma.calendarEventLink.update({
-        where: { id: link.id, tenantId: ctx.mailbox.tenantId },
+        where: { id: link.id, tenantId: ctx.connection.tenantId },
         data: { localSyncedAt: appointment.updatedAt },
       });
       ctx.report.skipped += 1;
@@ -527,7 +527,7 @@ async function patchOne(
   }
   const event = result.value;
   await ctx.prisma.calendarEventLink.update({
-    where: { id: link.id, tenantId: ctx.mailbox.tenantId },
+    where: { id: link.id, tenantId: ctx.connection.tenantId },
     data: {
       etag: event.etag ?? null,
       remoteUpdatedAt: event.lastModified,
@@ -554,7 +554,7 @@ async function resolveConflict(ctx: SyncContext, link: any): Promise<void> {
   if (current.lastModified.getTime() <= appointment.updatedAt.getTime()) {
     return patchOne(ctx, link, current.etag ?? undefined, false);
   }
-  const { tenantId } = ctx.mailbox;
+  const { tenantId } = ctx.connection;
   await ctx.prisma.$transaction(async (tx: any) => {
     const adopted = await tx.appointment.updateMany({
       where: { id: appointment.id, tenantId, updatedAt: appointment.updatedAt },

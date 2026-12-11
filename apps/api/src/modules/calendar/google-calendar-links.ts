@@ -85,12 +85,12 @@ export function newReport(): CalendarSyncReport {
   };
 }
 
-/** The mailbox a round runs for: always a tenant's own user, so every query below carries all three. */
-export interface SyncMailbox {
+/** The calendar connection a round runs for: always a tenant's own user, so every query below carries all three. */
+export interface SyncConnection {
   id: string;
   tenantId: string;
   userId: string;
-  /** The Google account the mailbox is connected to (its address); the sync's state remembers it. */
+  /** The Google account the connection is for (Google's account id); the sync's state remembers it. */
   account: string;
 }
 
@@ -98,7 +98,7 @@ export interface SyncContext {
   prisma: any;
   gateway: CalendarGateway;
   tokens: OAuthTokens;
-  mailbox: SyncMailbox;
+  connection: SyncConnection;
   /** When the round started. */
   now: Date;
   /** False once the round's time budget is spent: no new item is started. */
@@ -112,7 +112,7 @@ export interface SyncContext {
 
 /** The mailbox links that belong to the active Google account: only those are used in a round. */
 export function activeAccountLinks(ctx: SyncContext) {
-  return { googleAccount: ctx.mailbox.account };
+  return { googleAccount: ctx.connection.account };
 }
 
 export function prismaCode(error: unknown): string | undefined {

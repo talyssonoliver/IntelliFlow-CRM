@@ -56,6 +56,9 @@ import {
 } from './email-access';
 import { toMailboxDto, type MailboxRowLike } from './email-dto';
 import { requireEncryptionKey } from './encryption-guard';
+import { errorCause } from './mail-sync-report';
+import { hasGoogleCalendar } from './mail-sync-scopes';
+import { calendarUsesGoogleAccount } from '../calendar/calendar-connection-grant';
 import { smtpFailure } from './smtp-check';
 import { type TransportMailbox } from './mailbox-transport';
 import { freshScanState, freshSyncState } from './mailbox-fresh-state';
@@ -121,6 +124,39 @@ function mailboxNotFound(): TRPCError {
   return new TRPCError({ code: 'NOT_FOUND', message: 'No mailbox is connected.' });
 }
 
+/**
+ * INT-02: records the calendar connection from a Gmail connect that granted the calendar permission,
+ * when the user has no calendar connection at all (not even a disconnected one).
+ */
+async function adoptCalendarGrant(
+  ctx: EmailRouterCtx,
+  grant: { subject: string; address: string; refreshToken: string; scopes: string[] }
+): Promise<void> {
+  if (!hasGoogleCalendar(grant.scopes)) return;
+  const db = ctx.prismaWithTenant;
+  const { tenantId, userId } = ctx.tenant;
+  const has = await db.calendarConnection.count({ where: { tenantId, userId, mode: 'TWO_WAY' } });
+  if (has > 0) return;
+  await db.$transaction(async (tx: any) => {
+    const credential = await tx.providerConnection.create({
+      data: {
+        tenantId,
+        userId,
+        scope: 'USER',
+        provider: 'GOOGLE',
+        authType: 'OAUTH2',
+        providerAccountId: grant.subject,
+        accountAddress: grant.address,
+        refreshToken: grant.refreshToken,
+        grantedScopes: grant.scopes,
+      },
+    });
+    await tx.calendarConnection.create({
+      data: { tenantId, userId, connectionId: credential.id, mode: 'TWO_WAY' },
+    });
+  });
+}
+
 function stateHash(state: string): string {
   return createHash('sha256').update(state).digest('hex');
 }
@@ -154,9 +190,6 @@ async function writeMailbox(
         data: {
           ...data,
           ...freshSyncState(),
-          ...(data.calendarStatus === 'NEEDS_RECONNECT'
-            ? { calendarStatus: 'NEEDS_RECONNECT' }
-            : {}),
           tokenVersion: { increment: 1 },
           lockedUntil: null,
         },
@@ -548,12 +581,7 @@ export const emailMailboxRouter = createTRPCRouter({
 
       requireEncryptionKey();
       const existing = await findMailbox(c, saved.scope);
-      // MVP-013: a Gmail connection is identified for the calendar by Google's immutable id. A failed
-      // lookup keeps the mail working, but the calendar stays off (NEEDS_RECONNECT shows the reconnect
-      // card) until a connect captures it. An id is never inherited from the stored one by address: an
-      // address can be given to another account, and it is never the calendar key itself.
       const subject = account.oauthAccountId;
-      const calendarOff = input.provider === 'GMAIL' && !subject;
       const row = await writeMailbox(c, existing, ownerFor(c, saved.scope), {
         kind: input.provider,
         status: 'ACTIVE',
@@ -565,7 +593,6 @@ export const emailMailboxRouter = createTRPCRouter({
         grantedScopes: account.scopes,
         oauthAccountId: subject,
         oauthApiDomain: account.oauthApiDomain,
-        ...(calendarOff ? { calendarStatus: 'NEEDS_RECONNECT' } : {}),
         ...NO_SMTP_ENDPOINT,
         ...NO_SMTP_ACCOUNT,
         imapHost: null,
@@ -585,6 +612,19 @@ export const emailMailboxRouter = createTRPCRouter({
         kind: input.provider,
         refreshToken: 'set',
       });
+      // INT-02: the calendar is its own connection. A user who connects Gmail and grants the calendar
+      // permission gets it without a second step, but only if they have no calendar connection yet
+      // (a calendar they disconnected is not brought back). Mail is already stored; this never fails it.
+      if (input.provider === 'GMAIL' && saved.scope === 'USER' && subject) {
+        await adoptCalendarGrant(c, {
+          subject,
+          address: account.address,
+          refreshToken: account.refreshToken,
+          scopes: account.scopes,
+        }).catch((error: unknown) =>
+          console.warn('[calendar] could not record the calendar connection', errorCause(error))
+        );
+      }
       return toMailboxDto(row, { includeConnection: true });
     }),
 
@@ -625,7 +665,18 @@ export const emailMailboxRouter = createTRPCRouter({
           }
           throw err;
         });
-      await revokeGrant(emailRuntimeDeps(c).transports, row);
+      // The Google grant is returned only when the calendar does not use it too (INT-02).
+      const calendarUsesGrant =
+        row.kind === 'GMAIL' &&
+        row.scope === 'USER' &&
+        Boolean(row.oauthAccountId) &&
+        (await calendarUsesGoogleAccount(
+          c.prismaWithTenant,
+          row.tenantId,
+          c.tenant.userId,
+          row.oauthAccountId as string
+        ));
+      if (!calendarUsesGrant) await revokeGrant(emailRuntimeDeps(c).transports, row);
       auditEmail(c, 'UPDATE', RESOURCE, row.id, { scope: input.scope, disconnected: true });
       return { disconnected: true };
     }),

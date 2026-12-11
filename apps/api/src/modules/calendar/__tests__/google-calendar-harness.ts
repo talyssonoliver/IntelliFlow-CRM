@@ -26,27 +26,51 @@ export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 const SEND = 'https://www.googleapis.com/auth/gmail.send';
 
 type Row = Record<string, any>;
-type Table = 'emailMailbox' | 'appointment' | 'calendarEventLink';
+type Table = 'calendarConnection' | 'appointment' | 'calendarEventLink';
 
-export function mailboxRow(over: Row = {}): Row {
-  return {
-    id: 'mbx-1',
-    tenantId: TENANT,
-    userId: 'user-1',
-    kind: 'GMAIL',
-    oauthAccountId: '1000000000000000001',
-    scope: 'USER',
+/**
+ * A calendar connection with its credential (provider connection). Keys of `over` that belong to
+ * the credential (provider, grantedScopes, providerAccountId, refreshToken, tokenVersion) or are
+ * prefixed `credential` (credentialStatus) are set on it; the rest on the calendar connection.
+ */
+const CREDENTIAL_KEYS = [
+  'provider',
+  'grantedScopes',
+  'providerAccountId',
+  'refreshToken',
+  'tokenVersion',
+];
+export function connectionRow(over: Row = {}): Row {
+  const credential: Row = {
+    id: 'pc-1',
+    tenantId: over.tenantId ?? TENANT,
+    provider: 'GOOGLE',
+    providerAccountId: '1000000000000000001',
     status: 'ACTIVE',
     refreshToken: 'stored-refresh',
     tokenVersion: 0,
     grantedScopes: ['openid', SEND, CALENDAR_SCOPE],
-    calendarSyncToken: null,
-    calendarSyncedAt: null,
-    calendarNextSyncAt: null,
-    calendarLockedUntil: null,
-    calendarFailureCount: 0,
-    calendarStatus: 'ACTIVE',
-    ...over,
+  };
+  const own: Row = {};
+  for (const [key, value] of Object.entries(over)) {
+    if (CREDENTIAL_KEYS.includes(key)) credential[key] = value;
+    else if (key === 'credentialStatus') credential.status = value;
+    else own[key] = value;
+  }
+  return {
+    id: 'cc-1',
+    tenantId: TENANT,
+    userId: 'user-1',
+    connectionId: credential.id,
+    mode: 'TWO_WAY',
+    status: 'ACTIVE',
+    syncToken: null,
+    syncedAt: null,
+    nextSyncAt: null,
+    lockedUntil: null,
+    failureCount: 0,
+    ...own,
+    connection: credential,
   };
 }
 
@@ -79,7 +103,7 @@ export interface FakeDb {
   tables: Record<Table, Row[]>;
   clock: { now: Date };
   failures: Map<string, Error>;
-  emailMailbox: any;
+  calendarConnection: any;
   appointment: any;
   calendarEventLink: any;
   $queryRaw: any;
@@ -102,7 +126,7 @@ function matchesOperator(value: any, c: Row): boolean {
 /** The in-memory database. `clock.now` is what an update stamps as updatedAt. */
 export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
   const tables: Record<Table, Row[]> = {
-    emailMailbox: [...(seed.emailMailbox ?? [mailboxRow()])],
+    calendarConnection: [...(seed.calendarConnection ?? [connectionRow()])],
     appointment: [...(seed.appointment ?? [])],
     calendarEventLink: (seed.calendarEventLink ?? []).map((l) => ({
       googleAccount: DEFAULT_ACCOUNT,
@@ -132,6 +156,10 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
       if (table === 'calendarEventLink' && key === 'appointment') {
         const target = relation(row, table, key) as Row | undefined;
         return Boolean(target) && matches(target as Row, cond as Row, 'appointment');
+      }
+      if (table === 'calendarConnection' && key === 'connection') {
+        // A relation filter on the credential: every given column equals.
+        return Object.entries(cond as Row).every(([k, v]) => row.connection[k] === v);
       }
       if (table === 'appointment' && key === 'calendarLinks') {
         const links = relation(row, table, key) as Row[];
@@ -176,6 +204,7 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
       const page = args.take === undefined ? rows : rows.slice(0, args.take);
       return page.map((r) => ({
         ...r,
+        ...(r.connection ? { connection: { ...r.connection } } : {}),
         ...(args.include?.appointment
           ? { appointment: { ...relation(r, table, 'appointment') } }
           : {}),
@@ -190,7 +219,7 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
           if (table === 'calendarEventLink') {
             const clash = tables.calendarEventLink.some(
               (l) =>
-                l.mailboxId === row.mailboxId &&
+                l.calendarConnectionId === row.calendarConnectionId &&
                 ((l.googleEventId === row.googleEventId && l.googleAccount === row.googleAccount) ||
                   (row.appointmentId && l.appointmentId === row.appointmentId))
             );
@@ -237,7 +266,7 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
     tables,
     clock,
     failures,
-    emailMailbox: crud('emailMailbox'),
+    calendarConnection: crud('calendarConnection'),
     appointment: crud('appointment', { status: 'SCHEDULED' }),
     calendarEventLink: crud('calendarEventLink', {
       // Columns the database fills with NULL when a create leaves them out.
@@ -250,18 +279,18 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
       nextPushAt: null,
       googleAccount: DEFAULT_ACCOUNT,
     }),
-    // The claim: the mailbox that is due, ACTIVE, a user's Google mailbox with the calendar scope.
+    // The claim: the connection that is due, ACTIVE, with an ACTIVE Google credential with the calendar scope.
     $queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: any[]) => {
       // The push's "which links were edited in Aurora" query: ids only, as the real one returns.
       if (sql.join('?').includes('calendar_event_links')) {
-        const [tenantId, mailboxId, account, , userId, statuses, cutoff, now] = values;
+        const [tenantId, calendarConnectionId, account, , userId, statuses, cutoff, now] = values;
         return tables.calendarEventLink
           .filter((l) => {
             const a = tables.appointment.find((x) => x.id === l.appointmentId);
             return (
               !!a &&
               l.tenantId === tenantId &&
-              l.mailboxId === mailboxId &&
+              l.calendarConnectionId === calendarConnectionId &&
               l.googleAccount === account &&
               !l.remoteCancelledAt &&
               !l.pending &&
@@ -281,23 +310,21 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
       }
       // The claim's values, in the order the query uses them.
       const [scopes, now, leaseUntil] = values as [string[], Date, Date];
-      const row = tables.emailMailbox
+      const row = tables.calendarConnection
         .filter(
           (m) =>
             m.status === 'ACTIVE' &&
-            m.kind === 'GMAIL' &&
-            m.scope === 'USER' &&
-            m.calendarStatus === 'ACTIVE' &&
-            m.grantedScopes.some((s: string) => scopes.includes(s)) &&
-            (!m.calendarNextSyncAt || m.calendarNextSyncAt.getTime() <= now.getTime()) &&
-            (!m.calendarLockedUntil || m.calendarLockedUntil.getTime() < now.getTime())
+            m.mode === 'TWO_WAY' &&
+            m.connection.status === 'ACTIVE' &&
+            m.connection.provider === 'GOOGLE' &&
+            m.connection.grantedScopes.some((s: string) => scopes.includes(s)) &&
+            (!m.nextSyncAt || m.nextSyncAt.getTime() <= now.getTime()) &&
+            (!m.lockedUntil || m.lockedUntil.getTime() < now.getTime())
         )
-        .sort(
-          (a, b) => (a.calendarNextSyncAt?.getTime() ?? 0) - (b.calendarNextSyncAt?.getTime() ?? 0)
-        )[0];
+        .sort((a, b) => (a.nextSyncAt?.getTime() ?? 0) - (b.nextSyncAt?.getTime() ?? 0))[0];
       if (!row) return [];
-      row.calendarLockedUntil = leaseUntil;
-      return [{ id: row.id, calendarLockedUntil: leaseUntil }];
+      row.lockedUntil = leaseUntil;
+      return [{ id: row.id, lockedUntil: leaseUntil }];
     }),
     // A transaction that throws leaves nothing behind.
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
@@ -557,10 +584,10 @@ export function createSyncHarness() {
     },
     appointments: () => state.db.tables.appointment,
     links: () => state.db.tables.calendarEventLink,
-    mailbox: () => state.db.tables.emailMailbox[0],
+    connection: () => state.db.tables.calendarConnection[0],
     /** The Google sync token inside the saved state. */
     token: (): string => {
-      const saved: string = state.db.tables.emailMailbox[0].calendarSyncToken;
+      const saved: string = state.db.tables.calendarConnection[0].syncToken;
       return saved.startsWith('resume:') ? JSON.parse(saved.slice(7)).t : saved;
     },
   };

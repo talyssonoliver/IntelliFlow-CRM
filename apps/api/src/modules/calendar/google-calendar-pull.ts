@@ -3,7 +3,7 @@
  * round (Google's incremental sync token) become, change or cancel appointments.
  * Idempotent by event id (the link table's unique keys; an appointment and its link are made in one
  * transaction). An event coming back with the etag we stored is our own write and is skipped; if both
- * sides changed, the newer wins. Every query carries the mailbox's tenant. Private and confidential
+ * sides changed, the newer wins. Every query carries the connection's tenant. Private and confidential
  * events are not copied: Aurora is shared with the user's team.
  */
 import {
@@ -32,7 +32,7 @@ const HORIZON_REFRESH_MS = 30 * 24 * 60 * 60_000;
 const ITEM_ATTEMPTS = 3;
 /** More failed events than this at once is not bad data but a systemic failure: the round fails instead. */
 const MAX_FAILED_ITEMS = 25;
-/** The least a rate-limited mailbox waits before its next round. */
+/** The least a rate-limited connection waits before its next round. */
 const MIN_RATE_WAIT_MS = 60_000;
 
 export interface PullResult {
@@ -75,7 +75,7 @@ function fullWindow(now: Date): Window {
 }
 
 function encodeState(ctx: SyncContext, state: State, window?: Window): string {
-  const base: State = { ...state, k: ctx.mailbox.account };
+  const base: State = { ...state, k: ctx.connection.account };
   const full: State = window
     ? { ...base, a: window.timeMin.toISOString(), b: window.timeMax.toISOString() }
     : base;
@@ -212,13 +212,13 @@ export async function pullChanges(ctx: SyncContext, saved: string | null): Promi
  */
 async function forgetOtherAccount(ctx: SyncContext, saved: string | null): Promise<string | null> {
   const known = decodeState(saved)?.k;
-  if (known === undefined || known === ctx.mailbox.account) return saved;
+  if (known === undefined || known === ctx.connection.account) return saved;
   // Saved before anything is imported, naming the new account: a retry after a failure starts from it.
   // The first sync is a replacement.
   const reset = encodeState(ctx, { t: null, r: 1, h: ctx.now.toISOString() });
-  await ctx.prisma.emailMailbox.updateMany({
-    where: { id: ctx.mailbox.id, tenantId: ctx.mailbox.tenantId },
-    data: { calendarSyncToken: reset },
+  await ctx.prisma.calendarConnection.updateMany({
+    where: { id: ctx.connection.id, tenantId: ctx.connection.tenantId },
+    data: { syncToken: reset },
   });
   ctx.rememberState?.(reset);
   return reset;
@@ -329,8 +329,8 @@ async function verifyLinks(
   for (;;) {
     const links = await ctx.prisma.calendarEventLink.findMany({
       where: {
-        tenantId: ctx.mailbox.tenantId,
-        mailboxId: ctx.mailbox.id,
+        tenantId: ctx.connection.tenantId,
+        calendarConnectionId: ctx.connection.id,
         ...activeAccountLinks(ctx),
         appointmentId: { not: null },
         id: { gt: last },
@@ -387,7 +387,7 @@ async function updateBoth(
   linkId: string,
   linkData: Record<string, unknown>
 ): Promise<boolean> {
-  const { tenantId } = ctx.mailbox;
+  const { tenantId } = ctx.connection;
   return ctx.prisma.$transaction(async (tx: any) => {
     const where = { id: appointment.id, tenantId, updatedAt: appointment.updatedAt };
     const { count } = await tx.appointment.updateMany({ where, data: appointmentData });
@@ -418,8 +418,8 @@ async function decideAgain(
 async function findLink(ctx: SyncContext, googleEventId: string) {
   return ctx.prisma.calendarEventLink.findFirst({
     where: {
-      tenantId: ctx.mailbox.tenantId,
-      mailboxId: ctx.mailbox.id,
+      tenantId: ctx.connection.tenantId,
+      calendarConnectionId: ctx.connection.id,
       ...activeAccountLinks(ctx),
       googleEventId,
     },
@@ -443,28 +443,28 @@ async function applyEvent(ctx: SyncContext, event: ExternalCalendarEvent): Promi
 
 /**
  * An event Aurora made from one of this user's appointments (it says so in a private property) that has
- * no link here: the link was lost (the mailbox row was rebuilt, say). It is linked again to its
+ * no link here: the link was lost (the connection row was rebuilt, say). It is linked again to its
  * appointment, so the event is not imported as a second appointment, and then compared like any linked
- * event (the newer side wins). An appointment that already has a link in this mailbox is not taken: the
+ * event (the newer side wins). An appointment that already has a link in this connection is not taken: the
  * event is then a copy the user made in Google, and is imported on its own.
  */
 async function adoptOwnEvent(ctx: SyncContext, event: ExternalCalendarEvent) {
   if (!event.auroraAppointmentId) return null;
-  const { tenantId, id: mailboxId, userId } = ctx.mailbox;
+  const { tenantId, id: calendarConnectionId, userId } = ctx.connection;
   const appointment = await ctx.prisma.appointment.findFirst({
     where: { id: event.auroraAppointmentId, tenantId, organizerId: userId },
   });
   if (!appointment) return null;
   const linked = await ctx.prisma.calendarEventLink.findFirst({
-    where: { tenantId, mailboxId, appointmentId: appointment.id },
+    where: { tenantId, calendarConnectionId, appointmentId: appointment.id },
   });
   if (linked) return null;
   try {
     return await ctx.prisma.calendarEventLink.create({
       data: {
         tenantId,
-        mailboxId,
-        googleAccount: ctx.mailbox.account,
+        calendarConnectionId,
+        googleAccount: ctx.connection.account,
         appointmentId: appointment.id,
         googleEventId: event.externalId,
         origin: 'AURORA',
@@ -481,7 +481,7 @@ async function importEvent(ctx: SyncContext, event: ExternalCalendarEvent): Prom
     ctx.report.skipped += 1;
     return;
   }
-  const { tenantId, id: mailboxId, userId } = ctx.mailbox;
+  const { tenantId, id: calendarConnectionId, userId } = ctx.connection;
   try {
     await ctx.prisma.$transaction(async (tx: any) => {
       const appointment = await tx.appointment.create({
@@ -497,8 +497,8 @@ async function importEvent(ctx: SyncContext, event: ExternalCalendarEvent): Prom
       await tx.calendarEventLink.create({
         data: {
           tenantId,
-          mailboxId,
-          googleAccount: ctx.mailbox.account,
+          calendarConnectionId,
+          googleAccount: ctx.connection.account,
           appointmentId: appointment.id,
           googleEventId: event.externalId,
           origin: 'GOOGLE',
@@ -535,7 +535,7 @@ async function updateFromEvent(
     ctx.report.skipped += 1;
     return;
   }
-  const { tenantId } = ctx.mailbox;
+  const { tenantId } = ctx.connection;
   const appointment = await ctx.prisma.appointment.findFirst({
     where: { id: link.appointmentId, tenantId },
   });
@@ -593,7 +593,7 @@ async function redactAppointment(
   };
   if (link.origin !== 'GOOGLE' || !isActive(appointment)) {
     await ctx.prisma.calendarEventLink.update({
-      where: { id: link.id, tenantId: ctx.mailbox.tenantId },
+      where: { id: link.id, tenantId: ctx.connection.tenantId },
       data: linkData,
     });
     ctx.report.skipped += 1;
@@ -619,7 +619,7 @@ export async function applyCancelled(
 ): Promise<void> {
   const link = await findLink(ctx, googleEventId);
   if (!link || link.remoteCancelledAt || link.pending) return;
-  const { tenantId } = ctx.mailbox;
+  const { tenantId } = ctx.connection;
   const appointment = link.appointmentId
     ? await ctx.prisma.appointment.findFirst({ where: { id: link.appointmentId, tenantId } })
     : null;

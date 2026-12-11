@@ -28,7 +28,7 @@ import {
   TENANT,
   appointmentRow,
   createSyncHarness,
-  mailboxRow,
+  connectionRow,
   p2002,
 } from './google-calendar-harness';
 
@@ -65,7 +65,7 @@ describe('Google to Aurora: an event becomes an appointment', () => {
     });
     expect(h.links()[0]).toMatchObject({
       tenantId: TENANT,
-      mailboxId: 'mbx-1',
+      calendarConnectionId: 'cc-1',
       appointmentId: h.appointments()[0].id,
       googleEventId: 'ev-1',
       origin: 'GOOGLE',
@@ -78,10 +78,10 @@ describe('Google to Aurora: an event becomes an appointment', () => {
 
     await runCalendarSync(sync);
 
-    const mailbox = h.db.tables.emailMailbox[0];
-    expect(mailbox.calendarSyncToken).toContain('"t":"tok-1"');
-    expect(mailbox.calendarSyncedAt).toEqual(NOW);
-    expect(mailbox.calendarNextSyncAt).toEqual(new Date(NOW.getTime() + CALENDAR_SYNC_INTERVAL_MS));
+    const mailbox = h.db.tables.calendarConnection[0];
+    expect(mailbox.syncToken).toContain('"t":"tok-1"');
+    expect(mailbox.syncedAt).toEqual(NOW);
+    expect(mailbox.nextSyncAt).toEqual(new Date(NOW.getTime() + CALENDAR_SYNC_INTERVAL_MS));
   });
 
   it('makes nothing twice: a second round, and a restart after the token expired, add no copy', async () => {
@@ -109,7 +109,7 @@ describe('Google to Aurora: an event becomes an appointment', () => {
 
     expect(report.imported).toBe(5);
     expect(h.google.log.filter((l) => l.startsWith('fetchChanges'))).toHaveLength(3);
-    expect(h.db.tables.emailMailbox[0].calendarSyncToken).toContain('"t":"tok-5"');
+    expect(h.db.tables.calendarConnection[0].syncToken).toContain('"t":"tok-5"');
   });
 
   it('does not copy a private or confidential event', async () => {
@@ -321,16 +321,16 @@ describe('Google to Aurora: privacy, a cut-short round and a restart', () => {
 
     t = at(0.2);
     await runCalendarSync(sync);
-    expect(h.mailbox().calendarSyncToken).toMatch(/^resume:/);
+    expect(h.connection().syncToken).toMatch(/^resume:/);
     t = at(3);
     await runCalendarSync(sync);
-    expect(h.mailbox().calendarSyncToken).toMatch(/^resume:.*"v":/);
+    expect(h.connection().syncToken).toMatch(/^resume:.*"v":/);
     t = at(9);
     await runCalendarSync(sync);
 
     expect(h.appointments().find((a) => a.externalCalendarId === 'ev-2')?.status).toBe('CANCELLED');
     expect(new Set(h.google.log.filter((l) => l.startsWith('getEvent:'))).size).toBe(3);
-    expect(h.mailbox().calendarSyncToken).toMatch(/^resume:\{"t":"tok-/);
+    expect(h.connection().syncToken).toMatch(/^resume:\{"t":"tok-/);
   });
 
   it('finds a change made just before the monthly re-read that the new window leaves out', async () => {
@@ -362,12 +362,12 @@ describe('Google to Aurora: privacy, a cut-short round and a restart', () => {
 
     expect(h.appointments()).toHaveLength(1);
     // What there was no time for waits in the saved state, by id.
-    expect(h.mailbox().calendarSyncToken).toContain('"f":{"ev-2":0,"ev-3":0}');
+    expect(h.connection().syncToken).toContain('"f":{"ev-2":0,"ev-3":0}');
 
     t = new Date(NOW.getTime() + 2 * 60 * 60_000);
     await runCalendarSync(sync);
     expect(h.appointments()).toHaveLength(3);
-    expect(h.mailbox().calendarSyncToken).toContain('"t":"tok-3"');
+    expect(h.connection().syncToken).toContain('"t":"tok-3"');
   });
 
   it('carries a long full sync on from the page it reached, not from the first', async () => {
@@ -385,7 +385,7 @@ describe('Google to Aurora: privacy, a cut-short round and a restart', () => {
 
     await runCalendarSync(sync);
 
-    expect(h.mailbox().calendarSyncToken).toMatch(/^resume:/);
+    expect(h.connection().syncToken).toMatch(/^resume:/);
     expect(h.appointments()).toHaveLength(3);
 
     t = new Date(NOW.getTime() + 2 * 60 * 60_000);
@@ -397,7 +397,7 @@ describe('Google to Aurora: privacy, a cut-short round and a restart', () => {
     expect(h.google.log).toContain('fetchChanges:full:page-4');
     expect(h.google.log).not.toContain('fetchChanges:full');
     expect(h.appointments()).toHaveLength(5);
-    expect(h.mailbox().calendarSyncToken).toContain('"t":"tok-5"');
+    expect(h.connection().syncToken).toContain('"t":"tok-5"');
   });
 });
 
@@ -469,7 +469,7 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
     await runCalendarSync(sync);
     await h.nextRound(sync);
     await h.nextRound(sync);
-    expect(h.mailbox().calendarSyncToken).not.toContain('"f"');
+    expect(h.connection().syncToken).not.toContain('"f"');
     const attempts = h.google.log.filter((l) => l === 'getEvent:ev-1');
     await h.nextRound(sync);
 
@@ -489,7 +489,7 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
 
     expect(mocks.forgetAccessToken).toHaveBeenCalledTimes(1);
     expect(report).toMatchObject({ imported: 1, reconnects: 0, failures: 0 });
-    expect(h.mailbox().calendarStatus).toBe('ACTIVE');
+    expect(h.connection().status).toBe('ACTIVE');
   });
 
   it('asks for a reconnect only when a fresh access token is refused too', async () => {
@@ -501,7 +501,7 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
 
     expect(mocks.forgetAccessToken).toHaveBeenCalledTimes(1);
     expect(report.reconnects).toBe(1);
-    expect(h.mailbox().calendarStatus).toBe('NEEDS_RECONNECT');
+    expect(h.connection().status).toBe('NEEDS_RECONNECT');
   });
   it('waits as long as Google asked when its rate limit stops a round', async () => {
     const sync = h.setup();
@@ -511,9 +511,7 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
     const report = await runCalendarSync(sync);
 
     expect(report.failures).toBe(1);
-    expect(h.mailbox().calendarNextSyncAt.getTime()).toBeGreaterThanOrEqual(
-      NOW.getTime() + 3600 * 1000
-    );
+    expect(h.connection().nextSyncAt.getTime()).toBeGreaterThanOrEqual(NOW.getTime() + 3600 * 1000);
   });
   it('queues what a round has no time for, by id, and applies it first next round', async () => {
     let t = NOW;
@@ -531,12 +529,12 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
     await runCalendarSync(sync);
     expect(h.appointments()).toHaveLength(1);
     // The page is done with: the token moved on, and the rest waits in the saved state.
-    expect(h.mailbox().calendarSyncToken).toContain('"f":{"ev-2":0,"ev-3":0}');
+    expect(h.connection().syncToken).toContain('"f":{"ev-2":0,"ev-3":0}');
 
     t = new Date(NOW.getTime() + 3 * 60 * 60_000);
     await runCalendarSync(sync);
     expect(h.appointments()).toHaveLength(3);
-    expect(h.mailbox().calendarSyncToken).not.toContain('"f"');
+    expect(h.connection().syncToken).not.toContain('"f"');
   });
   it('reads an event that began before the window and is still going on', async () => {
     const sync = h.setup();
@@ -557,7 +555,7 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
       throw new Error('bad');
     });
     await runCalendarSync(sync);
-    expect(h.mailbox().calendarSyncToken).toContain('"f":{"ev-1":1}');
+    expect(h.connection().syncToken).toContain('"f":{"ev-1":1}');
     // The next round's retry runs, and the round's time is spent right after it.
     const get = h.google.getEvent.bind(h.google);
     h.google.getEvent = async (...args: Parameters<typeof get>) => {
@@ -568,7 +566,7 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
 
     await runCalendarSync(sync);
 
-    expect(h.mailbox().calendarSyncToken).toContain('"f":{"ev-1":2}');
+    expect(h.connection().syncToken).toContain('"f":{"ev-1":2}');
   });
   it('remembers an event that will not save and applies it in the next round', async () => {
     const sync = h.setup();
@@ -578,11 +576,11 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
 
     const first = await runCalendarSync(sync);
     expect(first).toMatchObject({ itemFailures: 1, imported: 1, failures: 0 });
-    expect(h.mailbox().calendarSyncToken).toContain('"f":{"ev-1":1}');
+    expect(h.connection().syncToken).toContain('"f":{"ev-1":1}');
 
     await h.nextRound(sync);
     expect(h.appointments()).toHaveLength(2);
-    expect(h.mailbox().calendarSyncToken).not.toContain('"f"');
+    expect(h.connection().syncToken).not.toContain('"f"');
   });
   it('skips an event whose time cannot be read, so it cannot hold the sync back', async () => {
     const sync = h.setup();
@@ -652,20 +650,20 @@ describe('Google to Aurora: edits racing the sync, failing items and restores', 
     h.google.failNext.set('getEvent', new CalendarRateLimitError('google', 5));
 
     await h.nextRound(sync);
-    expect(h.mailbox().calendarSyncToken).toMatch(/^resume:.*"v":/);
+    expect(h.connection().syncToken).toMatch(/^resume:.*"v":/);
     // Not claimed again in the same tick: it waits at least a minute.
     expect(h.google.log.filter((l) => l === 'getEvent:ev-1')).toHaveLength(1);
-    expect(h.mailbox().calendarNextSyncAt.getTime()).toBeGreaterThanOrEqual(
-      h.mailbox().calendarSyncedAt.getTime() + 60_000
+    expect(h.connection().nextSyncAt.getTime()).toBeGreaterThanOrEqual(
+      h.connection().syncedAt.getTime() + 60_000
     );
     await h.nextRound(sync);
 
-    expect(h.mailbox().calendarSyncToken).toMatch(/^resume:\{"t":"tok-/);
+    expect(h.connection().syncToken).toMatch(/^resume:\{"t":"tok-/);
   });
   it('treats a saved place it cannot read as lost, and checks every link', async () => {
     const sync = await imported();
     h.google.remove('ev-1');
-    h.mailbox().calendarSyncToken = 'resume:{broken';
+    h.connection().syncToken = 'resume:{broken';
 
     await h.nextRound(sync);
 
@@ -692,7 +690,7 @@ describe('a reconnect (MVP-013)', () => {
     h.google.put('ev-1', { title: 'From the old account' });
     await runCalendarSync(sync);
     const oldLinkId = h.links()[0].id;
-    h.mailbox().oauthAccountId = '1000000000000000002';
+    h.connection().connection.providerAccountId = '1000000000000000002';
     h.google.events.clear();
     h.google.put('ev-new', { title: 'From the new account' });
     h.google.log.length = 0;
@@ -719,21 +717,21 @@ describe('a reconnect (MVP-013)', () => {
     const A = '1001';
     const B = '1002';
     const calendars: Record<string, FakeGoogle> = { [A]: h.google, [B]: new FakeGoogle() };
-    sync.gatewayFor = () => calendars[h.mailbox().oauthAccountId];
-    h.mailbox().oauthAccountId = A;
+    sync.gatewayFor = () => calendars[h.connection().connection.providerAccountId];
+    h.connection().connection.providerAccountId = A;
     calendars[A].put('ev-a', { title: 'Event of A' });
     h.appointments().push({
       ...appointmentRow({ id: 'aurora-appt', title: 'Made in Aurora' }),
     });
     await runCalendarSync(sync);
-    expect(calendars[A].events.has(eventIdFor('mbx-1', 'aurora-appt'))).toBe(true);
+    expect(calendars[A].events.has(eventIdFor('cc-1', 'aurora-appt'))).toBe(true);
     expect(h.appointments()).toHaveLength(2);
     const created = () =>
       [A, B].flatMap((k) => calendars[k].log.filter((l) => l.startsWith('createEvent')));
     const createdAtA = created().length;
     const linkIds = h.links().map((l) => l.id);
 
-    h.mailbox().oauthAccountId = B;
+    h.connection().connection.providerAccountId = B;
     calendars[B].put('ev-b', { title: 'Event of B' });
     await h.nextRound(sync);
     expect(h.appointments().map((a) => a.title)).toContain('Event of B');
@@ -741,7 +739,7 @@ describe('a reconnect (MVP-013)', () => {
     expect(created()).toHaveLength(createdAtA);
     expect(calendars[B].events.size).toBe(1);
 
-    h.mailbox().oauthAccountId = A;
+    h.connection().connection.providerAccountId = A;
     await h.nextRound(sync);
     await h.nextRound(sync);
 
@@ -760,16 +758,16 @@ describe('a reconnect (MVP-013)', () => {
     const A = '1001';
     const B = '1002';
     const calendars: Record<string, FakeGoogle> = { [A]: h.google, [B]: new FakeGoogle() };
-    sync.gatewayFor = () => calendars[h.mailbox().oauthAccountId];
-    h.mailbox().oauthAccountId = A;
+    sync.gatewayFor = () => calendars[h.connection().connection.providerAccountId];
+    h.connection().connection.providerAccountId = A;
     h.appointments().push(appointmentRow({ id: 'edited', title: 'To edit' }));
     h.appointments().push(appointmentRow({ id: 'dropped', title: 'To cancel' }));
     await runCalendarSync(sync);
-    const id = eventIdFor('mbx-1', 'edited');
-    const droppedId = eventIdFor('mbx-1', 'dropped');
+    const id = eventIdFor('cc-1', 'edited');
+    const droppedId = eventIdFor('cc-1', 'dropped');
     expect(calendars[A].events.has(id)).toBe(true);
 
-    h.mailbox().oauthAccountId = B;
+    h.connection().connection.providerAccountId = B;
     const edited = h.appointments().find((x) => x.id === 'edited');
     Object.assign(edited as object, {
       title: 'Edited on B',
@@ -792,12 +790,12 @@ describe('a reconnect (MVP-013)', () => {
     const A = '1001';
     const B = '1002';
     const calendars: Record<string, FakeGoogle> = { [A]: h.google, [B]: new FakeGoogle() };
-    sync.gatewayFor = () => calendars[h.mailbox().oauthAccountId];
-    h.mailbox().oauthAccountId = A;
+    sync.gatewayFor = () => calendars[h.connection().connection.providerAccountId];
+    h.connection().connection.providerAccountId = A;
     calendars[A].put('shared-ev', { title: 'Both calendars' });
     await runCalendarSync(sync);
 
-    h.mailbox().oauthAccountId = B;
+    h.connection().connection.providerAccountId = B;
     calendars[B].put('shared-ev', { title: 'Another event, same id' });
     const report = await h.nextRound(sync);
 
@@ -808,12 +806,12 @@ describe('a reconnect (MVP-013)', () => {
 
   it('keeps the same account when only its address is renamed (Google’s id is the same)', async () => {
     const sync = h.setup();
-    h.mailbox().accountAddress = 'old@studio.example.invalid';
+    h.connection().accountAddress = 'old@studio.example.invalid';
     h.google.put('ev-1', { title: 'Lunch' });
     await runCalendarSync(sync);
     const links = h.links().map((l) => l.id);
 
-    h.mailbox().accountAddress = 'renamed@studio.example.invalid';
+    h.connection().accountAddress = 'renamed@studio.example.invalid';
     await h.nextRound(sync);
     await h.nextRound(sync);
 
@@ -825,7 +823,7 @@ describe('a reconnect (MVP-013)', () => {
   it('keeps working with a Google id of 255 characters', async () => {
     const sync = h.setup();
     const longId = 'x'.repeat(255);
-    h.mailbox().oauthAccountId = longId;
+    h.connection().connection.providerAccountId = longId;
     h.google.put('ev-1', { title: 'Lunch' });
 
     await runCalendarSync(sync);
@@ -835,14 +833,14 @@ describe('a reconnect (MVP-013)', () => {
 
   it('does not sync a mailbox that has no Google id: the reconnect card shows, and the address is never the key', async () => {
     const sync = h.setup();
-    h.mailbox().oauthAccountId = null;
-    h.mailbox().accountAddress = 'someone@studio.example.invalid';
+    h.connection().connection.providerAccountId = null;
+    h.connection().accountAddress = 'someone@studio.example.invalid';
     h.google.put('ev-1', { title: 'Lunch' });
 
     const report = await runCalendarSync(sync);
 
     expect(report).toMatchObject({ mailboxesSynced: 0, reconnects: 1, imported: 0 });
-    expect(h.mailbox().calendarStatus).toBe('NEEDS_RECONNECT');
+    expect(h.connection().status).toBe('NEEDS_RECONNECT');
     expect(h.links()).toHaveLength(0);
     expect(h.google.log).toEqual([]);
   });
@@ -851,12 +849,12 @@ describe('a reconnect (MVP-013)', () => {
     const sync = h.setup();
     h.google.put('ev-1');
     await runCalendarSync(sync);
-    h.mailbox().oauthAccountId = '1000000000000000002';
+    h.connection().connection.providerAccountId = '1000000000000000002';
     h.google.failNext.set('fetchChanges', new CalendarRateLimitError('google', 5));
 
     await h.nextRound(sync);
 
-    expect(h.mailbox().calendarSyncToken).toContain('sub:1000000000000000002');
+    expect(h.connection().syncToken).toContain('sub:1000000000000000002');
     expect(h.links().map((l) => l.googleAccount)).toEqual(['sub:1000000000000000001']);
     // The next round reads on from there: its links stay once made.
     await h.nextRound(sync); // still inside the failure backoff
@@ -870,15 +868,15 @@ describe('a reconnect (MVP-013)', () => {
 describe('two tenants', () => {
   it('keeps each tenant’s events to itself, even with the same event id', async () => {
     const sync = h.setup({
-      emailMailbox: [
-        mailboxRow(),
-        mailboxRow({ id: 'mbx-2', tenantId: OTHER_TENANT, userId: 'user-9' }),
+      calendarConnection: [
+        connectionRow(),
+        connectionRow({ id: 'cc-2', tenantId: OTHER_TENANT, userId: 'user-9' }),
       ],
     });
     // Each user has their own Google calendar; both hold an event with the same id.
-    const calendars: Record<string, FakeGoogle> = { 'mbx-1': h.google, 'mbx-2': new FakeGoogle() };
+    const calendars: Record<string, FakeGoogle> = { 'cc-1': h.google, 'cc-2': new FakeGoogle() };
     h.google.put('shared-event', { title: 'Shared' });
-    calendars['mbx-2'].put('shared-event', { title: 'Shared' });
+    calendars['cc-2'].put('shared-event', { title: 'Shared' });
     sync.gatewayFor = (mailbox) => calendars[mailbox.id];
 
     await runCalendarSync(sync);
@@ -901,7 +899,7 @@ describe('Google to Aurora: an event Aurora made, whose link was lost', () => {
     await runCalendarSync(sync);
     const eventId = h.links()[0].googleEventId;
     h.links().splice(0, h.links().length);
-    h.mailbox().calendarSyncToken = null;
+    h.connection().syncToken = null;
     return { sync, eventId };
   }
 
@@ -929,7 +927,7 @@ describe('Google to Aurora: an event Aurora made, whose link was lost', () => {
     expect(h.appointments()[0].title).toBe('Site visit (Google)');
 
     h.links().splice(0, h.links().length);
-    h.mailbox().calendarSyncToken = null;
+    h.connection().syncToken = null;
     Object.assign(h.appointments()[0], {
       title: 'Site visit (Aurora)',
       updatedAt: new Date(NOW.getTime() + 3 * 3_600_000),

@@ -35,11 +35,13 @@ export function hasRequiredScopes(provider: OAuthMailboxProvider, granted: strin
 export function connectStartUrl(
   transports: MailboxTransports,
   provider: OAuthMailboxProvider,
-  args: { state: string; codeChallenge: string; sendOnly?: boolean }
+  args: { state: string; codeChallenge: string; sendOnly?: boolean; calendarOnly?: boolean }
 ): string | null {
-  const { sendOnly, ...pkce } = args;
+  const { sendOnly, calendarOnly, ...pkce } = args;
   if (provider === 'ZOHO') return transports.zoho?.authorizationUrl(pkce) ?? null;
-  const consent = provider === 'GMAIL' && sendOnly ? { ...pkce, sendOnly: true } : pkce;
+  let consent: typeof args = pkce;
+  if (provider === 'GMAIL' && calendarOnly) consent = { ...pkce, calendarOnly: true };
+  else if (provider === 'GMAIL' && sendOnly) consent = { ...pkce, sendOnly: true };
   return transports.oauth(provider)?.authorizationUrl(consent) ?? null;
 }
 

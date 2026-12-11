@@ -38,6 +38,16 @@ export const GMAIL_SEND_ONLY_SCOPES = [
 export const GOOGLE_CALENDAR_EVENTS_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 
 /**
+ * INT-02: what "Connect Google Calendar" asks for: who the user is, and their calendar events. Nothing
+ * of their mail, so a user of any mail provider can connect it.
+ */
+export const GOOGLE_CALENDAR_ONLY_SCOPES = [
+  'openid',
+  'email',
+  GOOGLE_CALENDAR_EVENTS_SCOPE,
+] as const;
+
+/**
  * MVP-011: send, and read for the inbox sync (Workspace admin-trusted apps need no assessment).
  * MVP-013: and the calendar events scope.
  */
@@ -205,10 +215,19 @@ export class OAuthMailboxClient {
     return this.config.clientId;
   }
 
-  /** `sendOnly` (Gmail): ask for sending only, after a domain refused the read permission. */
-  authorizationUrl(args: { state: string; codeChallenge: string; sendOnly?: boolean }): string {
-    const scopes =
-      this.provider === 'GMAIL' && args.sendOnly ? GMAIL_SEND_ONLY_SCOPES : this.scopes;
+  /**
+   * `sendOnly` (Gmail): ask for sending only, after a domain refused the read permission.
+   * `calendarOnly` (Gmail, INT-02): ask for identity and calendar events only, for the calendar connection.
+   */
+  authorizationUrl(args: {
+    state: string;
+    codeChallenge: string;
+    sendOnly?: boolean;
+    calendarOnly?: boolean;
+  }): string {
+    let scopes: readonly string[] = this.scopes;
+    if (this.provider === 'GMAIL' && args.calendarOnly) scopes = GOOGLE_CALENDAR_ONLY_SCOPES;
+    else if (this.provider === 'GMAIL' && args.sendOnly) scopes = GMAIL_SEND_ONLY_SCOPES;
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,

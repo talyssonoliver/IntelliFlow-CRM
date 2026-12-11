@@ -674,22 +674,17 @@ describe('emailMailbox OAuth connect', () => {
       });
     };
 
-    it('stores the id captured at connect, and leaves the calendar status alone', async () => {
+    it('stores the id captured at connect', async () => {
       t.oauthClient.accountSubject.mockResolvedValueOnce('x'.repeat(255));
       await connect();
       const data = (prismaMock.emailMailbox.create as any).mock.calls[0][0].data;
       expect(data.oauthAccountId).toBe('x'.repeat(255));
-      expect(data).not.toHaveProperty('calendarStatus');
     });
 
-    it('keeps the mail but turns the calendar off when the id cannot be read', async () => {
+    it('keeps the mail when the id cannot be read', async () => {
       await connect();
       const data = (prismaMock.emailMailbox.create as any).mock.calls[0][0].data;
-      expect(data).toMatchObject({
-        status: 'ACTIVE',
-        oauthAccountId: null,
-        calendarStatus: 'NEEDS_RECONNECT',
-      });
+      expect(data).toMatchObject({ status: 'ACTIVE', oauthAccountId: null });
     });
 
     it('does not inherit the stored id by address when a reconnect cannot read it', async () => {
@@ -705,7 +700,6 @@ describe('emailMailbox OAuth connect', () => {
       await connect();
       const data = (prismaMock.emailMailbox.update as any).mock.calls[0][0].data;
       expect(data.oauthAccountId).toBeNull();
-      expect(data.calendarStatus).toBe('NEEDS_RECONNECT');
       expect(data.status).toBe('ACTIVE');
     });
 
@@ -722,7 +716,6 @@ describe('emailMailbox OAuth connect', () => {
       await connect();
       const data = (prismaMock.emailMailbox.update as any).mock.calls[0][0].data;
       expect(data.oauthAccountId).toBeNull();
-      expect(data.calendarStatus).toBe('NEEDS_RECONNECT');
     });
   });
 

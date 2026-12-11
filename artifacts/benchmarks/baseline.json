@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-11T19:15:02.695Z",
+  "timestamp": "2026-12-11T20:34:13.099Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1015,10 +1015,10 @@
     ]
   },
   "api_inventory": {
-    "total_routers": 86,
-    "total_endpoints": 630,
+    "total_routers": 87,
+    "total_endpoints": 631,
     "total_queries": 270,
-    "total_mutations": 360,
+    "total_mutations": 361,
     "routers": [
       {
         "name": "contact",
@@ -1472,6 +1472,12 @@
       },
       {
         "name": "accountTiers",
+        "endpoints": 1,
+        "queries": 0,
+        "mutations": 1
+      },
+      {
+        "name": "calendarConnection",
         "endpoints": 1,
         "queries": 0,
         "mutations": 1
@@ -3500,12 +3506,12 @@
     ]
   },
   "validators_inventory": {
-    "total_validators": 76,
-    "total_schemas": 699,
+    "total_validators": 77,
+    "total_schemas": 700,
     "by_complexity": {
       "complex": 39,
       "moderate": 27,
-      "simple": 10
+      "simple": 11
     },
     "validators": [
       {
@@ -3915,6 +3921,12 @@
         "file": "base-schemas.ts",
         "schemas": 1,
         "complexity": "moderate"
+      },
+      {
+        "name": "calendar-connection",
+        "file": "calendar-connection.ts",
+        "schemas": 1,
+        "complexity": "simple"
       },
       {
         "name": "activity-text",
@@ -4859,6 +4871,13 @@
         "name": "availability.resetToDefaults",
         "method": "POST",
         "description": "Reset to defaults"
+      }
+    ],
+    "calendarConnection": [
+      {
+        "name": "calendarConnection.getMine",
+        "method": "POST",
+        "description": "Get mine"
       }
     ],
     "calendarWebhook": [
