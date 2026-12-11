@@ -1,0 +1,50 @@
+/**
+ * The actor class of a website enquiry (LAOS MKT-07.01.01.02).
+ *
+ * The sender says who it believes made the request: a person, a robot or an
+ * internal test. IntelliFlow KEEPS every enquiry: an absent or invalid class is
+ * stored as `unknown`, never rejected and never defaulted to a human class.
+ */
+export const ACTOR_CLASSES = [
+  'confirmed_human',
+  'likely_human',
+  'automated',
+  'internal',
+  'unknown',
+] as const;
+
+export type ActorClass = (typeof ACTOR_CLASSES)[number];
+
+export const ACTOR_REASON_MAX = 120;
+
+export interface EnquiryActor {
+  readonly actorClass: ActorClass;
+  /** Short note from the sender, trimmed and cut to 120 characters; null when none. */
+  readonly actorReason: string | null;
+}
+
+const isActorClass = (value: unknown): value is ActorClass =>
+  typeof value === 'string' && (ACTOR_CLASSES as readonly string[]).includes(value);
+
+/** Accepts anything: the fields arrive from another server and must never refuse a lead. */
+export function normaliseActor(actorClass: unknown, actorReason: unknown): EnquiryActor {
+  // One line, no control characters: the note ends up in logs and the inbox.
+  const oneLine = (text: string): string =>
+    Array.from(text, (ch) => {
+      const code = ch.charCodeAt(0);
+      return code < 0x20 || code === 0x7f ? ' ' : ch;
+    }).join('');
+  const reason =
+    typeof actorReason === 'string'
+      ? oneLine(actorReason)
+          .split(' ')
+          .filter((part) => part !== '')
+          .join(' ')
+          .slice(0, ACTOR_REASON_MAX)
+          .trim()
+      : '';
+  return {
+    actorClass: isActorClass(actorClass) ? actorClass : 'unknown',
+    actorReason: reason === '' ? null : reason,
+  };
+}

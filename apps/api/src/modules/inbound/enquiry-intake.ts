@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
+import type { EnquiryActor } from './enquiry-actor';
 
 export const REPLY_WINDOW_MS = 2 * 60 * 60 * 1000;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -16,12 +17,46 @@ const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const ENQUIRY_EVENT_TYPE = 'enquiry.received';
 
 type IntakePrisma = Pick<PrismaClient, 'domainEvent' | 'task'>;
+type StampPrisma = Pick<PrismaClient, 'lead'>;
 
 export interface Enquiry {
   readonly tenantId: string;
   readonly submissionId: string;
   readonly receivedAt: Date;
+  /** Who made the request, as the sender classed it. Absent = unknown. */
+  readonly actor?: EnquiryActor;
 }
+
+/** Start of `lastError` on an enquiry event whose reply task could not be created. Stable: watch jobs may match it. */
+export const REPLY_TASK_FAILED = 'reply-task-failed';
+
+/** The slice of an enquiry event that decides whether its lead waits without a clock. */
+export interface EnquiryEventState {
+  readonly eventType: string;
+  readonly status: string;
+  readonly occurredAt: Date;
+}
+
+/**
+ * The ONE definition of a lead waiting without a 2 h timer: an `enquiry.received` event
+ * still PROCESSING (never PROCESSED) more than `graceMs` after the enquiry was received.
+ * A read-only watch counts `domain_events` rows with the same three conditions:
+ * "eventType" = 'enquiry.received' AND "status" = 'PROCESSING' AND "occurredAt" < now - grace.
+ */
+export function isWaitingWithoutClock(
+  event: EnquiryEventState,
+  now: Date,
+  graceMs: number
+): boolean {
+  return (
+    event.eventType === ENQUIRY_EVENT_TYPE &&
+    event.status === 'PROCESSING' &&
+    now.getTime() - event.occurredAt.getTime() > graceMs
+  );
+}
+
+/** How long a fresh enquiry may sit PROCESSING before it counts as waiting: a normal run takes seconds. */
+export const WAITING_GRACE_MS = 5 * 60 * 1000;
 
 export const inboxEventId = (tenantId: string, submissionId: string): string =>
   `inbox:${tenantId}:website:${submissionId}`;
@@ -48,7 +83,7 @@ const reason = (err: unknown): string => (err instanceof Error ? err.message : S
  * the lead must still be saved.
  */
 export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Promise<void> {
-  const { tenantId, submissionId, receivedAt } = enquiry;
+  const { tenantId, submissionId, receivedAt, actor } = enquiry;
   try {
     await prisma.domainEvent.create({
       data: {
@@ -58,8 +93,14 @@ export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Pro
         aggregateId: submissionId,
         occurredAt: receivedAt,
         status: 'PROCESSING',
-        // Ids only: the answers stay on the lead.
-        payload: { source: 'website', submissionId, receivedAt: receivedAt.toISOString() },
+        // Ids and classes only: the answers stay on the lead.
+        payload: {
+          source: 'website',
+          submissionId,
+          receivedAt: receivedAt.toISOString(),
+          actorClass: actor?.actorClass ?? 'unknown',
+          actorReason: actor?.actorReason ?? null,
+        },
         tenantId,
       },
     });
@@ -116,7 +157,7 @@ export async function startReplyTimer(
       if (!isDuplicate(err)) {
         await prisma.domainEvent.updateMany({
           where: waiting,
-          data: { lastError: reason(err).slice(0, 500) },
+          data: { lastError: `${REPLY_TASK_FAILED}: ${reason(err)}`.slice(0, 500) },
         });
         throw err;
       }
@@ -126,9 +167,47 @@ export async function startReplyTimer(
       data: { status: 'PROCESSED', processedAt: new Date(), aggregateId: leadId },
     });
   } catch (err) {
+    // The event is still PROCESSING here (or was never stored), the state the watch counts.
+    const stuck = isWaitingWithoutClock(
+      { eventType: ENQUIRY_EVENT_TYPE, status: 'PROCESSING', occurredAt: receivedAt },
+      new Date(),
+      0
+    );
     console.error('[inbound.enquiry] LEAD WAITING WITHOUT A CLOCK:', {
       leadId,
       submissionId,
+      waitingWithoutClock: stuck,
+      error: reason(err),
+    });
+  }
+}
+
+/**
+ * Put the received time and the actor class on the lead row, once. Each value is written
+ * only while its column is still NULL, so a retry or a replay never moves it. Best effort:
+ * the lead is already safe, so a failure is logged, never thrown, and the next retry fills it.
+ */
+export async function stampLead(
+  prisma: StampPrisma,
+  leadId: string,
+  tenantId: string,
+  enquiry: Pick<Enquiry, 'receivedAt' | 'actor'>
+): Promise<void> {
+  try {
+    await prisma.lead.updateMany({
+      where: { id: leadId, tenantId, receivedAt: null },
+      data: { receivedAt: enquiry.receivedAt },
+    });
+    await prisma.lead.updateMany({
+      where: { id: leadId, tenantId, actorClass: null },
+      data: {
+        actorClass: enquiry.actor?.actorClass ?? 'unknown',
+        actorReason: enquiry.actor?.actorReason ?? null,
+      },
+    });
+  } catch (err) {
+    console.error('[inbound.enquiry] received time or actor class not stored on the lead:', {
+      leadId,
       error: reason(err),
     });
   }
