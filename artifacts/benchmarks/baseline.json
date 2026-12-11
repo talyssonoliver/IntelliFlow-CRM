@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-10T14:34:33.335Z",
+  "timestamp": "2026-12-11T19:15:02.695Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1539,16 +1539,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 224,
-    "total_fields": 3365,
-    "total_indexes": 982,
-    "total_relations": 330,
+    "total_tables": 227,
+    "total_fields": 3420,
+    "total_indexes": 996,
+    "total_relations": 337,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 201,
+        "fields": 204,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1561,18 +1561,18 @@
         "hasEmbedding": false
       },
       {
+        "name": "User",
+        "fields": 56,
+        "indexes": 7,
+        "relations": 14,
+        "hasEmbedding": false
+      },
+      {
         "name": "Lead",
         "fields": 56,
         "indexes": 16,
         "relations": 3,
         "hasEmbedding": true
-      },
-      {
-        "name": "User",
-        "fields": 54,
-        "indexes": 7,
-        "relations": 14,
-        "hasEmbedding": false
       },
       {
         "name": "Appointment",
@@ -1750,6 +1750,20 @@
         "hasEmbedding": false
       },
       {
+        "name": "CalendarEventLink",
+        "fields": 21,
+        "indexes": 7,
+        "relations": 4,
+        "hasEmbedding": false
+      },
+      {
+        "name": "ProviderConnection",
+        "fields": 21,
+        "indexes": 3,
+        "relations": 2,
+        "hasEmbedding": false
+      },
+      {
         "name": "AIInsight",
         "fields": 21,
         "indexes": 7,
@@ -1799,13 +1813,6 @@
         "hasEmbedding": false
       },
       {
-        "name": "CalendarEventLink",
-        "fields": 19,
-        "indexes": 5,
-        "relations": 3,
-        "hasEmbedding": false
-      },
-      {
         "name": "ReportDefinition",
         "fields": 19,
         "indexes": 5,
@@ -1845,6 +1852,13 @@
         "fields": 18,
         "indexes": 7,
         "relations": 2,
+        "hasEmbedding": false
+      },
+      {
+        "name": "CalendarConnection",
+        "fields": 18,
+        "indexes": 5,
+        "relations": 3,
         "hasEmbedding": false
       },
       {
@@ -2731,6 +2745,13 @@
       },
       {
         "name": "PipelineSnapshot",
+        "fields": 9,
+        "indexes": 4,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
+        "name": "CalendarOAuthState",
         "fields": 9,
         "indexes": 4,
         "relations": 1,

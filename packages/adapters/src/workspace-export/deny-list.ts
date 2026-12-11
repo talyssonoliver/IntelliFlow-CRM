@@ -39,6 +39,9 @@ export const EXPLICIT_SECRET_DENYLIST: Readonly<Record<string, readonly string[]
     'calendarSyncToken',
   ],
   EmailOAuthState: ['stateHash'],
+  ProviderConnection: ['refreshToken', 'tokenVersion'],
+  CalendarConnection: ['syncToken'],
+  CalendarOAuthState: ['stateHash', 'codeVerifier'],
   // Auth sessions, MFA.
   Session: ['refreshToken'],
   UserMfaSettings: ['totpSecret'],
