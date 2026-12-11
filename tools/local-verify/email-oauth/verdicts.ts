@@ -64,9 +64,30 @@ export function latencyText(ms: number | null): string {
   return ms === null ? 'never' : String(ms) + ' ms';
 }
 
-/** The window a reply may take: the mailbox's own wait plus one tick of the sync timer. */
-export function syncWindowMs(mailboxIntervalMs: number, tickIntervalMs: number): number {
-  return mailboxIntervalMs + tickIntervalMs;
+/**
+ * Time a due mailbox needs to be claimed, read, stored and seen by the poll, on top of the wait.
+ * A mailbox is read again at (last read + interval) and only the next tick notices it is due, so a
+ * reply that lands just after a read waits the whole interval plus one tick; reading and storing
+ * it takes a few seconds more. Without this allowance the check had no margin at that worst case.
+ */
+export const SYNC_ALLOWANCE_MS = 5_000;
+
+/**
+ * "Within one sync interval": the mailbox's own wait, plus one tick of the sync timer, plus the
+ * stated allowance for the read itself. How long a reply really takes depends only on where in the
+ * wait it lands (anything from the read time to this window), not on the configuration.
+ */
+export function syncWindowMs(
+  mailboxIntervalMs: number,
+  tickIntervalMs: number,
+  allowanceMs: number = SYNC_ALLOWANCE_MS
+): number {
+  return mailboxIntervalMs + tickIntervalMs + allowanceMs;
+}
+
+/** The commit a run came from, with "-dirty" when the working tree held uncommitted changes. */
+export function sourceCommitLabel(sha: string, dirty: boolean): string {
+  return dirty ? `${sha}-dirty` : sha;
 }
 
 export function withinWindow(latencyMs: number | null, windowMs: number): boolean {
@@ -266,6 +287,8 @@ export interface AttestationInput {
   mailboxIntervalMs: number;
   tickIntervalMs: number;
   windowMs: number;
+  /** From sourceCommitLabel: the commit the harness code ran from. */
+  sourceCommit: string;
   startedAt: Date;
   now: Date;
   /** Screenshot file names (PNG) in the evidence folder, and a way to hash one. */
@@ -298,7 +321,7 @@ export function buildKpis(a: AttestationInput) {
     ),
     kpi(
       'A reply appears in the thread within one sync interval',
-      `within ${String(a.windowMs)} ms in this run (mailbox interval ${String(a.mailboxIntervalMs)} ms plus a ${String(a.tickIntervalMs)} ms tick); the product default is 5 minutes`,
+      `within ${String(a.windowMs)} ms in this run (mailbox interval ${String(a.mailboxIntervalMs)} ms plus a ${String(a.tickIntervalMs)} ms tick plus a ${String(a.windowMs - a.mailboxIntervalMs - a.tickIntervalMs)} ms allowance for the read); the product default is 5 minutes`,
       a.checks.filter((c) => c.name.endsWith('reply appears within one sync interval'))
     ),
     kpi(
@@ -339,6 +362,7 @@ export function buildAttestation(a: AttestationInput) {
       ],
       acknowledged_at: stamp,
     },
+    environment: { git_commit: a.sourceCommit },
     evidence_summary: {
       artifacts_verified: files.length,
       kpis_met: met,

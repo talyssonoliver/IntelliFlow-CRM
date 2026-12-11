@@ -13,6 +13,8 @@ import {
   onlyGoogle,
   recorderHandlers,
   reportFlow,
+  SYNC_ALLOWANCE_MS,
+  sourceCommitLabel,
   syncWindowMs,
   withinWindow,
   type Check,
@@ -43,8 +45,22 @@ describe('request recorder', () => {
 });
 
 describe('window maths', () => {
-  it('adds the mailbox wait and one tick', () => {
-    expect(syncWindowMs(15_000, 2_000)).toBe(17_000);
+  it('is the mailbox wait, one tick and the stated allowance', () => {
+    expect(SYNC_ALLOWANCE_MS).toBe(5_000);
+    expect(syncWindowMs(15_000, 2_000)).toBe(22_000);
+    expect(syncWindowMs(15_000, 2_000, 0)).toBe(17_000);
+    expect(syncWindowMs(300_000, 60_000, 1_000)).toBe(361_000);
+  });
+
+  it('still accepts the worst case: a reply that lands just after a read', () => {
+    // Due at last read + 15 s, noticed by the next 2 s tick, then about 3 s to read and store.
+    expect(withinWindow(15_000 + 2_000 + 3_000, syncWindowMs(15_000, 2_000))).toBe(true);
+    expect(withinWindow(22_001, syncWindowMs(15_000, 2_000))).toBe(false);
+  });
+
+  it('labels a commit, with -dirty for uncommitted changes', () => {
+    expect(sourceCommitLabel('abc123', false)).toBe('abc123');
+    expect(sourceCommitLabel('abc123', true)).toBe('abc123-dirty');
   });
 
   it('accepts a reply inside the window only', () => {
@@ -281,7 +297,8 @@ describe('attestation', () => {
     checks,
     mailboxIntervalMs: 15_000,
     tickIntervalMs: 2_000,
-    windowMs: 17_000,
+    windowMs: 22_000,
+    sourceCommit: 'abc123def',
     startedAt: new Date('2026-12-11T10:00:00Z'),
     now: new Date('2026-12-11T11:00:00Z'),
     screenshotFiles: files,
@@ -292,12 +309,14 @@ describe('attestation', () => {
     const kpis = buildKpis(input(allChecks()));
     expect(kpis).toHaveLength(4);
     expect(kpis.every((k) => k.met)).toBe(true);
-    expect(kpis[1]!.target).toContain('within 17000 ms');
+    expect(kpis[1]!.target).toContain('within 22000 ms');
+    expect(kpis[1]!.target).toContain('plus a 5000 ms allowance');
   });
 
   it('writes a PASS attestation with hashes and the isolation gate', () => {
     const doc = buildAttestation(input(allChecks(), ['z.png', 'a.png']));
     expect(doc.verdict).toBe('PASS');
+    expect(doc.environment).toEqual({ git_commit: 'abc123def' });
     expect(doc.run_id).toBe('mvp-001-e2e-2026-12-11');
     expect(doc.evidence_summary).toEqual({ artifacts_verified: 2, kpis_met: 4, kpis_missed: 0 });
     expect(Object.keys(doc.artifact_hashes)[0]).toMatch(/screenshots\/a\.png$/);

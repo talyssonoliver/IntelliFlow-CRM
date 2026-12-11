@@ -51,6 +51,7 @@ import {
   PROVIDER_LABEL,
   PROVIDERS,
   reportFlow,
+  sourceCommitLabel,
   syncWindowMs,
   type Check,
   type ListedMail,
@@ -58,6 +59,21 @@ import {
 
 function repoRoot(): string {
   return process.cwd();
+}
+
+/** The commit the run's code comes from; "-dirty" when tracked files other than the evidence differ. */
+function sourceCommit(root: string): string {
+  const git = (args: string[]) =>
+    spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).stdout.trim();
+  const dirty = git([
+    'status',
+    '--porcelain',
+    '--untracked-files=no',
+    '--',
+    '.',
+    ':!.specify/sprints/sprint-26/attestations/MVP-001',
+  ]);
+  return sourceCommitLabel(git(['rev-parse', 'HEAD']), dirty !== '');
 }
 
 function sha256(file: string): string {
@@ -113,6 +129,7 @@ async function main(): Promise<number> {
   }
 
   const startedAt = new Date();
+  const commit = sourceCommit(root);
   const checks: Check[] = [];
   const check = (name: string, passed: boolean, evidence: string) => {
     checks.push({ name, passed, evidence });
@@ -339,7 +356,14 @@ async function main(): Promise<number> {
     );
 
     // ---- evidence ---------------------------------------------------------------------------------
-    writeAttestation({ config, checks, shotsDir, startedAt, windowMs: flow.syncWindowMs });
+    writeAttestation({
+      config,
+      checks,
+      shotsDir,
+      startedAt,
+      windowMs: flow.syncWindowMs,
+      sourceCommit: commit,
+    });
     const failed = checks.filter((c) => !c.passed);
     console.log(
       `\n${String(checks.length - failed.length)} of ${String(checks.length)} checks passed`
@@ -421,6 +445,7 @@ interface AttestationArgs {
   shotsDir: string;
   startedAt: Date;
   windowMs: number;
+  sourceCommit: string;
 }
 
 function writeAttestation(a: AttestationArgs): void {
@@ -430,6 +455,7 @@ function writeAttestation(a: AttestationArgs): void {
     mailboxIntervalMs: a.config.mailboxIntervalMs,
     tickIntervalMs: a.config.tickIntervalMs,
     windowMs: a.windowMs,
+    sourceCommit: a.sourceCommit,
     startedAt: a.startedAt,
     now: new Date(),
     screenshotFiles: files,
