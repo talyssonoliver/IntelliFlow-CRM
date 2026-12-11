@@ -7,7 +7,28 @@
  * the row and, on a decrypt failure, marks that one mailbox for reconnect (status ERROR with
  * TOKEN_REVOKED, the state the reconnect card is shown for), clears its lease and logs once with the
  * mailbox id and the error class only. Any other failure (a database error) still throws.
+ *
+ * Circuit breaker: a wrong or missing PRISMA_FIELD_ENCRYPTION_KEY makes EVERY mailbox fail, and
+ * marking them all would disconnect every customer for good, where before fixing the key recovered
+ * everything. A mailbox is marked only when the key demonstrably works: another ACTIVE mailbox
+ * decrypts fine, and fewer than KEY_FAILURE_THRESHOLD distinct mailboxes failed in this process
+ * within KEY_FAILURE_WINDOW_MS. Otherwise nothing is written (the lease runs out, so the mailbox is
+ * simply retried later), one key error is logged, and the other claims of the tick skip at once.
  */
+export const KEY_FAILURE_THRESHOLD = 3;
+export const KEY_FAILURE_WINDOW_MS = 10 * 60_000;
+/** After the breaker trips, the rest of the tick skips quietly and the error is not logged again. */
+const BREAKER_QUIET_MS = 30_000;
+const PROBE_CANDIDATES = 5;
+
+const failedAt = new Map<string, number>();
+let trippedUntil = 0;
+
+/** For tests: forget this process's failures and the tripped state. */
+export function resetUndecryptableBreaker(): void {
+  failedAt.clear();
+  trippedUntil = 0;
+}
 
 /** The lease column each sync takes the mailbox with. */
 export type MailboxLeaseColumn = 'syncLockedUntil' | 'lockedUntil' | 'calendarLockedUntil';
@@ -33,16 +54,50 @@ interface MailboxClaimRef {
  * Reads the claimed mailbox row. Returns null when the row is gone, or when its token could not be
  * decrypted (it is then marked and released here: the caller just moves on to the next mailbox).
  */
+/** True when some other ACTIVE mailbox still decrypts: the key works, so this row alone is bad. */
+async function keyStillWorks(prisma: any, claimId: string): Promise<boolean> {
+  const candidates: Array<{ id: string }> = await prisma.emailMailbox.findMany({
+    where: {
+      id: { not: claimId, notIn: [...failedAt.keys()] },
+      status: 'ACTIVE',
+      refreshToken: { not: null },
+    },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+    take: PROBE_CANDIDATES,
+  });
+  for (const { id } of candidates) {
+    try {
+      await prisma.emailMailbox.findFirst({ where: { id } });
+      return true;
+    } catch (error) {
+      if (!isDecryptFailure(error)) throw error;
+    }
+  }
+  return false;
+}
+
 export async function readClaimedMailbox<T>(
   prisma: any,
   claim: MailboxClaimRef,
   leaseColumn: MailboxLeaseColumn,
   log: Pick<Console, 'error'> = console
 ): Promise<T | null> {
+  if (Date.now() < trippedUntil) return null;
   try {
     return (await prisma.emailMailbox.findFirst({ where: { id: claim.id } })) as T | null;
   } catch (error) {
     if (!isDecryptFailure(error)) throw error;
+    const now = Date.now();
+    for (const [id, at] of failedAt) if (now - at > KEY_FAILURE_WINDOW_MS) failedAt.delete(id);
+    failedAt.set(claim.id, now);
+    if (failedAt.size >= KEY_FAILURE_THRESHOLD || !(await keyStillWorks(prisma, claim.id))) {
+      trippedUntil = now + BREAKER_QUIET_MS;
+      log.error(
+        '[email] field encryption key cannot decrypt mailbox tokens: check PRISMA_FIELD_ENCRYPTION_KEY'
+      );
+      return null;
+    }
     // updateMany returns a count, never the row, so nothing is decrypted on the way back. Only while
     // this worker still holds the lease: another worker's state stands.
     await prisma.emailMailbox.updateMany({

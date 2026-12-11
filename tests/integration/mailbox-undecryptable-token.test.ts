@@ -47,6 +47,7 @@ import {
   type CalendarSyncDeps,
 } from '../../apps/api/src/modules/calendar/google-calendar-sync';
 import { FakeGoogle } from '../../apps/api/src/modules/calendar/__tests__/google-calendar-harness';
+import { resetUndecryptableBreaker } from '../../apps/api/src/modules/email/mailbox-undecryptable';
 import type { MailSyncReader } from '../../apps/api/src/modules/email/mail-sync-reader';
 
 const DB_URL = process.env.DATABASE_URL;
@@ -85,6 +86,21 @@ describeDb('an undecryptable mailbox token (#1627)', () => {
     return new Proxy(encrypted, {
       get(target, prop) {
         if (prop === '$queryRaw') return claim;
+        if (prop === 'emailMailbox') {
+          // The key probe lists other mailboxes: only this file's rows, like the claim.
+          const model = Reflect.get(target, prop, target);
+          return new Proxy(model, {
+            get(m, method) {
+              const fn = Reflect.get(m, method, m);
+              if (method !== 'findMany') return typeof fn === 'function' ? fn.bind(m) : fn;
+              return (args: { where?: Record<string, unknown> }) =>
+                fn.call(m, {
+                  ...args,
+                  where: { AND: [args.where ?? {}, { id: { in: allIds() } }] },
+                });
+            },
+          });
+        }
         const value = Reflect.get(target, prop, target);
         return typeof value === 'function' ? value.bind(target) : value;
       },
@@ -149,6 +165,7 @@ describeDb('an undecryptable mailbox token (#1627)', () => {
   let errors: unknown[][];
   let warns: unknown[][];
   beforeEach(async () => {
+    resetUndecryptableBreaker();
     errors = [];
     warns = [];
     vi.spyOn(console, 'error').mockImplementation((...a) => void errors.push(a));
@@ -295,5 +312,58 @@ describeDb('an undecryptable mailbox token (#1627)', () => {
     const good = await plain.emailMailbox.findUniqueOrThrow({ where: { id: ids['cal-good'] } });
     expect(good.status).toBe('ACTIVE');
     expect(good.calendarSyncedAt).not.toBeNull();
+  });
+
+  describe('a wrong or missing encryption key (every mailbox fails)', () => {
+    const KEY_ERROR =
+      'field encryption key cannot decrypt mailbox tokens: check PRISMA_FIELD_ENCRYPTION_KEY';
+
+    it('marks no mailbox ERROR over several ticks and logs the key error once per tick at most', async () => {
+      // The whole deployment now holds tokens this process's key cannot read.
+      await plain.emailMailbox.updateMany({
+        where: { id: { in: allIds() } },
+        data: { refreshToken: encryptField('placeholder-token', wrongKey) },
+      });
+      const reader: MailSyncReader = {
+        provider: 'MICROSOFT',
+        canRead: (scopes) => scopes.includes('Mail.Read'),
+        read: async ({ folder }) => ({
+          messages: [],
+          cursor: folder,
+          complete: true,
+          expired: false,
+        }),
+      };
+      const deps: InboxSyncDeps = {
+        prisma: narrowed('"nextSyncAt"'),
+        transports: {} as never,
+        isRestricted: async () => false,
+        now: () => new Date(),
+        readers: { MICROSOFT: reader },
+      };
+
+      const start = Date.now();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      for (let tick = 0; tick < 4; tick++) {
+        // Each tick finds every mailbox due and unlocked again (the leases of a real tick run out).
+        await plain.emailMailbox.updateMany({
+          where: { id: { in: allIds() } },
+          data: { nextSyncAt: null, syncLockedUntil: null },
+        });
+        errors.length = 0;
+        // Real ticks are a minute apart; only the clock is faked.
+        vi.setSystemTime(start + tick * 60_000);
+        await expect(runInboxSync(deps)).resolves.toBeDefined();
+        const keyLines = errors.filter((l) => String(l[0]).includes(KEY_ERROR));
+        expect(keyLines.length).toBeLessThanOrEqual(1);
+        expect(keyLines).toHaveLength(1);
+      }
+
+      vi.useRealTimers();
+      const rows = await plain.emailMailbox.findMany({ where: { id: { in: allIds() } } });
+      expect(rows.map((r) => r.status)).toEqual(allIds().map(() => 'ACTIVE'));
+      expect(rows.map((r) => r.lastErrorCode)).toEqual(allIds().map(() => null));
+      expect(JSON.stringify(errors)).not.toContain('placeholder-token');
+    });
   });
 });
