@@ -121,6 +121,24 @@ describe('assignReviewer', () => {
     expect(r.refused).toBe(true);
   });
 
+  it.each([['claude/opus'], ['x'], ['//']])(
+    'refuses a malformed RELEASE_BUILDER %j before the review',
+    (b) => {
+      const t = setup('throw new Error("must not run")');
+      const r = t.call({ env: { RELEASE_BUILDER: b } });
+      expect(r.refused).toBe(true);
+    }
+  );
+
+  it('refuses when RELEASE_BUILDER is the reviewer identity in another case or with spaces', () => {
+    const t = setup(
+      `const a = process.argv; const b = a[a.indexOf('--builder') + 1]; const r = a[a.indexOf('--reviewer') + 1]; ` +
+        `if (b.split('/').pop().trim().toLowerCase() === r.split('/').pop().trim().toLowerCase()) { console.log('release-record: review not started: the builder and the reviewer are the same.'); process.exitCode = 1 }`
+    );
+    const r = t.call({ env: { RELEASE_BUILDER: ` claude/opus/Review-${HEAD.slice(0, 12)} ` } });
+    expect(r.refused).toBe(true);
+  });
+
   it('a failure whose text merely contains "same" is not a refusal', () => {
     const t = setup(
       `console.log('release-record: C:/Users/samedi/ops/agents/x.json is locked (EEXIST)'); process.exitCode = 1`

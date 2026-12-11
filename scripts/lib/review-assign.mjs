@@ -31,6 +31,9 @@ export function assignReviewer({ spawn, fs, homedir, env, head, branch }) {
   }
   const clean = (s) => String(s ?? 'unknown').replace(/[^A-Za-z0-9._-]+/g, '-');
   const builder = env.RELEASE_BUILDER || `claude/unknown/builder-${clean(branch)}`;
+  if (env.RELEASE_BUILDER && env.RELEASE_BUILDER.split('/').filter((x) => x.trim()).length < 3) {
+    return { ok: false, refused: true, line: `[codex-review] REVIEW_REFUSED: RELEASE_BUILDER must be agent/model/session (got "${String(env.RELEASE_BUILDER).slice(0, 40)}"), or the review can never be bound to its builder.\n` };
+  }
   const who = `codex-review/gate/review-${head.slice(0, 12)}`;
   const r = spawn(process.execPath, [script, 'assign', REPO_NAME, head, '--builder', builder, '--reviewer', who], {
     encoding: 'utf8',
