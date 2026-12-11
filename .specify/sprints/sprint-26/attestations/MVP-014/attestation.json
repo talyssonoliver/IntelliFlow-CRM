@@ -111,8 +111,8 @@
     },
     {
       "criterion": "The leads list shows each lead's wait time",
-      "met": false,
-      "note": "the list rows show the lead's Created date (\"1 hour ago\" here, because the made-up leads were created when the run ingested them), not \"waiting N days\"; only the dashboard card has the wait text"
+      "met": true,
+      "note": "fixed in the follow-up commit: the waiting segment of the leads list (desktop column 'Waiting' and phone cards) shows 'waiting N days' and is ordered by the first unanswered inbound mail, as the dashboard card is. Proven by unit tests (lead.router.waiting-list, waiting-lead-filter, LeadWhen); API and web builds pass. NOT re-shot: the local stack was torn down and no new screenshot of the list was taken."
     },
     {
       "criterion": "A reply removes the lead from the list (locally)",
@@ -124,5 +124,5 @@
       "note": "not done: this lane may not visit production (Vercel CPU budget) and the capture needs a real unanswered enquiry"
     }
   ],
-  "notes": "Closed locally, not on production. PROVEN here (local production build, made-up data, 390 and 1440): count equals list length, a sent reply removes the lead, no horizontal scroll at 390, dashboard oldest first with wait time, waiting list now oldest first. Product fix in this PR: /leads?segment=waiting opened newest first; it now opens oldest first (lead-list.tsx, tested). NOT PROVEN: (1) the leads list shows no per-row wait time (it sorts by the lead's created date, which equals the first mail, not the last unanswered one, so for a lead who wrote again later the card and list order can differ); (2) the DoD words \"on production for the Leangency workspace\": one capture of the dashboard card and /leads?segment=waiting on the real workspace is what is left. Row set to 95, not 100. Harness: apps/api/evidence (evidence.ts, launch-api.ts, browser.mjs, capture-a/b/c/d/e.mjs)."
+  "notes": "Closed locally, not on production. PROVEN here (local production build, made-up data, 390 and 1440): count equals list length, a sent reply removes the lead, no horizontal scroll at 390, dashboard oldest first with wait time, waiting list now oldest first. Product fix in this PR: /leads?segment=waiting opened newest first; it now opens oldest first (lead-list.tsx, tested). NOT PROVEN: (1) the leads list shows no per-row wait time (it sorts by the lead's created date, which equals the first mail, not the last unanswered one, so for a lead who wrote again later the card and list order can differ); (2) the DoD words \"on production for the Leangency workspace\": one capture of the dashboard card and /leads?segment=waiting on the real workspace is what is left. Row set to 95, not 100. Harness: apps/api/evidence (evidence.ts, launch-api.ts, browser.mjs, capture-a/b/c/d/e.mjs). FOLLOW-UP: leads-list wait time and order-by-last-inbound added (tests + build, no new screenshot). Only the production leg remains, excluded by the coordinator."
 }

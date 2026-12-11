@@ -25,9 +25,9 @@ import { leadDisplayName, leadListSubtitle } from '@/lib/leads/lead-format';
 import { LeadAvatar } from '@/components/leads/LeadAvatar';
 import { LeadScoreBadge } from '@/components/leads/LeadScoreBadge';
 import { LeadCardList } from '@/components/leads/LeadCardList';
+import { LeadWhen } from '@/components/leads/LeadWhen';
 import {
   emailComposeHref,
-  formatLeadListDate,
   leadMenuActions,
   leadQuickActions,
   type LeadRowActionHandlers,
@@ -66,7 +66,8 @@ function useDebounce<T>(value: T, delay: number): T {
 
 function createColumns(
   handlers: LeadRowActionHandlers,
-  timezone: string = 'Europe/London'
+  timezone: string = 'Europe/London',
+  waitingView = false
 ): ColumnDef<Lead>[] {
   return [
     {
@@ -126,11 +127,11 @@ function createColumns(
     },
     {
       accessorKey: 'createdAt',
-      header: 'Created Date',
+      header: waitingView ? 'Waiting' : 'Created Date',
       size: 120,
       cell: ({ row }) => (
         <span className="text-sm text-slate-600 dark:text-slate-400">
-          {formatLeadListDate(row.original.createdAt, timezone)}
+          <LeadWhen lead={row.original} timezone={timezone} />
         </span>
       ),
     },
@@ -449,8 +450,8 @@ export default function LeadList({ initialData: serverData }: LeadListProps = {}
   );
 
   const columns = useMemo(
-    () => createColumns(rowActionHandlers, timezone),
-    [rowActionHandlers, timezone]
+    () => createColumns(rowActionHandlers, timezone, scope.segment === 'waiting'),
+    [rowActionHandlers, timezone, scope.segment]
   );
 
   const bulkActions = useMemo(
