@@ -358,14 +358,25 @@ describe('inboundRouter.createLead — actor class and received time', () => {
     });
     prismaMock.lead.findFirst.mockResolvedValueOnce({ id: 'lead_dup_actor' } as never);
     const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
-    const result = await caller.createLead({ ...BASE_INPUT, actorClass: 'likely_human' });
+    const result = await caller.createLead({
+      ...BASE_INPUT,
+      actorClass: 'likely_human',
+      submissionPayload: { receivedAt: new Date(Date.now() - 60_000).toISOString() },
+    });
     expect(result.created).toBe(false);
     const wheres = prismaMock.lead.updateMany.mock.calls.map(
       (c) => (c[0] as { where: Record<string, unknown> }).where
     );
-    // One write on the existing lead, only while both columns are still NULL.
+    // One write on the existing lead, only while both columns are still NULL and the lead
+    // is older than the window in which its creating call stamps it.
     expect(wheres).toEqual([
-      { id: 'lead_dup_actor', tenantId: TENANT_ID, receivedAt: null, actorClass: null },
+      {
+        id: 'lead_dup_actor',
+        tenantId: TENANT_ID,
+        receivedAt: null,
+        actorClass: null,
+        createdAt: { lt: expect.any(Date) },
+      },
     ]);
     expect(stamped()).toEqual(
       expect.arrayContaining([expect.objectContaining({ actorClass: 'likely_human' })])
@@ -443,6 +454,13 @@ describe('inboundRouter.createLead — actor class and received time', () => {
     expect(wheres).toEqual([
       { id: 'lead_existing_9', tenantId: TENANT_ID, receivedAt: null, actorClass: null },
     ]);
+  });
+
+  it('a replay with no source time never invents one on a lead stored before the columns', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: 'lead_existing_10' } as never);
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.createLead({ ...BASE_INPUT, actorClass: 'likely_human' });
+    expect(prismaMock.lead.updateMany).not.toHaveBeenCalled();
   });
 
   it('still creates the lead when stamping it fails', async () => {

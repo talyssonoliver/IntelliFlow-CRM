@@ -43,6 +43,29 @@ describe('normaliseActor', () => {
     expect(normaliseActor('internal', 'a\r\nb\u0000c').actorReason).toBe('a b c');
   });
 
+  it.each([
+    ['NEL', 'a\u0085b'],
+    ['C1 control', 'a\u009fb'],
+    ['line separator', 'a b'],
+    ['paragraph separator', 'a b'],
+  ])('turns %s into a space', (_n, text) => {
+    expect(normaliseActor('internal', text).actorReason).toBe('a b');
+  });
+
+  it.each([
+    ['an address', 'sent from jane@acme.example'],
+    ['a phone number', 'call 07700 900123 now'],
+    ['a spaced number', '+44 (0) 7700-900-123'],
+  ])('drops a reason that holds %s', (_n, text) => {
+    expect(normaliseActor('automated', text).actorReason).toBeNull();
+  });
+
+  it('keeps a short signal note with a few digits', () => {
+    expect(normaliseActor('automated', 'form filled in 1 s, 3 fields').actorReason).toBe(
+      'form filled in 1 s, 3 fields'
+    );
+  });
+
   it.each([[undefined], [null], [7], [{}], [''], ['   ']])('has no reason for %j', (value) => {
     expect(normaliseActor('unknown', value).actorReason).toBeNull();
   });

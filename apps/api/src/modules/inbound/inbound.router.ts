@@ -52,7 +52,13 @@ import type { Prisma, PrismaClient } from '@intelliflow/db';
 import type { Context } from '../../context';
 import { createTenantScopedPrisma, serviceTenantContext } from '../../security/tenant-context';
 import { describePipelineSyncCopy } from './pipeline-sync-copy';
-import { receivedAtOf, recordEnquiry, startReplyTimer, stampLead } from './enquiry-intake';
+import {
+  hasSourceTime,
+  receivedAtOf,
+  recordEnquiry,
+  startReplyTimer,
+  stampLead,
+} from './enquiry-intake';
 import { normaliseActor } from './enquiry-actor';
 import { applyLastContact, isCoaReplyStage } from './pipeline-last-contact';
 import { enqueueLeadAiById } from '../lead/lead-scoring-enqueue';
@@ -1261,6 +1267,7 @@ export const inboundRouter = createTRPCRouter({
         actor: normaliseActor(input.actorClass, input.actorReason),
       };
       await recordEnquiry(ctx.prismaWithTenant, enquiry);
+      const sourceTimeKnown = hasSourceTime(input.submissionPayload);
       const startTimer = (leadId: string) =>
         startReplyTimer(ctx.prismaWithTenant, { ...enquiry, ownerId, leadId });
 
@@ -1280,7 +1287,10 @@ export const inboundRouter = createTRPCRouter({
         });
         if (existing) {
           // Same submission again: fills a lead stored before the columns, never moves a value.
-          await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry);
+          await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry, {
+            existingLead: true,
+            sourceTimeKnown,
+          });
           await startTimer(existing.id);
           return {
             leadId: existing.id,
@@ -1323,7 +1333,12 @@ export const inboundRouter = createTRPCRouter({
           if (existing) {
             await recordSubmission(ctx, input, existing.id, tenantId, true);
             // NULL-only: an older enquiry's received time and class are never moved.
-            await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry);
+            // A lead made seconds ago by a concurrent submission is stamped by its creator.
+            await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry, {
+              existingLead: true,
+              sourceTimeKnown,
+              minLeadAgeMs: 2 * 60 * 1000,
+            });
             await startTimer(existing.id);
             return {
               leadId: existing.id,

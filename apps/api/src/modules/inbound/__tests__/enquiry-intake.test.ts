@@ -88,7 +88,8 @@ describe('website enquiry intake', () => {
     await process();
     expect(events[0]).toMatchObject({
       status: 'PROCESSING',
-      lastError: `${REPLY_TASK_FAILED}: database down`,
+      // The error NAME only: a database message can repeat the row's values.
+      lastError: `${REPLY_TASK_FAILED}: Error`,
     });
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining('WITHOUT A CLOCK'),
@@ -96,7 +97,7 @@ describe('website enquiry intake', () => {
     );
     taskFails = false;
     await process();
-    expect(events[0]).toMatchObject({ status: 'PROCESSED' });
+    expect(events[0]).toMatchObject({ status: 'PROCESSED', lastError: null });
     expect(tasks).toHaveLength(1);
   });
 
@@ -220,6 +221,60 @@ describe('received time and actor class on the lead row', () => {
       undefined
     );
     expect(console.error).toHaveBeenCalled();
+  });
+});
+
+describe('stampLead from the first inbox event', () => {
+  const first = new Date('2026-12-08T09:00:00.000Z');
+  const build = (event: unknown) => {
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    return {
+      updateMany,
+      prisma: {
+        lead: { updateMany },
+        domainEvent: { findFirst: vi.fn().mockResolvedValue(event) },
+      } as never,
+    };
+  };
+  const data = (u: ReturnType<typeof vi.fn>) =>
+    (u.mock.calls[0]![0] as { data: Record<string, unknown> }).data;
+
+  it('a retry stamps the time and class of the FIRST delivery, not its own', async () => {
+    const { updateMany, prisma: p } = build({
+      occurredAt: first,
+      payload: { actorClass: 'likely_human', actorReason: 'first' },
+    });
+    await stampLead(p, 'lead-1', 't1', {
+      submissionId: 'sub-1',
+      receivedAt: new Date('2026-12-08T15:00:00.000Z'),
+      actor: { actorClass: 'automated', actorReason: 'retry' },
+    });
+    expect(data(updateMany)).toEqual({
+      receivedAt: first,
+      actorClass: 'likely_human',
+      actorReason: 'first',
+    });
+  });
+
+  it('an existing lead with no real source time is left alone', async () => {
+    const { updateMany, prisma: p } = build(null);
+    await stampLead(p, 'lead-1', 't1', { receivedAt }, { existingLead: true });
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('skips a lead younger than the window so its creating call stamps it', async () => {
+    const { updateMany, prisma: p } = build(null);
+    await stampLead(p, 'lead-1', 't1', { receivedAt }, { minLeadAgeMs: 120_000 });
+    const where = (updateMany.mock.calls[0]![0] as { where: Record<string, unknown> }).where;
+    expect(where.createdAt).toEqual({ lt: expect.any(Date) });
+  });
+
+  it('logs the error name only, never its message', async () => {
+    const updateMany = vi
+      .fn()
+      .mockRejectedValue(new Error('Unique violation for jane@acme.example'));
+    await stampLead({ lead: { updateMany } } as never, 'lead-1', 't1', { receivedAt });
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('jane@acme');
   });
 });
 

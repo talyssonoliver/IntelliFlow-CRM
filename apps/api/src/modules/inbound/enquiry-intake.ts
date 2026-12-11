@@ -9,7 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
-import type { EnquiryActor } from './enquiry-actor';
+import { normaliseActor, type EnquiryActor } from './enquiry-actor';
 
 export const REPLY_WINDOW_MS = 2 * 60 * 60 * 1000;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -61,6 +61,17 @@ export const WAITING_GRACE_MS = 5 * 60 * 1000;
 export const inboxEventId = (tenantId: string, submissionId: string): string =>
   `inbox:${tenantId}:website:${submissionId}`;
 
+/** True when the payload carries a usable source submit time (receivedAtOf would not fall back). */
+export function hasSourceTime(
+  payload: Record<string, unknown> | undefined,
+  now: Date = new Date()
+): boolean {
+  const raw = payload?.receivedAt;
+  if (typeof raw !== 'string') return false;
+  const age = now.getTime() - new Date(raw).getTime();
+  return !Number.isNaN(age) && age >= -CLOCK_SKEW_MS && age <= MAX_AGE_MS;
+}
+
 /** The source's own submit time; now when missing, unreadable, in the future or over 30 days old. */
 export function receivedAtOf(
   payload: Record<string, unknown> | undefined,
@@ -76,7 +87,12 @@ export function receivedAtOf(
 
 const isDuplicate = (err: unknown): boolean => (err as { code?: string } | null)?.code === 'P2002';
 
-const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+/** Name and code only: a database error message can repeat the values of the row. */
+const reason = (err: unknown): string => {
+  const code = (err as { code?: unknown } | null)?.code;
+  const name = err instanceof Error ? err.name : 'Error';
+  return typeof code === 'string' ? `${name} ${code}` : name;
+};
 
 /**
  * Store the enquiry before it is processed. A failure is logged, never thrown:
@@ -164,7 +180,7 @@ export async function startReplyTimer(
     }
     await prisma.domainEvent.updateMany({
       where: waiting,
-      data: { status: 'PROCESSED', processedAt: new Date(), aggregateId: leadId },
+      data: { status: 'PROCESSED', processedAt: new Date(), aggregateId: leadId, lastError: null },
     });
   } catch (err) {
     // The event is still PROCESSING here (or was never stored), the state the watch counts.
@@ -187,21 +203,56 @@ export async function startReplyTimer(
  * only while its column is still NULL, so a retry or a replay never moves it. Best effort:
  * the lead is already safe, so a failure is logged, never thrown, and the next retry fills it.
  */
+export interface StampOptions {
+  /** The lead was found, not created by this call: stamp it only from a real source time. */
+  readonly existingLead?: boolean;
+  /** The payload carried a usable source time (not a fallback to now). */
+  readonly sourceTimeKnown?: boolean;
+  /** Skip a lead younger than this: its creating call stamps it with its own time. */
+  readonly minLeadAgeMs?: number;
+}
+
 export async function stampLead(
-  prisma: StampPrisma,
+  prisma: StampPrisma & Partial<Pick<PrismaClient, 'domainEvent'>>,
   leadId: string,
   tenantId: string,
-  enquiry: Pick<Enquiry, 'receivedAt' | 'actor'>
+  enquiry: Pick<Enquiry, 'receivedAt' | 'actor'> & { readonly submissionId?: string },
+  options: StampOptions = {}
 ): Promise<void> {
   try {
+    // A replay of a lead stored before the columns must not invent a time.
+    if (options.existingLead === true && options.sourceTimeKnown !== true) return;
+    // The FIRST delivery's event holds the enquiry's own time and class: a retry that
+    // arrives later must not stamp its own arrival.
+    let receivedAt = enquiry.receivedAt;
+    let actor = enquiry.actor;
+    if (enquiry.submissionId !== undefined && prisma.domainEvent !== undefined) {
+      const first = await prisma.domainEvent.findFirst({
+        where: { id: inboxEventId(tenantId, enquiry.submissionId), tenantId },
+        select: { occurredAt: true, payload: true },
+      });
+      if (first) {
+        receivedAt = first.occurredAt;
+        const p = (first.payload ?? {}) as { actorClass?: unknown; actorReason?: unknown };
+        actor = normaliseActor(p.actorClass, p.actorReason);
+      }
+    }
     // ONE conditional write: both columns come from the same enquiry or neither is written,
     // so two concurrent submissions can never mix one's time with the other's class.
     await prisma.lead.updateMany({
-      where: { id: leadId, tenantId, receivedAt: null, actorClass: null },
+      where: {
+        id: leadId,
+        tenantId,
+        receivedAt: null,
+        actorClass: null,
+        ...(options.minLeadAgeMs !== undefined
+          ? { createdAt: { lt: new Date(Date.now() - options.minLeadAgeMs) } }
+          : {}),
+      },
       data: {
-        receivedAt: enquiry.receivedAt,
-        actorClass: enquiry.actor?.actorClass ?? 'unknown',
-        actorReason: enquiry.actor?.actorReason ?? null,
+        receivedAt,
+        actorClass: actor?.actorClass ?? 'unknown',
+        actorReason: actor?.actorReason ?? null,
       },
     });
   } catch (err) {

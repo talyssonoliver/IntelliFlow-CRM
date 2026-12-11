@@ -26,6 +26,9 @@ export interface EnquiryActor {
 const isActorClass = (value: unknown): value is ActorClass =>
   typeof value === 'string' && (ACTOR_CLASSES as readonly string[]).includes(value);
 
+const looksPersonal = (text: string): boolean =>
+  text.includes('@') || /\d(?:[\s().-]?\d){6,}/.test(text);
+
 /** Accepts anything: the fields arrive from another server and must never refuse a lead. */
 export function normaliseActor(actorClass: unknown, actorReason: unknown): EnquiryActor {
   // One line, no control characters: the note ends up in logs and the inbox.
@@ -34,14 +37,22 @@ export function normaliseActor(actorClass: unknown, actorReason: unknown): Enqui
       const code = ch.codePointAt(0) ?? 0;
       // Control characters and lone surrogates (invalid text) become spaces.
       const loneSurrogate = code >= 0xd800 && code <= 0xdfff;
-      return code < 0x20 || code === 0x7f || loneSurrogate ? ' ' : ch;
+      // C0 and C1 controls (0x80-0x9f includes NEL 0x85), line and paragraph separators.
+      const control = code < 0x20 || (code >= 0x7f && code <= 0x9f);
+      const separator = code === 0x2028 || code === 0x2029;
+      return control || separator || loneSurrogate ? ' ' : ch;
     }).join('');
   const reason =
     typeof actorReason === 'string'
       ? // Cut by code point, never by UTF-16 unit: a split surrogate pair is not valid text
-        // and the database refuses to store it.
+        // and the database refuses to store it. Cut the raw text first so a huge input
+        // is never normalised in full.
         Array.from(
-          oneLine(actorReason)
+          oneLine(
+            Array.from(actorReason)
+              .slice(0, ACTOR_REASON_MAX * 4)
+              .join('')
+          )
             .split(' ')
             .filter((part) => part !== '')
             .join(' ')
@@ -52,6 +63,8 @@ export function normaliseActor(actorClass: unknown, actorReason: unknown): Enqui
       : '';
   return {
     actorClass: isActorClass(actorClass) ? actorClass : 'unknown',
-    actorReason: reason === '' ? null : reason,
+    // The note is for the sender's own signal text ("form filled in 1 s"): anything shaped
+    // like an address or a phone number is dropped, never stored.
+    actorReason: reason === '' || looksPersonal(reason) ? null : reason,
   };
 }
