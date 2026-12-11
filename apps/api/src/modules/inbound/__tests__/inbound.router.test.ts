@@ -350,6 +350,31 @@ describe('inboundRouter.createLead — actor class and received time', () => {
       (c) => (c[0] as { data: Record<string, unknown> }).data
     );
 
+  it('fills received time and class on the existing lead when the email already exists', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    (mockServices.lead.createLead as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      isFailure: true,
+      error: { message: 'Lead with email jane@acme.example already exists' },
+    });
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: 'lead_dup_actor' } as never);
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.createLead({ ...BASE_INPUT, actorClass: 'likely_human' });
+    expect(result.created).toBe(false);
+    const wheres = prismaMock.lead.updateMany.mock.calls.map(
+      (c) => (c[0] as { where: Record<string, unknown> }).where
+    );
+    // Both writes target the existing lead and only while the column is still NULL.
+    expect(wheres).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'lead_dup_actor', receivedAt: null }),
+        expect.objectContaining({ id: 'lead_dup_actor', actorClass: null }),
+      ])
+    );
+    expect(stamped()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ actorClass: 'likely_human' })])
+    );
+  });
+
   it('stores a valid class and reason on the lead row and in the inbox event', async () => {
     prismaMock.lead.findFirst.mockResolvedValueOnce(null);
     created('lead_actor_1');

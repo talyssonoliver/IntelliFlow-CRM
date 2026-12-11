@@ -1322,6 +1322,8 @@ export const inboundRouter = createTRPCRouter({
           });
           if (existing) {
             await recordSubmission(ctx, input, existing.id, tenantId, true);
+            // NULL-only: an older enquiry's received time and class are never moved.
+            await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry);
             await startTimer(existing.id);
             return {
               leadId: existing.id,
