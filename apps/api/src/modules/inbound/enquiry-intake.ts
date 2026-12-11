@@ -194,13 +194,12 @@ export async function stampLead(
   enquiry: Pick<Enquiry, 'receivedAt' | 'actor'>
 ): Promise<void> {
   try {
+    // ONE conditional write: both columns come from the same enquiry or neither is written,
+    // so two concurrent submissions can never mix one's time with the other's class.
     await prisma.lead.updateMany({
-      where: { id: leadId, tenantId, receivedAt: null },
-      data: { receivedAt: enquiry.receivedAt },
-    });
-    await prisma.lead.updateMany({
-      where: { id: leadId, tenantId, actorClass: null },
+      where: { id: leadId, tenantId, receivedAt: null, actorClass: null },
       data: {
+        receivedAt: enquiry.receivedAt,
         actorClass: enquiry.actor?.actorClass ?? 'unknown',
         actorReason: enquiry.actor?.actorReason ?? null,
       },

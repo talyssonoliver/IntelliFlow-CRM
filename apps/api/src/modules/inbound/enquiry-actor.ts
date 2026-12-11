@@ -31,16 +31,23 @@ export function normaliseActor(actorClass: unknown, actorReason: unknown): Enqui
   // One line, no control characters: the note ends up in logs and the inbox.
   const oneLine = (text: string): string =>
     Array.from(text, (ch) => {
-      const code = ch.charCodeAt(0);
-      return code < 0x20 || code === 0x7f ? ' ' : ch;
+      const code = ch.codePointAt(0) ?? 0;
+      // Control characters and lone surrogates (invalid text) become spaces.
+      const loneSurrogate = code >= 0xd800 && code <= 0xdfff;
+      return code < 0x20 || code === 0x7f || loneSurrogate ? ' ' : ch;
     }).join('');
   const reason =
     typeof actorReason === 'string'
-      ? oneLine(actorReason)
-          .split(' ')
-          .filter((part) => part !== '')
-          .join(' ')
+      ? // Cut by code point, never by UTF-16 unit: a split surrogate pair is not valid text
+        // and the database refuses to store it.
+        Array.from(
+          oneLine(actorReason)
+            .split(' ')
+            .filter((part) => part !== '')
+            .join(' ')
+        )
           .slice(0, ACTOR_REASON_MAX)
+          .join('')
           .trim()
       : '';
   return {

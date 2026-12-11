@@ -363,13 +363,10 @@ describe('inboundRouter.createLead — actor class and received time', () => {
     const wheres = prismaMock.lead.updateMany.mock.calls.map(
       (c) => (c[0] as { where: Record<string, unknown> }).where
     );
-    // Both writes target the existing lead and only while the column is still NULL.
-    expect(wheres).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: 'lead_dup_actor', receivedAt: null }),
-        expect.objectContaining({ id: 'lead_dup_actor', actorClass: null }),
-      ])
-    );
+    // One write on the existing lead, only while both columns are still NULL.
+    expect(wheres).toEqual([
+      { id: 'lead_dup_actor', tenantId: TENANT_ID, receivedAt: null, actorClass: null },
+    ]);
     expect(stamped()).toEqual(
       expect.arrayContaining([expect.objectContaining({ actorClass: 'likely_human' })])
     );
@@ -385,12 +382,13 @@ describe('inboundRouter.createLead — actor class and received time', () => {
       actorReason: '  honeypot filled ',
       submissionPayload: { receivedAt: new Date(Date.now() - 60_000).toISOString() },
     });
-    expect(stamped()).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ receivedAt: expect.any(Date) }),
-        { actorClass: 'automated', actorReason: 'honeypot filled' },
-      ])
-    );
+    expect(stamped()).toEqual([
+      {
+        receivedAt: expect.any(Date),
+        actorClass: 'automated',
+        actorReason: 'honeypot filled',
+      },
+    ]);
     const event = prismaMock.domainEvent.create.mock.calls[0]![0] as {
       data: { payload: Record<string, unknown> };
     };
@@ -426,9 +424,9 @@ describe('inboundRouter.createLead — actor class and received time', () => {
     created('lead_actor_3');
     const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
     await caller.createLead(BASE_INPUT);
-    expect(stamped()).toEqual(
-      expect.arrayContaining([{ actorClass: 'unknown', actorReason: null }])
-    );
+    expect(stamped()).toEqual([
+      { receivedAt: expect.any(Date), actorClass: 'unknown', actorReason: null },
+    ]);
   });
 
   it('a replay of the same submission only asks to fill NULL columns, with the lead and tenant', async () => {
@@ -443,8 +441,7 @@ describe('inboundRouter.createLead — actor class and received time', () => {
       (c) => (c[0] as { where: Record<string, unknown> }).where
     );
     expect(wheres).toEqual([
-      { id: 'lead_existing_9', tenantId: TENANT_ID, receivedAt: null },
-      { id: 'lead_existing_9', tenantId: TENANT_ID, actorClass: null },
+      { id: 'lead_existing_9', tenantId: TENANT_ID, receivedAt: null, actorClass: null },
     ]);
   });
 
