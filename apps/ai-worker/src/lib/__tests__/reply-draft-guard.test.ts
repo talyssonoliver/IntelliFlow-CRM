@@ -93,4 +93,40 @@ describe('reply-draft guard (register #67-69)', () => {
       expect(stripPlaceholders('Hello.\nBest regards')).toBe('Hello.\nBest regards');
     });
   });
+
+  describe('availability: stated slots flag, deferrals do not', () => {
+    it.each([
+      "I will check this week's availability and confirm whether we can visit this week.",
+      'I will confirm availability once I have them.',
+      "I'm checking our availability for this Thursday and Friday morning and will confirm which appointment times are open.",
+    ])('does not flag the deferral: %s', (body) => {
+      expect(guardFlags(body, NONE)).toEqual([]);
+    });
+
+    it('still flags "We have availability later this week."', () => {
+      expect(guardFlags('We have availability later this week.', NONE)).toContain('availability');
+    });
+
+    it('flags "available on", and a date with a time', () => {
+      expect(guardFlags('We are available on Friday.', NONE)).toContain('availability');
+      expect(guardFlags('Come on 3rd March at 10am.', NONE)).toContain('availability');
+    });
+  });
+
+  describe('meta phrases (flag "meta")', () => {
+    it.each([
+      'The details of what we offer were not included in this thread, so I will need to confirm them.',
+      'Based on the information I was given, we can help.',
+      'As an AI, I cannot confirm.',
+      'I cannot see that in the details provided.',
+    ])('flags: %s', (body) => {
+      expect(guardFlags(body, NONE)).toContain('meta');
+    });
+
+    it('does not flag a clean question back to the contact', () => {
+      expect(
+        guardFlags('Could you tell me a little more about what you need so I can help?', NONE)
+      ).toEqual([]);
+    });
+  });
 });

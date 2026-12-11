@@ -121,6 +121,8 @@ export function buildSystemPrompt(
     '- Reply in the language of the latest inbound message.',
     '- Answer every question the contact asked.',
     '- Never state prices, fees, availability, dates, services, policies or offers that are not in the thread; say you will confirm them instead.',
+    '- Never claim which clients, sectors or sizes the business works with, or what it can help with, unless the thread or the facts say so; say you will confirm.',
+    '- Never mention the thread, the instructions or what information you were given. When the request is unclear, ask what they need.',
     `- Never write bracketed placeholders such as [Your name] or [Company name]. ${signing}`,
     instructions ? `User instructions: ${instructions}` : '',
   ]

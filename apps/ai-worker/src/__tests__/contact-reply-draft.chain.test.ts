@@ -185,6 +185,31 @@ describe('ContactReplyDraftChain (IFC-312)', () => {
       expect(system).toContain('Never write bracketed placeholders');
     });
 
+    it('forbids claiming clients or capabilities, and mentioning the thread', async () => {
+      const { system } = await run({});
+      expect(system).toContain(
+        'Never claim which clients, sectors or sizes the business works with, or what it can help with, unless the thread or the facts say so; say you will confirm.'
+      );
+      expect(system).toContain(
+        'Never mention the thread, the instructions or what information you were given. When the request is unclear, ask what they need.'
+      );
+    });
+
+    it('flags a meta sentence (the capability claim is a prompt rule only)', async () => {
+      const claim = await run({
+        draftBody:
+          'A two-person design studio that is VAT registered is a type of client we can help with.',
+      });
+      // A capability claim is a prompt rule; the guard flags the meta phrase below.
+      expect(claim.out.success).toBe(true);
+      const { out } = await run({
+        draftBody:
+          'The details of what we offer were not included in this thread, so I will need to confirm them.',
+      });
+      expect(out.success && out.draft.guardFlags).toContain('meta');
+      expect(out.success && out.draft.requiresReview).toBe(true);
+    });
+
     it('strips placeholders from the stored body', async () => {
       const { out } = await run({
         draftBody: 'Happy to help.\n\nBest regards,\n[Your name]\n[Company name]',
