@@ -323,6 +323,36 @@ describe('stampLead from the first inbox event', () => {
     expect(call.where.createdAt.lte.getTime()).toBeGreaterThan(first.getTime());
   });
 
+  it('a duplicate-email call with a known source time still needs the event window', async () => {
+    const { updateMany, prisma: p } = build({ occurredAt: first, payload: {} });
+    await stampLead(
+      p,
+      'lead-1',
+      't1',
+      { submissionId: 'sub-2', receivedAt },
+      { existingLead: true, sourceTimeKnown: true }
+    );
+    // The event has no write time, and this is another enquiry: nothing may be written.
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('the same submission with its own source time stamps without the window', async () => {
+    const { updateMany, prisma: p } = build(null);
+    await stampLead(
+      p,
+      'lead-1',
+      't1',
+      { submissionId: 'sub-1', receivedAt },
+      { existingLead: true, sourceTimeKnown: true, sameSubmission: true }
+    );
+    const call = updateMany.mock.calls[0]![0] as {
+      where: Record<string, unknown>;
+      data: Record<string, unknown>;
+    };
+    expect(call.data).toMatchObject({ receivedAt });
+    expect(call.where.createdAt).toBeUndefined();
+  });
+
   it('skips a lead younger than the window so its creating call stamps it', async () => {
     const { updateMany, prisma: p } = build(null);
     await stampLead(p, 'lead-1', 't1', { receivedAt }, { minLeadAgeMs: 120_000 });

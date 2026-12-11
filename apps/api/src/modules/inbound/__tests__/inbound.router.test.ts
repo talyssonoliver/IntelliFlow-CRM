@@ -350,7 +350,7 @@ describe('inboundRouter.createLead — actor class and received time', () => {
       (c) => (c[0] as { data: Record<string, unknown> }).data
     );
 
-  it('fills received time and class on the existing lead when the email already exists', async () => {
+  it('does not stamp an older lead from a duplicate-email enquiry', async () => {
     prismaMock.lead.findFirst.mockResolvedValueOnce(null);
     (mockServices.lead.createLead as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       isFailure: true,
@@ -364,23 +364,9 @@ describe('inboundRouter.createLead — actor class and received time', () => {
       submissionPayload: { receivedAt: new Date(Date.now() - 60_000).toISOString() },
     });
     expect(result.created).toBe(false);
-    const wheres = prismaMock.lead.updateMany.mock.calls.map(
-      (c) => (c[0] as { where: Record<string, unknown> }).where
-    );
-    // One write on the existing lead, only while both columns are still NULL and the lead
-    // is older than the window in which its creating call stamps it.
-    expect(wheres).toEqual([
-      {
-        id: 'lead_dup_actor',
-        tenantId: TENANT_ID,
-        receivedAt: null,
-        actorClass: null,
-        createdAt: { lt: expect.any(Date) },
-      },
-    ]);
-    expect(stamped()).toEqual(
-      expect.arrayContaining([expect.objectContaining({ actorClass: 'likely_human' })])
-    );
+    // A duplicate email is ANOTHER enquiry: its time and class are never put on the older
+    // lead. With no original event vouching for the lead's age, nothing is written.
+    expect(prismaMock.lead.updateMany).not.toHaveBeenCalled();
   });
 
   it('stores a valid class and reason on the lead row and in the inbox event', async () => {
@@ -390,14 +376,14 @@ describe('inboundRouter.createLead — actor class and received time', () => {
     await caller.createLead({
       ...BASE_INPUT,
       actorClass: 'automated',
-      actorReason: '  honeypot filled ',
+      actorReason: '  honeypot-filled ',
       submissionPayload: { receivedAt: new Date(Date.now() - 60_000).toISOString() },
     });
     expect(stamped()).toEqual([
       {
         receivedAt: expect.any(Date),
         actorClass: 'automated',
-        actorReason: 'honeypot filled',
+        actorReason: 'honeypot-filled',
       },
     ]);
     const event = prismaMock.domainEvent.create.mock.calls[0]![0] as {
@@ -405,7 +391,7 @@ describe('inboundRouter.createLead — actor class and received time', () => {
     };
     expect(event.data.payload).toMatchObject({
       actorClass: 'automated',
-      actorReason: 'honeypot filled',
+      actorReason: 'honeypot-filled',
     });
   });
 

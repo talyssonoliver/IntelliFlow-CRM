@@ -1260,14 +1260,15 @@ export const inboundRouter = createTRPCRouter({
       const leadService = getLeadService(ctx);
 
       // The inbox event is stored before any processing (one per submission id).
+      const now = new Date();
       const enquiry = {
         tenantId,
         submissionId: input.submissionId,
-        receivedAt: receivedAtOf(input.submissionPayload),
+        receivedAt: receivedAtOf(input.submissionPayload, now),
         actor: normaliseActor(input.actorClass, input.actorReason),
       };
       await recordEnquiry(ctx.prismaWithTenant, enquiry);
-      const sourceTimeKnown = hasSourceTime(input.submissionPayload);
+      const sourceTimeKnown = hasSourceTime(input.submissionPayload, now);
       const startTimer = (leadId: string) =>
         startReplyTimer(ctx.prismaWithTenant, { ...enquiry, ownerId, leadId });
 
@@ -1290,6 +1291,7 @@ export const inboundRouter = createTRPCRouter({
           await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry, {
             existingLead: true,
             sourceTimeKnown,
+            sameSubmission: true,
           });
           await startTimer(existing.id);
           return {

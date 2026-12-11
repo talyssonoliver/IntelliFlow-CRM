@@ -215,6 +215,8 @@ export interface StampOptions {
   readonly existingLead?: boolean;
   /** The payload carried a usable source time (not a fallback to now). */
   readonly sourceTimeKnown?: boolean;
+  /** This call carries the same submission that created the lead (a replay, not a duplicate). */
+  readonly sameSubmission?: boolean;
   /** Skip a lead younger than this: its creating call stamps it with its own time. */
   readonly minLeadAgeMs?: number;
 }
@@ -249,7 +251,11 @@ export async function stampLead(
     // just before the lead (the lead was created after it). An event written by a later replay
     // of an older lead is dated after the lead and is refused by the window below.
     const createdAt: { lt?: Date; gte?: Date; lte?: Date } = {};
-    if (options.existingLead === true && options.sourceTimeKnown !== true) {
+    // The same submission again with its own source time vouches for itself. Any other
+    // existing-lead call (a duplicate email from another enquiry, or no source time) must
+    // be vouched for by the event's write time: never stamp another enquiry's time or class.
+    const selfVouched = options.sameSubmission === true && options.sourceTimeKnown === true;
+    if (options.existingLead === true && !selfVouched) {
       if (!first) return;
       const recorded = Date.parse(
         String((first.payload as { recordedAt?: unknown } | null)?.recordedAt ?? '')

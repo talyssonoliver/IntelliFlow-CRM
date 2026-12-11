@@ -22,48 +22,49 @@ describe('normaliseActor', () => {
     expect(normaliseActor(value, undefined).actorClass).toBe('unknown');
   });
 
+  it.each([['form-submitted'], ['js-dwell-interaction'], ['headless-ua'], ['a:b.c_d-1']])(
+    'keeps the reason code %s',
+    (code) => {
+      expect(normaliseActor('automated', code).actorReason).toBe(code);
+    }
+  );
+
   it('trims the reason and cuts it to 120 characters', () => {
     const out = normaliseActor('automated', `  ${'x'.repeat(10_000)}  `);
     expect(out.actorReason).toHaveLength(ACTOR_REASON_MAX);
   });
 
-  it('never cuts an emoji in half: the cut is by code point and stays valid text', () => {
-    const out = normaliseActor('automated', '\u{1F600}'.repeat(200)).actorReason ?? '';
-    expect(Array.from(out)).toHaveLength(ACTOR_REASON_MAX);
-    expect(() => encodeURIComponent(out)).not.toThrow();
+  it('cuts a huge input before reading it all', () => {
+    const out = normaliseActor('automated', 'x'.repeat(5_000_000));
+    expect(out.actorReason).toHaveLength(ACTOR_REASON_MAX);
   });
 
-  it('replaces a lone surrogate with a space so the text can be stored', () => {
-    const out = normaliseActor('automated', 'a\ud800b').actorReason ?? '';
-    expect(out).toBe('a b');
-    expect(() => encodeURIComponent(out)).not.toThrow();
-  });
-
-  it('turns line breaks and control characters in the reason into spaces', () => {
-    expect(normaliseActor('internal', 'a\r\nb\u0000c').actorReason).toBe('a b c');
+  it('never stores text that is not valid (emoji, lone surrogate)', () => {
+    expect(normaliseActor('automated', '\u{1F600}'.repeat(200)).actorReason).toBeNull();
+    expect(normaliseActor('automated', 'a\ud800b').actorReason).toBeNull();
   });
 
   it.each([
+    ['a line break and a control character', 'a\r\nb\u0000c'],
     ['NEL', 'a\u0085b'],
-    ['C1 control', 'a\u009fb'],
-    ['line separator', 'a b'],
-    ['paragraph separator', 'a b'],
-  ])('turns %s into a space', (_n, text) => {
-    expect(normaliseActor('internal', text).actorReason).toBe('a b');
+    ['a C1 control', 'a\u009fb'],
+    ['a line separator', 'a b'],
+    ['a paragraph separator', 'a b'],
+  ])('drops a reason with %s (they become spaces, a code has none)', (_n, text) => {
+    expect(normaliseActor('internal', text).actorReason).toBeNull();
   });
 
   it.each([
     ['an address', 'sent from jane@acme.example'],
     ['a phone number', 'call 07700 900123 now'],
     ['a spaced number', '+44 (0) 7700-900-123'],
+    ['a name', 'Jane Smith'],
+    ['an address spelled out', 'jane at acme dot example'],
+    ['a name in capitals', 'JANE'],
+    ['full-width letters', 'ｊａｎｅ'],
+    ['free text with digits', 'form filled in 1 s, 3 fields'],
   ])('drops a reason that holds %s', (_n, text) => {
     expect(normaliseActor('automated', text).actorReason).toBeNull();
-  });
-
-  it('keeps a short signal note with a few digits', () => {
-    expect(normaliseActor('automated', 'form filled in 1 s, 3 fields').actorReason).toBe(
-      'form filled in 1 s, 3 fields'
-    );
   });
 
   it.each([[undefined], [null], [7], [{}], [''], ['   ']])('has no reason for %j', (value) => {

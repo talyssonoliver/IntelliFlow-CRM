@@ -26,6 +26,8 @@ export interface EnquiryActor {
 const isActorClass = (value: unknown): value is ActorClass =>
   typeof value === 'string' && (ACTOR_CLASSES as readonly string[]).includes(value);
 
+const REASON_CODE = /^[a-z0-9][a-z0-9_.:-]{0,119}$/;
+
 const looksPersonal = (text: string): boolean =>
   text.includes('@') || /\d(?:[\s().-]?\d){6,}/.test(text);
 
@@ -45,11 +47,11 @@ export function normaliseActor(actorClass: unknown, actorReason: unknown): Enqui
   const reason =
     typeof actorReason === 'string'
       ? // Cut by code point, never by UTF-16 unit: a split surrogate pair is not valid text
-        // and the database refuses to store it. Cut the raw text first so a huge input
-        // is never normalised in full.
+        // and the database refuses to store it. Cut the raw text FIRST (by UTF-16 unit,
+        // then by code point) so a huge input is never spread into an array in full.
         Array.from(
           oneLine(
-            Array.from(actorReason)
+            Array.from(actorReason.slice(0, ACTOR_REASON_MAX * 8))
               .slice(0, ACTOR_REASON_MAX * 4)
               .join('')
           )
@@ -65,6 +67,9 @@ export function normaliseActor(actorClass: unknown, actorReason: unknown): Enqui
     actorClass: isActorClass(actorClass) ? actorClass : 'unknown',
     // The note is for the sender's own signal text ("form filled in 1 s"): anything shaped
     // like an address or a phone number is dropped, never stored.
-    actorReason: reason === '' || looksPersonal(reason) ? null : reason,
+    // Allow-list: a lower-case code such as "form-submitted". Free text (a name, an
+    // address spelled out in words) is dropped, so the column cannot hold personal data.
+    actorReason:
+      reason === '' || looksPersonal(reason) || !REASON_CODE.test(reason) ? null : reason,
   };
 }
