@@ -7,7 +7,11 @@
  * session: the review then does not start.
  *
  * Builder: RELEASE_BUILDER ("agent/model/session"), else the branch under a "builder" session.
- * Reviewer: always a new session of its own: "<codex|claude>/<model>/review-<head12>-<time>".
+ * Reviewer: "codex-review/gate/review-<head12>": the gate is the reviewer, whichever model it runs (Codex, or Claude
+ * when Codex cannot review), so the identity stays true when the model changes. The same head gives the same
+ * identity, so a gate run twice on one head does not move the assignment behind a review already recorded.
+ * The review is made by a fresh headless session, never the one that built the change; only RELEASE_BUILDER
+ * set to the reviewer's own string can make the two equal, and then the review is refused.
  *
  * A PC without the release guard installed (no release-record.mjs) is a recorded skip, not a failure.
  * Any other error from the script is shown and does not stop the review: only a refusal does.
@@ -17,7 +21,7 @@ import path from 'node:path';
 export const REPO_NAME = 'IntelliFlow-CRM';
 
 /** @returns {{ok: boolean, refused: boolean, line: string, builder?: string, reviewer?: string}} */
-export function assignReviewer({ spawn, fs, homedir, env, head, branch, reviewer, model, now = () => Date.now() }) {
+export function assignReviewer({ spawn, fs, homedir, env, head, branch }) {
   const script = env.RELEASE_RECORD_SCRIPT || path.join(homedir(), 'ops', 'release', 'release-record.mjs');
   if (!/^[0-9a-f]{40}$/.test(head ?? '')) {
     return { ok: true, refused: false, line: '[codex-review] release assignment: skipped (no full head commit)\n' };
@@ -27,7 +31,7 @@ export function assignReviewer({ spawn, fs, homedir, env, head, branch, reviewer
   }
   const clean = (s) => String(s ?? 'unknown').replace(/[^A-Za-z0-9._-]+/g, '-');
   const builder = env.RELEASE_BUILDER || `claude/unknown/builder-${clean(branch)}`;
-  const who = `${clean(reviewer)}/${clean(model ?? 'config')}/review-${head.slice(0, 12)}-${now()}`;
+  const who = `codex-review/gate/review-${head.slice(0, 12)}`;
   const r = spawn(process.execPath, [script, 'assign', REPO_NAME, head, '--builder', builder, '--reviewer', who], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -36,7 +40,7 @@ export function assignReviewer({ spawn, fs, homedir, env, head, branch, reviewer
   });
   const said = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n')[0] ?? '';
   if (r.status === 0) return { ok: true, refused: false, builder, reviewer: who, line: `[codex-review] release assignment: ${who} reviews ${head.slice(0, 12)}\n` };
-  if (/same/.test(said)) {
+  if (/review not started: the builder and the reviewer are the same/.test(said)) {
     return { ok: false, refused: true, line: `[codex-review] REVIEW_REFUSED: the reviewer is the same session as the builder (${said}). Set RELEASE_BUILDER to the builder's own session id, or review from another session.\n` };
   }
   return { ok: true, refused: false, line: `[codex-review] release assignment: not recorded (${said || `exit ${r.status}`}); the review goes on\n` };

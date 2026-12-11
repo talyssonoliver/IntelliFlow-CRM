@@ -24,9 +24,6 @@ function setup(body: string) {
       env: {} as Record<string, string>,
       head: HEAD,
       branch: 'feat/x',
-      reviewer: 'codex',
-      model: 'gpt-6-luna',
-      now: () => 1234,
       ...over,
     } as never);
   return { home, script, call };
@@ -46,9 +43,9 @@ describe('assignReviewer', () => {
     expect(args.slice(0, 3)).toEqual(['assign', 'IntelliFlow-CRM', HEAD]);
     expect(args[args.indexOf('--builder') + 1]).toBe('claude/unknown/builder-feat-x');
     expect(args[args.indexOf('--reviewer') + 1]).toBe(
-      `codex/gpt-6-luna/review-${HEAD.slice(0, 12)}-1234`
+      `codex-review/gate/review-${HEAD.slice(0, 12)}`
     );
-    expect(r.reviewer).toBe(`codex/gpt-6-luna/review-${HEAD.slice(0, 12)}-1234`);
+    expect(r.reviewer).toBe(`codex-review/gate/review-${HEAD.slice(0, 12)}`);
   });
 
   it('takes the builder from RELEASE_BUILDER', () => {
@@ -101,12 +98,35 @@ describe('assignReviewer', () => {
     }
   );
 
-  it('strips odd characters out of the branch and model parts of the identities', () => {
+  it('strips odd characters out of the branch part of the builder identity', () => {
     const t = setup('');
     fs.writeFileSync(t.script, echoArgs(t.home));
-    t.call({ branch: 'feat/x y;rm', model: 'm o/d' });
+    t.call({ branch: 'feat/x y;rm' });
     const args = JSON.parse(fs.readFileSync(path.join(t.home, 'args.json'), 'utf8'));
     expect(args[args.indexOf('--builder') + 1]).toBe('claude/unknown/builder-feat-x-y-rm');
-    expect(args[args.indexOf('--reviewer') + 1]).toMatch(/^codex\/m-o-d\/review-/);
+  });
+
+  it('the same head gives the same reviewer identity, so a second run moves nothing', () => {
+    const t = setup('');
+    fs.writeFileSync(t.script, echoArgs(t.home));
+    expect(t.call().reviewer).toBe(t.call().reviewer);
+  });
+
+  it("refuses when RELEASE_BUILDER is the reviewer's own identity (the real refusal path, end to end)", () => {
+    const t = setup(
+      `const a = process.argv; const b = a[a.indexOf('--builder') + 1]; const r = a[a.indexOf('--reviewer') + 1]; ` +
+        `if (b.split('/').pop() === r.split('/').pop()) { console.log('release-record: review not started: the builder and the reviewer are the same.'); process.exitCode = 1 }`
+    );
+    const r = t.call({ env: { RELEASE_BUILDER: `codex-review/gate/review-${HEAD.slice(0, 12)}` } });
+    expect(r.refused).toBe(true);
+  });
+
+  it('a failure whose text merely contains "same" is not a refusal', () => {
+    const t = setup(
+      `console.log('release-record: C:/Users/samedi/ops/agents/x.json is locked (EEXIST)'); process.exitCode = 1`
+    );
+    const r = t.call();
+    expect(r.refused).toBe(false);
+    expect(r.ok).toBe(true);
   });
 });

@@ -735,11 +735,11 @@ describe('createGate: the reviewer is named before the review (release binding)'
     withScript(dir, `console.log('assigned')`);
     const g = gate(dir);
     expect(g.run()).toBe(0);
-    expect(g.out()).toMatch(/release assignment: codex\/.*\/review-/);
+    expect(g.out()).toMatch(/release assignment: codex-review\/gate\/review-/);
     const saved = JSON.parse(
       fs.readFileSync(path.join(dir, 'artifacts/codex-review/release-assignment.json'), 'utf8')
     );
-    expect(saved.reviewer).toMatch(/^codex\//);
+    expect(saved.reviewer).toMatch(/^codex-review\/gate\//);
     expect(saved.head).toMatch(/^[0-9a-f]{40}$/);
   });
 
@@ -754,6 +754,16 @@ describe('createGate: the reviewer is named before the review (release binding)'
     expect(g.codex).not.toHaveBeenCalled();
     expect(g.claude).not.toHaveBeenCalled();
     expect(g.out()).toMatch(/REVIEW_REFUSED/);
+  });
+
+  it('an assignment file of an earlier run is removed when this run records none', () => {
+    const { dir } = makeRepo({ 'apps/web/src/a.ts': text(A1) });
+    const stale = path.join(dir, 'artifacts/codex-review/release-assignment.json');
+    fs.mkdirSync(path.dirname(stale), { recursive: true });
+    fs.writeFileSync(stale, '{"head":"old"}');
+    const g = gate(dir);
+    expect(g.run()).toBe(0);
+    expect(fs.existsSync(stale)).toBe(false);
   });
 
   it('a PC without the release guard reviews as before', () => {

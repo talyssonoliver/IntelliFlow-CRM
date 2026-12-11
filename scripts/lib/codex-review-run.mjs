@@ -437,10 +437,10 @@ export function createGate(d) {
       env,
       head: ctx.head,
       branch: ctx.branch,
-      reviewer: codexUsable ? 'codex' : 'claude',
-      model: codexUsable ? chosen.model : null,
     });
     out(assigned.line);
+    // An artifact of an earlier run (another head or reviewer) must not be read as this run's identities.
+    fs.rmSync(path.join(outDir, 'release-assignment.json'), { force: true });
     // The identities to pass to `release-record.mjs review --builder ... --reviewer ...` once the review is made.
     if (assigned.reviewer) {
       fs.writeFileSync(
