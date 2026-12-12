@@ -71,7 +71,11 @@ export function AddDealProductDialog({
   const qty = Number(quantity);
   const price = Number(unitPrice);
   const quantityValid = Number.isInteger(qty) && qty >= 1;
-  const priceValid = unitPrice.trim() !== '' && Number.isFinite(price) && price >= 0;
+  const priceValid =
+    unitPrice.trim() !== '' &&
+    Number.isFinite(price) &&
+    price >= 0 &&
+    Number(price.toFixed(2)) === price; // whole pence, as the server requires
   const canSubmit = name.trim().length > 0 && quantityValid && priceValid && !addProduct.isPending;
   const lineTotal = quantityValid && priceValid ? Math.round(qty * price * 100) / 100 : null;
 

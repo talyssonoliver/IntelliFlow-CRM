@@ -68,6 +68,7 @@ describe('opportunity deal actions (PG-074)', () => {
       create: vi.fn(),
       createMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
+    db.$transaction = vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work(db));
     db.dealFile = {
       findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
@@ -105,7 +106,8 @@ describe('opportunity deal actions (PG-074)', () => {
           description: 'Large deal',
           ownerId: USER,
           tenantId: TENANT,
-        })
+        }),
+        { tx: expect.anything() }
       );
       expect(result).toEqual({ id: 'new-deal-id', name: 'Enterprise Deal (copy)' });
     });
@@ -133,6 +135,62 @@ describe('opportunity deal actions (PG-074)', () => {
           },
         ],
       });
+    });
+
+    it('creates the deal and its line items in ONE transaction, events after commit', async () => {
+      const committed: string[] = [];
+      const publish = vi.fn();
+      const svc = ctx.services!.opportunity as any;
+      svc.publishDomainEvents = publish;
+      svc.createOpportunity = vi.fn(async (_props: unknown, opts: { tx?: unknown }) => {
+        expect(opts?.tx).toBeDefined();
+        committed.push('opportunity');
+        return { isFailure: false, value: { id: { value: 'new-deal-id' }, name: 'X (copy)' } };
+      });
+      db.dealProduct.findMany.mockResolvedValue([
+        { name: 'Seat', description: null, quantity: 1, unitPrice: 1, totalPrice: 1 },
+      ]);
+      db.dealProduct.createMany.mockImplementation(async () => {
+        expect(publish).not.toHaveBeenCalled();
+        committed.push('lines');
+        return { count: 1 };
+      });
+
+      await caller.clone({ id: OPP });
+
+      expect(db.$transaction).toHaveBeenCalledTimes(1);
+      expect(committed).toEqual(['opportunity', 'lines']);
+      expect(publish).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves no deal behind and publishes nothing when the line items fail', async () => {
+      const writes: string[] = [];
+      const publish = vi.fn();
+      const svc = ctx.services!.opportunity as any;
+      svc.publishDomainEvents = publish;
+      svc.createOpportunity = vi.fn(async () => {
+        writes.push('opportunity');
+        return { isFailure: false, value: { id: { value: 'new-deal-id' }, name: 'X (copy)' } };
+      });
+      // A real transaction discards its writes when the callback throws.
+      db.$transaction = vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
+        const before = writes.length;
+        try {
+          return await work(db);
+        } catch (error) {
+          writes.length = before;
+          throw error;
+        }
+      });
+      db.dealProduct.findMany.mockResolvedValue([
+        { name: 'Seat', description: null, quantity: 1, unitPrice: 1, totalPrice: 1 },
+      ]);
+      db.dealProduct.createMany.mockRejectedValue(new Error('createMany failed'));
+
+      await expect(caller.clone({ id: OPP })).rejects.toThrow();
+
+      expect(writes).toEqual([]);
+      expect(publish).not.toHaveBeenCalled();
     });
 
     it('does not write line items when the source has none', async () => {
@@ -257,8 +315,8 @@ describe('opportunity deal actions (PG-074)', () => {
           name: 'Onboarding',
           description: 'Two day workshop',
           quantity: 3,
-          unitPrice: 19.99,
-          totalPrice: 59.97,
+          unitPrice: '19.99',
+          totalPrice: '59.97',
           opportunityId: OPP,
           tenantId: TENANT,
         },
@@ -271,8 +329,23 @@ describe('opportunity deal actions (PG-074)', () => {
       expect(db.dealProduct.create.mock.calls[0][0].data).toMatchObject({
         quantity: 1,
         description: null,
-        totalPrice: 500,
+        totalPrice: '500.00',
       });
+    });
+
+    it('rejects a price with more than 2 decimal places and a total the column cannot hold', async () => {
+      await expect(
+        caller.addProduct({ opportunityId: OPP, name: 'Licence', unitPrice: 19.999 })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        caller.addProduct({
+          opportunityId: OPP,
+          name: 'Licence',
+          quantity: 1_000_000,
+          unitPrice: 1_000_000_000,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(db.dealProduct.create).not.toHaveBeenCalled();
     });
 
     it('answers NOT_FOUND for a deal outside the tenant and writes nothing', async () => {

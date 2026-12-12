@@ -175,10 +175,40 @@ export const addDealProductSchema = z.object({
   name: z.string().trim().min(1, 'Product name is required').max(200),
   description: z.string().trim().max(500).optional(),
   quantity: z.number().int().min(1).max(1_000_000).default(1),
-  unitPrice: z.number().min(0).max(1_000_000_000),
+  unitPrice: z
+    .number()
+    .min(0)
+    .max(1_000_000_000)
+    // Whole pence only: toFixed(2) rounds to the nearest 2-decimal double, so a value that
+    // survives the round trip has no hidden third decimal (float-safe, unlike x * 100 checks).
+    .refine(
+      (value) => Number(value.toFixed(2)) === value,
+      'Price can have at most 2 decimal places'
+    ),
 });
 
 export type AddDealProductInput = z.infer<typeof addDealProductSchema>;
+
+/** Largest amount in pence a Decimal(15,2) column holds. */
+const MAX_LINE_CENTS = 999_999_999_999_999n;
+
+const formatCents = (cents: bigint): string =>
+  `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`;
+
+/**
+ * The unit price and line total to store, as exact 2-decimal strings. The total is
+ * quantity x the stored pence (integers, BigInt so a large quantity cannot lose precision), so
+ * quantity x unitPrice always equals totalPrice. Null when the total would overflow the column.
+ */
+export function dealLineAmounts(
+  quantity: number,
+  unitPrice: number
+): { unitPrice: string; totalPrice: string } | null {
+  const unitCents = BigInt(Math.round(unitPrice * 100));
+  const totalCents = BigInt(quantity) * unitCents;
+  if (totalCents > MAX_LINE_CENTS) return null;
+  return { unitPrice: formatCents(unitCents), totalPrice: formatCents(totalCents) };
+}
 
 /** Largest file a deal accepts through this endpoint (base64 travels in the request body). */
 export const DEAL_FILE_MAX_BYTES = 10 * 1024 * 1024;

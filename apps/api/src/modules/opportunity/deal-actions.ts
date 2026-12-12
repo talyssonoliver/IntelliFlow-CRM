@@ -8,9 +8,11 @@
 
 import { TRPCError } from '@trpc/server';
 import type { IngestionOrchestrator } from '@intelliflow/application';
+import type { RepositoryTransaction } from '@intelliflow/domain';
 import {
   dealActionSchema,
   addDealProductSchema,
+  dealLineAmounts,
   attachDealFileSchema,
   opportunityFilesQuerySchema,
   DEAL_FILE_MAX_BYTES,
@@ -122,49 +124,58 @@ export const dealActionProcedures = {
     });
     if (!source) throw notFound(input.id);
 
-    const created = await service.createOpportunity({
-      name: cloneName(source.name),
-      value: Number(source.value),
-      stage: 'PROSPECTING',
-      accountId: source.accountId,
-      contactId: source.contactId ?? undefined,
-      description: source.description ?? undefined,
-      ownerId: tenant.userId,
-      tenantId: tenant.tenantId,
-      // A source with no value yet (a converted lead) clones with no value yet.
-      valueNotYetKnown: Number(source.value) === 0,
-    });
-    if (created.isFailure) {
-      throw new TRPCError({
-        code: created.error.code === 'NOT_FOUND_ERROR' ? 'NOT_FOUND' : 'BAD_REQUEST',
-        message: created.error.message,
-      });
-    }
-    const cloneId = created.value.id.value;
-
     const lines = await prismaWithTenant.dealProduct.findMany({
       where: { opportunityId: source.id, tenantId: tenant.tenantId },
       orderBy: { createdAt: 'asc' },
     });
-    if (lines.length > 0) {
-      await prismaWithTenant.dealProduct.createMany({
-        data: lines.map((line) => ({
-          name: line.name,
-          description: line.description,
-          quantity: line.quantity,
-          unitPrice: line.unitPrice,
-          totalPrice: line.totalPrice,
-          opportunityId: cloneId,
+
+    // The deal and its line items are one unit: both commit or neither does. Domain events
+    // go out only after the commit, so a rolled-back clone announces nothing.
+    const created = await prismaWithTenant.$transaction(async (tx) => {
+      const result = await service.createOpportunity(
+        {
+          name: cloneName(source.name),
+          value: Number(source.value),
+          stage: 'PROSPECTING',
+          accountId: source.accountId,
+          contactId: source.contactId ?? undefined,
+          description: source.description ?? undefined,
+          ownerId: tenant.userId,
           tenantId: tenant.tenantId,
-        })),
-      });
-    }
+          // A source with no value yet (a converted lead) clones with no value yet.
+          valueNotYetKnown: Number(source.value) === 0,
+        },
+        { tx: tx as unknown as RepositoryTransaction }
+      );
+      if (result.isFailure) {
+        throw new TRPCError({
+          code: result.error.code === 'NOT_FOUND_ERROR' ? 'NOT_FOUND' : 'BAD_REQUEST',
+          message: result.error.message,
+        });
+      }
+      if (lines.length > 0) {
+        await tx.dealProduct.createMany({
+          data: lines.map((line) => ({
+            name: line.name,
+            description: line.description,
+            quantity: line.quantity,
+            unitPrice: line.unitPrice,
+            totalPrice: line.totalPrice,
+            opportunityId: result.value.id.value,
+            tenantId: tenant.tenantId,
+          })),
+        });
+      }
+      return result.value;
+    });
+    await service.publishDomainEvents(created);
+    const cloneId = created.id.value;
 
     logDealAction(ctx, tenant.tenantId, tenant.userId, cloneId, 'clone', {
       sourceId: source.id,
       lineItems: lines.length,
     });
-    return { id: cloneId, name: created.value.name };
+    return { id: cloneId, name: created.name };
   }),
 
   /** Archive: hide the deal from lists, pipeline and forecast without trashing it. */
@@ -186,13 +197,21 @@ export const dealActionProcedures = {
     });
     if (!deal) throw notFound(input.opportunityId);
 
+    const amounts = dealLineAmounts(input.quantity, input.unitPrice);
+    if (!amounts) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'The line total is too large for a deal line',
+      });
+    }
+
     const product = await prismaWithTenant.dealProduct.create({
       data: {
         name: input.name,
         description: input.description ?? null,
         quantity: input.quantity,
-        unitPrice: input.unitPrice,
-        totalPrice: Math.round(input.quantity * input.unitPrice * 100) / 100,
+        unitPrice: amounts.unitPrice,
+        totalPrice: amounts.totalPrice,
         opportunityId: input.opportunityId,
         tenantId: tenant.tenantId,
       },

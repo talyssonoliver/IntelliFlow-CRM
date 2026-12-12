@@ -117,6 +117,15 @@ describe('AddDealProductDialog', () => {
     expect(screen.getByRole('button', { name: 'Add product' })).toBeDisabled();
   });
 
+  it('refuses a price with more than two decimal places, as the server does', () => {
+    renderDialog();
+    fireEvent.change(screen.getByLabelText('Product name'), { target: { value: 'Licence' } });
+    fireEvent.change(screen.getByLabelText('Unit price'), { target: { value: '19.999' } });
+    expect(screen.getByRole('button', { name: 'Add product' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Unit price'), { target: { value: '19.99' } });
+    expect(screen.getByRole('button', { name: 'Add product' })).toBeEnabled();
+  });
+
   it('on success closes, refreshes the products list and confirms', async () => {
     const onOpenChange = renderDialog();
     await capturedConfig.onSuccess?.();

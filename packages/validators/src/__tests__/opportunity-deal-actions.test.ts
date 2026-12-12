@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   addDealProductSchema,
+  dealLineAmounts,
   attachDealFileSchema,
   dealActionSchema,
   opportunityFilesQuerySchema,
@@ -66,5 +67,36 @@ describe('deal action schemas (PG-074)', () => {
     }
     expect(opportunityQuerySchema.safeParse({ archived: 'all' }).success).toBe(false);
     expect(opportunityQuerySchema.safeParse({}).success).toBe(true);
+  });
+});
+
+describe('deal line price precision (PG-074)', () => {
+  const base = { opportunityId: ID, name: 'Seat' };
+
+  it('rejects a unit price with more than 2 decimal places', () => {
+    expect(addDealProductSchema.safeParse({ ...base, unitPrice: 19.999 }).success).toBe(false);
+    expect(addDealProductSchema.safeParse({ ...base, unitPrice: 0.001 }).success).toBe(false);
+    expect(addDealProductSchema.safeParse({ ...base, unitPrice: 1.005 }).success).toBe(false);
+  });
+
+  it('accepts whole pence, including values float maths gets wrong', () => {
+    for (const unitPrice of [0, 0.1, 19.99, 1.15, 1_000_000_000, 999_999_999.99]) {
+      expect(addDealProductSchema.safeParse({ ...base, unitPrice }).success).toBe(true);
+    }
+  });
+
+  it('computes the total from integer pence so quantity x price equals the total exactly', () => {
+    expect(dealLineAmounts(3, 19.99)).toEqual({ unitPrice: '19.99', totalPrice: '59.97' });
+    expect(dealLineAmounts(7, 0.1)).toEqual({ unitPrice: '0.10', totalPrice: '0.70' });
+    expect(dealLineAmounts(3, 1.15)).toEqual({ unitPrice: '1.15', totalPrice: '3.45' });
+    expect(dealLineAmounts(1, 500)).toEqual({ unitPrice: '500.00', totalPrice: '500.00' });
+  });
+
+  it('returns null when the total would overflow the Decimal(15,2) column', () => {
+    expect(dealLineAmounts(1_000_000, 1_000_000_000)).toBeNull();
+    expect(dealLineAmounts(1_000_000, 9_999_999.99)).toEqual({
+      unitPrice: '9999999.99',
+      totalPrice: '9999999990000.00',
+    });
   });
 });
