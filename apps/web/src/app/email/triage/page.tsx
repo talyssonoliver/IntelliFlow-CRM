@@ -16,7 +16,15 @@ export const metadata = {
 
 export default function TriagePage() {
   return (
-    <Suspense fallback={<TypeSettingsLoading label="Loading enquiry triage" keyPrefix="triage" />}>
+    <Suspense
+      fallback={
+        <TypeSettingsLoading
+          label="Loading enquiry triage"
+          heading="Enquiry triage"
+          keyPrefix="triage"
+        />
+      }
+    >
       <TriageContent />
     </Suspense>
   );

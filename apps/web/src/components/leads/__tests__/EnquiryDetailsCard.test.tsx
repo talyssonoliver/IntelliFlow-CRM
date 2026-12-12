@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 
 const m = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock('@/lib/api', () => ({ api: { emailTriage: { forLead: { useQuery: m.query } } } }));
@@ -42,5 +42,33 @@ describe('EnquiryDetailsCard', () => {
     m.query.mockReturnValue({ data: null });
     const { container } = render(<EnquiryDetailsCard leadId="lead-1" enabled />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('is a named region whose heading names it, and the details are a description list', () => {
+    m.query.mockReturnValue({ data: { mail, details: { ...none, work: 'kitchen rewire' } } });
+    render(<EnquiryDetailsCard leadId="lead-1" enabled />);
+    const region = screen.getByRole('region', { name: 'Enquiry details' });
+    expect(screen.getByTestId('enquiry-details-card')).toContainElement(region);
+    expect(
+      within(region).getByRole('heading', { level: 3, name: 'Enquiry details' })
+    ).toBeInTheDocument();
+    expect(region.querySelector('dl dt')).toHaveTextContent('Work');
+    expect(region.querySelector('dl dd')).toHaveTextContent('kitchen rewire');
+  });
+
+  it('has an Open in Emails control that is a real button with a target of at least 24px', () => {
+    m.query.mockReturnValue({ data: { mail, details: none } });
+    render(<EnquiryDetailsCard leadId="lead-1" enabled onOpenEmails={() => undefined} />);
+    const button = screen.getByRole('button', { name: 'Open in Emails' });
+    expect(button).toHaveClass('min-h-6');
+    expect(button).toHaveClass('underline');
+  });
+
+  it('does not rely on the grey-500 text that fails contrast on the dark card', () => {
+    m.query.mockReturnValue({ data: { mail, details: { ...none, work: 'x' } } });
+    render(<EnquiryDetailsCard leadId="lead-1" enabled onOpenEmails={() => undefined} />);
+    const html = screen.getByTestId('enquiry-details-card').innerHTML;
+    expect(html).not.toContain('text-slate-500');
+    expect(html).not.toContain('#2a78f6');
   });
 });
