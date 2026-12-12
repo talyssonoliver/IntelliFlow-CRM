@@ -15,6 +15,7 @@ import { isLow } from './codex-review-cache.mjs';
 import { DIFF_CHUNK_CHARS } from './codex-diff.mjs';
 
 /** A file:line citation: a file extension, a colon and a line number. */
+const STATUSES = new Set(['resolved', 'still_present']);
 const CITATION_RE = /\w\.[a-z]{1,8}:\d+/i;
 
 /** Does this carried finding block the gate, so that only a re-check can clear it? */
@@ -98,14 +99,16 @@ export function extractVerdicts(raw) {
 export function applyVerdicts(findings, verdicts = []) {
   const resolved = [];
   const open = [];
+  let answered = 0;
   findings.forEach((finding, i) => {
     const id = `F${i + 1}`;
     const said = verdicts.filter((v) => v?.id === id);
+    if (said.some((v) => STATUSES.has(v.status))) answered += 1;
     const cleared =
       said.length > 0 &&
       said.every((v) => v.status === 'resolved' && CITATION_RE.test(String(v.evidence ?? '')));
     if (cleared) resolved.push({ id, finding, evidence: String(said[0].evidence) });
     else open.push(finding);
   });
-  return { resolved, open };
+  return { resolved, open, answered };
 }

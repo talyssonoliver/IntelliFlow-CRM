@@ -613,6 +613,24 @@ describe('createGate: a carried finding is re-checked until codex says it is res
     expect(answered.metrics().at(-1)).toMatchObject({ mode: 'delta-empty', round: 2 });
   });
 
+  it.each([
+    ['an empty verdict list', verdicts(), 1],
+    ['a verdict for only one of two', verdicts(resolved), 2],
+  ])('asks again on the same head after %s', (_name, reply, roundsAfter) => {
+    const { dir, commit } = makeRepo({ [caller]: text(broken) }, { [anchor]: text(A1) });
+    const two = [
+      finding({ file: anchor, line: 1, rule: 'first' }),
+      finding({ file: anchor, line: 1, rule: 'second' }),
+    ];
+    gate(dir, { runCodexReviewer: vi.fn(() => ok(answer(...two))) }).run();
+    commit({});
+    const codex = answering(() => ok(reply));
+    gate(dir, { runCodexReviewer: codex }).run();
+    expect(state(dir).rounds).toBe(roundsAfter);
+    gate(dir, { runCodexReviewer: codex }).run();
+    expect(codex).toHaveBeenCalledTimes(2);
+  });
+
   it('does not call a model for a carried finding that cannot block', () => {
     const { dir, commit } = makeRepo({ [caller]: text(broken) });
     gate(dir, {

@@ -475,7 +475,7 @@ export function createGate(d) {
       const answer = ask(prompt);
       fs.writeFileSync(path.join(outDir, 'codex-recheck-raw.txt'), answer.raw, 'utf8');
       recheckRuns.push(answer);
-      const { resolved } = applyVerdicts(open, answer.parsed?.verdicts);
+      const { resolved, answered } = applyVerdicts(open, answer.parsed?.verdicts);
       for (const r of resolved) {
         out(
           `[codex-review] re-check: ${r.id} ${r.finding.rule} resolved by codex: ${r.evidence}\n`
@@ -484,13 +484,12 @@ export function createGate(d) {
       // By object, not fingerprint: two findings on the same source line share one.
       const gone = new Set(resolved.map((r) => r.finding));
       carried = carried.filter((f) => !gone.has(f));
-      recheckAnswered = Boolean(answer.parsed);
-      if (recheckAnswered) {
-        recheckNote = `re-check: ${resolved.length} of ${open.length} carried finding(s) resolved`;
-      } else {
-        recheckNote = `re-check: no verdict from codex, ${open.length} finding(s) kept open`;
-        cacheable = null; // no answer: a rerun of this head must ask again
-      }
+      recheckAnswered = answered > 0;
+      recheckNote = recheckAnswered
+        ? `re-check: ${resolved.length} of ${open.length} carried finding(s) resolved`
+        : `re-check: no verdict from codex, ${open.length} finding(s) kept open`;
+      // A finding left without a verdict: a rerun of this head must ask again.
+      if (answered < open.length) cacheable = null;
       out(`[codex-review] ${recheckNote}\n`);
     }
 
