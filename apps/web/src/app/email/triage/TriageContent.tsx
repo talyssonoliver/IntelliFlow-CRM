@@ -33,6 +33,7 @@ export const CLASS_LABEL: Record<TriageClass, string> = {
   spam_automated: 'Spam or automated',
 };
 
+const PAGE_SIZE = 50;
 const PAGE_TITLE = 'Enquiry triage';
 const BREADCRUMBS = [{ label: 'Email', href: '/email' }, { label: PAGE_TITLE }];
 
@@ -174,9 +175,18 @@ export default function TriageContent() {
   const panel = useRef<HTMLDivElement>(null);
   const utils = trpc.useUtils();
   const counts = trpc.emailTriage.counts.useQuery(undefined, { enabled });
-  const list = trpc.emailTriage.list.useQuery({ bucket, limit: 50 }, { enabled });
+  const list = trpc.emailTriage.list.useInfiniteQuery(
+    { bucket, limit: PAGE_SIZE },
+    {
+      enabled,
+      getNextPageParam: (last: { nextCursor: string | null }) => last.nextCursor ?? undefined,
+    }
+  );
   const overrule = trpc.emailTriage.overrule.useMutation();
-  const items = useMemo(() => (list.data?.items ?? []) as Item[], [list.data]);
+  const items = useMemo(
+    () => (list.data?.pages ?? []).flatMap((page) => page.items) as Item[],
+    [list.data]
+  );
 
   // After an overrule the button that was clicked is gone (its row left the list, or the class it
   // set is no longer offered), so focus would fall to the page. Move it to the same row, else the
@@ -222,6 +232,31 @@ export default function TriageContent() {
     });
     await Promise.all([utils.emailTriage.list.invalidate(), utils.emailTriage.counts.invalidate()]);
     setPendingFocus({ rowId: item.id, nextId });
+  };
+
+  // Appends the next page. Focus stays on the button, and the new rows are announced through the
+  // status region; only when the button goes (no more pages) does focus move, to the first new row.
+  const loadMore = async () => {
+    if (list.isFetchingNextPage) return;
+    const before = items.length;
+    setNotice(null);
+    const result = await list.fetchNextPage();
+    if (result.isError || !result.data) {
+      setNotice({
+        kind: 'error',
+        title: 'Could not load more',
+        text: errorText(result.error),
+      });
+      return;
+    }
+    const all = result.data.pages.flatMap((page) => page.items) as Item[];
+    const added = all.length - before;
+    setNotice({
+      kind: 'status',
+      text: `Loaded ${added} more ${added === 1 ? 'message' : 'messages'}.${result.hasNextPage ? '' : ' That is all of them.'}`,
+    });
+    const firstNew = all[before]?.id;
+    if (!result.hasNextPage && firstNew) setPendingFocus({ rowId: firstNew, nextId: null });
   };
 
   const countOf = (id: Bucket) =>
@@ -310,6 +345,19 @@ export default function TriageContent() {
                       />
                     ))}
                   </ul>
+                  {list.hasNextPage && (
+                    <div className="border-t border-border p-3 text-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        aria-disabled={list.isFetchingNextPage || undefined}
+                        className={list.isFetchingNextPage ? 'cursor-wait opacity-60' : undefined}
+                        onClick={loadMore}
+                      >
+                        Load more mail
+                      </Button>
+                    </div>
+                  )}
                 </Card>
               )}
             </TabsContent>

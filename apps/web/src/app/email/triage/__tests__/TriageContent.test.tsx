@@ -23,7 +23,7 @@ vi.mock('@/lib/trpc', () => ({
       },
     }),
     emailTriage: {
-      list: { useQuery: (...a: unknown[]) => api.list(...a) },
+      list: { useInfiniteQuery: (...a: unknown[]) => api.list(...a) },
       counts: { useQuery: (...a: unknown[]) => api.counts(...a) },
       overrule: { useMutation: () => api.overrule },
     },
@@ -51,10 +51,15 @@ const item = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** What the infinite query holds: the pages fetched so far. */
+const pages = (...sets: unknown[][]) => ({
+  pages: sets.map((items, i) => ({ items, nextCursor: i < sets.length - 1 ? `c${i}` : null })),
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   api.counts.mockReturnValue({ data: { notEnquiry: 1, needsLook: 2 } });
-  api.list.mockReturnValue({ isLoading: false, data: { items: [item()] } });
+  api.list.mockReturnValue({ isLoading: false, data: pages([item()]) });
   api.overrule.mutateAsync.mockResolvedValue({});
 });
 
@@ -89,7 +94,7 @@ describe('TriageContent', () => {
   it('shows the needs-a-look list with no class when the model was unsure', async () => {
     api.list.mockReturnValue({
       isLoading: false,
-      data: { items: [item({ triageClass: null, confidence: 0.4, reason: 'monthly-budget' })] },
+      data: pages([item({ triageClass: null, confidence: 0.4, reason: 'monthly-budget' })]),
     });
     render(<TriageContent />);
     await userEvent.click(screen.getByRole('tab', { name: 'Needs a look (2)' }));
@@ -105,7 +110,7 @@ describe('TriageContent', () => {
   it('marks a mail a person has set, and offers the other classes', () => {
     api.list.mockReturnValue({
       isLoading: false,
-      data: { items: [item({ overrideClass: 'spam_automated' })] },
+      data: pages([item({ overrideClass: 'spam_automated' })]),
     });
     render(<TriageContent />);
     expect(screen.getByText('Set by you')).toBeInTheDocument();
@@ -113,7 +118,7 @@ describe('TriageContent', () => {
   });
 
   it('says so when a list is empty', () => {
-    api.list.mockReturnValue({ isLoading: false, data: { items: [] } });
+    api.list.mockReturnValue({ isLoading: false, data: pages([]) });
     render(<TriageContent />);
     expect(screen.getByText('Nothing here yet')).toBeInTheDocument();
   });
@@ -154,7 +159,7 @@ describe('TriageContent', () => {
       api.list.mockImplementation((input: { bucket: string }) =>
         input.bucket === 'needs_look'
           ? { isLoading: true, data: undefined }
-          : { isLoading: false, data: { items: [item()] } }
+          : { isLoading: false, data: pages([item()]) }
       );
       render(<TriageContent />);
       const second = screen.getByRole('tab', { name: 'Needs a look (2)' });
@@ -169,8 +174,8 @@ describe('TriageContent', () => {
 
     it('has no axe violations with a list, an empty list, an error and a loading list', async () => {
       const states = [
-        { isLoading: false, data: { items: [item(), item({ id: 'e2', triageClass: null })] } },
-        { isLoading: false, data: { items: [] } },
+        { isLoading: false, data: pages([item(), item({ id: 'e2', triageClass: null })]) },
+        { isLoading: false, data: pages([]) },
         { isLoading: false, data: undefined, error: new Error('boom') },
         { isLoading: true, data: undefined },
       ];
@@ -184,7 +189,7 @@ describe('TriageContent', () => {
     });
 
     it('keeps heading levels in order: h1, a hidden h2 naming the list, then the empty state h3', () => {
-      api.list.mockReturnValue({ isLoading: false, data: { items: [] } });
+      api.list.mockReturnValue({ isLoading: false, data: pages([]) });
       render(<TriageContent />);
       const levels = screen.getAllByRole('heading').map((h) => h.tagName);
       expect(levels).toEqual(['H1', 'H2', 'H3']);
@@ -218,7 +223,7 @@ describe('TriageContent', () => {
     it('moves focus to the neighbouring row when the overruled row leaves the list', async () => {
       const two = [item({ id: 'e1' }), item({ id: 'e2', subject: 'Second mail' })];
       let items = two;
-      api.list.mockImplementation(() => ({ isLoading: false, data: { items } }));
+      api.list.mockImplementation(() => ({ isLoading: false, data: pages(items) }));
       api.invalidateList.mockImplementation(async () => {
         items = two.filter((i) => i.id !== 'e1');
       });
@@ -237,7 +242,7 @@ describe('TriageContent', () => {
 
     it('moves focus to the list panel when the last row leaves', async () => {
       let items = [item()];
-      api.list.mockImplementation(() => ({ isLoading: false, data: { items } }));
+      api.list.mockImplementation(() => ({ isLoading: false, data: pages(items) }));
       api.invalidateList.mockImplementation(async () => {
         items = [];
       });
@@ -263,7 +268,7 @@ describe('TriageContent', () => {
     });
 
     it('ties each row button to its mail and keeps the group named when there is no subject', () => {
-      api.list.mockReturnValue({ isLoading: false, data: { items: [item({ subject: '' })] } });
+      api.list.mockReturnValue({ isLoading: false, data: pages([item({ subject: '' })]) });
       render(<TriageContent />);
       expect(
         screen.getByRole('group', { name: 'Set the class of (No subject)' })
@@ -282,6 +287,88 @@ describe('TriageContent', () => {
         'datetime',
         '2026-12-11T10:00:00.000Z'
       );
+    });
+
+    describe('paging', () => {
+      const second = item({ id: 'e2', subject: 'Second mail' });
+      const fetchNextPage = vi.fn();
+      const withMore = (over: Record<string, unknown> = {}) => ({
+        isLoading: false,
+        data: pages([item()]),
+        hasNextPage: true,
+        isFetchingNextPage: false,
+        fetchNextPage,
+        ...over,
+      });
+
+      it('has no Load more button when there is no next page', () => {
+        render(<TriageContent />);
+        expect(screen.queryByRole('button', { name: 'Load more mail' })).toBeNull();
+      });
+
+      it('loads the next page from a named button, keeps focus on it and announces the new rows', async () => {
+        const user = userEvent.setup();
+        api.list.mockReturnValue(withMore());
+        fetchNextPage.mockResolvedValue({
+          data: pages([item()], [second]),
+          hasNextPage: true,
+          isError: false,
+        });
+        render(<TriageContent />);
+        const button = screen.getByRole('button', { name: 'Load more mail' });
+        await user.click(button);
+        expect(fetchNextPage).toHaveBeenCalledTimes(1);
+        await waitFor(() =>
+          expect(screen.getByRole('status')).toHaveTextContent('Loaded 1 more message.')
+        );
+        expect(screen.getByRole('status')).toHaveAttribute('aria-live', 'polite');
+        expect(screen.getByRole('button', { name: 'Load more mail' })).toBe(button);
+        expect(button).toHaveFocus();
+      });
+
+      it('shows every fetched page in one list', () => {
+        api.list.mockReturnValue(withMore({ data: pages([item()], [second]) }));
+        render(<TriageContent />);
+        expect(screen.getAllByRole('listitem')).toHaveLength(2);
+      });
+
+      it('does not ask twice while a page is loading', async () => {
+        api.list.mockReturnValue(withMore({ isFetchingNextPage: true }));
+        render(<TriageContent />);
+        const button = screen.getByRole('button', { name: 'Load more mail' });
+        expect(button).toHaveAttribute('aria-disabled', 'true');
+        fireEvent.click(button);
+        expect(fetchNextPage).not.toHaveBeenCalled();
+      });
+
+      it('moves focus to the first new row when the last page is loaded and the button goes', async () => {
+        let current = withMore();
+        api.list.mockImplementation(() => current);
+        fetchNextPage.mockImplementation(async () => {
+          current = withMore({ data: pages([item()], [second]), hasNextPage: false });
+          return { data: current.data, hasNextPage: false, isError: false };
+        });
+        const { rerender } = render(<TriageContent />);
+        fireEvent.click(screen.getByRole('button', { name: 'Load more mail' }));
+        await waitFor(() => expect(fetchNextPage).toHaveBeenCalled());
+        rerender(<TriageContent />);
+        await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+        await waitFor(() => expect(screen.getAllByRole('listitem')[1]).toHaveFocus());
+        expect(screen.queryByRole('button', { name: 'Load more mail' })).toBeNull();
+        expect(screen.getByRole('status')).toHaveTextContent('That is all of them.');
+      });
+
+      it('says so when the next page cannot be loaded', async () => {
+        api.list.mockReturnValue(withMore());
+        fetchNextPage.mockResolvedValue({
+          data: undefined,
+          isError: true,
+          error: new Error('boom'),
+        });
+        render(<TriageContent />);
+        fireEvent.click(screen.getByRole('button', { name: 'Load more mail' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not load more. boom');
+      });
     });
   });
 });
