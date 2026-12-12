@@ -719,6 +719,7 @@ export const mockTask = {
   ownerId: TEST_UUIDS.user1,
   assigneeId: null,
   calendarId: null,
+  reminderMinutesBefore: null,
   createdAt: new Date('2024-01-01'),
   updatedAt: new Date('2024-01-01'),
 };
