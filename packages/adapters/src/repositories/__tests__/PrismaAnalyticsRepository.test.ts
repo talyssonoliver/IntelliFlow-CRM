@@ -304,10 +304,10 @@ describe('PrismaAnalyticsRepository', () => {
       expect(mockPrisma.opportunity.count).toHaveBeenCalledWith({
         where: {
           tenantId,
-          archivedAt: null,
           createdAt: { lte: asOf },
           AND: [
             { OR: [{ deletedAt: null }, { deletedAt: { gt: asOf } }] },
+            { OR: [{ archivedAt: null }, { archivedAt: { gt: asOf } }] },
             {
               OR: [{ stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } }, { closedAt: { gt: asOf } }],
             },

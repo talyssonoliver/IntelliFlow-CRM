@@ -103,10 +103,11 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
     return this.prisma.opportunity.count({
       where: {
         tenantId,
-        ...ACTIVE_OPPORTUNITY,
         createdAt: { lte: asOf },
         AND: [
           { OR: [{ deletedAt: null }, { deletedAt: { gt: asOf } }] },
+          // Archived after asOf still counts as open on asOf, mirroring deletedAt.
+          { OR: [{ archivedAt: null }, { archivedAt: { gt: asOf } }] },
           {
             OR: [{ stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } }, { closedAt: { gt: asOf } }],
           },
