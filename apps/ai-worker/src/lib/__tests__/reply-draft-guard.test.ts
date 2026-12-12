@@ -181,4 +181,34 @@ describe('reply-draft guard (register #67-69)', () => {
       expect(guardFlags(body, NONE)).toEqual([]);
     });
   });
+
+  describe('am and pm are not collapsed (codex: availability-am-pm-collision)', () => {
+    const flagged = (draft: string, thread: string) =>
+      guardFlags(draft, { thread }).includes('availability');
+
+    it('4am in the thread does not support 4pm', () => {
+      expect(flagged('We can do Tuesday at 4pm.', 'Tuesday at 4am please')).toBe(true);
+    });
+    it('16:00 supports 4pm, not 4am', () => {
+      expect(flagged('We can do Tuesday at 4pm.', 'Tuesday at 16:00 works')).toBe(false);
+      expect(flagged('We can do Tuesday at 4am.', 'Tuesday at 16:00 works')).toBe(true);
+    });
+    it('16:00 in the draft against 4am in the thread is flagged', () => {
+      expect(flagged('We can do Tuesday at 16:00.', 'Tuesday at 4am please')).toBe(true);
+    });
+    it('12pm and 12am differ', () => {
+      expect(flagged('We can do Tuesday at 12pm.', 'Tuesday at 12am')).toBe(true);
+      expect(flagged('We can do Tuesday at 12pm.', 'Tuesday at 12pm')).toBe(false);
+    });
+    it('a bare hour matches either meridiem, in both directions', () => {
+      expect(flagged('We can do Tuesday at 4pm.', 'Tuesday after 4')).toBe(false);
+      expect(flagged('We can do Tuesday at 4am.', 'Tuesday after 4')).toBe(false);
+      expect(flagged('We can do Tuesday after 4.', 'Tuesday at 4pm')).toBe(false);
+      expect(flagged('We can do Tuesday after 4.', 'Tuesday at 4am')).toBe(false);
+    });
+    it('a leading-zero 24-hour time is exact', () => {
+      expect(flagged('We can do Tuesday at 9am.', 'Tuesday at 09:00')).toBe(false);
+      expect(flagged('We can do Tuesday at 9pm.', 'Tuesday at 09:00')).toBe(true);
+    });
+  });
 });

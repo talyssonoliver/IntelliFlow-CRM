@@ -74,27 +74,51 @@ export function stripPlaceholders(body: string): string {
     .trim();
 }
 
-/** The hour and minute of a time written 4, 4pm, 4 pm, 16:00 or 4:00pm (12-hour clock). */
-function timeKey(hours: string, minutes: string | undefined): string {
-  return `${Number(hours) % 12}:${minutes ?? '00'}`;
-}
+const TIME_TOKEN = /\b(\d{1,2})(?::(\d{2}))?\s?(am|pm)?\b/gi;
 
-/** Every time the thread and facts mention, normalised. */
-function timesIn(haystack: string): Set<string> {
-  const keys = new Set<string>();
-  for (const m of haystack.matchAll(/\b(\d{1,2})(?::(\d{2}))?\s?(?:am|pm)?\b/g)) {
-    keys.add(timeKey(m[1] ?? '0', m[2]));
+/**
+ * The minutes since midnight a written time can mean. An explicit am/pm gives one value (12am is 0,
+ * 12pm is 720); a 24-hour form (hour 0 or 13-23, or a leading zero such as 09:00) gives one value;
+ * a bare hour 1-12 gives both (am and pm).
+ */
+function timeCandidates(
+  hours: string,
+  minutes: string | undefined,
+  meridiem: string | undefined
+): number[] {
+  const hour = Number(hours);
+  const mins = Number(minutes ?? '0');
+  if (hour > 23 || mins > 59) return [];
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return [];
+    return [(hour % 12) * 60 + mins + (meridiem.toLowerCase() === 'pm' ? 720 : 0)];
   }
-  return keys;
+  const twentyFourHour =
+    hour === 0 || hour > 12 || (minutes !== undefined && hours.startsWith('0'));
+  if (twentyFourHour) return [hour * 60 + mins];
+  return [(hour % 12) * 60 + mins, (hour % 12) * 60 + mins + 720];
 }
 
-/** A weekday-and-time slot is supported when its weekday and its normalised time are both there. */
-function slotSupported(slot: string, haystack: string, times: Set<string>): boolean {
+/** Every minute-of-day any time in the thread and facts can mean. */
+function timesIn(haystack: string): Set<number> {
+  const found = new Set<number>();
+  for (const m of haystack.matchAll(TIME_TOKEN)) {
+    for (const minute of timeCandidates(m[1] ?? '0', m[2], m[3])) found.add(minute);
+  }
+  return found;
+}
+
+/**
+ * A weekday-and-time slot is supported when its weekday is there and the times it can mean meet
+ * the times the thread or facts can mean (4am is not 4pm; a bare 4 is either).
+ */
+function slotSupported(slot: string, haystack: string, times: Set<number>): boolean {
   const days = slot.match(new RegExp(WEEKDAY, 'gi')) ?? [];
-  const time = [...slot.matchAll(/(\d{1,2})(?::(\d{2}))?\s?(?:am|pm)?\b/gi)].pop();
+  const time = [...slot.matchAll(TIME_TOKEN)].pop();
   if (!time) return false;
   const dayOk = days.every((d) => haystack.includes(normalise(d).replace(/s$/, '')));
-  return dayOk && times.has(timeKey(time[1] ?? '0', time[2]));
+  const meant = timeCandidates(time[1] ?? '0', time[2], time[3]);
+  return dayOk && meant.some((minute) => times.has(minute));
 }
 
 /** A clause that asserts a slot or offer; a deferral elsewhere in the sentence never exempts it. */
