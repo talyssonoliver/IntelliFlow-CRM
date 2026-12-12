@@ -304,19 +304,27 @@ export const calendarConnectionRouter = createTRPCRouter({
     // Cleared first, and only if these are still the credentials read: a reconnect made meanwhile
     // stands (CONFLICT), and only the grant actually disconnected is revoked. The row stays, marked
     // DISCONNECTED, so its event links survive a later reconnect and a mail connect does not recreate it.
-    await c.prismaWithTenant.providerConnection
-      .update({
-        where: {
-          id: credential.id,
-          tenantId: credential.tenantId,
-          tokenVersion: credential.tokenVersion,
-        },
-        data: {
-          status: 'DISCONNECTED',
-          lastErrorCode: null,
-          refreshToken: null,
-          tokenVersion: { increment: 1 },
-        },
+    // Both writes commit together, and the calendar row is changed only while it still points at the
+    // credential read, so a reconnect that lands meanwhile is never overwritten.
+    await c.prismaWithTenant
+      .$transaction(async (tx: any) => {
+        await tx.providerConnection.update({
+          where: {
+            id: credential.id,
+            tenantId: credential.tenantId,
+            tokenVersion: credential.tokenVersion,
+          },
+          data: {
+            status: 'DISCONNECTED',
+            lastErrorCode: null,
+            refreshToken: null,
+            tokenVersion: { increment: 1 },
+          },
+        });
+        await tx.calendarConnection.update({
+          where: { id: row.id, tenantId: row.tenantId, connectionId: credential.id },
+          data: { status: 'DISCONNECTED', lockedUntil: null, nextSyncAt: null },
+        });
       })
       .catch((err: unknown) => {
         if ((err as { code?: unknown })?.code === 'P2025') {
@@ -327,10 +335,6 @@ export const calendarConnectionRouter = createTRPCRouter({
         }
         throw err;
       });
-    await c.prismaWithTenant.calendarConnection.update({
-      where: { id: row.id, tenantId: row.tenantId },
-      data: { status: 'DISCONNECTED', lockedUntil: null, nextSyncAt: null },
-    });
     forgetAccessToken(credential.id, 'providerConnection');
     await revokeUnlessInUse(c, transports, credential);
     audit(c, 'UPDATE', row.id, { disconnected: true });

@@ -347,6 +347,26 @@ describe('disconnect leaves mail alone, and mail leaves the calendar alone', () 
     );
   });
 
+  it('writes the credential and the calendar together, the calendar only while it still points at the credential', async () => {
+    await caller().disconnect();
+
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect((prismaMock.calendarConnection.update as any).mock.calls[0][0].where).toMatchObject({
+      id: 'cc1',
+      connectionId: 'pc1',
+    });
+  });
+
+  it('is a conflict, and revokes nothing, when a reconnect moved the calendar meanwhile', async () => {
+    (prismaMock.calendarConnection.update as any).mockRejectedValue(
+      Object.assign(new Error('gone'), { code: 'P2025' })
+    );
+
+    await expect(caller().disconnect()).rejects.toThrow(/just changed/);
+
+    expect(google.revoke).not.toHaveBeenCalled();
+  });
+
   it('says so when there is no calendar to disconnect', async () => {
     (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(null);
 
