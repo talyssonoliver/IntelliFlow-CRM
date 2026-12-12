@@ -9,7 +9,7 @@ import { createContext, useContext, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
-const nav = vi.hoisted(() => ({ params: new URLSearchParams() }));
+const nav = vi.hoisted(() => ({ params: new URLSearchParams() as URLSearchParams | null }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => nav.params }));
 vi.mock('@/lib/auth/AuthContext', () => ({
   useRequireAuth: () => ({ isLoading: false, isAuthenticated: true }),
@@ -85,6 +85,14 @@ describe('opening the calendar settings', () => {
 
     expect(screen.getByTestId('duration-panel')).toBeInTheDocument();
     expect(screen.queryByTestId('calendar-panel')).not.toBeInTheDocument();
+  });
+
+  it('starts on the first tab when the query is not available', () => {
+    nav.params = null;
+
+    render(<CalendarSettingsContent />);
+
+    expect(screen.getByTestId('duration-panel')).toBeInTheDocument();
   });
 
   it.each(['connected', 'denied', 'not-allowed', 'failed'])(
