@@ -211,4 +211,28 @@ describe('reply-draft guard (register #67-69)', () => {
       expect(flagged('We can do Tuesday at 9pm.', 'Tuesday at 09:00')).toBe(true);
     });
   });
+
+  describe('the weekday and the time come from the same supporting slot (codex: day-time association)', () => {
+    const flagged = (draft: string, thread: string) =>
+      guardFlags(draft, { thread }).includes('availability');
+
+    it('a weekday and a time from different days are not combined', () => {
+      const thread = 'Monday at 4pm would suit me, or Tuesday at 9am';
+      expect(flagged('We can do Tuesday at 4pm.', thread)).toBe(true);
+      expect(flagged('We can do Monday at 4pm.', thread)).toBe(false);
+      expect(flagged('We can do Tuesday at 9am.', thread)).toBe(false);
+    });
+    it('a list of weekdays shares the time that follows it', () => {
+      const thread = 'ideally Tuesday or Wednesday after 4';
+      expect(flagged('We can do Wednesday at 4pm.', thread)).toBe(false);
+      expect(flagged('We can do Thursday at 4pm.', thread)).toBe(true);
+    });
+    it('a time before its weekday ("4pm on Tuesday") belongs to that weekday', () => {
+      expect(flagged('We can do Tuesday at 4pm.', 'Could you do 4pm on Tuesday?')).toBe(false);
+      expect(flagged('We can do Monday at 4pm.', 'Could you do 4pm on Tuesday?')).toBe(true);
+    });
+    it('sentences are separate slots', () => {
+      expect(flagged('We can do Tuesday at 4pm.', 'I am free Tuesday. Also 4pm works.')).toBe(true);
+    });
+  });
 });

@@ -99,26 +99,79 @@ function timeCandidates(
   return [(hour % 12) * 60 + mins, (hour % 12) * 60 + mins + 720];
 }
 
-/** Every minute-of-day any time in the thread and facts can mean. */
-function timesIn(haystack: string): Set<number> {
-  const found = new Set<number>();
-  for (const m of haystack.matchAll(TIME_TOKEN)) {
-    for (const minute of timeCandidates(m[1] ?? '0', m[2], m[3])) found.add(minute);
+/** Weekdays that share the times written beside them ("Tuesday or Wednesday after 4"). */
+interface SlotGroup {
+  days: Set<string>;
+  times: Set<number>;
+}
+
+const DAY_OR_TIME = new RegExp(`\\b(${WEEKDAY})\\b|${TIME_TOKEN.source}`, 'gi');
+const DAY_JOINER = /^[\s,/&]*(?:(?:or|and)[\s,]*)?$/i;
+
+function dayName(day: string): string {
+  return day.toLowerCase().replace(/s$/, '');
+}
+
+/** Where a sentence's scan stands: the weekday group in progress and times seen before any. */
+interface SentenceScan {
+  groups: SlotGroup[];
+  current?: SlotGroup;
+  lastDayEnd: number;
+  pending: number[];
+}
+
+/** A weekday joins the group in progress when only "or", "and" or a comma lies between them. */
+function addDay(scan: SentenceScan, sentence: string, m: RegExpMatchArray): void {
+  const start = m.index ?? 0;
+  const joined =
+    scan.current !== undefined && DAY_JOINER.test(sentence.slice(scan.lastDayEnd, start));
+  if (!joined) {
+    scan.current = { days: new Set(), times: new Set(scan.pending) };
+    scan.groups.push(scan.current);
+    scan.pending = [];
   }
-  return found;
+  scan.current?.days.add(dayName(m[1] ?? ''));
+  scan.lastDayEnd = start + m[0].length;
+}
+
+/** A time belongs to the group before it, else waits for the first weekday group after it. */
+function addTime(scan: SentenceScan, m: RegExpMatchArray): void {
+  const minutes = timeCandidates(m[2] ?? '0', m[3], m[4]);
+  const group = scan.current;
+  if (group) minutes.forEach((minute) => group.times.add(minute));
+  else scan.pending.push(...minutes);
 }
 
 /**
- * A weekday-and-time slot is supported when its weekday is there and the times it can mean meet
- * the times the thread or facts can mean (4am is not 4pm; a bare 4 is either).
+ * The weekday-and-time slots the thread and facts state, sentence by sentence. A time belongs to
+ * the weekday group before it ("Tuesday at 4pm"), or, with none yet in the sentence, to the first
+ * group after it ("4pm on Tuesday"). Weekdays joined by "or", "and" or a comma form one group.
  */
-function slotSupported(slot: string, haystack: string, times: Set<number>): boolean {
-  const days = slot.match(new RegExp(WEEKDAY, 'gi')) ?? [];
+function slotsIn(haystack: string): SlotGroup[] {
+  const groups: SlotGroup[] = [];
+  for (const sentence of haystack.split(/[.!?;\n]+/)) {
+    const scan: SentenceScan = { groups, lastDayEnd: -1, pending: [] };
+    for (const m of sentence.matchAll(DAY_OR_TIME)) {
+      if (m[1] !== undefined) addDay(scan, sentence, m);
+      else addTime(scan, m);
+    }
+  }
+  return groups;
+}
+
+/**
+ * A weekday-and-time slot is supported when, for each weekday it names, one supporting slot has
+ * that weekday and a time the draft's time can mean (4am is not 4pm; a bare 4 is either). The
+ * weekday and the time must come from the same slot, never one from each of two.
+ */
+function slotSupported(slot: string, groups: SlotGroup[]): boolean {
+  const days = (slot.match(new RegExp(WEEKDAY, 'gi')) ?? []).map(dayName);
   const time = [...slot.matchAll(TIME_TOKEN)].pop();
-  if (!time) return false;
-  const dayOk = days.every((d) => haystack.includes(normalise(d).replace(/s$/, '')));
+  if (!time || days.length === 0) return false;
   const meant = timeCandidates(time[1] ?? '0', time[2], time[3]);
-  return dayOk && meant.some((minute) => times.has(minute));
+  return days.every((day) =>
+    groups.some((g) => g.days.has(day) && meant.some((minute) => g.times.has(minute)))
+  );
 }
 
 /** A clause that asserts a slot or offer; a deferral elsewhere in the sentence never exempts it. */
@@ -162,10 +215,9 @@ export function findUnsupportedClaims(
       }
     }
   }
-  const times = timesIn(haystack);
+  const supporting = slotsIn([facts.thread, ...(facts.facts ?? [])].join('\n'));
   for (const slot of stated.match(new RegExp(WEEKDAY_SLOT.source, 'gi')) ?? []) {
-    if (!slotSupported(slot, haystack, times))
-      found.push({ flag: 'availability', text: slot.trim() });
+    if (!slotSupported(slot, supporting)) found.push({ flag: 'availability', text: slot.trim() });
   }
   return found;
 }
