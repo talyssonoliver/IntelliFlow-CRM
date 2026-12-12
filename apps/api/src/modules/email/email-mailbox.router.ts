@@ -58,7 +58,7 @@ import { toMailboxDto, type MailboxRowLike } from './email-dto';
 import { requireEncryptionKey } from './encryption-guard';
 import { errorCause } from './mail-sync-report';
 import { hasGoogleCalendar } from './mail-sync-scopes';
-import { calendarUsesGoogleAccount } from '../calendar/calendar-connection-grant';
+import { revokeGoogleGrantUnlessInUse } from '../calendar/calendar-connection-grant';
 import { smtpFailure } from './smtp-check';
 import { type TransportMailbox } from './mailbox-transport';
 import { freshScanState, freshSyncState } from './mailbox-fresh-state';
@@ -155,6 +155,24 @@ async function adoptCalendarGrant(
       data: { tenantId, userId, connectionId: credential.id, mode: 'TWO_WAY' },
     });
   });
+}
+
+/** Gives a just-minted token back at its provider; a Gmail one only when no other row holds the account. */
+async function giveBackUnlessInUse(
+  ctx: EmailRouterCtx,
+  provider: string,
+  account: { address: string; oauthAccountId: string | null; giveBack: () => Promise<void> }
+): Promise<void> {
+  if (provider !== 'GMAIL') {
+    await account.giveBack().catch(() => undefined);
+    return;
+  }
+  await revokeGoogleGrantUnlessInUse(
+    ctx.prismaWithTenant,
+    ctx.tenant.tenantId,
+    { providerAccountId: account.oauthAccountId, accountAddress: account.address },
+    () => account.giveBack()
+  );
 }
 
 function stateHash(state: string): string {
@@ -562,16 +580,20 @@ export const emailMailboxRouter = createTRPCRouter({
         });
       }
 
+      // A Google grant is shared with the calendar: it is given back only when nothing else in the tenant
+      // (a calendar connection or another mailbox) holds a token for the same account.
+      const giveBack = () => giveBackUnlessInUse(c, input.provider, account);
+
       try {
         assertMailboxAllowed(c.tenant.tenantId, account.address);
         assertPersonalConfirmed(account.address, saved.acceptPersonal, saved.scope);
       } catch (refusal) {
-        await account.giveBack().catch(() => undefined);
+        await giveBack();
         throw refusal;
       }
 
       if (!hasRequiredScopes(input.provider, account.scopes)) {
-        await account.giveBack().catch(() => undefined);
+        await giveBack();
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message:
@@ -604,7 +626,7 @@ export const emailMailboxRouter = createTRPCRouter({
         scanCursorAt: null,
       }).catch(async (error: unknown) => {
         // Not stored (a racing connect or save): the new grant is given back.
-        await account.giveBack().catch(() => undefined);
+        await giveBack();
         throw error;
       });
       auditEmail(c, existing ? 'UPDATE' : 'CREATE', RESOURCE, row.id, {
@@ -665,18 +687,23 @@ export const emailMailboxRouter = createTRPCRouter({
           }
           throw err;
         });
-      // The Google grant is returned only when the calendar does not use it too (INT-02).
-      const calendarUsesGrant =
-        row.kind === 'GMAIL' &&
-        row.scope === 'USER' &&
-        Boolean(row.oauthAccountId) &&
-        (await calendarUsesGoogleAccount(
+      // A Gmail grant is returned only when nothing else in the tenant (the calendar, another mailbox of
+      // any scope) holds a token for the same account (INT-02). Unsure (no id, no address): not returned.
+      if (row.kind === 'GMAIL') {
+        const revoke = () => revokeGrant(emailRuntimeDeps(c).transports, row);
+        await revokeGoogleGrantUnlessInUse(
           c.prismaWithTenant,
           row.tenantId,
-          c.tenant.userId,
-          row.oauthAccountId as string
-        ));
-      if (!calendarUsesGrant) await revokeGrant(emailRuntimeDeps(c).transports, row);
+          {
+            providerAccountId: row.oauthAccountId,
+            accountAddress: row.accountAddress,
+            excludeMailboxId: row.id,
+          },
+          revoke
+        );
+      } else {
+        await revokeGrant(emailRuntimeDeps(c).transports, row);
+      }
       auditEmail(c, 'UPDATE', RESOURCE, row.id, { scope: input.scope, disconnected: true });
       return { disconnected: true };
     }),

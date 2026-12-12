@@ -3,7 +3,9 @@
  * (identity and calendar events only), its own state rows and its own credential, so it works for a
  * user of any mail provider and never reads or writes their mailbox. Mail and the calendar are
  * connected, reconnected and disconnected independently; the Google grant is revoked only when
- * neither still uses it (calendar-connection-grant.ts). The owner-tenant address allowlist applies to
+ * nothing else in the tenant still holds a token for the account (calendar-connection-grant.ts).
+ * The credential's token is always read with a top-level providerConnection query: the field
+ * encryption extension decrypts top-level reads only, never a nested include. The owner-tenant address allowlist applies to
  * the connected Google account, as it does for a mailbox. tenantId and userId come from the context.
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -24,7 +26,7 @@ import { requireEncryptionKey } from '../email/encryption-guard';
 import { connectAccount, connectStartUrl } from '../email/oauth-connect';
 import { forgetAccessToken, type MailboxTransports } from '../email/mailbox-transport';
 import { hasGoogleCalendar } from '../email/mail-sync-scopes';
-import { mailUsesGoogleAccount } from './calendar-connection-grant';
+import { revokeGoogleGrantUnlessInUse } from './calendar-connection-grant';
 
 interface Ctx {
   prisma: any;
@@ -71,7 +73,12 @@ export function toOverview(
   row: {
     status: string;
     syncedAt: Date | null;
-    connection: { status: string; provider: string; accountAddress: string | null };
+    connection: {
+      status: string;
+      provider: string;
+      accountAddress: string | null;
+      grantedScopes: string[];
+    };
   } | null,
   googleAvailable: boolean
 ): CalendarConnectionOverviewDto {
@@ -81,7 +88,12 @@ export function toOverview(
       googleAvailable,
     };
   }
-  const needs = row.status === 'NEEDS_RECONNECT' || row.connection.status !== 'ACTIVE';
+  // A credential without the calendar permission is never synced (the claim needs the scope), so it
+  // must ask for a reconnect rather than look ON.
+  const needs =
+    row.status === 'NEEDS_RECONNECT' ||
+    row.connection.status !== 'ACTIVE' ||
+    !hasGoogleCalendar(row.connection.grantedScopes ?? []);
   return {
     connection: {
       state: needs ? 'NEEDS_RECONNECT' : 'ON',
@@ -93,28 +105,30 @@ export function toOverview(
   };
 }
 
-/** Best effort: gives the old grant back, unless mail still uses the same Google account. */
-async function revokeUnlessMail(
+/** Best effort: gives a token back, unless anything else in the tenant still holds this account. */
+async function revokeUnlessInUse(
   ctx: Ctx,
   transports: MailboxTransports,
-  credential: { refreshToken: string | null; providerAccountId: string | null }
-): Promise<void> {
-  if (!credential.refreshToken) return;
-  if (
-    credential.providerAccountId &&
-    (await mailUsesGoogleAccount(
-      ctx.prismaWithTenant,
-      ctx.tenant.tenantId,
-      ctx.tenant.userId,
-      credential.providerAccountId
-    ))
-  ) {
-    return;
+  credential: {
+    id?: string;
+    refreshToken: string | null;
+    providerAccountId: string | null;
+    accountAddress: string | null;
   }
-  await transports
-    .oauth('GMAIL')
-    ?.revoke(credential.refreshToken)
-    .catch(() => undefined);
+): Promise<void> {
+  const token = credential.refreshToken;
+  const client = transports.oauth('GMAIL');
+  if (!token || !client) return;
+  await revokeGoogleGrantUnlessInUse(
+    ctx.prismaWithTenant,
+    ctx.tenant.tenantId,
+    {
+      providerAccountId: credential.providerAccountId,
+      accountAddress: credential.accountAddress,
+      excludeConnectionId: credential.id,
+    },
+    () => client.revoke(token)
+  );
 }
 
 export const calendarConnectionRouter = createTRPCRouter({
@@ -206,9 +220,15 @@ export const calendarConnectionRouter = createTRPCRouter({
 
       // The grant is given back whenever it is not stored: the allowlist refused the account, the user
       // unticked the calendar permission, or Google's account id could not be read (the sync is keyed
-      // by it, so without it nothing could sync).
+      // by it, so without it nothing could sync). Never while a mailbox or another connection of the
+      // tenant holds a token for the same account: Google's revoke would take their grant too.
       const refuse = async (error: TRPCError) => {
-        await account.giveBack().catch(() => undefined);
+        await revokeGoogleGrantUnlessInUse(
+          c.prismaWithTenant,
+          c.tenant.tenantId,
+          { providerAccountId: account.oauthAccountId, accountAddress: account.address },
+          () => account.giveBack()
+        );
         throw error;
       };
       try {
@@ -236,26 +256,31 @@ export const calendarConnectionRouter = createTRPCRouter({
       }
 
       requireEncryptionKey();
+      let stored;
       try {
-        const row = await storeConnection(c, transports, {
+        stored = await storeConnection(c, {
           subject,
           address: account.address,
           refreshToken: account.refreshToken,
           scopes: account.scopes,
         });
-        audit(c, row.created ? 'CREATE' : 'UPDATE', row.id, {
-          provider: 'GOOGLE',
-          refreshToken: 'set',
-        });
-        return toOverview(row.overview, true);
       } catch (error) {
-        // Not stored: the new grant is given back, unless mail uses the same Google account.
-        await revokeUnlessMail(c, transports, {
+        // Not stored: the new grant is given back, unless something stored still holds this account
+        // (a racing completion that won stores the same one).
+        await revokeUnlessInUse(c, transports, {
           refreshToken: account.refreshToken,
           providerAccountId: subject,
+          accountAddress: account.address,
         });
         throw error;
       }
+      // The outcome is known: only now is the old account's grant given back, if it was replaced.
+      if (stored.retired) await revokeUnlessInUse(c, transports, stored.retired);
+      audit(c, stored.created ? 'CREATE' : 'UPDATE', stored.id, {
+        provider: 'GOOGLE',
+        refreshToken: 'set',
+      });
+      return toOverview(stored.overview, true);
     }),
 
   disconnect: verifiedTenantProcedure.mutation(async ({ ctx }): Promise<{ disconnected: true }> => {
@@ -269,7 +294,13 @@ export const calendarConnectionRouter = createTRPCRouter({
     if (!row || row.status === 'DISCONNECTED') {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'No calendar is connected.' });
     }
-    const credential = row.connection;
+    // Top-level read: the encryption extension decrypts the token here, never through the include.
+    const credential = await c.prismaWithTenant.providerConnection.findFirst({
+      where: { id: row.connectionId, tenantId: row.tenantId },
+    });
+    if (!credential) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'No calendar is connected.' });
+    }
     // Cleared first, and only if these are still the credentials read: a reconnect made meanwhile
     // stands (CONFLICT), and only the grant actually disconnected is revoked. The row stays, marked
     // DISCONNECTED, so its event links survive a later reconnect and a mail connect does not recreate it.
@@ -301,28 +332,35 @@ export const calendarConnectionRouter = createTRPCRouter({
       data: { status: 'DISCONNECTED', lockedUntil: null, nextSyncAt: null },
     });
     forgetAccessToken(credential.id, 'providerConnection');
-    await revokeUnlessMail(c, transports, credential);
+    await revokeUnlessInUse(c, transports, credential);
     audit(c, 'UPDATE', row.id, { disconnected: true });
     return { disconnected: true };
   }),
 });
 
 /**
- * Creates or reconnects the user's one calendar connection. The same Google account reuses its
- * credential; a different account moves the connection (and so its links) onto the new credential,
- * and the old one is retired (the sync starts that account over, keeping the old account's links).
+ * Creates or reconnects the user's one calendar connection, in one transaction. The same Google account
+ * reuses its credential; a different account moves the connection (and so its links) onto the new
+ * credential, and the old one is retired (the sync starts that account over, keeping the old account's
+ * links). `retired` is the old credential as it was (token in plain text) for the caller to give back
+ * once the transaction has committed; nothing is revoked in here.
  */
 async function storeConnection(
   c: Ctx,
-  transports: MailboxTransports,
   grant: { subject: string; address: string; refreshToken: string; scopes: string[] }
-): Promise<{ id: string; created: boolean; overview: any }> {
+): Promise<{
+  id: string;
+  created: boolean;
+  overview: any;
+  retired: {
+    id: string;
+    refreshToken: string | null;
+    providerAccountId: string | null;
+    accountAddress: string | null;
+  } | null;
+}> {
   const db = c.prismaWithTenant;
   const { tenantId, userId } = c.tenant;
-  const existing = await db.calendarConnection.findFirst({
-    where: mine(c),
-    include: { connection: true },
-  });
   const credentialData = {
     accountAddress: grant.address,
     refreshToken: grant.refreshToken,
@@ -330,55 +368,71 @@ async function storeConnection(
     status: 'ACTIVE',
     lastErrorCode: null,
   };
-  const sameAccount = await db.providerConnection.findFirst({
-    where: { tenantId, userId, provider: 'GOOGLE', providerAccountId: grant.subject },
-  });
-  const credential = sameAccount
-    ? await db.providerConnection.update({
-        where: { id: sameAccount.id, tenantId },
-        data: { ...credentialData, tokenVersion: { increment: 1 } },
-      })
-    : await db.providerConnection.create({
-        data: {
-          tenantId,
-          userId,
-          scope: 'USER',
-          provider: 'GOOGLE',
-          authType: 'OAUTH2',
-          providerAccountId: grant.subject,
-          ...credentialData,
-        },
-      });
-  forgetAccessToken(credential.id, 'providerConnection');
-
-  const fresh = {
-    connectionId: credential.id,
-    status: 'ACTIVE',
-    failureCount: 0,
-    nextSyncAt: null,
-    lockedUntil: null,
-  };
-  let calendar;
-  if (existing) {
-    calendar = await db.calendarConnection.update({
-      where: { id: existing.id, tenantId },
-      data: fresh,
-      include: { connection: true },
+  const result = await db.$transaction(async (tx: any) => {
+    const existing = await tx.calendarConnection.findFirst({ where: mine(c) });
+    // Top-level read, so the old token is plain text for the revoke after the commit.
+    const old = existing
+      ? await tx.providerConnection.findFirst({ where: { id: existing.connectionId, tenantId } })
+      : null;
+    const sameAccount = await tx.providerConnection.findFirst({
+      where: { tenantId, userId, provider: 'GOOGLE', providerAccountId: grant.subject },
     });
-    // The user moved to another Google account: the old credential is retired, its grant returned.
-    if (existing.connectionId !== credential.id) {
-      await db.providerConnection.update({
-        where: { id: existing.connectionId, tenantId },
-        data: { status: 'DISCONNECTED', refreshToken: null, tokenVersion: { increment: 1 } },
+    const credential = sameAccount
+      ? await tx.providerConnection.update({
+          where: { id: sameAccount.id, tenantId },
+          data: { ...credentialData, tokenVersion: { increment: 1 } },
+        })
+      : await tx.providerConnection.create({
+          data: {
+            tenantId,
+            userId,
+            scope: 'USER',
+            provider: 'GOOGLE',
+            authType: 'OAUTH2',
+            providerAccountId: grant.subject,
+            ...credentialData,
+          },
+        });
+    const fresh = {
+      connectionId: credential.id,
+      status: 'ACTIVE',
+      failureCount: 0,
+      nextSyncAt: null,
+      lockedUntil: null,
+    };
+    let calendar;
+    let retired: typeof old = null;
+    if (existing) {
+      calendar = await tx.calendarConnection.update({
+        where: { id: existing.id, tenantId },
+        data: fresh,
+        include: { connection: true },
       });
-      forgetAccessToken(existing.connectionId, 'providerConnection');
-      await revokeUnlessMail(c, transports, existing.connection);
+      // The user moved to another Google account: the old credential is retired.
+      if (existing.connectionId !== credential.id) {
+        await tx.providerConnection.update({
+          where: { id: existing.connectionId, tenantId },
+          data: { status: 'DISCONNECTED', refreshToken: null, tokenVersion: { increment: 1 } },
+        });
+        retired = old;
+      }
+    } else {
+      calendar = await tx.calendarConnection.create({
+        data: { tenantId, userId, mode: 'TWO_WAY', externalCalendarId: 'primary', ...fresh },
+        include: { connection: true },
+      });
     }
-  } else {
-    calendar = await db.calendarConnection.create({
-      data: { tenantId, userId, mode: 'TWO_WAY', externalCalendarId: 'primary', ...fresh },
-      include: { connection: true },
-    });
-  }
-  return { id: calendar.id, created: !existing, overview: calendar };
+    return {
+      id: calendar.id,
+      created: !existing,
+      overview: calendar,
+      retired,
+      credentialId: credential.id,
+      oldId: existing?.connectionId ?? null,
+    };
+  });
+  forgetAccessToken(result.credentialId, 'providerConnection');
+  if (result.oldId) forgetAccessToken(result.oldId, 'providerConnection');
+  const { credentialId: _c, oldId: _o, ...stored } = result;
+  return stored;
 }

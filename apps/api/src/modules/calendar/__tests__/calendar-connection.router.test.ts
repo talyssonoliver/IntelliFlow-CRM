@@ -39,6 +39,9 @@ function googleClient(granted: string[], subject: string | null = SUBJECT, addre
 }
 
 let google: ReturnType<typeof googleClient>;
+/** What a top-level providerConnection read returns: by id, or (no id) the same-account lookup. */
+let credentialsById: Record<string, unknown>;
+let sameAccountRow: unknown;
 const caller = () => {
   const base = createTestContext() as any;
   const transports = {
@@ -102,7 +105,13 @@ beforeEach(() => {
   });
   (prismaMock.calendarOAuthState.deleteMany as any).mockResolvedValue({ count: 1 });
   (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(null);
-  (prismaMock.providerConnection.findFirst as any).mockResolvedValue(null);
+  credentialsById = {};
+  sameAccountRow = null;
+  (prismaMock.providerConnection.findFirst as any).mockImplementation(async ({ where }: any) =>
+    where.id ? (credentialsById[where.id] ?? null) : sameAccountRow
+  );
+  (prismaMock.$transaction as any).mockImplementation(async (work: any) => work(prismaMock));
+  (prismaMock.providerConnection.count as any).mockResolvedValue(0);
   (prismaMock.providerConnection.create as any).mockResolvedValue(credentialRow());
   (prismaMock.providerConnection.update as any).mockResolvedValue(credentialRow());
   (prismaMock.calendarConnection.create as any).mockResolvedValue(calendarRow());
@@ -142,6 +151,10 @@ describe('the status line (getMine)', () => {
 
   it.each([
     ['the calendar needs a reconnect', { status: 'NEEDS_RECONNECT' }],
+    [
+      'the credential lacks the calendar permission',
+      { connection: credentialRow({ grantedScopes: ['openid', SEND] }) },
+    ],
     [
       'the credential needs a reconnect',
       { connection: credentialRow({ status: 'NEEDS_RECONNECT' }) },
@@ -198,7 +211,8 @@ describe('connect completes for a user of any mail provider', () => {
     (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
       calendarRow({ status: 'NEEDS_RECONNECT' })
     );
-    (prismaMock.providerConnection.findFirst as any).mockResolvedValue(credentialRow());
+    sameAccountRow = credentialRow();
+    credentialsById.pc1 = credentialRow();
 
     await complete();
 
@@ -217,9 +231,15 @@ describe('connect completes for a user of any mail provider', () => {
   });
 
   it('moving to another Google account retires the old credential and returns its grant', async () => {
+    const old = credentialRow({
+      id: 'pc-old',
+      providerAccountId: 'sub-old',
+      refreshToken: 'old-token',
+    });
     (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
-      calendarRow({ connectionId: 'pc-old', connection: credentialRow({ id: 'pc-old' }) })
+      calendarRow({ connectionId: 'pc-old', connection: old })
     );
+    credentialsById['pc-old'] = old;
 
     await complete();
 
@@ -227,7 +247,8 @@ describe('connect completes for a user of any mail provider', () => {
       ([a]: any) => a.where.id === 'pc-old'
     );
     expect(retire[0].data).toMatchObject({ status: 'DISCONNECTED', refreshToken: null });
-    expect(google.revoke).toHaveBeenCalledWith(REFRESH);
+    expect(google.revoke).toHaveBeenCalledWith('old-token');
+    expect(google.revoke).not.toHaveBeenCalledWith(REFRESH);
   });
 
   it('refuses a grant without the calendar permission, and gives it back', async () => {
@@ -297,6 +318,7 @@ describe('connect completes for a user of any mail provider', () => {
 describe('disconnect leaves mail alone, and mail leaves the calendar alone', () => {
   beforeEach(() => {
     (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(calendarRow());
+    credentialsById.pc1 = credentialRow();
   });
 
   it('clears the credential, marks the calendar disconnected, and keeps the mailbox', async () => {
@@ -339,5 +361,181 @@ describe('disconnect leaves mail alone, and mail leaves the calendar alone', () 
     await expect(caller().disconnect()).rejects.toThrow(/just changed/);
 
     expect(google.revoke).not.toHaveBeenCalled();
+  });
+});
+
+/** The tenant-wide check that every revoke goes through. */
+const grantQueries = () => ({
+  mail: (prismaMock.emailMailbox.count as any).mock.calls.map(([a]: any) => a.where),
+  calendar: (prismaMock.providerConnection.count as any).mock.calls.map(([a]: any) => a.where),
+});
+
+describe('the Google grant is shared: it is given back only when nothing else holds the account', () => {
+  it.each([
+    ['a mailbox of the tenant', () => (prismaMock.emailMailbox.count as any).mockResolvedValue(1)],
+    [
+      'another calendar credential',
+      () => (prismaMock.providerConnection.count as any).mockResolvedValue(1),
+    ],
+  ])(
+    'a refused connect (missing permission) keeps the grant while %s holds it',
+    async (_n, hold) => {
+      hold();
+      google = googleClient([SEND]);
+
+      await expect(complete()).rejects.toThrow(/MISSING_PERMISSIONS/);
+
+      expect(google.revoke).not.toHaveBeenCalled();
+    }
+  );
+
+  it('a refused connect with the address allowlist keeps the grant while mail holds it', async () => {
+    (prismaMock.emailMailbox.count as any).mockResolvedValue(1);
+    const key = `MAILBOX_CONNECT_ALLOWLIST_${TEST_UUIDS.tenant.toUpperCase().replaceAll(/[^A-Z0-9]/g, '_')}`;
+    vi.stubEnv(key, 'only@studio.example.invalid');
+
+    await expect(complete()).rejects.toThrow(/MAILBOX_NOT_ALLOWED/);
+
+    expect(google.revoke).not.toHaveBeenCalled();
+  });
+
+  it('asks about every mailbox of the tenant (any scope, any live status) and every live credential', async () => {
+    google = googleClient([SEND]);
+
+    await expect(complete()).rejects.toThrow(/MISSING_PERMISSIONS/);
+
+    const { mail, calendar } = grantQueries();
+    expect(mail[0]).toMatchObject({
+      tenantId: TEST_UUIDS.tenant,
+      kind: 'GMAIL',
+      status: { not: 'DISCONNECTED' },
+    });
+    expect(mail[0]).not.toHaveProperty('scope');
+    expect(mail[0]).not.toHaveProperty('userId');
+    expect(mail[0].OR).toEqual([
+      { oauthAccountId: SUBJECT },
+      { oauthAccountId: null, accountAddress: { equals: ADDRESS, mode: 'insensitive' } },
+    ]);
+    expect(calendar[0]).toMatchObject({
+      tenantId: TEST_UUIDS.tenant,
+      provider: 'GOOGLE',
+      status: { not: 'DISCONNECTED' },
+    });
+    expect(google.revoke).toHaveBeenCalled();
+  });
+
+  it('a connect that cannot be stored keeps the grant when a racing completion stored it', async () => {
+    (prismaMock.providerConnection.create as any).mockRejectedValue(new Error('unique'));
+    (prismaMock.providerConnection.count as any).mockResolvedValue(1);
+
+    await expect(complete()).rejects.toThrow('unique');
+
+    expect(google.revoke).not.toHaveBeenCalled();
+  });
+
+  it('writes the connection in one transaction, and gives the old grant back only after it commits', async () => {
+    const order: string[] = [];
+    const old = credentialRow({
+      id: 'pc-old',
+      providerAccountId: 'sub-old',
+      refreshToken: 'old-token',
+    });
+    credentialsById['pc-old'] = old;
+    (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
+      calendarRow({ connectionId: 'pc-old', connection: old })
+    );
+    (prismaMock.$transaction as any).mockImplementation(async (work: any) => {
+      const result = await work(prismaMock);
+      order.push('commit');
+      return result;
+    });
+    google.revoke.mockImplementation(async () => void order.push('revoke'));
+
+    await complete();
+
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['commit', 'revoke']);
+  });
+
+  it('a failure partway through the transaction gives nothing back from the old account', async () => {
+    const old = credentialRow({
+      id: 'pc-old',
+      providerAccountId: 'sub-old',
+      refreshToken: 'old-token',
+    });
+    credentialsById['pc-old'] = old;
+    (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
+      calendarRow({ connectionId: 'pc-old', connection: old })
+    );
+    (prismaMock.providerConnection.update as any).mockImplementation(async ({ where }: any) => {
+      if (where.id === 'pc-old') throw new Error('retire failed');
+      return credentialRow();
+    });
+    (prismaMock.providerConnection.count as any).mockResolvedValue(1);
+
+    await expect(complete()).rejects.toThrow('retire failed');
+
+    expect(google.revoke).not.toHaveBeenCalledWith('old-token');
+  });
+
+  it('moving away from a credential with no Google id never revokes a grant the new one shares', async () => {
+    const old = credentialRow({ id: 'pc-old', providerAccountId: null, refreshToken: 'old-token' });
+    credentialsById['pc-old'] = old;
+    (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
+      calendarRow({ connectionId: 'pc-old', connection: old })
+    );
+    // The new credential is a live row for the same address by the time the old one is retired.
+    (prismaMock.providerConnection.count as any).mockResolvedValue(1);
+
+    await complete();
+
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect(grantQueries().mail[0].OR).toEqual([
+      { accountAddress: { equals: ADDRESS, mode: 'insensitive' } },
+    ]);
+  });
+
+  it('a credential with neither an id nor an address is never revoked', async () => {
+    const old = credentialRow({
+      id: 'pc-old',
+      providerAccountId: null,
+      accountAddress: null,
+      refreshToken: 'old-token',
+    });
+    credentialsById['pc-old'] = old;
+    (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
+      calendarRow({ connectionId: 'pc-old', connection: old })
+    );
+
+    await complete();
+
+    expect(google.revoke).not.toHaveBeenCalledWith('old-token');
+  });
+
+  it.each([
+    ['a mailbox', () => (prismaMock.emailMailbox.count as any).mockResolvedValue(1)],
+    [
+      'another calendar credential',
+      () => (prismaMock.providerConnection.count as any).mockResolvedValue(1),
+    ],
+  ])('disconnect keeps the grant while %s holds it', async (_n, hold) => {
+    (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(calendarRow());
+    credentialsById.pc1 = credentialRow();
+    hold();
+
+    await caller().disconnect();
+
+    expect(google.revoke).not.toHaveBeenCalled();
+  });
+
+  it('disconnect revokes the plain token it read with a top-level query', async () => {
+    (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
+      calendarRow({ connection: credentialRow({ refreshToken: 'v1:nested:cipher:text' }) })
+    );
+    credentialsById.pc1 = credentialRow();
+
+    await caller().disconnect();
+
+    expect(google.revoke).toHaveBeenCalledWith(REFRESH);
   });
 });

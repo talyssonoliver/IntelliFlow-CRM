@@ -772,10 +772,12 @@ describe('emailMailbox OAuth connect', () => {
   });
 });
 
+const GOOGLE_ACCOUNT = { oauthAccountId: 'sub-1', accountAddress: 'me@gmail.example' };
+
 describe('emailMailbox.disconnect', () => {
   it('revokes an OAuth grant, deletes every secret and marks DISCONNECTED', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
-      smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null })
+      smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null, ...GOOGLE_ACCOUNT })
     );
     await expect(member().disconnect({ scope: 'USER' })).resolves.toEqual({ disconnected: true });
     expect(t.oauthClient.revoke).toHaveBeenCalledWith(secret);
@@ -799,7 +801,7 @@ describe('emailMailbox.disconnect', () => {
 
   it('still deletes the secrets when the provider revoke fails', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
-      smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null })
+      smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null, ...GOOGLE_ACCOUNT })
     );
     t.oauthClient.revoke.mockRejectedValueOnce(new Error('down'));
     await member().disconnect({ scope: 'USER' });
@@ -808,7 +810,7 @@ describe('emailMailbox.disconnect', () => {
 
   it('clears the secrets before revoking, so a failed clear never revokes', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
-      smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null })
+      smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null, ...GOOGLE_ACCOUNT })
     );
     const order: string[] = [];
     (prismaMock.emailMailbox.update as any).mockImplementationOnce(async () => {
@@ -837,6 +839,81 @@ describe('emailMailbox.disconnect', () => {
       tenantId,
       tokenVersion: 2,
     });
+    expect(t.oauthClient.revoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the calendar of the same user', { providerConnection: 1, emailMailbox: 0 }],
+    ['another user calendar of the tenant', { providerConnection: 1, emailMailbox: 0 }],
+    [
+      'another mailbox of the tenant (the company one included)',
+      { providerConnection: 0, emailMailbox: 1 },
+    ],
+  ])('keeps the Google grant while %s holds the account', async (_n, counts) => {
+    (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
+      smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null, ...GOOGLE_ACCOUNT })
+    );
+    (prismaMock.providerConnection.count as any).mockResolvedValue(counts.providerConnection);
+    (prismaMock.emailMailbox.count as any).mockResolvedValue(counts.emailMailbox);
+    await member().disconnect({ scope: 'USER' });
+    expect(t.oauthClient.revoke).not.toHaveBeenCalled();
+    // The check stops at the first holder, so the calendar is asked only when no mailbox holds it.
+    for (const [{ where }] of (prismaMock.providerConnection.count as any).mock.calls) {
+      expect(where).toMatchObject({
+        tenantId,
+        provider: 'GOOGLE',
+        status: { not: 'DISCONNECTED' },
+      });
+      expect(where).not.toHaveProperty('userId');
+    }
+    expect((prismaMock.emailMailbox.count as any).mock.calls[0][0].where.id).toEqual({
+      not: 'mb1',
+    });
+  });
+
+  it('a company (TENANT) Gmail mailbox is checked the same way', async () => {
+    (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
+      smtpRow({
+        kind: 'GMAIL',
+        scope: 'TENANT',
+        userId: null,
+        refreshToken: secret,
+        smtpPassword: null,
+        ...GOOGLE_ACCOUNT,
+      })
+    );
+    (prismaMock.providerConnection.count as any).mockResolvedValue(1);
+    await admin().disconnect({ scope: 'TENANT' });
+    expect(t.oauthClient.revoke).not.toHaveBeenCalled();
+  });
+
+  it('matches by address when the mailbox has no account id, and revokes nothing when it has neither', async () => {
+    (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
+      smtpRow({
+        kind: 'GMAIL',
+        refreshToken: secret,
+        smtpPassword: null,
+        oauthAccountId: null,
+        accountAddress: 'Me@Gmail.example',
+      })
+    );
+    await member().disconnect({ scope: 'USER' });
+    expect((prismaMock.providerConnection.count as any).mock.calls[0][0].where.OR).toEqual([
+      { accountAddress: { equals: 'me@gmail.example', mode: 'insensitive' } },
+    ]);
+    expect(t.oauthClient.revoke).toHaveBeenCalledWith(secret);
+
+    t.oauthClient.revoke.mockClear();
+    (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
+      smtpRow({
+        kind: 'GMAIL',
+        refreshToken: secret,
+        smtpPassword: null,
+        oauthAccountId: null,
+        accountAddress: null,
+      })
+    );
+    await member().disconnect({ scope: 'USER' });
     expect(t.oauthClient.revoke).not.toHaveBeenCalled();
   });
 
@@ -925,6 +1002,50 @@ describe('mailbox connect policy (allowlist and personal mailbox)', () => {
     (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(savedState(true));
     await complete();
     expect(prismaMock.emailMailbox.create).toHaveBeenCalled();
+  });
+
+  describe('a Gmail sign-in that is not stored keeps a grant the calendar (or other mail) holds', () => {
+    beforeEach(() => {
+      (prismaMock.providerConnection.count as any).mockResolvedValue(1);
+      t.oauthClient.accountSubject.mockResolvedValue('sub-1');
+    });
+
+    it('personal-mailbox confirmation is asked, and the grant stays', async () => {
+      t.oauthClient.accountAddress.mockResolvedValue('someone@gmail.com');
+      (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(savedState(false));
+      await expect(complete()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(t.oauthClient.revoke).not.toHaveBeenCalled();
+    });
+
+    it('a missing send permission is refused, and the grant stays', async () => {
+      t.oauthClient.exchangeCode.mockResolvedValueOnce({
+        accessToken: 'at',
+        refreshToken: secret,
+        expiresAt: new Date(Date.UTC(2030, 0, 1)),
+        scopes: ['openid', 'email'],
+      });
+      (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(savedState(true));
+      await expect(complete()).rejects.toMatchObject({
+        message: expect.stringMatching(/^MISSING_PERMISSIONS/),
+      });
+      expect(t.oauthClient.revoke).not.toHaveBeenCalled();
+    });
+
+    it('a failed write is passed on, and the grant stays', async () => {
+      (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(savedState(true));
+      (prismaMock.emailMailbox.create as any).mockRejectedValue(new Error('db down'));
+      await expect(complete()).rejects.toThrow('db down');
+      expect(t.oauthClient.revoke).not.toHaveBeenCalled();
+    });
+
+    it('is asked by the account id the sign-in returned', async () => {
+      t.oauthClient.accountAddress.mockResolvedValue('someone@gmail.com');
+      (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(savedState(false));
+      await expect(complete()).rejects.toBeDefined();
+      expect((prismaMock.providerConnection.count as any).mock.calls[0][0].where.OR[0]).toEqual({
+        providerAccountId: 'sub-1',
+      });
+    });
   });
 
   it('records the confirmation on the sign-in it starts', async () => {
