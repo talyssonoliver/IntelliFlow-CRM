@@ -1,0 +1,292 @@
+/**
+ * Deal detail actions (PG-074): clone, archive / unarchive, add a product, attach a file.
+ *
+ * These are the four actions on /deals/[id] that used to answer with a "Coming soon" toast. Each
+ * one persists through the tenant-scoped Prisma client and puts the caller's tenantId on every
+ * query, so another tenant's deal is answered exactly like a missing one.
+ */
+
+import { TRPCError } from '@trpc/server';
+import type { IngestionOrchestrator } from '@intelliflow/application';
+import {
+  dealActionSchema,
+  addDealProductSchema,
+  attachDealFileSchema,
+  opportunityFilesQuerySchema,
+  DEAL_FILE_MAX_BYTES,
+} from '@intelliflow/validators/opportunity';
+import { tenantProcedure } from '../../trpc';
+import { getTenantContext } from '../../security/tenant-context';
+import { getAuditLogger } from '../../security/audit-logger';
+import type { Context } from '../../context';
+import { enqueueDocumentProcessing } from '../documents/upload.router';
+import { loadDocumentAutomation, normalizeFilename } from '../legal/document-automation';
+import {
+  assertMimeAllowed,
+  assertSizeAllowed,
+  loadDocumentPolicies,
+} from '../legal/document-policies';
+
+const NAME_MAX = 200;
+const COPY_SUFFIX = ' (copy)';
+
+type DealFileType = 'PDF' | 'DOC' | 'DOCX' | 'XLS' | 'XLSX' | 'IMAGE' | 'OTHER';
+
+const FILE_TYPE_BY_MIME: Record<string, DealFileType> = {
+  'application/pdf': 'PDF',
+  'application/msword': 'DOC',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'DOCX',
+  'application/vnd.ms-excel': 'XLS',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'XLSX',
+};
+
+function fileTypeFor(mimeType: string): DealFileType {
+  if (mimeType.startsWith('image/')) return 'IMAGE';
+  return FILE_TYPE_BY_MIME[mimeType] ?? 'OTHER';
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** "Name (copy)" that still fits the 200 character name limit. */
+function cloneName(name: string): string {
+  const room = NAME_MAX - COPY_SUFFIX.length;
+  return `${name.length > room ? name.slice(0, room) : name}${COPY_SUFFIX}`;
+}
+
+function notFound(id: string): TRPCError {
+  return new TRPCError({ code: 'NOT_FOUND', message: `Opportunity not found: ${id}` });
+}
+
+function logDealAction(
+  ctx: Context,
+  tenantId: string,
+  actorId: string,
+  id: string,
+  action: string,
+  metadata: Record<string, unknown>
+): void {
+  getAuditLogger(ctx.prisma)
+    .logAction('UPDATE', 'opportunity', id, tenantId, {
+      actorId,
+      metadata: { action, ...metadata },
+    })
+    .catch((err) => console.error('[opportunity.deal-actions] Audit log failed:', err));
+}
+
+async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
+  const { tenant, prismaWithTenant } = getTenantContext(ctx);
+  const where = { id, tenantId: tenant.tenantId, deletedAt: null };
+
+  const deal = await prismaWithTenant.opportunity.findFirst({
+    where,
+    select: { id: true, archivedAt: true },
+  });
+  if (!deal) throw notFound(id);
+
+  // Already in the requested state: answer with what is stored, change nothing.
+  if ((deal.archivedAt === null) === (archivedAt === null)) {
+    return { id, archivedAt: deal.archivedAt };
+  }
+
+  const { count } = await prismaWithTenant.opportunity.updateMany({
+    where,
+    data: { archivedAt },
+  });
+  if (count === 0) throw notFound(id);
+
+  logDealAction(ctx, tenant.tenantId, tenant.userId, id, archivedAt ? 'archive' : 'unarchive', {});
+  return { id, archivedAt };
+}
+
+export const dealActionProcedures = {
+  /**
+   * Clone a deal: a new open deal (PROSPECTING, owned by the caller) with the same account,
+   * contact, value, description and line items. Dates, history and files stay with the original.
+   */
+  clone: tenantProcedure.input(dealActionSchema).mutation(async ({ ctx, input }) => {
+    const { tenant, prismaWithTenant } = getTenantContext(ctx);
+    const service = ctx.services?.opportunity;
+    if (!service) {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Opportunity service not available',
+      });
+    }
+
+    const source = await prismaWithTenant.opportunity.findFirst({
+      where: { id: input.id, tenantId: tenant.tenantId, deletedAt: null },
+    });
+    if (!source) throw notFound(input.id);
+
+    const created = await service.createOpportunity({
+      name: cloneName(source.name),
+      value: Number(source.value),
+      stage: 'PROSPECTING',
+      accountId: source.accountId,
+      contactId: source.contactId ?? undefined,
+      description: source.description ?? undefined,
+      ownerId: tenant.userId,
+      tenantId: tenant.tenantId,
+      // A source with no value yet (a converted lead) clones with no value yet.
+      valueNotYetKnown: Number(source.value) === 0,
+    });
+    if (created.isFailure) {
+      throw new TRPCError({
+        code: created.error.code === 'NOT_FOUND_ERROR' ? 'NOT_FOUND' : 'BAD_REQUEST',
+        message: created.error.message,
+      });
+    }
+    const cloneId = created.value.id.value;
+
+    const lines = await prismaWithTenant.dealProduct.findMany({
+      where: { opportunityId: source.id, tenantId: tenant.tenantId },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (lines.length > 0) {
+      await prismaWithTenant.dealProduct.createMany({
+        data: lines.map((line) => ({
+          name: line.name,
+          description: line.description,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          totalPrice: line.totalPrice,
+          opportunityId: cloneId,
+          tenantId: tenant.tenantId,
+        })),
+      });
+    }
+
+    logDealAction(ctx, tenant.tenantId, tenant.userId, cloneId, 'clone', {
+      sourceId: source.id,
+      lineItems: lines.length,
+    });
+    return { id: cloneId, name: created.value.name };
+  }),
+
+  /** Archive: hide the deal from lists, pipeline and forecast without trashing it. */
+  archive: tenantProcedure
+    .input(dealActionSchema)
+    .mutation(({ ctx, input }) => setArchived(ctx, input.id, new Date())),
+
+  unarchive: tenantProcedure
+    .input(dealActionSchema)
+    .mutation(({ ctx, input }) => setArchived(ctx, input.id, null)),
+
+  /** Add one line item; the line total is quantity x unit price, worked out here. */
+  addProduct: tenantProcedure.input(addDealProductSchema).mutation(async ({ ctx, input }) => {
+    const { tenant, prismaWithTenant } = getTenantContext(ctx);
+
+    const deal = await prismaWithTenant.opportunity.findFirst({
+      where: { id: input.opportunityId, tenantId: tenant.tenantId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!deal) throw notFound(input.opportunityId);
+
+    const product = await prismaWithTenant.dealProduct.create({
+      data: {
+        name: input.name,
+        description: input.description ?? null,
+        quantity: input.quantity,
+        unitPrice: input.unitPrice,
+        totalPrice: Math.round(input.quantity * input.unitPrice * 100) / 100,
+        opportunityId: input.opportunityId,
+        tenantId: tenant.tenantId,
+      },
+    });
+
+    logDealAction(ctx, tenant.tenantId, tenant.userId, input.opportunityId, 'add-product', {
+      name: input.name,
+    });
+    return product;
+  }),
+
+  /** The deal's stored files, newest first. */
+  listFiles: tenantProcedure.input(opportunityFilesQuerySchema).query(({ ctx, input }) => {
+    const { tenant, prismaWithTenant } = getTenantContext(ctx);
+    return prismaWithTenant.dealFile.findMany({
+      where: { opportunityId: input.opportunityId, tenantId: tenant.tenantId },
+      orderBy: { uploadedAt: 'desc' },
+    });
+  }),
+
+  /**
+   * Attach a file: it goes through the same tenant policies and ingestion pipeline as a document
+   * upload (virus scan, storage, text extraction), and the deal keeps a row pointing at the
+   * stored document.
+   */
+  attachFile: tenantProcedure.input(attachDealFileSchema).mutation(async ({ ctx, input }) => {
+    const { tenant, prismaWithTenant } = getTenantContext(ctx);
+
+    const deal = await prismaWithTenant.opportunity.findFirst({
+      where: { id: input.opportunityId, tenantId: tenant.tenantId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!deal) throw notFound(input.opportunityId);
+
+    // Base64 is 4 characters per 3 bytes: refuse an oversized body before decoding it.
+    const tooLarge = new TRPCError({
+      code: 'PAYLOAD_TOO_LARGE',
+      message: `File is larger than ${DEAL_FILE_MAX_BYTES / 1024 / 1024} MB`,
+    });
+    if (input.content.length > Math.ceil((DEAL_FILE_MAX_BYTES * 4) / 3) + 4) throw tooLarge;
+    const fileBuffer = Buffer.from(input.content, 'base64');
+    if (fileBuffer.byteLength > DEAL_FILE_MAX_BYTES) throw tooLarge;
+    if (fileBuffer.byteLength === 0) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: 'The file is empty' });
+    }
+
+    const policies = await loadDocumentPolicies(ctx as never);
+    assertMimeAllowed(input.mimeType, policies.general);
+    assertSizeAllowed(fileBuffer.byteLength, policies.general);
+    const automation = await loadDocumentAutomation(ctx as never);
+    const filename = normalizeFilename(input.filename, automation);
+
+    const orchestrator = ctx.container!.get<IngestionOrchestrator>('IngestionOrchestrator');
+    const result = await orchestrator.ingestFile(fileBuffer, {
+      tenantId: tenant.tenantId,
+      filename,
+      mimeType: input.mimeType,
+      uploadedBy: tenant.userId,
+    });
+    if (!result.success || !result.documentId) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: result.error || 'The file could not be stored',
+      });
+    }
+
+    if (!result.duplicate) {
+      enqueueDocumentProcessing({
+        documentId: result.documentId,
+        mimeType: input.mimeType,
+        tenantId: tenant.tenantId,
+        userId: tenant.userId,
+        filename,
+      }).catch(() => {});
+    }
+
+    const file = await prismaWithTenant.dealFile.create({
+      data: {
+        name: filename,
+        size: formatBytes(fileBuffer.byteLength),
+        sizeBytes: fileBuffer.byteLength,
+        fileType: fileTypeFor(input.mimeType),
+        url: `/documents/${result.documentId}`,
+        opportunityId: input.opportunityId,
+        tenantId: tenant.tenantId,
+        uploadedById: tenant.userId,
+      },
+    });
+
+    logDealAction(ctx, tenant.tenantId, tenant.userId, input.opportunityId, 'attach-file', {
+      name: filename,
+    });
+    return file;
+  }),
+};
+
+export type DealActionProcedures = typeof dealActionProcedures;

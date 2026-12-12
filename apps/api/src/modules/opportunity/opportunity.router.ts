@@ -31,6 +31,7 @@ import {
   bulkDeleteDealsSchema,
 } from '@intelliflow/validators/opportunity';
 import { executeMoveStage } from './move-stage';
+import { dealActionProcedures } from './deal-actions';
 import {
   performDealReassign,
   emitDealReassignSideEffects,
@@ -425,8 +426,13 @@ function buildOpportunityWhereClause(input: {
   dateFrom?: Date;
   dateTo?: Date;
   updatedBefore?: Date;
+  archived?: 'exclude' | 'only' | 'include';
 }): any {
   const where: any = { deletedAt: null };
+
+  // PG-074: archived deals stay out of the list unless asked for.
+  if (input.archived === 'only') where.archivedAt = { not: null };
+  else if (input.archived !== 'include') where.archivedAt = null;
 
   if (input.search) {
     where.OR = [
@@ -589,6 +595,9 @@ export function buildWinRateTrend(
 const dealForecastInputSchema = z.object({ id: recordIdSchema });
 
 export const opportunityRouter = createTRPCRouter({
+  // PG-074: clone, archive, unarchive, addProduct, listFiles, attachFile.
+  ...dealActionProcedures,
+
   /**
    * Create a new opportunity
    */
@@ -767,6 +776,8 @@ export const opportunityRouter = createTRPCRouter({
       // IFC-282 B-11: surface closedAt on the detail (Deal-360) response too, not
       // just the mapped list/create responses.
       closedAt: record.closedAt ?? null,
+      // PG-074: an archived deal still opens (so it can be unarchived); the page says so.
+      archivedAt: record.archivedAt ?? null,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       description: record.description,
@@ -850,7 +861,7 @@ export const opportunityRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const typedCtx = getTenantContext(ctx);
 
-      const baseWhere: Record<string, unknown> = { deletedAt: null };
+      const baseWhere: Record<string, unknown> = { deletedAt: null, archivedAt: null };
       if (input?.search) {
         baseWhere.OR = [
           { name: { contains: input.search, mode: 'insensitive' } },
@@ -1228,7 +1239,7 @@ export const opportunityRouter = createTRPCRouter({
         }),
         typedCtx.prismaWithTenant.opportunity.groupBy({
           by: ['stage'],
-          where: { tenantId: typedCtx.tenant.tenantId, deletedAt: null },
+          where: { tenantId: typedCtx.tenant.tenantId, deletedAt: null, archivedAt: null },
           _count: true,
           _sum: { value: true },
           _avg: { probability: true },
@@ -1271,7 +1282,7 @@ export const opportunityRouter = createTRPCRouter({
    */
   stats: tenantProcedure.query(async ({ ctx }) => {
     const typedCtx = getTenantContext(ctx);
-    const where = { tenantId: typedCtx.tenant.tenantId, deletedAt: null };
+    const where = { tenantId: typedCtx.tenant.tenantId, deletedAt: null, archivedAt: null };
     const [total, byStage, totalValue, avgProbability] = await Promise.all([
       typedCtx.prismaWithTenant.opportunity.count({ where }),
       typedCtx.prismaWithTenant.opportunity.groupBy({
@@ -1321,6 +1332,7 @@ export const opportunityRouter = createTRPCRouter({
           notIn: ['CLOSED_WON', 'CLOSED_LOST'],
         },
         deletedAt: null,
+        archivedAt: null,
       },
       include: {
         owner: {
@@ -1355,6 +1367,7 @@ export const opportunityRouter = createTRPCRouter({
           gte: sixMonthsAgo,
         },
         deletedAt: null,
+        archivedAt: null,
       },
       select: {
         id: true,

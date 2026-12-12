@@ -45,7 +45,7 @@ function mimeToFormat(mimeType: string): string {
  * - Image files → intelliflow-ocr-processing
  * - Text/PDF/DOCX → intelliflow-text-extraction
  */
-async function enqueueDocumentProcessing(params: {
+export async function enqueueDocumentProcessing(params: {
   documentId: string;
   mimeType: string;
   tenantId: string;
