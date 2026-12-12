@@ -50,10 +50,6 @@ interface MailboxClaimRef {
   leaseUntil: Date;
 }
 
-/**
- * Reads the claimed mailbox row. Returns null when the row is gone, or when its token could not be
- * decrypted (it is then marked and released here: the caller just moves on to the next mailbox).
- */
 /** True when some other ACTIVE mailbox still decrypts: the key works, so this row alone is bad. */
 async function keyStillWorks(prisma: any, claimId: string): Promise<boolean> {
   const candidates: Array<{ id: string }> = await prisma.emailMailbox.findMany({
@@ -77,6 +73,10 @@ async function keyStillWorks(prisma: any, claimId: string): Promise<boolean> {
   return false;
 }
 
+/**
+ * Reads the claimed mailbox row. Returns null when the row is gone, or when its token could not be
+ * decrypted (it is then marked and released here: the caller just moves on to the next mailbox).
+ */
 export async function readClaimedMailbox<T>(
   prisma: any,
   claim: MailboxClaimRef,
