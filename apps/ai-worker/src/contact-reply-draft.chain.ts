@@ -166,7 +166,7 @@ export async function draftContactReply(
     // Backstop: placeholders never reach the owner; unsupported claims flag the draft for review.
     const draftBody = stripPlaceholders(parsed.data.draftBody);
     const flags = guardFlags(parsed.data.draftBody, {
-      thread: sanitized.map((e) => `${e.subject ?? ''} ${e.body}`).join('\n'),
+      thread: sanitized.map((e) => `${e.subject ?? ''} ${e.body}`).join('\n\n'),
       facts: [...(facts ?? []), sender?.company ?? ''],
     });
     if (flags.length > 0) logger.warn({ tenantId, flags }, 'reply-draft guard flags');

@@ -106,6 +106,7 @@ interface SlotGroup {
 }
 
 const DAY_OR_TIME = new RegExp(`\\b(${WEEKDAY})\\b|${TIME_TOKEN.source}`, 'gi');
+const TIME_THEN_DAY = new RegExp(`^\\s*(?:on|for)\\s+(?:next\\s+|this\\s+)?${WEEKDAY}\\b`, 'i');
 const DAY_JOINER = /^[\s,/&]*(?:(?:or|and)[\s,]*)?$/i;
 
 function dayName(day: string): string {
@@ -135,10 +136,12 @@ function addDay(scan: SentenceScan, sentence: string, m: RegExpMatchArray): void
 }
 
 /** A time belongs to the group before it, else waits for the first weekday group after it. */
-function addTime(scan: SentenceScan, m: RegExpMatchArray): void {
+function addTime(scan: SentenceScan, sentence: string, m: RegExpMatchArray): void {
   const minutes = timeCandidates(m[2] ?? '0', m[3], m[4]);
   const group = scan.current;
-  if (group) minutes.forEach((minute) => group.times.add(minute));
+  const after = sentence.slice((m.index ?? 0) + m[0].length);
+  // "9am on Tuesday": the time names the weekday that follows it, not the group before it.
+  if (group && !TIME_THEN_DAY.test(after)) minutes.forEach((minute) => group.times.add(minute));
   else scan.pending.push(...minutes);
 }
 
@@ -149,11 +152,11 @@ function addTime(scan: SentenceScan, m: RegExpMatchArray): void {
  */
 function slotsIn(haystack: string): SlotGroup[] {
   const groups: SlotGroup[] = [];
-  for (const sentence of haystack.split(/[.!?;\n]+/)) {
+  for (const sentence of haystack.split(/[.!?;]+|\n\s*\n/)) {
     const scan: SentenceScan = { groups, lastDayEnd: -1, pending: [] };
     for (const m of sentence.matchAll(DAY_OR_TIME)) {
       if (m[1] !== undefined) addDay(scan, sentence, m);
-      else addTime(scan, m);
+      else addTime(scan, sentence, m);
     }
   }
   return groups;
@@ -200,7 +203,7 @@ export function findUnsupportedClaims(
   body: string,
   facts: GuardFacts
 ): Array<{ flag: GuardFlag; text: string }> {
-  const haystack = normalise([facts.thread, ...(facts.facts ?? [])].join('\n'));
+  const haystack = normalise([facts.thread, ...(facts.facts ?? [])].join('\n\n'));
   const stated = statedSentences(body);
   const groups: Array<[GuardFlag, RegExp[], string]> = [
     ['amount', [AMOUNT], body],
@@ -215,7 +218,7 @@ export function findUnsupportedClaims(
       }
     }
   }
-  const supporting = slotsIn([facts.thread, ...(facts.facts ?? [])].join('\n'));
+  const supporting = slotsIn([facts.thread, ...(facts.facts ?? [])].join('\n\n'));
   for (const slot of stated.match(new RegExp(WEEKDAY_SLOT.source, 'gi')) ?? []) {
     if (!slotSupported(slot, supporting)) found.push({ flag: 'availability', text: slot.trim() });
   }

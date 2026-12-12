@@ -235,4 +235,24 @@ describe('reply-draft guard (register #67-69)', () => {
       expect(flagged('We can do Tuesday at 4pm.', 'I am free Tuesday. Also 4pm works.')).toBe(true);
     });
   });
+
+  describe('time-before-day slots and wrapped lines (codex round 3)', () => {
+    const flagged = (draft: string, thread: string, facts?: string[]) =>
+      guardFlags(draft, { thread, ...(facts ? { facts } : {}) }).includes('availability');
+
+    it('each "<time> on <day>" belongs to its own day', () => {
+      const thread = 'Could you do 4pm on Monday or 9am on Tuesday?';
+      expect(flagged('We can do Monday at 9am.', thread)).toBe(true);
+      expect(flagged('We can do Tuesday at 4pm.', thread)).toBe(true);
+      expect(flagged('We can do Monday at 4pm.', thread)).toBe(false);
+      expect(flagged('We can do Tuesday at 9am.', thread)).toBe(false);
+    });
+    it('a weekday and its time wrapped across a newline stay together', () => {
+      expect(flagged('We can do Tuesday at 4pm.', 'Could you do Tuesday\nat 4pm?')).toBe(false);
+    });
+    it('separate entries (blank line, or separate facts) stay apart', () => {
+      expect(flagged('We can do Tuesday at 4pm.', 'Tuesday\n\n4pm')).toBe(true);
+      expect(flagged('We can do Tuesday at 4pm.', 'Hello', ['Tuesday', '4pm'])).toBe(true);
+    });
+  });
 });
