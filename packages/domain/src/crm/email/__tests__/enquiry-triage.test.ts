@@ -107,7 +107,7 @@ describe('verifyExtraction', () => {
       address: '14 Mill Lane',
       postcode: 'SW1A 1AA',
       when: 'first week of March',
-      budget: 'about 3,500 pounds',
+      budget: 'Budget is about 3,500 pounds',
       phone: '07700 900123',
     });
   });
@@ -168,7 +168,45 @@ describe('verifyExtraction', () => {
       { ...raw, when: { value: 'First week of March', quote: 'FIRST   WEEK of\nmarch' } },
       text
     );
-    expect(out.when).toBe('First week of March');
+    // The kept value is the email's own wording, not the model's.
+    expect(out.when).toBe('first week of March');
+  });
+
+  it('keeps the email wording of a budget, never a figure the email does not state', () => {
+    const mismatch = verifyExtraction(
+      { ...raw, budget: { value: '3,500', quote: '£350,000' } },
+      'My budget is £350,000 for the extension.'
+    );
+    expect(mismatch.budget).toBe('£350,000');
+    const invented = verifyExtraction(
+      { ...raw, budget: { value: '3,500', quote: '3,500' } },
+      'My budget is £350,000 for the extension.'
+    );
+    expect(invented.budget).toBeNull();
+  });
+
+  it('drops a work value with a word its quote does not hold', () => {
+    const out = verifyExtraction(
+      { ...raw, work: { value: 'full house rewire', quote: 'the kitchen rewired' } },
+      text
+    );
+    expect(out.work).toBeNull();
+  });
+
+  it('does not join the digits of unrelated numbers into a phone number', () => {
+    const out = verifyExtraction(
+      { ...raw, phone: { value: '07700 900123', quote: 'Order 07700' } },
+      'Order 07700. Budget 900123 pounds.'
+    );
+    expect(out.phone).toBeNull();
+  });
+
+  it('accepts a phone found as one phone-shaped span among other numbers', () => {
+    const out = verifyExtraction(
+      { ...raw, phone: { value: '020 7946 0000', quote: '020 7946 0000' } },
+      'Order 12345, ring me on (020) 7946-0000 after 5pm.'
+    );
+    expect(out.phone).toBe('020 7946 0000');
   });
 
   it('gives null for absent, empty or blank fields', () => {

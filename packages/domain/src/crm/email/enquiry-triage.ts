@@ -145,14 +145,46 @@ function compactPostcode(text: string): string {
   return text.replaceAll(/\s+/g, '').toUpperCase();
 }
 
-/** The phone is in the email when its digits (national form, no leading 0 or 44) are in the text's digits. */
-function phoneInText(phone: string, text: string): boolean {
-  let digits = digitsOf(phone);
+/** A phone number as national digits: no 00, no country code 44, no leading 0. */
+function nationalDigits(text: string): string {
+  let digits = digitsOf(text);
   if (digits.startsWith('00')) digits = digits.slice(2);
   if (digits.startsWith('44')) digits = digits.slice(2);
   else if (digits.startsWith('0')) digits = digits.slice(1);
-  if (digits.length < 7) return false;
-  return digitsOf(text).includes(digits);
+  return digits;
+}
+
+const PHONE_CHARS = new Set([' ', '.', '-', '(', ')', '+']);
+const isDigit = (ch: string) => ch >= '0' && ch <= '9';
+
+/**
+ * The phone-shaped spans of a text: runs of digits joined only by spaces, dots, dashes, brackets
+ * and a plus. A letter or other punctuation ends a span, so digits of unrelated numbers are never
+ * joined ("Order 07700. Budget 900123" holds the spans "07700" and "900123").
+ */
+function phoneSpans(text: string): string[] {
+  const spans: string[] = [];
+  let current = '';
+  const flush = () => {
+    if (isDigit(current.replaceAll(/\D/g, '').charAt(0))) spans.push(current);
+    current = '';
+  };
+  for (const ch of text) {
+    if (isDigit(ch) || (current !== '' && PHONE_CHARS.has(ch)) || (ch === '+' && current === '')) {
+      current += ch;
+    } else {
+      flush();
+    }
+  }
+  flush();
+  return spans;
+}
+
+/** The phone is in the email when one phone-shaped span of it has the same national digits. */
+function phoneInText(phone: string, text: string): boolean {
+  const wanted = nationalDigits(phone);
+  if (wanted.length < 7) return false;
+  return phoneSpans(text).some((span) => nationalDigits(span) === wanted);
 }
 
 function postcodeInText(postcode: string, text: string): boolean {
@@ -164,6 +196,23 @@ function cleanValue(value: string): string | null {
   const trimmed = value.replaceAll(/\s+/g, ' ').trim().slice(0, MAX_VALUE);
   return trimmed === '' ? null : trimmed;
 }
+
+/** Whole words, lower case: the stated normalisation for comparing a value with its quote. */
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/** The email's own wording of a quote (original case), found ignoring case and spacing. */
+function sourceWording(emailText: string, quote: string): string | null {
+  const collapsed = emailText.replaceAll(/\s+/g, ' ');
+  const lower = collapsed.toLowerCase();
+  if (lower.length !== collapsed.length) return cleanValue(quote);
+  const at = lower.indexOf(quote);
+  return at < 0 ? null : cleanValue(collapsed.slice(at, at + quote.length));
+}
+
+/** Fields kept as the email's own words: a paraphrase of an amount or a date is not trusted. */
+const SOURCE_WORDING_FIELDS: readonly ExtractionField[] = ['when', 'budget'];
 
 /** One field's value when the email supports it, else null. */
 function verifyField(
@@ -179,7 +228,16 @@ function verifyField(
     return postcodeInText(value, emailText) ? value.toUpperCase().replaceAll(/\s+/g, ' ') : null;
   }
   const quote = squash(reading.quote ?? '');
-  return quote.length >= MIN_QUOTE && squashedText.includes(quote) ? value : null;
+  if (quote.length < MIN_QUOTE || !squashedText.includes(quote)) return null;
+  // The email's own words for an amount or a date.
+  if (SOURCE_WORDING_FIELDS.includes(field)) return sourceWording(emailText, quote);
+  // Work and address: the value may be shorter than its quote, but every word of it must be in it
+  // (a word may be cut short, "rewire" for "rewired"; a number must match exactly).
+  const quoted = wordsOf(quote);
+  const words = wordsOf(value);
+  const inQuote = (w: string) =>
+    quoted.some((q) => q === w || (!/\d/.test(w) && w.length >= 4 && q.startsWith(w)));
+  return words.length > 0 && words.every(inQuote) ? value : null;
 }
 
 /** The job details the email text supports; every other field is null. */
