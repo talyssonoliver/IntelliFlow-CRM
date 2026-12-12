@@ -1,0 +1,201 @@
+import { describe, it, expect } from 'vitest';
+import {
+  TRIAGE_CLASSES,
+  TRIAGE_CONFIDENCE_FLOOR,
+  prefilterMail,
+  settleClassification,
+  verifyExtraction,
+  type RawExtraction,
+} from '../enquiry-triage';
+
+describe('TRIAGE_CLASSES', () => {
+  it('names the four classes of the row', () => {
+    expect([...TRIAGE_CLASSES]).toEqual([
+      'new_enquiry',
+      'existing_customer',
+      'supplier',
+      'spam_automated',
+    ]);
+  });
+});
+
+describe('prefilterMail', () => {
+  const person = { subject: 'Quote for a new bathroom', body: 'Hi, can you quote for a bathroom?' };
+
+  it('lets a person asking for work through to the model', () => {
+    expect(prefilterMail(person)).toBeNull();
+  });
+
+  it.each([
+    ['Automatic reply: Quote for a new bathroom', 'I am away.'],
+    ['Out of Office: back on Monday', 'x'],
+    ['Undeliverable: your message', 'x'],
+    ['Delivery Status Notification (Failure)', 'x'],
+    ['Mail delivery failed: returning message to sender', 'x'],
+    ['Our December newsletter', 'Read on. Click unsubscribe to stop these.'],
+  ])('settles %s without the model', (subject, body) => {
+    const hit = prefilterMail({ subject, body });
+    expect(hit?.triageClass).toBe('spam_automated');
+    expect(hit?.reason).toMatch(/\S/);
+  });
+
+  it('keeps a real enquiry that mentions unsubscribing in passing', () => {
+    expect(
+      prefilterMail({
+        subject: 'Boiler repair',
+        body: 'Please can you fix my boiler this week. I was told to unsubscribe from the old firm.',
+      })
+    ).toBeNull();
+  });
+
+  it('settles a mail whose body is an unsubscribe footer with a view-in-browser line', () => {
+    const hit = prefilterMail({
+      subject: '20% off this week',
+      body: 'Big sale. View this email in your browser. To unsubscribe click here.',
+    });
+    expect(hit?.triageClass).toBe('spam_automated');
+  });
+});
+
+describe('settleClassification', () => {
+  it('accepts a confident class', () => {
+    expect(settleClassification({ triageClass: 'supplier', confidence: 0.9 })).toEqual({
+      outcome: 'classified',
+      triageClass: 'supplier',
+    });
+  });
+
+  it('sends a low-confidence result to the needs-a-look list, with no class kept', () => {
+    expect(
+      settleClassification({
+        triageClass: 'new_enquiry',
+        confidence: TRIAGE_CONFIDENCE_FLOOR - 0.01,
+      })
+    ).toEqual({ outcome: 'needs_look' });
+  });
+
+  it('treats a missing or non-finite confidence as unsure', () => {
+    expect(settleClassification({ triageClass: 'new_enquiry', confidence: Number.NaN })).toEqual({
+      outcome: 'needs_look',
+    });
+  });
+});
+
+describe('verifyExtraction', () => {
+  const text = [
+    'Hello, I need the kitchen rewired and a new consumer unit.',
+    'The house is at 14 Mill Lane, SW1A 1AA.',
+    'Ideally in the first week of March. Budget is about 3,500 pounds.',
+    'You can ring me on 07700 900123.',
+  ].join('\n');
+
+  const raw: RawExtraction = {
+    work: {
+      value: 'kitchen rewire and new consumer unit',
+      quote: 'the kitchen rewired and a new consumer unit',
+    },
+    address: { value: '14 Mill Lane', quote: '14 Mill Lane' },
+    postcode: { value: 'SW1A 1AA', quote: 'SW1A 1AA' },
+    when: { value: 'first week of March', quote: 'first week of March' },
+    budget: { value: 'about 3,500 pounds', quote: 'Budget is about 3,500 pounds' },
+    phone: { value: '07700 900123', quote: '07700 900123' },
+  };
+
+  it('keeps every field the email text supports', () => {
+    expect(verifyExtraction(raw, text)).toEqual({
+      work: 'kitchen rewire and new consumer unit',
+      address: '14 Mill Lane',
+      postcode: 'SW1A 1AA',
+      when: 'first week of March',
+      budget: 'about 3,500 pounds',
+      phone: '07700 900123',
+    });
+  });
+
+  it('drops a phone number that is not in the email, even when the quote is', () => {
+    const out = verifyExtraction(
+      { ...raw, phone: { value: '07700 900999', quote: 'ring me' } },
+      text
+    );
+    expect(out.phone).toBeNull();
+  });
+
+  it('accepts a phone written differently in the email (spaces, dashes, +44)', () => {
+    const out = verifyExtraction(
+      { ...raw, phone: { value: '07700900123', quote: '07700 900123' } },
+      text
+    );
+    expect(out.phone).toBe('07700900123');
+    const plus44 = verifyExtraction(
+      { ...raw, phone: { value: '+44 7700 900123', quote: '07700 900123' } },
+      'ring +44 7700 900123 please'
+    );
+    expect(plus44.phone).toBe('+44 7700 900123');
+  });
+
+  it('drops a postcode that is not in the email', () => {
+    expect(
+      verifyExtraction({ ...raw, postcode: { value: 'E1 6AN', quote: 'E1 6AN' } }, text).postcode
+    ).toBeNull();
+  });
+
+  it('accepts a postcode written without its space or in lower case', () => {
+    expect(
+      verifyExtraction({ ...raw, postcode: { value: 'SW1A 1AA', quote: 'sw1a1aa' } }, 'at sw1a1aa')
+        .postcode
+    ).toBe('SW1A 1AA');
+  });
+
+  it('rejects a postcode value that is not postcode-shaped', () => {
+    expect(
+      verifyExtraction(
+        { ...raw, postcode: { value: 'Mill Lane', quote: 'Mill Lane' } },
+        'Mill Lane'
+      ).postcode
+    ).toBeNull();
+  });
+
+  it('drops a text field whose quote is not in the email', () => {
+    const out = verifyExtraction(
+      { ...raw, budget: { value: 'five thousand', quote: 'my budget is five thousand' } },
+      text
+    );
+    expect(out.budget).toBeNull();
+  });
+
+  it('matches quotes across whitespace and case differences', () => {
+    const out = verifyExtraction(
+      { ...raw, when: { value: 'First week of March', quote: 'FIRST   WEEK of\nmarch' } },
+      text
+    );
+    expect(out.when).toBe('First week of March');
+  });
+
+  it('gives null for absent, empty or blank fields', () => {
+    const out = verifyExtraction(
+      {
+        work: null,
+        address: { value: '  ', quote: '' },
+        postcode: null,
+        when: null,
+        budget: null,
+        phone: null,
+      },
+      text
+    );
+    expect(out).toEqual({
+      work: null,
+      address: null,
+      postcode: null,
+      when: null,
+      budget: null,
+      phone: null,
+    });
+  });
+
+  it('does not accept a quote of one or two characters as evidence', () => {
+    expect(
+      verifyExtraction({ ...raw, work: { value: 'rewire', quote: 'a' } }, text).work
+    ).toBeNull();
+  });
+});

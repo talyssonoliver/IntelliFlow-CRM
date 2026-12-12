@@ -37,6 +37,9 @@ export * from './crm/contact/CrossTenantOrNotFoundError';
 export * from './crm/contact/contact-type-defaults';
 export * from './crm/contact/reply-drafting';
 
+// CRM Domain - Inbound email triage (IFC-333)
+export * from './crm/email/enquiry-triage';
+
 // CRM Domain - Accounts
 export * from './crm/account/Account';
 export * from './crm/account/AccountTierConfig';

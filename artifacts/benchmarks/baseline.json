@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-11T18:19:10.252Z",
+  "timestamp": "2026-12-12T15:47:37.056Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1015,10 +1015,10 @@
     ]
   },
   "api_inventory": {
-    "total_routers": 86,
-    "total_endpoints": 630,
-    "total_queries": 270,
-    "total_mutations": 360,
+    "total_routers": 87,
+    "total_endpoints": 634,
+    "total_queries": 273,
+    "total_mutations": 361,
     "routers": [
       {
         "name": "contact",
@@ -1351,6 +1351,12 @@
         "mutations": 3
       },
       {
+        "name": "emailTriage",
+        "endpoints": 4,
+        "queries": 3,
+        "mutations": 1
+      },
+      {
         "name": "feedbackSurvey",
         "endpoints": 4,
         "queries": 4,
@@ -1540,8 +1546,8 @@
   },
   "database_inventory": {
     "total_tables": 224,
-    "total_fields": 3368,
-    "total_indexes": 982,
+    "total_fields": 3379,
+    "total_indexes": 984,
     "total_relations": 330,
     "tables_with_embeddings": 4,
     "enums": 86,
@@ -1572,6 +1578,13 @@
         "fields": 54,
         "indexes": 7,
         "relations": 14,
+        "hasEmbedding": false
+      },
+      {
+        "name": "EmailRecord",
+        "fields": 43,
+        "indexes": 12,
+        "relations": 2,
         "hasEmbedding": false
       },
       {
@@ -1634,13 +1647,6 @@
         "name": "AuditLogEntry",
         "fields": 32,
         "indexes": 8,
-        "relations": 2,
-        "hasEmbedding": false
-      },
-      {
-        "name": "EmailRecord",
-        "fields": 32,
-        "indexes": 10,
         "relations": 2,
         "hasEmbedding": false
       },
@@ -5402,6 +5408,28 @@
         "name": "emailSignatures.resolveDefault",
         "method": "GET",
         "description": "Resolve default"
+      }
+    ],
+    "emailTriage": [
+      {
+        "name": "emailTriage.list",
+        "method": "GET",
+        "description": "List emailTriages with pagination"
+      },
+      {
+        "name": "emailTriage.counts",
+        "method": "GET",
+        "description": "Counts"
+      },
+      {
+        "name": "emailTriage.overrule",
+        "method": "POST",
+        "description": "Overrule"
+      },
+      {
+        "name": "emailTriage.forLead",
+        "method": "GET",
+        "description": "For lead"
       }
     ],
     "inbound": [
