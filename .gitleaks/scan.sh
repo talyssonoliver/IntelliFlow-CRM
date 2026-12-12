@@ -44,6 +44,15 @@ if [ -e "$root/.gitleaksignore" ] || [ -e "$root/.gitleaks/.gitleaksignore" ]; t
 fi
 ignore="$work/noignore"
 mkdir "$ignore" || exit 1
+# This machine's git settings must not change the diffs that are read: forced
+# colour blinds gitleaks, and a personal attributes file can hide a file.
+GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'color.ui=never' 'color.diff=never' 'diff.color=never' 'core.attributesFile=/dev/null'"
+export GIT_CONFIG_PARAMETERS
+local_attr=$(git rev-parse --git-path info/attributes) || exit 2
+if [ -f "$local_attr" ] && grep -v '^[[:space:]]*#' "$local_attr" | grep -qE '[[:space:]][-!]?(diff|filter|binary)([=[:space:]]|$)'; then
+  echo "secret-scan: $local_attr sets diff, filter or binary; it can hide files from the scan. Remove those lines. Blocking." >&2
+  exit 1
+fi
 # Git reads no .gitattributes from the repository while it is being scanned, so
 # an attribute cannot hide a file from the diff.
 attr=$(git hash-object -t tree /dev/null) || exit 2
@@ -141,6 +150,10 @@ pick_files() {
 # add_blob REV PATH DIR KIND   (empty REV = the index)
 add_blob() {
   case "$2" in '"'*) echo "secret-scan: a binary file has a name that cannot be read; blocking." >&2; return 1 ;; esac
+  # A submodule entry is a commit id, not a file.
+  entry=$(if [ -n "$1" ]; then git --literal-pathspecs ls-tree "$1" -- "$2"; else git --literal-pathspecs ls-files -s -- "$2"; fi) ||
+    { echo "secret-scan: cannot read $2; blocking." >&2; return 1; }
+  case "$entry" in 160000*) mkdir -p "$3"; return ;; esac
   { mkdir -p "$3/$(dirname "$2")" && git cat-file blob "$1:$2" >"$work/blob"; } ||
     { echo "secret-scan: cannot read $2; blocking." >&2; return 1; }
   dest="$3/$2"
