@@ -52,7 +52,14 @@ import type { Prisma, PrismaClient } from '@intelliflow/db';
 import type { Context } from '../../context';
 import { createTenantScopedPrisma, serviceTenantContext } from '../../security/tenant-context';
 import { describePipelineSyncCopy } from './pipeline-sync-copy';
-import { receivedAtOf, recordEnquiry, startReplyTimer } from './enquiry-intake';
+import {
+  hasSourceTime,
+  receivedAtOf,
+  recordEnquiry,
+  startReplyTimer,
+  stampLead,
+} from './enquiry-intake';
+import { normaliseActor } from './enquiry-actor';
 import { applyLastContact, isCoaReplyStage } from './pipeline-last-contact';
 import { enqueueLeadAiById } from '../lead/lead-scoring-enqueue';
 import { restrictionReader } from '../privacy/restriction-reader';
@@ -92,6 +99,14 @@ export const inboundLeadSchema = z.object({
    * lands; until then the tenant comes from LEANGENCY_TENANT_ID.
    */
   externalRef: z.string().uuid().optional(),
+  /**
+   * Who made the request: confirmed_human, likely_human, automated, internal or unknown.
+   * Typed `unknown` on purpose: a missing or invalid value is stored as `unknown` by
+   * `normaliseActor`, never refused, so no enquiry is lost to a sender mistake.
+   */
+  actorClass: z.unknown().optional(),
+  /** Why the sender chose `actorClass` (max 120 characters kept, no personal data). */
+  actorReason: z.unknown().optional(),
   /** Marketing attribution — stored with the submission record until Lead columns exist. */
   attribution: z
     .object({
@@ -1245,12 +1260,15 @@ export const inboundRouter = createTRPCRouter({
       const leadService = getLeadService(ctx);
 
       // The inbox event is stored before any processing (one per submission id).
+      const now = new Date();
       const enquiry = {
         tenantId,
         submissionId: input.submissionId,
-        receivedAt: receivedAtOf(input.submissionPayload),
+        receivedAt: receivedAtOf(input.submissionPayload, now),
+        actor: normaliseActor(input.actorClass, input.actorReason),
       };
       await recordEnquiry(ctx.prismaWithTenant, enquiry);
+      const sourceTimeKnown = hasSourceTime(input.submissionPayload, now);
       const startTimer = (leadId: string) =>
         startReplyTimer(ctx.prismaWithTenant, { ...enquiry, ownerId, leadId });
 
@@ -1269,6 +1287,12 @@ export const inboundRouter = createTRPCRouter({
           select: { id: true },
         });
         if (existing) {
+          // Same submission again: fills a lead stored before the columns, never moves a value.
+          await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry, {
+            existingLead: true,
+            sourceTimeKnown,
+            sameSubmission: true,
+          });
           await startTimer(existing.id);
           return {
             leadId: existing.id,
@@ -1310,6 +1334,8 @@ export const inboundRouter = createTRPCRouter({
           });
           if (existing) {
             await recordSubmission(ctx, input, existing.id, tenantId, true);
+            // A duplicate email is ANOTHER enquiry: the older lead keeps its own received time
+            // and class (its creating call, or a replay of that submission, stamps them).
             await startTimer(existing.id);
             return {
               leadId: existing.id,
@@ -1322,6 +1348,7 @@ export const inboundRouter = createTRPCRouter({
         throw new TRPCError({ code: 'BAD_REQUEST', message });
       }
 
+      await stampLead(ctx.prismaWithTenant, result.value.id.value, tenantId, enquiry);
       await startTimer(result.value.id.value);
 
       queueInboundLeadAi(

@@ -826,6 +826,12 @@ model Lead {
   outreachSlug    String?
   // COA event time (stageChangedAt) that wrote outreachSlug; an older event cannot replace it
   outreachSlugEventAt DateTime?
+  /// LAOS WP-W1-03: when the source says the enquiry was submitted (arrival time when the source gave none). Set once, never moved by a retry. NULL = stored before the column.
+  receivedAt      DateTime?
+  /// LAOS WP-W1-03: who made the website enquiry: confirmed_human, likely_human, automated, internal or unknown. NULL = stored before the column.
+  actorClass      String?
+  /// Short note from the sender on why it chose actorClass (max 120 characters, no personal data).
+  actorReason     String?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 
