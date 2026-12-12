@@ -280,6 +280,25 @@ describe('settleTriagedEnquiries', () => {
     ]);
   });
 
+  it('links with the metadata as it is now, keeping what was added since the batch was read', async () => {
+    const { deps, prisma } = harness();
+    prisma.emailRecord.findFirst.mockImplementation(async (args: any) =>
+      args.select.metadata
+        ? { metadata: { fromName: 'Sam Rowe', conversationId: 'conv-1', label: 'added-later' } }
+        : { id: 'rec-1' }
+    );
+    await settleTriagedEnquiries(deps);
+    const link = prisma.emailRecord.updateMany.mock.calls.find(
+      (c: any[]) => c[0].data.triageLeadId
+    );
+    expect(link![0].data.metadata).toEqual({
+      fromName: 'Sam Rowe',
+      conversationId: 'conv-1',
+      label: 'added-later',
+      leadId: 'lead-1',
+    });
+  });
+
   it('lists the mail for a person when the lead use case refuses it', async () => {
     const { deps, prisma, createLead } = harness();
     createLead.mockResolvedValue({ isFailure: true } as never);

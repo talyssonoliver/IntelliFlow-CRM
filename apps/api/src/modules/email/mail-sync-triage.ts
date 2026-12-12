@@ -299,7 +299,12 @@ async function settleOne(
   const note = enquiryDetailsNote(details);
   const linked: boolean = await deps.prisma.$transaction(async (tx: any) => {
     // Only the call that links the record writes the rest: a repeated settle adds nothing twice.
-    const meta = (record.metadata as Record<string, unknown> | null) ?? {};
+    // The metadata as it is now, not as the batch read it: a later update is never overwritten.
+    const current: { metadata?: unknown } | null = await tx.emailRecord.findFirst({
+      where: { id: record.id, tenantId },
+      select: { metadata: true },
+    });
+    const meta = ((current?.metadata ?? record.metadata) as Record<string, unknown> | null) ?? {};
     const result = await tx.emailRecord.updateMany({
       where: { id: record.id, tenantId, ...NEW_ENQUIRY_WHERE },
       data: { triageLeadId: leadId, metadata: { ...meta, leadId } },
