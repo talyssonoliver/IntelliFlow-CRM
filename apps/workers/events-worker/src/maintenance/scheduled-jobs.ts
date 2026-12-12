@@ -7,6 +7,7 @@
  * - Stale deal pipeline alerts
  * - Expired session cleanup
  * - Upcoming appointment reminders
+ * - Daily forecast snapshots (PG-079)
  *
  * All jobs run as setInterval loops inside the events-worker process,
  * querying the database directly and creating notifications via Prisma.
@@ -17,6 +18,7 @@
 import type { Logger } from 'pino';
 import { writeStaleLeadDigests } from './stale-lead-digest';
 import { alertOverdueDepositInvoices } from './deposit-invoice-alert';
+import { captureForecastSnapshots, type SnapshotDb } from './forecast-snapshots';
 import type { PrismaClient, EncryptedPrismaClient } from '@intelliflow/db';
 import { runWithEgressJob } from '@intelliflow/db';
 
@@ -35,6 +37,8 @@ export interface MaintenanceConfig {
   sessionCleanupIntervalMs: number;
   /** Appointment reminder check interval in ms (default: 5 min) */
   appointmentReminderIntervalMs: number;
+  /** Forecast snapshot check interval in ms (default: 1 hour; one snapshot per day is kept) */
+  forecastSnapshotIntervalMs: number;
   /** Days without activity before a lead is considered stale */
   staleLeadDays: number;
   /** Days without activity before a deal is considered stale */
@@ -47,6 +51,7 @@ const DEFAULT_CONFIG: MaintenanceConfig = {
   staleDealCheckIntervalMs: 60 * 60_000, // every 1 hour
   sessionCleanupIntervalMs: 30 * 60_000, // every 30 min
   appointmentReminderIntervalMs: 5 * 60_000, // every 5 min
+  forecastSnapshotIntervalMs: 60 * 60_000, // every 1 hour (idempotent per day)
   staleLeadDays: 7,
   staleDealDays: 14,
 };
@@ -100,6 +105,10 @@ export class MaintenanceScheduler {
       setInterval(
         () => this.runSafe('appointment-reminders', () => this.checkAppointmentReminders()),
         this.config.appointmentReminderIntervalMs
+      ),
+      setInterval(
+        () => this.runSafe('forecast-snapshots', () => this.captureForecastSnapshotsJob()),
+        this.config.forecastSnapshotIntervalMs
       )
     );
 
@@ -112,9 +121,10 @@ export class MaintenanceScheduler {
           `deposit-invoice-alert (every ${this.config.staleDealCheckIntervalMs / 60000}min)`,
           `session-cleanup (every ${this.config.sessionCleanupIntervalMs / 60000}min)`,
           `appointment-reminders (every ${this.config.appointmentReminderIntervalMs / 60000}min)`,
+          `forecast-snapshots (every ${this.config.forecastSnapshotIntervalMs / 60000}min)`,
         ],
       },
-      'Maintenance scheduler started with 6 jobs'
+      'Maintenance scheduler started with 7 jobs'
     );
   }
 
@@ -529,6 +539,17 @@ export class MaintenanceScheduler {
     if (apptNotifications.length > 0) {
       await this.prisma.notification.createMany({ data: apptNotifications });
       this.logger.info({ count: apptNotifications.length }, 'Appointment reminders sent');
+    }
+  }
+
+  // ==========================================================================
+  // Job 6: Daily Forecast Snapshots (PG-079)
+  // ==========================================================================
+
+  private async captureForecastSnapshotsJob(): Promise<void> {
+    const result = await captureForecastSnapshots(this.prisma as unknown as SnapshotDb, new Date());
+    if (result.inserted > 0) {
+      this.logger.info(result, 'Forecast snapshots captured');
     }
   }
 
