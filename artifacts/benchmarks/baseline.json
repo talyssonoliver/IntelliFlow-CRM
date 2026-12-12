@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-11T18:19:10.252Z",
+  "timestamp": "2026-12-12T22:09:18.046Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1016,9 +1016,9 @@
   },
   "api_inventory": {
     "total_routers": 86,
-    "total_endpoints": 630,
+    "total_endpoints": 631,
     "total_queries": 270,
-    "total_mutations": 360,
+    "total_mutations": 361,
     "routers": [
       {
         "name": "contact",
@@ -1040,9 +1040,9 @@
       },
       {
         "name": "opportunity",
-        "endpoints": 20,
+        "endpoints": 21,
         "queries": 10,
-        "mutations": 10
+        "mutations": 11
       },
       {
         "name": "appointments",
@@ -1539,16 +1539,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 224,
-    "total_fields": 3368,
-    "total_indexes": 982,
-    "total_relations": 330,
+    "total_tables": 226,
+    "total_fields": 3389,
+    "total_indexes": 987,
+    "total_relations": 332,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 201,
+        "fields": 203,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -2380,6 +2380,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "ForecastSnapshot",
+        "fields": 11,
+        "indexes": 3,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "TaskAutomationRun",
         "fields": 11,
         "indexes": 1,
@@ -2839,6 +2846,13 @@
         "fields": 8,
         "indexes": 4,
         "relations": 2,
+        "hasEmbedding": false
+      },
+      {
+        "name": "ForecastAdjustment",
+        "fields": 8,
+        "indexes": 2,
+        "relations": 1,
         "hasEmbedding": false
       },
       {
@@ -3479,12 +3493,12 @@
     ]
   },
   "validators_inventory": {
-    "total_validators": 76,
-    "total_schemas": 699,
+    "total_validators": 77,
+    "total_schemas": 700,
     "by_complexity": {
       "complex": 39,
       "moderate": 27,
-      "simple": 10
+      "simple": 11
     },
     "validators": [
       {
@@ -3894,6 +3908,12 @@
         "file": "base-schemas.ts",
         "schemas": 1,
         "complexity": "moderate"
+      },
+      {
+        "name": "forecast-adjustment",
+        "file": "forecast-adjustment.ts",
+        "schemas": 1,
+        "complexity": "simple"
       },
       {
         "name": "activity-text",
@@ -6746,6 +6766,11 @@
         "method": "GET",
         "description": "Forecast",
         "critical": true
+      },
+      {
+        "name": "opportunity.recordForecastAdjustment",
+        "method": "POST",
+        "description": "Record forecast adjustment"
       },
       {
         "name": "opportunity.dealForecast",
