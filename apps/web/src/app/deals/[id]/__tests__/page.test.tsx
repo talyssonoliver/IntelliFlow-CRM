@@ -25,7 +25,21 @@ type CapturedMutationConfig = {
 let capturedMoveStageConfig: CapturedMutationConfig = {};
 let capturedUpdateConfig: CapturedMutationConfig = {};
 let capturedDeleteConfig: CapturedMutationConfig = {};
-const mutationPending = { moveStage: false, update: false, delete: false };
+// PG-074: clone, archive and unarchive replace the old "Coming soon" toasts.
+const mockClone = vi.fn();
+const mockArchive = vi.fn();
+const mockUnarchive = vi.fn();
+let capturedCloneConfig: CapturedMutationConfig = {};
+let capturedArchiveConfig: CapturedMutationConfig = {};
+let capturedUnarchiveConfig: CapturedMutationConfig = {};
+const mutationPending = {
+  moveStage: false,
+  update: false,
+  delete: false,
+  clone: false,
+  archive: false,
+  unarchive: false,
+};
 
 const mockOpportunityQueryState = {
   data: {
@@ -159,6 +173,24 @@ vi.mock('@/lib/api', () => ({
         useMutation: (config: CapturedMutationConfig) => {
           capturedDeleteConfig = config;
           return { mutateAsync: mockDeleteAsync, isPending: mutationPending.delete };
+        },
+      },
+      clone: {
+        useMutation: (config: CapturedMutationConfig) => {
+          capturedCloneConfig = config;
+          return { mutate: mockClone, isPending: mutationPending.clone };
+        },
+      },
+      archive: {
+        useMutation: (config: CapturedMutationConfig) => {
+          capturedArchiveConfig = config;
+          return { mutate: mockArchive, isPending: mutationPending.archive };
+        },
+      },
+      unarchive: {
+        useMutation: (config: CapturedMutationConfig) => {
+          capturedUnarchiveConfig = config;
+          return { mutate: mockUnarchive, isPending: mutationPending.unarchive };
         },
       },
     },
@@ -377,6 +409,17 @@ vi.mock('@/components/tasks/RelatedTasksCard', () => ({
   RelatedTasksCard: () => <div data-testid="related-tasks">Tasks</div>,
 }));
 
+// PG-074: the add-product dialog and the files card are their own components with their own tests.
+vi.mock('@/components/deals/AddDealProductDialog', () => ({
+  AddDealProductDialog: ({ open, dealId }: Record<string, unknown>) =>
+    (open as boolean) ? <div data-testid="add-product-dialog">{dealId as string}</div> : null,
+}));
+vi.mock('@/components/deals/DealFilesCard', () => ({
+  DealFilesCard: ({ dealId }: Record<string, unknown>) => (
+    <div data-testid="deal-files-card">{dealId as string}</div>
+  ),
+}));
+
 function resetMockData() {
   mockIsAuthenticated = true;
   mockAuthLoading = false;
@@ -397,6 +440,7 @@ function resetMockData() {
     isClosed: false,
     isWon: false,
     isLost: false,
+    archivedAt: null,
     createdAt: '2026-03-01T00:00:00.000Z',
     updatedAt: '2026-03-10T00:00:00.000Z',
     owner: { id: 'owner-1', name: 'Alice Manager', email: 'alice@test.com' },
@@ -428,9 +472,15 @@ function resetMockData() {
   mutationPending.moveStage = false;
   mutationPending.update = false;
   mutationPending.delete = false;
+  mutationPending.clone = false;
+  mutationPending.archive = false;
+  mutationPending.unarchive = false;
   capturedMoveStageConfig = {};
   capturedUpdateConfig = {};
   capturedDeleteConfig = {};
+  capturedCloneConfig = {};
+  capturedArchiveConfig = {};
+  capturedUnarchiveConfig = {};
 }
 
 describe('DealDetailPage', () => {
@@ -648,10 +698,10 @@ describe('DealDetailPage', () => {
   });
 
   describe('Files card', () => {
-    it('shows empty state for files', async () => {
+    it('renders the deal files card for this deal', async () => {
       const { default: DealDetailPage } = await import('../page');
       render(<DealDetailPage />);
-      expect(screen.getByText('No files yet')).toBeTruthy();
+      expect(screen.getByTestId('deal-files-card')).toHaveTextContent('deal-123');
     });
   });
 
@@ -901,29 +951,115 @@ describe('DealDetailPage', () => {
     });
   });
 
-  describe('IFC-280 — Coming-soon toasts (AC-009)', () => {
-    it('Clone Deal shows a coming-soon toast', async () => {
+  describe('PG-074 — Clone deal', () => {
+    it('Clone Deal calls the clone mutation for this deal', async () => {
       await renderDealPage();
       fireEvent.click(screen.getByTestId('extra-Clone Deal'));
-      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Coming soon' }));
+      expect(mockClone).toHaveBeenCalledWith({ id: 'deal-123' });
     });
 
-    it('Archive shows a coming-soon toast', async () => {
+    it('clone onSuccess confirms, refreshes the list and opens the new deal', async () => {
+      await renderDealPage();
+      await act(async () => {
+        await capturedCloneConfig.onSuccess?.({ id: 'deal-new', name: 'Test Deal Wire (copy)' });
+      });
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Deal cloned' }));
+      expect(mockListInvalidate).toHaveBeenCalled();
+      expect(mockPush).toHaveBeenCalledWith('/deals/deal-new');
+    });
+
+    it('clone onError shows a destructive toast with the server message', async () => {
+      await renderDealPage();
+      capturedCloneConfig.onError?.({ message: 'Contact must belong to the specified account' });
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variant: 'destructive',
+          description: 'Contact must belong to the specified account',
+        })
+      );
+      expect(mockPush).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('PG-074 — Archive deal', () => {
+    it('Archive asks first and does not archive until confirmed', async () => {
       await renderDealPage();
       fireEvent.click(screen.getByTestId('extra-Archive'));
-      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Coming soon' }));
+      expect(screen.getByTestId('confirm-title')).toHaveTextContent('Archive Deal');
+      expect(mockArchive).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('confirm-delete'));
+      expect(mockArchive).toHaveBeenCalledWith({ id: 'deal-123' });
     });
 
-    it('Add Product shows a coming-soon toast', async () => {
+    it('Cancel leaves the deal alone', async () => {
       await renderDealPage();
+      fireEvent.click(screen.getByTestId('extra-Archive'));
+      fireEvent.click(screen.getByTestId('confirm-cancel'));
+      expect(mockArchive).not.toHaveBeenCalled();
+    });
+
+    it('archive onSuccess closes the dialog, refreshes the deal and the list', async () => {
+      await renderDealPage();
+      fireEvent.click(screen.getByTestId('extra-Archive'));
+      await act(async () => {
+        await capturedArchiveConfig.onSuccess?.();
+      });
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Deal archived' }));
+      expect(mockInvalidate).toHaveBeenCalledWith({ id: 'deal-123' });
+      expect(mockListInvalidate).toHaveBeenCalled();
+    });
+
+    it('archive onError shows a destructive toast', async () => {
+      await renderDealPage();
+      capturedArchiveConfig.onError?.({ message: 'nope' });
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive' }));
+    });
+
+    it('an archived deal offers Unarchive instead of Archive, and says it is archived', async () => {
+      patchDeal({ archivedAt: '2026-12-01T10:00:00.000Z' });
+      await renderDealPage();
+      expect(screen.queryByTestId('extra-Archive')).toBeNull();
+      expect(screen.getByTestId('page-description').textContent).toContain('Archived');
+      fireEvent.click(screen.getByTestId('extra-Unarchive'));
+      expect(mockUnarchive).toHaveBeenCalledWith({ id: 'deal-123' });
+    });
+
+    it('unarchive onSuccess refreshes the deal and the list', async () => {
+      patchDeal({ archivedAt: '2026-12-01T10:00:00.000Z' });
+      await renderDealPage();
+      await act(async () => {
+        await capturedUnarchiveConfig.onSuccess?.();
+      });
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Deal unarchived' }));
+      expect(mockInvalidate).toHaveBeenCalledWith({ id: 'deal-123' });
+      expect(mockListInvalidate).toHaveBeenCalled();
+    });
+
+    it('unarchive onError shows a destructive toast', async () => {
+      patchDeal({ archivedAt: '2026-12-01T10:00:00.000Z' });
+      await renderDealPage();
+      capturedUnarchiveConfig.onError?.({ message: 'nope' });
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive' }));
+    });
+  });
+
+  describe('PG-074 — Add product', () => {
+    it('the add button opens the add-product dialog for this deal', async () => {
+      await renderDealPage();
+      expect(screen.queryByTestId('add-product-dialog')).toBeNull();
       fireEvent.click(screen.getByLabelText('Add product'));
-      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Coming soon' }));
+      expect(screen.getByTestId('add-product-dialog')).toHaveTextContent('deal-123');
     });
+  });
 
-    it('File upload shows a coming-soon toast', async () => {
+  describe('PG-074 — no "Coming soon" toast is left on the page', () => {
+    it('none of the four actions shows one', async () => {
       await renderDealPage();
-      fireEvent.click(screen.getByLabelText('Upload file'));
-      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Coming soon' }));
+      fireEvent.click(screen.getByTestId('extra-Clone Deal'));
+      fireEvent.click(screen.getByTestId('extra-Archive'));
+      fireEvent.click(screen.getByLabelText('Add product'));
+      expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Coming soon' }));
     });
   });
 
@@ -936,11 +1072,6 @@ describe('DealDetailPage', () => {
     it('Add Product button has type=button + aria-label', async () => {
       await renderDealPage();
       expect((screen.getByLabelText('Add product') as HTMLButtonElement).type).toBe('button');
-    });
-
-    it('File upload button has type=button + aria-label', async () => {
-      await renderDealPage();
-      expect((screen.getByLabelText('Upload file') as HTMLButtonElement).type).toBe('button');
     });
   });
 

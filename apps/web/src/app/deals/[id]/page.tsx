@@ -31,6 +31,8 @@ import { PinButton } from '@/components/home/PinButton';
 import { RelatedTasksCard } from '@/components/tasks/RelatedTasksCard';
 import { LossReasonModal } from '@/components/deals/LossReasonModal';
 import { DealForm, type DealFormData } from '@/components/deals/DealForm';
+import { AddDealProductDialog } from '@/components/deals/AddDealProductDialog';
+import { DealFilesCard } from '@/components/deals/DealFilesCard';
 import {
   DealStageProgress,
   STAGE_LABELS,
@@ -38,6 +40,7 @@ import {
   stageMoveToastTitle,
 } from '@/components/deals/DealStageProgress';
 import { useDealStageMove } from '@/components/deals/useDealStageMove';
+import { useDealCloneArchive } from '@/components/deals/useDealCloneArchive';
 import { useConversionUndo } from '@/components/deals/UndoConversion';
 import { revalidateDealCaches } from '@/app/deals/actions';
 
@@ -69,6 +72,8 @@ interface DealDetail {
   isClosed: boolean;
   isWon: boolean;
   isLost: boolean;
+  /** PG-074: set when the deal is archived (hidden from lists and pipeline totals). */
+  archivedAt: Date | string | null;
   createdAt: Date | string;
   updatedAt: Date | string;
   owner: { id: string; name: string | null; email: string } | null;
@@ -302,27 +307,6 @@ function ProductsCard({
   );
 }
 
-function FilesCard({ onUpload }: Readonly<{ onUpload: () => void }>) {
-  return (
-    <Card className="p-5">
-      <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-          Files
-        </h3>
-        <button
-          type="button"
-          onClick={onUpload}
-          aria-label="Upload file"
-          className="w-6 h-6 flex items-center justify-center rounded bg-primary/10 hover:bg-primary/20 text-primary transition-colors"
-        >
-          <Icon name="upload" className="text-base" />
-        </button>
-      </div>
-      <EmptyState entity="files" showCta={false} className="py-2" />
-    </Card>
-  );
-}
-
 function DealDetailSkeleton() {
   return (
     <div className="p-4 sm:p-6 lg:p-8">
@@ -367,6 +351,39 @@ function DealNotFoundError() {
   );
 }
 
+type SheetAction = {
+  label: string;
+  icon: string;
+  onClick: () => void;
+  destructive?: boolean;
+};
+
+/** The deal's ⋮ sheet: Clone, Archive (or Unarchive for an archived deal), Undo, Delete. */
+function dealSheetActions({
+  archived,
+  onClone,
+  onArchive,
+  onUnarchive,
+  onDelete,
+  conversionUndo,
+}: Readonly<{
+  archived: boolean;
+  onClone: () => void;
+  onArchive: () => void;
+  onUnarchive: () => void;
+  onDelete: () => void;
+  conversionUndo: SheetAction | null | undefined;
+}>): SheetAction[] {
+  return [
+    { label: 'Clone Deal', icon: 'content_copy', onClick: onClone },
+    archived
+      ? { label: 'Unarchive', icon: 'unarchive', onClick: onUnarchive }
+      : { label: 'Archive', icon: 'archive', onClick: onArchive },
+    ...(conversionUndo ? [conversionUndo] : []),
+    { label: 'Delete', icon: 'delete', onClick: onDelete, destructive: true },
+  ];
+}
+
 // =============================================================================
 // Main Page Component
 // =============================================================================
@@ -380,6 +397,8 @@ export default function DealDetailPage() {
   const [lossModalOpen, setLossModalOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
+  const [addProductOpen, setAddProductOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<'WON' | 'LOST' | null>(null);
   const { isLoading: authLoading, isAuthenticated, user } = useRequireAuth();
   const conversionUndo = useConversionUndo(dealId, user?.id, isAuthenticated && !authLoading);
@@ -447,6 +466,13 @@ export default function DealDetailPage() {
     },
   });
 
+  // PG-074: Clone opens the copy; Archive / Unarchive refresh this deal and the list.
+  const { cloneMutation, archiveMutation, unarchiveMutation } = useDealCloneArchive({
+    dealId,
+    revalidateServerCaches,
+    onArchived: () => setArchiveConfirmOpen(false),
+  });
+
   const updateMutation = api.opportunity.update.useMutation({
     onSuccess: () => {
       setEditDialogOpen(false);
@@ -468,10 +494,6 @@ export default function DealDetailPage() {
   // This is a single validated boundary cast rather than scattered field-level casts
   const d = deal as DealDetail;
   const stage = d.stage as OpportunityStage;
-
-  // Owner 23/11: these stay on screen until they are built (PG-074), never removed.
-  const comingSoon = (feature: string) =>
-    toast({ title: 'Coming soon', description: `${feature} is under development` });
 
   const handleWon = () => {
     setPendingAction('WON');
@@ -551,6 +573,7 @@ export default function DealDetailPage() {
             d.account?.name,
             STAGE_LABELS[stage],
             d.isClosed ? null : `${d.probability}% probability`,
+            d.archivedAt ? 'Archived' : null,
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -614,17 +637,14 @@ export default function DealDetailPage() {
             icon: 'handshake',
             url: `/deals/${dealId}`,
           }}
-          extraActions={[
-            { label: 'Clone Deal', icon: 'content_copy', onClick: () => comingSoon('Clone deal') },
-            { label: 'Archive', icon: 'archive', onClick: () => comingSoon('Archive deal') },
-            ...(conversionUndo.action ? [conversionUndo.action] : []),
-            {
-              label: 'Delete',
-              icon: 'delete',
-              onClick: () => setDeleteConfirmOpen(true),
-              destructive: true,
-            },
-          ]}
+          extraActions={dealSheetActions({
+            archived: Boolean(d.archivedAt),
+            onClone: () => cloneMutation.mutate({ id: dealId }),
+            onArchive: () => setArchiveConfirmOpen(true),
+            onUnarchive: () => unarchiveMutation.mutate({ id: dealId }),
+            onDelete: () => setDeleteConfirmOpen(true),
+            conversionUndo: conversionUndo.action,
+          })}
         />
 
         {conversionUndo.dialog}
@@ -634,6 +654,18 @@ export default function DealDetailPage() {
           dealName={d.name}
           onConfirm={handleLossConfirm}
           onCancel={() => setLossModalOpen(false)}
+        />
+
+        {/* Archive confirmation: hides the deal from lists and pipeline totals; Unarchive undoes it */}
+        <ConfirmationDialog
+          open={archiveConfirmOpen}
+          onOpenChange={setArchiveConfirmOpen}
+          title="Archive Deal"
+          description="This deal will be hidden from the deals list, the pipeline and the forecast. You can unarchive it from this page at any time."
+          confirmLabel="Archive"
+          icon="archive"
+          isLoading={archiveMutation.isPending}
+          onConfirm={() => archiveMutation.mutate({ id: dealId })}
         />
 
         {/* Delete confirmation (soft-delete → trash) */}
@@ -672,6 +704,12 @@ export default function DealDetailPage() {
           </DialogContent>
         </Dialog>
 
+        <AddDealProductDialog
+          dealId={dealId}
+          open={addProductOpen}
+          onOpenChange={setAddProductOpen}
+        />
+
         {/* Stage Progress */}
         <DealStageProgress
           value={d.value}
@@ -708,9 +746,9 @@ export default function DealDetailPage() {
 
           {/* Right Sidebar */}
           <div className="lg:col-span-3 flex flex-col gap-6">
-            <ProductsCard dealId={dealId} onAddProduct={() => comingSoon('Adding products')} />
+            <ProductsCard dealId={dealId} onAddProduct={() => setAddProductOpen(true)} />
             <RelatedTasksCard entityType="opportunity" entityId={dealId} title="Next Steps" />
-            <FilesCard onUpload={() => comingSoon('File upload')} />
+            <DealFilesCard dealId={dealId} />
           </div>
         </div>
       </div>

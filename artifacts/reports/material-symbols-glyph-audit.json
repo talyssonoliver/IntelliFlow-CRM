@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-28T02:30:35.677Z",
+  "generated_at": "2026-12-12T15:17:02.782Z",
   "upstream_font_sha256": "b9a28e5c5328940ee287c3d7f6b626e32a9afa92f86b055295cdf6fd5d1c004b",
   "subsetter_version": "subset-font@^2.5.0",
   "variation_axes": {
@@ -354,6 +354,7 @@
     "trending_flat",
     "trending_up",
     "tune",
+    "unarchive",
     "undo",
     "unfold_more",
     "update",
@@ -385,8 +386,8 @@
     "zoom_in",
     "zoom_out"
   ],
-  "icons_count": 375,
-  "scanned_files_count": 1506,
+  "icons_count": 376,
+  "scanned_files_count": 1512,
   "source_scan_patterns": [
     "apps/web/src",
     "packages/ui/src"
