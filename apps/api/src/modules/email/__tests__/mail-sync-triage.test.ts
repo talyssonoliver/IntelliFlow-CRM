@@ -263,6 +263,37 @@ describe('settleTriagedEnquiries', () => {
     );
   });
 
+  it('counts a lead as created only when the sender had none before', async () => {
+    const { deps, prisma } = harness();
+    prisma.lead.findFirst.mockResolvedValue({ id: 'lead-9' });
+    const report = await settleTriagedEnquiries(deps);
+    expect(report).toMatchObject({ linked: 1, leadsCreated: 0 });
+  });
+
+  it('stamps the lead inside the linking transaction, so a failed stamp is retried with the link', async () => {
+    const { deps, prisma } = harness();
+    const order: string[] = [];
+    prisma.$transaction.mockImplementation(async (work: any) => {
+      order.push('begin');
+      const out = await work(prisma);
+      order.push('commit');
+      return out;
+    });
+    prisma.lead.updateMany.mockImplementation(async (args: any) => {
+      if ('actorClass' in args.data) order.push('stamp');
+      return { count: 1 };
+    });
+    prisma.$executeRaw.mockImplementation(async (strings: any) => {
+      if (String(strings.join('?')).includes('"triageLeadId" = ')) order.push('link');
+      return 1;
+    });
+    await settleTriagedEnquiries(deps);
+    const link = order.indexOf('link');
+    expect(link).toBeGreaterThan(-1);
+    expect(order.indexOf('stamp', link)).toBeGreaterThan(link);
+    expect(order.indexOf('stamp', link)).toBeLessThan(order.indexOf('commit', link));
+  });
+
   it('makes no lead when a person overruled the class after the batch was read', async () => {
     const { deps, prisma, createLead } = harness();
     prisma.emailRecord.findFirst.mockResolvedValue(null);
@@ -446,8 +477,15 @@ describe('triage job ids', () => {
       'ai-enquiry-triage',
       'triage',
       { tenantId: TENANT, emailRecordId: 'r1' },
-      { jobId: 'enquiry-triage-r1-r7' }
+      expect.objectContaining({ jobId: 'enquiry-triage-r1-r7' })
     );
+    // Retries and backoff come from the queue's own defaults, not from BullMQ's single attempt.
+    const options = (enqueueOneShot.mock.calls[0] as unknown[])[3] as {
+      attempts: number;
+      backoff: object;
+    };
+    expect(options.attempts).toBeGreaterThan(1);
+    expect(options.backoff).toMatchObject({ type: 'exponential' });
     vi.doUnmock('../../../lib/queue-producer');
   });
 });

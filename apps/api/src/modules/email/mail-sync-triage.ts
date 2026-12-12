@@ -98,7 +98,7 @@ export function queueTriageDetached(triage: TriageDeps | undefined, ref: TriageR
 
 /** Production wiring: one job per record on the triage queue. */
 export const enqueueEnquiryTriage: QueueTriage = async (ref) => {
-  const [{ enqueueOneShot }, { QUEUE_NAMES }] = await Promise.all([
+  const [{ enqueueOneShot }, { QUEUE_NAMES, DEFAULT_QUEUE_CONFIGS }] = await Promise.all([
     import('../../lib/queue-producer.js'),
     import('@intelliflow/platform/queues/types'),
   ]);
@@ -106,7 +106,11 @@ export const enqueueEnquiryTriage: QueueTriage = async (ref) => {
     QUEUE_NAMES.AI_ENQUIRY_TRIAGE,
     'triage',
     { tenantId: ref.tenantId, emailRecordId: ref.recordId },
-    { jobId: triageJobId(ref) }
+    {
+      // The queue's own retry and backoff (BullMQ alone would try once), then this record's id.
+      ...DEFAULT_QUEUE_CONFIGS[QUEUE_NAMES.AI_ENQUIRY_TRIAGE]?.defaultJobOptions,
+      jobId: triageJobId(ref),
+    }
   );
 };
 
@@ -319,22 +323,23 @@ async function settleOne(
         data: { leadId, tenantId, author: 'System', content: note },
       });
     }
+    // The source's own time and who made it, once, as the website intake does. Inside the
+    // transaction, so a retry cannot find the mail linked and the lead unstamped.
+    await stampLead(
+      tx,
+      leadId,
+      tenantId,
+      {
+        receivedAt: record.createdAt,
+        actor: normaliseActor('likely_human', 'email-triage:new_enquiry'),
+      },
+      { existingLead: existed }
+    );
     return true;
   });
   if (!linked) return 'done';
-  // The source's own time (the mail's) and who made it, once, as the website intake does.
-  await stampLead(
-    deps.prisma,
-    leadId,
-    tenantId,
-    {
-      receivedAt: record.createdAt,
-      actor: normaliseActor('likely_human', 'email-triage:new_enquiry'),
-    },
-    { existingLead: existed }
-  );
   report.linked += 1;
-  report.leadsCreated += 1;
+  if (!existed) report.leadsCreated += 1;
   queueEnquiryLeadScoring(deps.queueLeadAi, {
     leadId,
     tenantId,
