@@ -13,14 +13,14 @@ import type { MailboxDto, OAuthProvidersAvailableDto } from '@intelliflow/valida
 import { trpc } from '@/lib/trpc';
 import { SectionHeader } from '@/components/shared/section-header';
 import { mailboxErrorMessage } from '@/components/email/send-errors';
-import { oauthProviderKey, oauthSendOnlyKey } from '../../oauth/oauth-session';
+import { oauthProviderKey, oauthReadCheckKey, oauthSendOnlyKey } from '../../oauth/oauth-session';
 import { connectionFailureHelp } from './connection-help';
 import { oneClickNotYet, providerByServer } from './mailbox-providers';
 import { SmtpHostingNotice } from './SmtpHostingNotice';
 import { SendFromHint, type HintProvider } from './SendFromHint';
 import { calendarSyncLine } from './calendar-sync-status';
 import { historyImportLine, inboxSyncLine } from './inbox-sync-status';
-import { GoogleAdminTrust } from './GoogleAdminTrust';
+import { GoogleAdminTrust, PersonalGmailNotice } from './GoogleAdminTrust';
 import { GoogleCalendarAccess } from './GoogleCalendarAccess';
 
 // Loaded on demand: most users connect with Google or Microsoft (C-FE5).
@@ -63,6 +63,13 @@ export interface MailboxConnectionProps {
   googleClientId?: string | null;
 }
 
+/** Google refused reading for this mailbox (an untrusting Workspace domain, or a personal address). */
+function readBlocked(mailbox: MailboxDto | null): boolean {
+  return (
+    mailbox?.replySync === 'NEEDS_ADMIN_TRUST' || mailbox?.replySync === 'UNAVAILABLE_PERSONAL'
+  );
+}
+
 /** Google Calendar line under a healthy mailbox: the reconnect card, or when it last synced. */
 function CalendarSyncSection({
   mailbox,
@@ -77,7 +84,7 @@ function CalendarSyncSection({
   pending: boolean;
   onConnect: () => void;
 }>) {
-  if (mailbox.calendarSync === 'NEEDS_RECONNECT' && mailbox.replySync !== 'NEEDS_ADMIN_TRUST') {
+  if (mailbox.calendarSync === 'NEEDS_RECONNECT' && !readBlocked(mailbox)) {
     return (
       <GoogleCalendarAccess
         reconnect
@@ -132,19 +139,25 @@ export function MailboxConnection({
   const connected = mailbox !== null && mailbox.status !== 'DISCONNECTED';
   const broken = mailbox?.status === 'ERROR';
 
-  /** `sendOnly` (Google): sign in for sending only, when the domain blocks reading (MVP-011). */
-  const startOAuth = async (provider: Provider, sendOnly = false) => {
+  /**
+   * `sendOnly` (Google): sign in for sending only, when the domain blocks reading (MVP-011).
+   * `readCheck` (Google): "Check again", ask only for the read permissions to find out whether the
+   * admin has trusted Aurora since.
+   */
+  const startOAuth = async (provider: Provider, sendOnly = false, readCheck = false) => {
     setError(null);
     try {
       const { url } = await oauthStart.mutateAsync({
         provider,
         scope,
         ...(sendOnly ? { sendOnly: true } : {}),
+        ...(readCheck ? { readCheck: true } : {}),
       });
       const state = new URL(url).searchParams.get('state');
       if (state) {
         sessionStorage.setItem(oauthProviderKey(state), provider);
         if (sendOnly) sessionStorage.setItem(oauthSendOnlyKey(state), '1');
+        if (readCheck) sessionStorage.setItem(oauthReadCheckKey(state), '1');
       }
       window.location.assign(url);
     } catch (e) {
@@ -268,15 +281,20 @@ export function MailboxConnection({
           idPrefix={prefix}
           clientId={googleClientId}
           lead="This Google mailbox is connected for sending only."
-          onRetry={providersAvailable.GMAIL ? () => void startOAuth('GMAIL') : undefined}
+          onCheckAgain={
+            providersAvailable.GMAIL ? () => void startOAuth('GMAIL', false, true) : undefined
+          }
           pending={oauthStart.isPending}
         />
+      )}
+      {connected && !broken && mailbox?.replySync === 'UNAVAILABLE_PERSONAL' && (
+        <PersonalGmailNotice idPrefix={prefix} />
       )}{' '}
       {/* The admin-trust card above already covers a domain that blocks reading: it blocks the calendar too. */}
       {connected &&
         !broken &&
         mailbox?.calendarAccess === 'NOT_GRANTED' &&
-        mailbox.replySync !== 'NEEDS_ADMIN_TRUST' && (
+        !readBlocked(mailbox) && (
           <GoogleCalendarAccess
             idPrefix={prefix}
             onConnect={providersAvailable.GMAIL ? () => void startOAuth('GMAIL') : undefined}
@@ -331,6 +349,11 @@ export function MailboxConnection({
                   onSendOnly={() => void startOAuth('GMAIL', true)}
                   pending={oauthStart.isPending}
                 />
+                <p className="mt-2 text-xs text-muted-foreground" data-testid="personal-gmail-hint">
+                  Using a personal @gmail.com address? There is no admin to ask. Connect for sending
+                  only: sending works, and reading your replies is not available for personal Gmail
+                  yet.
+                </p>
               </div>
             </details>
           )}
@@ -382,6 +405,9 @@ export function MailboxConnection({
         <SmtpMailboxForm
           scope={scope}
           mailbox={mailbox}
+          microsoftAvailable={providersAvailable.MICROSOFT}
+          onConnectMicrosoft={() => void startOAuth('MICROSOFT')}
+          connectPending={oauthStart.isPending}
           onSaved={() => {
             setEditing(false);
             setResult(null);

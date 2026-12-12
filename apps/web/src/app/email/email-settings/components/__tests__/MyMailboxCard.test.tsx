@@ -28,9 +28,19 @@ vi.mock('../SendFromHint', () => ({
   ),
 }));
 vi.mock('../SmtpMailboxForm', () => ({
-  SmtpMailboxForm: (p: { scope: string; onSaved: (d: unknown) => void; onCancel: () => void }) => (
+  SmtpMailboxForm: (p: {
+    scope: string;
+    onSaved: (d: unknown) => void;
+    onCancel: () => void;
+    microsoftAvailable?: boolean;
+    onConnectMicrosoft?: () => void;
+  }) => (
     <div data-testid="smtp-form">
       form for {p.scope}
+      <span data-testid="microsoft-available">{String(p.microsoftAvailable)}</span>
+      <button type="button" onClick={p.onConnectMicrosoft}>
+        stub connect microsoft
+      </button>
       <button type="button" onClick={() => p.onSaved({})}>
         stub save
       </button>
@@ -122,6 +132,28 @@ describe('MyMailboxCard', () => {
       screen.getByText("One-click Microsoft and Zoho Mail sign-in isn't available yet.")
     ).toBeVisible();
     expect(screen.getByRole('button', { name: 'Connect Google' })).toBeEnabled();
+  });
+
+  it('hands the form what it needs to offer Microsoft sign-in for Outlook, Hotmail or Live', async () => {
+    api.oauthStart.mutateAsync.mockResolvedValue({
+      url: 'https://login.microsoft.example.invalid/authorize?state=m1',
+    });
+    renderCard({ providersAvailable: { GMAIL: true, MICROSOFT: true, ZOHO: false } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set Up Mailbox' }));
+    expect(await screen.findByTestId('microsoft-available')).toHaveTextContent('true');
+    fireEvent.click(await screen.findByRole('button', { name: 'stub connect microsoft' }));
+    await waitFor(() =>
+      expect(api.oauthStart.mutateAsync).toHaveBeenCalledWith({
+        provider: 'MICROSOFT',
+        scope: 'USER',
+      })
+    );
+  });
+
+  it('tells the form Microsoft sign-in is off when it is not set up', async () => {
+    renderCard();
+    fireEvent.click(screen.getByRole('button', { name: 'Set Up Mailbox' }));
+    expect(await screen.findByTestId('microsoft-available')).toHaveTextContent('false');
   });
 
   it('offers Connect Zoho Mail once Zoho is configured, and starts its sign-in', async () => {

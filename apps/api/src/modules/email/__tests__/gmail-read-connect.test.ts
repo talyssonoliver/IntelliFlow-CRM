@@ -165,6 +165,23 @@ describe('connectStartUrl / googleClientId', () => {
     expect(zoho.authorizationUrl).toHaveBeenCalledWith(pkce);
   });
 
+  it('passes readCheck to Google only, and sendOnly wins over it', () => {
+    const other = {
+      ...googleClient([]),
+      authorizationUrl: vi.fn(() => 'https://x.example.invalid'),
+    };
+    const t = {
+      oauth: (p: string) => (p === 'GMAIL' ? google : other),
+      zoho: other,
+    } as unknown as MailboxTransports;
+    connectStartUrl(t, 'GMAIL', { ...pkce, readCheck: true });
+    expect(google.authorizationUrl).toHaveBeenLastCalledWith({ ...pkce, readCheck: true });
+    connectStartUrl(t, 'GMAIL', { ...pkce, sendOnly: true, readCheck: true });
+    expect(google.authorizationUrl).toHaveBeenLastCalledWith({ ...pkce, sendOnly: true });
+    connectStartUrl(t, 'MICROSOFT', { ...pkce, readCheck: true });
+    expect(other.authorizationUrl).toHaveBeenLastCalledWith(pkce);
+  });
+
   it('reads the client id from the Google client', () => {
     expect(googleClientId(transports() as unknown as MailboxTransports)).toBe(CLIENT_ID);
     expect(googleClientId(transports(null) as unknown as MailboxTransports)).toBeNull();

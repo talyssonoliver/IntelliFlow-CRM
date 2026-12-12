@@ -18,20 +18,14 @@ import {
   type MailAttachmentMeta,
   type MailContent,
 } from './mail-content';
+import { isGraphOriginUrl, microsoftEndpoints } from './oauth-endpoints';
 
-const GRAPH_HOST = 'graph.microsoft.com';
-const GRAPH_ME = `https://${GRAPH_HOST}/v1.0/me`;
 /** Pages of the attachments list followed at most. */
 const MAX_LIST_PAGES = 5;
 
 /** True for an https URL on Graph's own host: the only place the token may go. */
 function isGraphUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' && parsed.hostname === GRAPH_HOST;
-  } catch {
-    return false;
-  }
+  return isGraphOriginUrl(url);
 }
 const REQUEST_TIMEOUT_MS = 30_000;
 const IMMUTABLE = 'IdType="ImmutableId"';
@@ -57,7 +51,7 @@ async function graphGet(
   path: string,
   prefer: string
 ): Promise<Response> {
-  return graphGetUrl(fetchImpl, accessToken, `${GRAPH_ME}${path}`, prefer);
+  return graphGetUrl(fetchImpl, accessToken, `${microsoftEndpoints().graphMe}${path}`, prefer);
 }
 
 async function graphGetUrl(
@@ -135,7 +129,7 @@ async function readAttachmentList(
   id: string
 ): Promise<MailAttachmentMeta[]> {
   const read = async (select: string): Promise<MailAttachmentMeta[]> => {
-    let url = `${GRAPH_ME}/messages/${id}/attachments?$select=${select}&$top=${String(MAX_ATTACHMENTS_PER_MAIL)}`;
+    let url = `${microsoftEndpoints().graphMe}/messages/${id}/attachments?$select=${select}&$top=${String(MAX_ATTACHMENTS_PER_MAIL)}`;
     const found: MailAttachmentMeta[] = [];
     // Graph may split the list across pages: follow its own next links (and only those) until
     // enough usable attachments are collected or the list ends.

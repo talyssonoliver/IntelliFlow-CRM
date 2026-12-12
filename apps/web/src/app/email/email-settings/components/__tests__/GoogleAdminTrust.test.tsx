@@ -101,11 +101,27 @@ describe('a Google mailbox that sends only (MVP-011)', () => {
     expect(screen.queryByTestId('inbox-sync-status')).not.toBeInTheDocument();
   });
 
-  it('connects again with reading once the admin has trusted Aurora', async () => {
+  it('re-tests reading with Check again once the admin has trusted Aurora, keeping the mailbox', async () => {
     renderCard({ mailbox: gmailMailbox() });
-    fireEvent.click(screen.getByRole('button', { name: 'Connect again' }));
+    expect(screen.queryByRole('button', { name: 'Connect again' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
-    expect(api.oauthStart.mutateAsync).toHaveBeenCalledWith({ provider: 'GMAIL', scope: 'USER' });
+    expect(api.oauthStart.mutateAsync).toHaveBeenCalledWith({
+      provider: 'GMAIL',
+      scope: 'USER',
+      readCheck: true,
+    });
+    // The return page needs to know this was a re-test, to say "still blocked" and not "failed".
+    expect(sessionStorage.getItem('email-oauth-read-check:g1')).toBe('1');
+    expect(sessionStorage.getItem('email-oauth-send-only:g1')).toBeNull();
+  });
+
+  it('does not offer Check again when Google is not set up on this server', () => {
+    renderCard({
+      mailbox: gmailMailbox(),
+      providersAvailable: { GMAIL: false, MICROSOFT: true, ZOHO: false },
+    });
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
   });
 
   it('shows the sync line instead once Google granted reading', () => {
@@ -121,7 +137,47 @@ describe('a Google mailbox that sends only (MVP-011)', () => {
   });
 });
 
+describe('a personal @gmail.com mailbox that sends only (MVP-011)', () => {
+  const personal = () =>
+    gmailMailbox({
+      fromAddress: 'sam@gmail.com',
+      accountAddress: 'sam@gmail.com',
+      replySync: 'UNAVAILABLE_PERSONAL',
+    });
+
+  it('says sending works and reading replies is not available yet, with no admin to ask', () => {
+    renderCard({ mailbox: personal() });
+    const notice = screen.getByTestId('personal-gmail-notice');
+    expect(notice).toHaveTextContent(
+      'Sending works. Reading your replies is not available for personal Gmail yet.'
+    );
+    expect(notice).toHaveTextContent('there is no administrator');
+    expect(screen.queryByTestId('google-admin-trust')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ask your Google Workspace admin/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
+  });
+
+  it('keeps sending available: still connected, tested and disconnectable', () => {
+    renderCard({ mailbox: personal() });
+    expect(screen.getByText('Connected')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Test Connection' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
+  });
+
+  it('has no axe violations', async () => {
+    const { container } = renderCard({ mailbox: personal() });
+    expect((await axe.run(container)).violations).toEqual([]);
+  });
+});
+
 describe('when Google blocks the sign-in (MVP-011)', () => {
+  it('tells a personal Gmail user there is no admin to ask, and to connect for sending only', () => {
+    renderCard();
+    expect(screen.getByTestId('personal-gmail-hint')).toHaveTextContent(
+      'Using a personal @gmail.com address? There is no admin to ask.'
+    );
+  });
+
   it('offers the admin steps and a sign-in for sending only', async () => {
     renderCard();
     const help = screen.getByTestId('google-blocked-help');

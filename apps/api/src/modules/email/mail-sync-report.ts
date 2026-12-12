@@ -71,13 +71,57 @@ export function logFailure(
   });
 }
 
-/** The line logged after a mailbox round. */
+/**
+ * MVP-011 KPI: what became of the mail received in the Inbox. `linked` went onto an existing lead or
+ * contact (a known sender), `enquiries` opened a new lead, `unmatched` came from nobody in the CRM and
+ * did not look like an enquiry, `alreadyLogged` was in the CRM already, `otherSkipped` was the
+ * mailbox had no sender for, restricted or refused as data. The log cannot say which `unmatched` mail
+ * came from a known person (that is what the labelled corpus in mail-sync-match-rate.test.ts
+ * measures); it shows the three-way split per tenant. Counts only.
+ */
+export interface MatchStats {
+  linked: number;
+  enquiries: number;
+  unmatched: number;
+  alreadyLogged: number;
+  otherSkipped: number;
+}
+
+export function matchStatsOf(inbox: FolderTally): MatchStats {
+  const n = (outcome: string) => inbox[outcome] ?? 0;
+  const enquiries = n('enquiry');
+  return {
+    linked: n('stored') - enquiries,
+    enquiries,
+    unmatched: n('unmatched'),
+    alreadyLogged: n('duplicate'),
+    otherSkipped: n('own') + n('restricted') + n('rejected'),
+  };
+}
+
+/** Adds rounds together, so a tenant's mailboxes (or days) make one set of counts. */
+export function mergeMatchStats(a: MatchStats, b: MatchStats): MatchStats {
+  return {
+    linked: a.linked + b.linked,
+    enquiries: a.enquiries + b.enquiries,
+    unmatched: a.unmatched + b.unmatched,
+    alreadyLogged: a.alreadyLogged + b.alreadyLogged,
+    otherSkipped: a.otherSkipped + b.otherSkipped,
+  };
+}
+
+/**
+ * The line logged after a mailbox round. With the tenant it also carries the Inbox's match counts,
+ * so the KPI is read per tenant from the log (the mailbox id says which mailbox).
+ */
 export function logRound(
   mailboxId: string,
   kind: string,
   tallies: Record<string, FolderTally>,
   complete: boolean,
-  log: Pick<Console, 'info'> = console
+  log: Pick<Console, 'info'> = console,
+  tenantId?: string
 ): void {
-  log.info('[email] inbox sync done', { mailboxId, kind, ...tallies, complete });
+  const match = tenantId && tallies.inbox ? { tenantId, match: matchStatsOf(tallies.inbox) } : {};
+  log.info('[email] inbox sync done', { mailboxId, kind, ...tallies, complete, ...match });
 }

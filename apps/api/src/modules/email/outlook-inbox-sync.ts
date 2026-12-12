@@ -357,6 +357,7 @@ async function syncFolder(
       countOutcome(tally, 'left', round.messages.length - index);
       return { ...round, cursor: startedFrom, complete: false };
     }
+    const leadsBefore = run.report.leadsCreated;
     const outcome = await storeSyncedMessage(
       deps,
       mailbox,
@@ -373,6 +374,9 @@ async function syncFolder(
       return { ...round, cursor: startedFrom, complete: false };
     }
     countOutcome(tally, outcome);
+    // MVP-011 KPI: a stored mail that opened a new lead is an enquiry, not a match on a known sender.
+    if (outcome === 'stored' && run.report.leadsCreated > leadsBefore)
+      countOutcome(tally, 'enquiry');
     if (outcome === 'stored') run.report.stored += 1;
     else run.report.skipped += 1;
   }
@@ -470,7 +474,14 @@ async function syncMailbox(
       syncFailureCount: 0,
       ...lookback.data,
     });
-    logRound(claim.id, mailbox.kind, tallies, inbox.complete && sent.complete);
+    logRound(
+      claim.id,
+      mailbox.kind,
+      tallies,
+      inbox.complete && sent.complete,
+      console,
+      mailbox.tenantId
+    );
   } catch (error) {
     report.failures += 1;
     const failures = mailbox.syncFailureCount + 1;

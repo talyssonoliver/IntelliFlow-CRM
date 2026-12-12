@@ -472,7 +472,12 @@ export const emailMailboxRouter = createTRPCRouter({
           expiresAt: new Date(Date.now() + EMAIL_LIMITS.oauthStateTtlMinutes * 60_000),
         },
       });
-      const consent = { state, codeChallenge: challenge, sendOnly: input.sendOnly === true };
+      const consent = {
+        state,
+        codeChallenge: challenge,
+        sendOnly: input.sendOnly === true,
+        readCheck: input.readCheck === true,
+      };
       const url = connectStartUrl(transports, input.provider, consent);
       if (!url) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Not configured.' });
       return { url };
