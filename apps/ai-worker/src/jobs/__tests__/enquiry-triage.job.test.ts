@@ -1,19 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { db, triageEnquiryMail, writeIfQueuedAddressStillClear } = vi.hoisted(() => ({
-  db: {
-    emailRecord: { findFirst: vi.fn(), updateMany: vi.fn() },
-    $transaction: vi.fn(),
-  },
-  triageEnquiryMail: vi.fn(),
-  writeIfQueuedAddressStillClear: vi.fn(),
-}));
+const { db, triageEnquiryMail, writeIfQueuedAddressStillClear, queuedAddressBlocked } = vi.hoisted(
+  () => ({
+    db: {
+      emailRecord: { findFirst: vi.fn(), updateMany: vi.fn() },
+      $transaction: vi.fn(),
+    },
+    triageEnquiryMail: vi.fn(),
+    writeIfQueuedAddressStillClear: vi.fn(),
+    queuedAddressBlocked: vi.fn(),
+  })
+);
 vi.mock('@intelliflow/db', () => ({ prisma: db }));
 vi.mock('../../chains/enquiry-triage.chain.js', () => ({
   triageEnquiryMail,
   ENQUIRY_TRIAGE_MODEL_VERSION: 'enquiry-triage-v1',
 }));
-vi.mock('../../lib/data-request-guard', () => ({ writeIfQueuedAddressStillClear }));
+vi.mock('../../lib/data-request-guard', () => ({
+  writeIfQueuedAddressStillClear,
+  queuedAddressBlocked,
+}));
 
 import { processEnquiryTriageJob, EnquiryTriageJobDataSchema } from '../enquiry-triage.job';
 
@@ -49,6 +55,7 @@ describe('processEnquiryTriageJob', () => {
     vi.clearAllMocks();
     written = [];
     db.emailRecord.findFirst.mockResolvedValue(record);
+    queuedAddressBlocked.mockResolvedValue(false);
     // The guarded write runs the callback with a transaction client whose updateMany records the data.
     writeIfQueuedAddressStillClear.mockImplementation(async (_p, _job, write) => {
       const tx = {
@@ -178,5 +185,22 @@ describe('processEnquiryTriageJob', () => {
     });
     writeIfQueuedAddressStillClear.mockResolvedValueOnce({ written: false, reason: 'RESTRICTED' });
     expect(await processEnquiryTriageJob(job())).toEqual({ skipped: true });
+  });
+
+  it('never sends a restricted or erased sender to the model, and takes the mail off the queue', async () => {
+    queuedAddressBlocked.mockResolvedValue(true);
+    db.emailRecord.updateMany.mockResolvedValue({ count: 1 });
+    const result = await processEnquiryTriageJob(job());
+    expect(result).toEqual({ status: 'NEEDS_LOOK' });
+    expect(triageEnquiryMail).not.toHaveBeenCalled();
+    expect(db.emailRecord.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'rec-1', tenantId: 'tenant-a', triageStatus: 'PENDING' },
+        data: expect.objectContaining({
+          triageStatus: 'NEEDS_LOOK',
+          triageReason: 'sender-restricted',
+        }),
+      })
+    );
   });
 });

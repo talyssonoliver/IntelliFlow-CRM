@@ -63,12 +63,22 @@ export interface EvalReport {
 const ratio = (n: number, d: number): number | null => (d === 0 ? null : n / d);
 const squash = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
 
-/** A returned value matches the stated one when one holds the other (ignoring case and spacing). */
-export function valueMatches(got: string | null | undefined, stated: string): boolean {
+/**
+ * A returned value matches the stated one. Phone and postcode must be equal once whitespace and
+ * punctuation are removed and case is folded (a number that merely contains the stated one is
+ * wrong); the work may contain the stated words or be contained by them.
+ */
+export function valueMatches(
+  got: string | null | undefined,
+  stated: string,
+  field: ScoredField = 'work'
+): boolean {
   if (!got) return false;
   const g = squash(got);
   const s = squash(stated);
-  return g.length > 0 && s.length > 0 && (g.includes(s) || s.includes(g));
+  if (g.length === 0 || s.length === 0) return false;
+  if (field === 'phone' || field === 'postcode') return g === s;
+  return g.includes(s) || s.includes(g);
 }
 
 function emptyConfusionRow(): Record<TriageClass | 'needs_look', number> {
@@ -90,7 +100,7 @@ function scoreFields(
     const got = outcome.triageClass === 'new_enquiry' ? outcome.extraction[field] : null;
     if (stated) {
       fields[field].stated += 1;
-      if (valueMatches(got, stated)) fields[field].correct += 1;
+      if (valueMatches(got, stated, field)) fields[field].correct += 1;
     } else if (got) {
       invented += 1;
     }

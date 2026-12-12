@@ -20,7 +20,7 @@ import { prisma } from '@intelliflow/db';
 import { recordIdSchema } from '@intelliflow/validators/record-id';
 import { prefilterMail, settleClassification, type TriageClass } from '@intelliflow/domain';
 import { triageEnquiryMail } from '../chains/enquiry-triage.chain.js';
-import { writeIfQueuedAddressStillClear } from '../lib/data-request-guard';
+import { queuedAddressBlocked, writeIfQueuedAddressStillClear } from '../lib/data-request-guard';
 
 const logger = pino({ name: 'enquiry-triage-job', level: process.env['LOG_LEVEL'] ?? 'info' });
 
@@ -108,6 +108,24 @@ export async function processEnquiryTriageJob(
       },
       { status: 'CLASSIFIED', triageClass: hit.triageClass }
     );
+  }
+
+  // A person whose data is restricted or erased is never read by the model. The mail leaves the
+  // queue for a person (no personal data is written, so no address lock is needed).
+  if (await queuedAddressBlocked(prisma as never, tenantId, record.fromEmail)) {
+    await prisma.emailRecord.updateMany({
+      where: { id: record.id, tenantId, triageStatus: 'PENDING' },
+      data: {
+        triageStatus: 'NEEDS_LOOK',
+        triageClass: null,
+        triageConfidence: null,
+        triageReason: 'sender-restricted',
+        triageModel: null,
+        triagedAt: new Date(),
+      },
+    });
+    logger.info({ emailRecordId, tenantId }, 'enquiry-triage skipped: sender is restricted');
+    return { status: 'NEEDS_LOOK' };
   }
 
   const fromName = (record.metadata as { fromName?: unknown } | null)?.fromName;

@@ -7,12 +7,15 @@
  * This calls the tenant's real model (createLLMForTenant: its config, the monthly budget guard and
  * the purpose ceiling) once per email, so it costs money. It is NOT run by the tests or CI; it is run
  * by hand, on production, under the capped-run rule. The corpus is made up (*.example.invalid), so
- * no customer data is sent. Cost is the month-to-date spend the budget guard keeps, before and
- * after; it prints "not measured" when the guard has no reading (no Redis store).
+ * no customer data is sent. Like the worker, it registers the Redis monthly budget store first (a
+ * paid call is refused without one); cost is the shared month total after the run less the total
+ * before it, read after the store is registered; "not measured" when it cannot be read. The Redis
+ * connection is closed at the end.
  */
+import { createRequire } from 'node:module';
 import { settleClassification } from '@intelliflow/domain';
 import { triageEnquiryMail } from '../chains/enquiry-triage.chain';
-import { monthToDateUsd } from '../lib/monthly-budget';
+import { openEvalBudget, redisOptionsFromEnv, type EvalRedis } from '../eval/enquiry-triage.budget';
 import { ENQUIRY_TRIAGE_CORPUS } from '../__fixtures__/enquiry-triage.corpus';
 import { formatReport, scoreEval, type Case } from '../eval/enquiry-triage.scoring';
 
@@ -25,7 +28,28 @@ async function main(): Promise<void> {
   if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit must be a positive integer');
 
   const mails = ENQUIRY_TRIAGE_CORPUS.slice(0, limit);
-  const before = monthToDateUsd();
+  // The worker's Redis connection, as ai-worker.ts opens it (ioredis is a transitive dependency).
+  const IORedis = createRequire(`${process.cwd()}/package.json`)('ioredis') as {
+    default?: unknown;
+  } & Record<string, unknown>;
+  const RedisCtor = (IORedis.default ?? IORedis) as new (
+    opts: Record<string, unknown>
+  ) => EvalRedis;
+  const budget = await openEvalBudget(
+    new RedisCtor({ ...redisOptionsFromEnv(), maxRetriesPerRequest: 3 })
+  );
+  try {
+    await run(tenantId, mails, budget);
+  } finally {
+    await budget.close();
+  }
+}
+
+async function run(
+  tenantId: string,
+  mails: typeof ENQUIRY_TRIAGE_CORPUS,
+  budget: Awaited<ReturnType<typeof openEvalBudget>>
+): Promise<void> {
   const cases: Case[] = [];
   for (const mail of mails) {
     const result = await triageEnquiryMail({
@@ -55,9 +79,7 @@ async function main(): Promise<void> {
             },
     });
   }
-  const after = monthToDateUsd();
-  const cost = before !== null && after !== null ? Math.max(0, after - before) : null;
-  console.log(formatReport(scoreEval(cases, cost)));
+  console.log(formatReport(scoreEval(cases, await budget.spentUsd())));
 }
 
 main().catch((error) => {

@@ -45,12 +45,19 @@ const cases: Case[] = [
 
 describe('valueMatches', () => {
   it('ignores case, spacing and punctuation, and accepts one containing the other', () => {
-    expect(valueMatches('07700900123', '07700 900123')).toBe(true);
-    expect(valueMatches('Boiler repair at the house', 'boiler repair')).toBe(true);
-    expect(valueMatches('sw1a1aa', 'SW1A 1AA')).toBe(true);
+    expect(valueMatches('07700900123', '07700 900123', 'phone')).toBe(true);
+    expect(valueMatches('Boiler repair at the house', 'boiler repair', 'work')).toBe(true);
+    expect(valueMatches('sw1a1aa', 'SW1A 1AA', 'postcode')).toBe(true);
+    expect(valueMatches('(07700) 900-123', '07700 900123', 'phone')).toBe(true);
+  });
+  it('needs a phone or postcode to be equal, not merely to contain the stated one', () => {
+    expect(valueMatches('07700 9001234', '07700 900123', 'phone')).toBe(false);
+    expect(valueMatches('SW1A 1AAB', 'SW1A 1AA', 'postcode')).toBe(false);
+    expect(valueMatches('Flat 2, SW1A 1AA', 'SW1A 1AA', 'postcode')).toBe(false);
+    expect(valueMatches('SW1A 1AA', 'SW1A 1AAB', 'postcode')).toBe(false);
   });
   it('rejects a different value, an empty one or null', () => {
-    expect(valueMatches('E1 6AN', 'SW1A 1AA')).toBe(false);
+    expect(valueMatches('E1 6AN', 'SW1A 1AA', 'postcode')).toBe(false);
     expect(valueMatches('', 'x')).toBe(false);
     expect(valueMatches(null, 'x')).toBe(false);
   });
