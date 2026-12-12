@@ -26,7 +26,7 @@ vi.mock('@/lib/auth/AuthContext', () => ({
 }));
 
 import OAuthCallbackContent from '../OAuthCallbackContent';
-import { oauthProviderKey, oauthSendOnlyKey } from '../../oauth-session';
+import { oauthProviderKey, oauthReadCheckKey, oauthSendOnlyKey } from '../../oauth-session';
 
 const STATE = 's'.repeat(43);
 const CODE = 'c'.repeat(30);
@@ -116,6 +116,26 @@ describe('OAuthCallbackContent', () => {
       expect(nav.replace).toHaveBeenCalledWith('/email/email-settings?error=google-denied')
     );
     expect(complete.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('says a refused Check again is still blocked, and forgets the sign-in', async () => {
+    sessionStorage.setItem(oauthProviderKey(STATE), 'GMAIL');
+    sessionStorage.setItem(oauthReadCheckKey(STATE), '1');
+    renderAt(`error=access_denied&state=${STATE}`);
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/email/email-settings?error=google-still-blocked')
+    );
+    expect(complete.mutateAsync).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(oauthReadCheckKey(STATE))).toBeNull();
+  });
+
+  it('does not call a refused Check again on another provider "still blocked"', async () => {
+    sessionStorage.setItem(oauthProviderKey(STATE), 'MICROSOFT');
+    sessionStorage.setItem(oauthReadCheckKey(STATE), '1');
+    renderAt(`error=access_denied&state=${STATE}`);
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/email/email-settings?error=denied')
+    );
   });
 
   it('explains an incomplete link, with a way back', async () => {

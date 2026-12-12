@@ -25,6 +25,7 @@ import { connectionFailureHelp } from './connection-help';
 import {
   isPersonalMicrosoftAddress,
   MICROSOFT_PERSONAL_ADDRESS_MESSAGE,
+  microsoftPersonalAddressMessage,
   providerById,
   providerByServer,
   type MailboxProvider,
@@ -257,6 +258,17 @@ function settleAddressErrors(errors: Partial<Record<Field, string>>, draft: Draf
   if (!draft.imapUsernameEdited) delete errors.imapUsername;
 }
 
+/** The personal-Microsoft message says what to do instead, which depends on Microsoft sign-in being set up. */
+function withMicrosoftWording<T extends Partial<Record<Field, string>>>(
+  errors: T,
+  microsoftAvailable: boolean
+): T {
+  if (!microsoftAvailable || errors.fromAddress !== MICROSOFT_PERSONAL_ADDRESS_MESSAGE) {
+    return errors;
+  }
+  return { ...errors, fromAddress: microsoftPersonalAddressMessage(true) };
+}
+
 function validate(draft: Draft, scope: Scope, stored: MailboxDto | null) {
   const provider = providerById(draft.provider);
   const account = { ...draft.account, password: tidySecret(draft.account.password, provider) };
@@ -354,6 +366,10 @@ export interface SmtpMailboxFormProps {
   mailbox: MailboxDto | null;
   onSaved: (mailbox: MailboxDto) => void;
   onCancel: () => void;
+  /** Microsoft sign-in is set up on this server: Outlook, Hotmail and Live use it, not a password. */
+  microsoftAvailable?: boolean;
+  onConnectMicrosoft?: () => void;
+  connectPending?: boolean;
 }
 
 export function SmtpMailboxForm({
@@ -361,6 +377,9 @@ export function SmtpMailboxForm({
   mailbox,
   onSaved,
   onCancel,
+  microsoftAvailable = false,
+  onConnectMicrosoft,
+  connectPending = false,
 }: Readonly<SmtpMailboxFormProps>) {
   const prefix = scope === 'USER' ? 'my' : 'company';
   const fieldId = (field: Field) => `${prefix}-${fieldSuffix(field)}`;
@@ -373,7 +392,7 @@ export function SmtpMailboxForm({
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const stored = mailbox?.kind === 'SMTP' ? mailbox : null;
-  const errors = stillWrong(marked, draft, scope, stored);
+  const errors = withMicrosoftWording(stillWrong(marked, draft, scope, stored), microsoftAvailable);
 
   // Opening the form moves focus into it (the button that opened it is gone).
   const [openingProvider] = useState(draft.provider ?? 'custom');
@@ -501,12 +520,23 @@ export function SmtpMailboxForm({
       className="space-y-4"
       aria-label="Mailbox settings"
     >
-      <ProviderPicker idPrefix={prefix} value={draft.provider} onChange={chooseProvider} />
+      <ProviderPicker
+        idPrefix={prefix}
+        value={draft.provider}
+        onChange={chooseProvider}
+        microsoftAvailable={microsoftAvailable}
+      />
       <div ref={nextStepRef} aria-hidden="true" />
 
       {noSettings ? (
         <>
-          {draft.provider === 'microsoft-personal' && <MicrosoftPersonalGuide />}
+          {draft.provider === 'microsoft-personal' && (
+            <MicrosoftPersonalGuide
+              available={microsoftAvailable}
+              onConnect={onConnectMicrosoft}
+              pending={connectPending}
+            />
+          )}
           <div className="flex justify-end">
             <Button type="button" variant="outline" size="sm" onClick={onCancel}>
               Cancel
