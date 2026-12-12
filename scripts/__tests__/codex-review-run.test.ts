@@ -373,14 +373,15 @@ describe('createGate: rounds, delta and the limit', () => {
     });
     const g = gate(dir);
     g.run();
-    const prompt = String(g.codex.mock.calls[0][0]);
+    // call 0 is the re-check of the carried finding, call 1 the review of the new hunks
+    const prompt = String(g.codex.mock.calls[1][0]);
     expect(prompt).toMatch(/round 2/);
     expect(prompt).toMatch(/Only hunks added or changed since the last reviewed round/);
     expect(prompt).toContain('v70 = 7070');
     expect(prompt).not.toContain('v5 = 555');
   });
 
-  it('calls no model when every hunk was reviewed, and the carried finding still fails the gate', () => {
+  it('reviews nothing again when every hunk was reviewed, and the carried finding still fails the gate', () => {
     const { dir, commit } = makeRepo({ [risky]: text(A1) });
     const first = gate(dir, {
       runCodexReviewer: vi.fn(() => ({
@@ -393,7 +394,9 @@ describe('createGate: rounds, delta and the limit', () => {
     commit({});
     const g = gate(dir);
     expect(g.run()).toBe(1);
-    expect(g.codex).not.toHaveBeenCalled();
+    // no review of the diff: the one call is the re-check of the carried finding
+    expect(g.codex).toHaveBeenCalledTimes(1);
+    expect(String(g.codex.mock.calls[0][0])).toMatch(/^RE-CHECK/);
     expect(g.metrics().at(-1)).toMatchObject({ mode: 'delta-empty', round: 0, tier: 'skip' });
   });
 
@@ -477,6 +480,123 @@ describe('createGate: rounds, delta and the limit', () => {
     });
     expect(g.run()).toBe(1);
     expect(g.out()).toMatch(/REVIEW_DEFERRED|INCOMPLETE_REVIEW/);
+  });
+});
+
+describe('createGate: a carried finding is re-checked until codex says it is resolved', () => {
+  const caller = 'apps/api/src/modules/billing/sync.ts';
+  const anchor = 'apps/api/src/security/encrypt.ts';
+  const broken = ['export const sync = () => send(row.connection.token);'];
+  const fixed = ['export const sync = () => send(topLevelRead(row.id).token);'];
+  const isRecheck = (input: string) => input.startsWith('RE-CHECK');
+  const ok = (stdout: string) => ({ status: 0, stdout, stderr: '' });
+  const verdicts = (...v: unknown[]) => JSON.stringify({ verdicts: v });
+  const resolved = {
+    id: 'F1',
+    status: 'resolved',
+    evidence: 'apps/api/src/modules/billing/sync.ts:1 reads through topLevelRead',
+  };
+  /** A reviewer that answers the re-check with `recheck` and finds nothing new in the diff. */
+  const answering = (recheck: () => object) =>
+    vi.fn((input: string) => (isRecheck(input) ? recheck() : ok(answer())));
+
+  /** Round 1 raises a finding anchored on `file`; then the caller is fixed in a new commit. */
+  function raised(file: string, over: Record<string, unknown> = {}, push = true) {
+    const repo = makeRepo(
+      { [caller]: text(broken) },
+      { 'README.md': 'base\n', [anchor]: text(A1) }
+    );
+    const first = gate(repo.dir, {
+      runCodexReviewer: vi.fn(() => ok(answer(finding({ file, line: 1, ...over })))),
+    });
+    expect(first.run()).toBe(1);
+    if (push) repo.commit({ [caller]: text(fixed) });
+    return repo;
+  }
+  const state = (dir: string) =>
+    JSON.parse(fs.readFileSync(path.join(dir, 'artifacts/codex-review/round-state.json'), 'utf8'))
+      .branches['feat/x'];
+
+  it('clears a finding anchored on a file the branch never changes once codex says resolved', () => {
+    const { dir } = raised(anchor, { evidence: 'sync.ts sends the nested read' });
+    const codex = answering(() => ok(verdicts(resolved)));
+    const g = gate(dir, { runCodexReviewer: codex });
+    expect(g.run()).toBe(0);
+    const prompt = String(codex.mock.calls.find(([input]) => isRecheck(String(input)))?.[0]);
+    expect(prompt).toContain('wrong-unit');
+    expect(prompt).toContain(anchor);
+    expect(prompt).toContain('topLevelRead(row.id)');
+    expect(prompt).toMatch(/still present/i);
+    expect(g.out()).toMatch(/re-check: F1 .* resolved/);
+    expect(state(dir)).toMatchObject({ rounds: 0, findings: [] });
+  });
+
+  it('re-checks a finding on an unchanged hunk of the diff when there is nothing new to review', () => {
+    const { dir, commit } = raised(caller, {}, false);
+    commit({});
+    const codex = answering(() => ok(verdicts(resolved)));
+    const g = gate(dir, { runCodexReviewer: codex });
+    expect(g.run()).toBe(0);
+    expect(codex).toHaveBeenCalledTimes(1);
+    expect(g.metrics().at(-1)).toMatchObject({ mode: 'delta-empty', round: 0, verdict: 'PASS' });
+  });
+
+  it.each([
+    ['says it is still present', () => ok(verdicts({ ...resolved, status: 'still_present' }))],
+    ['gives no evidence', () => ok(verdicts({ id: 'F1', status: 'resolved', evidence: ' ' }))],
+    ['cites no file and line', () => ok(verdicts({ ...resolved, evidence: 'looks fine now' }))],
+    ['answers about another finding', () => ok(verdicts({ ...resolved, id: 'F9' }))],
+    ['answers with a review instead of a verdict', () => ok(answer())],
+    ['fails', () => ({ status: 1, stdout: '', stderr: 'network error: ECONNRESET' })],
+    ['is capped', () => ({ status: 1, stdout: '', stderr: "You've hit your usage limit." })],
+  ])('keeps the finding open when codex %s, and never asks Claude', (_name, reply) => {
+    const { dir } = raised(anchor);
+    const g = gate(dir, { runCodexReviewer: answering(reply) });
+    expect(g.run()).toBe(1);
+    expect(g.claude).not.toHaveBeenCalled();
+    expect(state(dir).findings).toEqual([expect.objectContaining({ rule: 'wrong-unit' })]);
+  });
+
+  it('keeps it open when codex is not logged in, even where Claude may review', () => {
+    const { dir } = raised(anchor);
+    const g = gate(dir, { codexLoggedIn: () => false });
+    expect(g.run()).toBe(1);
+    expect(g.codex).not.toHaveBeenCalled();
+    expect(state(dir).findings).toHaveLength(1);
+  });
+
+  it('asks again on the same head after a failed re-check, and reuses a given answer', () => {
+    const { dir } = raised(anchor);
+    const down = answering(() => ({ status: 1, stdout: '', stderr: 'network error' }));
+    expect(gate(dir, { runCodexReviewer: down }).run()).toBe(1);
+    const back = gate(dir, { runCodexReviewer: answering(() => ok(verdicts(resolved))) });
+    expect(back.run()).toBe(0);
+    const again = gate(dir);
+    expect(again.run()).toBe(0);
+    expect(again.codex).not.toHaveBeenCalled();
+  });
+
+  it('counts the rounds as before', () => {
+    const { dir } = raised(anchor);
+    const still = () => answering(() => ok(verdicts({ ...resolved, status: 'still_present' })));
+    gate(dir, { runCodexReviewer: still() }).run();
+    expect(state(dir).rounds).toBe(2);
+  });
+
+  it('does not call a model for a carried finding that cannot block', () => {
+    const { dir, commit } = makeRepo({ [caller]: text(broken) });
+    gate(dir, {
+      runCodexReviewer: vi.fn(() => ok(answer(finding({ file: caller, severity: 'low' })))),
+      spawn: (cmd: string, args: string[], opts: Record<string, unknown>) =>
+        cmd === 'gh' ? { status: 1, stdout: '', stderr: 'no gh' } : spawnIn(dir)(cmd, args, opts),
+    }).run();
+    commit({});
+    const g = gate(dir, {
+      spawn: (cmd: string, args: string[], opts: Record<string, unknown>) =>
+        cmd === 'gh' ? { status: 1, stdout: '', stderr: 'no gh' } : spawnIn(dir)(cmd, args, opts),
+    });
+    expect(g.run()).toBe(0);
+    expect(g.codex).not.toHaveBeenCalled();
   });
 });
 

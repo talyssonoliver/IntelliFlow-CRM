@@ -32,7 +32,8 @@
  *     retries once, or FAILS with "REVIEW_DEFERRED: codex unavailable". Never a silent pass.
  *
  * Rounds (lib/review-rounds.mjs): a new push re-reviews only hunks unseen since the last round
- * (state in artifacts/codex-review/round-state.json, keyed by branch); after CODEX_REVIEW_MAX_ROUNDS
+ * (state in artifacts/codex-review/round-state.json, keyed by branch). Each carried blocking finding
+ * is re-checked by Codex (lib/codex-recheck.mjs) and clears only on its "resolved"; after CODEX_REVIEW_MAX_ROUNDS
  * (default 4) failed rounds the gate stops with a human route and never waives.
  * Metrics: one JSON line per run in artifacts/codex-review/metrics.jsonl
  * (summary: node scripts/codex-review-metrics.mjs).
