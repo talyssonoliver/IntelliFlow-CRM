@@ -60,3 +60,13 @@ and the tools/ files that import it don't pass one. The other paths are the
 gaxios' built code doesn't load. The fix is 14.0.2, a major version. Tracked in
 #1171. Re-check on expiry: take it once the parents allow it.
 """
+
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2027-01-10
+reason = "dev tooling only, needs a major bump"
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-01-10
+reason = "dev tooling only, needs a major bump"
