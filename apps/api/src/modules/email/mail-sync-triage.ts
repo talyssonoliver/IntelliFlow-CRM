@@ -265,6 +265,14 @@ async function settleOne(
   if (!mailbox?.userId) return park('no-mailbox-owner');
   if (await deps.isRestricted(tenantId, record.fromEmail)) return park('sender-restricted');
 
+  // A person may have overruled the class since the batch was read: the lead is only made for mail
+  // that is still a new enquiry, checked again just before it is made.
+  const stillEnquiry = await deps.prisma.emailRecord.findFirst({
+    where: { id: record.id, tenantId, ...NEW_ENQUIRY_WHERE },
+    select: { id: true },
+  });
+  if (!stillEnquiry) return 'done';
+
   const message = messageOf(record);
   const existed = !!(await deps.prisma.lead.findFirst({
     where: {
@@ -293,7 +301,7 @@ async function settleOne(
     // Only the call that links the record writes the rest: a repeated settle adds nothing twice.
     const meta = (record.metadata as Record<string, unknown> | null) ?? {};
     const result = await tx.emailRecord.updateMany({
-      where: { id: record.id, tenantId, triageLeadId: null },
+      where: { id: record.id, tenantId, ...NEW_ENQUIRY_WHERE },
       data: { triageLeadId: leadId, metadata: { ...meta, leadId } },
     });
     if (result.count === 0) return false;

@@ -127,6 +127,7 @@ function harness(over: Partial<SettleDeps> = {}) {
       findMany: vi.fn(async (args: any) =>
         args.where.triageStatus === 'PENDING' ? [] : [record()]
       ),
+      findFirst: vi.fn(async () => ({ id: 'rec-1' })),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     emailMailbox: {
@@ -198,7 +199,7 @@ describe('settleTriagedEnquiries', () => {
     );
     // The email record is linked to the lead, under its tenant, only while not yet linked.
     expect(prisma.emailRecord.updateMany).toHaveBeenCalledWith({
-      where: { id: 'rec-1', tenantId: TENANT, triageLeadId: null },
+      where: expect.objectContaining({ id: 'rec-1', tenantId: TENANT, triageLeadId: null }),
       data: { triageLeadId: 'lead-1', metadata: expect.objectContaining({ leadId: 'lead-1' }) },
     });
     expect(prisma.leadActivity.create).toHaveBeenCalledWith(
@@ -252,6 +253,31 @@ describe('settleTriagedEnquiries', () => {
     expect(prisma.lead.updateMany.mock.calls.some((c: any[]) => 'actorClass' in c[0].data)).toBe(
       false
     );
+  });
+
+  it('makes no lead when a person overruled the class after the batch was read', async () => {
+    const { deps, prisma, createLead } = harness();
+    prisma.emailRecord.findFirst.mockResolvedValue(null);
+    const report = await settleTriagedEnquiries(deps);
+    expect(prisma.emailRecord.findFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'rec-1', tenantId: TENANT, triageStatus: 'CLASSIFIED' }),
+      select: { id: true },
+    });
+    expect(createLead).not.toHaveBeenCalled();
+    expect(report.leadsCreated).toBe(0);
+  });
+
+  it('links only while the mail is still a new enquiry', async () => {
+    const { deps, prisma } = harness();
+    await settleTriagedEnquiries(deps);
+    const link = prisma.emailRecord.updateMany.mock.calls.find(
+      (c: any[]) => c[0].data.triageLeadId
+    );
+    expect(link![0].where).toMatchObject({ triageStatus: 'CLASSIFIED', triageLeadId: null });
+    expect(link![0].where.OR).toEqual([
+      { triageOverrideClass: 'new_enquiry' },
+      { triageOverrideClass: null, triageClass: 'new_enquiry' },
+    ]);
   });
 
   it('lists the mail for a person when the lead use case refuses it', async () => {
