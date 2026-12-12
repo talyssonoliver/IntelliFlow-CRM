@@ -64,9 +64,9 @@ gaxios' built code doesn't load. The fix is 14.0.2, a major version. Tracked in
 [[IgnoredVulns]]
 id = "GHSA-c6wh-w8c3-cv3g"
 ignoreUntil = 2027-01-10
-reason = "dev tooling only, needs a major bump"
+reason = "reached via archiver (packages/adapters) and gaxios>rimraf (otel) in shipped code; vulnerable functions not called at runtime"
 
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-10
-reason = "dev tooling only, needs a major bump"
+reason = "reached via archiver (packages/adapters) and gaxios>rimraf (otel) in shipped code; vulnerable functions not called at runtime"
