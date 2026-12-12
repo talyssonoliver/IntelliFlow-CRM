@@ -247,9 +247,18 @@ function verifyField(
   // (a word may be cut short, "rewire" for "rewired"; a number must match exactly).
   const quoted = wordsOf(quote);
   const words = wordsOf(value);
-  const inQuote = (w: string) =>
-    quoted.some((q) => q === w || (!/\d/.test(w) && w.length >= 4 && q.startsWith(w)));
-  return words.length > 0 && words.every(inQuote) ? value : null;
+  const same = (q: string, w: string) =>
+    q === w || (!/\d/.test(w) && w.length >= 4 && q.startsWith(w));
+  if (words.length === 0) return null;
+  if (field === 'address') {
+    // An address is a run of the quote's own words, in order: never one assembled from words and
+    // numbers that sit apart ("14 Mill Lane" from "14 ... Mill ... Lane").
+    const run = quoted.findIndex((_, at) =>
+      words.every((w, k) => quoted[at + k] !== undefined && same(quoted[at + k]!, w))
+    );
+    return run >= 0 ? value : null;
+  }
+  return words.every((w) => quoted.some((q) => same(q, w))) ? value : null;
 }
 
 /** The job details the email text supports; every other field is null. */

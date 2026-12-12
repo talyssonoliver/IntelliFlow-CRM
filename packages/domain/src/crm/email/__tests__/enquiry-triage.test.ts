@@ -219,6 +219,21 @@ describe('verifyExtraction', () => {
     expect(out.work).toBeNull();
   });
 
+  it('does not assemble an address from words and numbers that sit apart in the quote', () => {
+    const quote = 'Flat 14 is cold; our builder Mill said Lane closures start in May';
+    const out = verifyExtraction(
+      { ...raw, address: { value: '14 Mill Lane', quote } },
+      `Hello. ${quote}.`
+    );
+    expect(out.address).toBeNull();
+    expect(
+      verifyExtraction(
+        { ...raw, address: { value: '14 Mill Lane', quote: 'at 14 Mill Lane, SW1A' } },
+        'at 14 Mill Lane, SW1A'
+      ).address
+    ).toBe('14 Mill Lane');
+  });
+
   it('does not join the digits of unrelated numbers into a phone number', () => {
     const out = verifyExtraction(
       { ...raw, phone: { value: '07700 900123', quote: 'Order 07700' } },
