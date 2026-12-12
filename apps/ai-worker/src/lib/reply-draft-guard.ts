@@ -121,11 +121,13 @@ interface SentenceScan {
   pending: number[];
 }
 
-/** A weekday joins the group in progress when only "or", "and" or a comma lies between them. */
+/** A weekday joins the group in progress (while it has no time yet) when only "or", "and" or a comma lies between them. */
 function addDay(scan: SentenceScan, sentence: string, m: RegExpMatchArray): void {
   const start = m.index ?? 0;
   const joined =
-    scan.current !== undefined && DAY_JOINER.test(sentence.slice(scan.lastDayEnd, start));
+    scan.current !== undefined &&
+    scan.current.times.size === 0 &&
+    DAY_JOINER.test(sentence.slice(scan.lastDayEnd, start));
   if (!joined) {
     scan.current = { days: new Set(), times: new Set(scan.pending) };
     scan.groups.push(scan.current);

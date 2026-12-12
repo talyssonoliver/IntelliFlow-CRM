@@ -255,4 +255,17 @@ describe('reply-draft guard (register #67-69)', () => {
       expect(flagged('We can do Tuesday at 4pm.', 'Hello', ['Tuesday', '4pm'])).toBe(true);
     });
   });
+
+  describe('mixed time-before-day and day-before-time (codex round 4)', () => {
+    const flagged = (draft: string, thread: string) =>
+      guardFlags(draft, { thread }).includes('availability');
+
+    it('a weekday that brings its own time does not inherit the earlier one', () => {
+      const thread = '4pm on Monday or Tuesday at 9am';
+      expect(flagged('We can do Tuesday at 4pm.', thread)).toBe(true);
+      expect(flagged('We can do Monday at 9am.', thread)).toBe(true);
+      expect(flagged('We can do Monday at 4pm.', thread)).toBe(false);
+      expect(flagged('We can do Tuesday at 9am.', thread)).toBe(false);
+    });
+  });
 });
