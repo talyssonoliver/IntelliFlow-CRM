@@ -4677,6 +4677,27 @@ model EmailRecord {
   providerMessageId String?  @db.VarChar(255)
   createdAt    DateTime @default(now())
 
+  /// IFC-333: where inbound mail from an unknown sender is in triage: PENDING (queued for reading),
+  /// CLASSIFIED or NEEDS_LOOK (the model was unsure). NULL = not triaged (known sender, sent mail, or stored before the column).
+  triageStatus      String?   @db.VarChar(12)
+  /// new_enquiry, existing_customer, supplier or spam_automated. NULL until classified and when NEEDS_LOOK.
+  triageClass       String?   @db.VarChar(20)
+  triageConfidence  Float?
+  /// One line from the model (or the pre-filter rule) on why.
+  triageReason      String?   @db.VarChar(300)
+  /// The chain or rule version that decided ("enquiry-triage-v1", "prefilter-v1").
+  triageModel       String?   @db.VarChar(60)
+  /// Job details a new enquiry states, each kept only when the email text supports it.
+  triageExtracted   Json?
+  /// When the triage state last changed; on a PENDING mail, when it was last queued (the stale sweep counts from it).
+  triagedAt         DateTime?
+  /// The lead a new_enquiry became; the lead's first email.
+  triageLeadId      String?
+  /// A person's overrule of the class (with who and when): with triageClass it is a labelled example.
+  triageOverrideClass String? @db.VarChar(20)
+  triageOverriddenBy  String?
+  triageOverriddenAt  DateTime?
+
   // IFC-069: Tenant isolation for unified activity feed
   tenantId     String
   tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -4694,6 +4715,9 @@ model EmailRecord {
   @@index([tenantId, isRead])
   @@index([tenantId, messageIdHeader])
   @@index([mailboxId])
+  // IFC-333: the "not an enquiry" and "needs a look" lists, and the pending sweep
+  @@index([tenantId, triageStatus, createdAt(sort: Desc)])
+  @@index([tenantId, triageLeadId])
   @@map("email_records")
 }
 
