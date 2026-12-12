@@ -81,6 +81,17 @@ describe('settleClassification', () => {
   });
 });
 
+describe('prefilterMail: newsletter subjects', () => {
+  it('does not discard a real enquiry only because its subject says newsletter', () => {
+    expect(
+      prefilterMail({
+        subject: 'Quote for newsletter design',
+        body: 'Please quote for designing our monthly newsletter.',
+      })
+    ).toBeNull();
+  });
+});
+
 describe('verifyExtraction', () => {
   const text = [
     'Hello, I need the kitchen rewired and a new consumer unit.',
@@ -131,6 +142,21 @@ describe('verifyExtraction', () => {
       'ring +44 7700 900123 please'
     );
     expect(plus44.phone).toBe('+44 7700 900123');
+  });
+
+  it('does not take a postcode that is only part of the one the email states', () => {
+    expect(
+      verifyExtraction(
+        { ...raw, postcode: { value: 'W1A 1AA', quote: 'W1A 1AA' } },
+        'Address: SW1A 1AA'
+      ).postcode
+    ).toBeNull();
+    expect(
+      verifyExtraction(
+        { ...raw, postcode: { value: 'SW1A 1AA', quote: 'SW1A 1AA' } },
+        'Address: SW1A 1AA.'
+      ).postcode
+    ).toBe('SW1A 1AA');
   });
 
   it('drops a postcode that is not in the email', () => {

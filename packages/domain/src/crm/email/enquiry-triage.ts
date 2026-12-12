@@ -77,11 +77,11 @@ export function prefilterMail(mail: PrefilterInput): PrefilterHit | null {
       return { triageClass: 'spam_automated', reason: `prefilter: ${label} subject` };
     }
   }
-  if (UNSUBSCRIBE.test(mail.body) && BULK_MARKERS.some((marker) => marker.test(mail.body))) {
+  // The subject counts as bulk-mail text, but never alone: "Quote for newsletter design" is an
+  // enquiry. It takes the word "unsubscribe" in the body with a marker in the subject or body.
+  const text = `${mail.subject}\n${mail.body}`;
+  if (UNSUBSCRIBE.test(mail.body) && BULK_MARKERS.some((marker) => marker.test(text))) {
     return { triageClass: 'spam_automated', reason: 'prefilter: newsletter or bulk mail text' };
-  }
-  if (BULK_MARKERS[1]!.test(mail.subject)) {
-    return { triageClass: 'spam_automated', reason: 'prefilter: newsletter subject' };
   }
   return null;
 }
@@ -187,9 +187,21 @@ function phoneInText(phone: string, text: string): boolean {
   return phoneSpans(text).some((span) => nationalDigits(span) === wanted);
 }
 
+/** Whole words of a text: letters and digits only, so a postcode is never found inside another. */
+function wordTokens(text: string): string[] {
+  return text.match(/[A-Za-z0-9]+/g) ?? [];
+}
+
+/** The postcode is in the email as a whole postcode (one word, or outward and inward code words). */
 function postcodeInText(postcode: string, text: string): boolean {
   if (!POSTCODE_SHAPE.test(postcode.trim())) return false;
-  return compactPostcode(text.replaceAll(/\s+/g, ' ')).includes(compactPostcode(postcode));
+  const wanted = compactPostcode(postcode);
+  const tokens = wordTokens(text);
+  return tokens.some(
+    (token, i) =>
+      compactPostcode(token) === wanted ||
+      (i + 1 < tokens.length && compactPostcode(`${token}${tokens[i + 1]}`) === wanted)
+  );
 }
 
 function cleanValue(value: string): string | null {
