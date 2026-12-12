@@ -538,6 +538,18 @@ describe('dispatchScheduledInsights — batched user fetch (NP-005/006)', () => 
     expect(adminCall.distinct).toContain('tenantId');
   });
 
+  it('never gathers archived deals as stale-deal input (PG-074)', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 5 }]);
+    mockUserFindMany.mockResolvedValue([{ id: 'user-admin-a', tenantId: TENANT_A }]);
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockOpportunityFindMany.mock.calls.length).toBeGreaterThan(0);
+    for (const call of mockOpportunityFindMany.mock.calls) {
+      expect(call[0].where).toMatchObject({ archivedAt: null });
+    }
+  });
+
   it('issues a second findMany (fallback) only for tenants without an ADMIN', async () => {
     mockLeadGroupBy.mockResolvedValue([
       { tenantId: TENANT_A, _count: 5 },

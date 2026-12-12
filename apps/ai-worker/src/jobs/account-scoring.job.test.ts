@@ -108,6 +108,23 @@ describe('account-scoring.job — NP-017 N+1 fix', () => {
       expect(out.skipped).toBeUndefined();
       expect(out.score).toBe(42);
     });
+
+    it('counts only live deals as open (PG-074: archived deals are not open)', async () => {
+      accountSettingFindUniqueMock.mockResolvedValue({ aiAccountScoring: true });
+      accountFindUniqueMock.mockResolvedValue({
+        id: 'a-1',
+        tenantId: 't-1',
+        name: 'Acme',
+        revenue: 500_000,
+      });
+
+      const { processAccountScoringJob } = await import('./account-scoring.job.js');
+      await processAccountScoringJob({ data: { accountId: 'a-1', tenantId: 't-1' } } as any);
+
+      expect(opportunityCountMock).toHaveBeenCalledWith({
+        where: expect.objectContaining({ closedAt: null, archivedAt: null }),
+      });
+    });
   });
 
   // ── Scheduled sentinel fan-out path ───────────────────────────────────────
