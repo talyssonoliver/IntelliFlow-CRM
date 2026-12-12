@@ -806,12 +806,12 @@ describe('a reconnect (MVP-013)', () => {
 
   it('keeps the same account when only its address is renamed (Google’s id is the same)', async () => {
     const sync = h.setup();
-    h.connection().accountAddress = 'old@studio.example.invalid';
+    h.connection().connection.accountAddress = 'old@studio.example.invalid';
     h.google.put('ev-1', { title: 'Lunch' });
     await runCalendarSync(sync);
     const links = h.links().map((l) => l.id);
 
-    h.connection().accountAddress = 'renamed@studio.example.invalid';
+    h.connection().connection.accountAddress = 'renamed@studio.example.invalid';
     await h.nextRound(sync);
     await h.nextRound(sync);
 
@@ -834,7 +834,7 @@ describe('a reconnect (MVP-013)', () => {
   it('does not sync a mailbox that has no Google id: the reconnect card shows, and the address is never the key', async () => {
     const sync = h.setup();
     h.connection().connection.providerAccountId = null;
-    h.connection().accountAddress = 'someone@studio.example.invalid';
+    h.connection().connection.accountAddress = 'someone@studio.example.invalid';
     h.google.put('ev-1', { title: 'Lunch' });
 
     const report = await runCalendarSync(sync);

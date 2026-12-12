@@ -79,6 +79,7 @@ interface SyncConnectionRow {
   id: string;
   tenantId: string;
   userId: string;
+  connectionId: string;
   status: string;
   syncToken: string | null;
   failureCount: number;
@@ -218,7 +219,12 @@ async function syncConnection(
     include: { connection: true },
   });
   if (!row) return;
-  const credential = row.connection;
+  // The token is read with a top-level query: the field encryption extension decrypts only those, so
+  // the row's own `connection` include would hand Google the ciphertext.
+  const credential: SyncCredential | null = await deps.prisma.providerConnection.findFirst({
+    where: { id: row.connectionId, tenantId: row.tenantId },
+  });
+  if (!credential) return;
   const nextRound = new Date(now.getTime() + CALENDAR_SYNC_INTERVAL_MS);
   // The row can change between the claim and this read: check again what the claim looked for.
   if (

@@ -106,6 +106,7 @@ export interface FakeDb {
   calendarConnection: any;
   appointment: any;
   calendarEventLink: any;
+  providerConnection: any;
   $queryRaw: any;
   $transaction: any;
 }
@@ -279,6 +280,15 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
       nextPushAt: null,
       googleAccount: DEFAULT_ACCOUNT,
     }),
+    // The top-level credential read (the one the field encryption extension decrypts).
+    providerConnection: {
+      findFirst: vi.fn(async ({ where }: { where: Row }) => {
+        const credential = tables.calendarConnection
+          .map((m) => m.connection)
+          .find((p) => p.id === where.id && (!where.tenantId || p.tenantId === where.tenantId));
+        return credential ?? null;
+      }),
+    },
     // The claim: the connection that is due, ACTIVE, with an ACTIVE Google credential with the calendar scope.
     $queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: any[]) => {
       // The push's "which links were edited in Aurora" query: ids only, as the real one returns.
@@ -309,7 +319,7 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
           .sort((x, y) => (x.id < y.id ? -1 : 1));
       }
       // The claim's values, in the order the query uses them.
-      const [scopes, now, leaseUntil] = values as [string[], Date, Date];
+      const [scopes, now, , leaseUntil] = values as [string[], Date, Date, Date];
       const row = tables.calendarConnection
         .filter(
           (m) =>
