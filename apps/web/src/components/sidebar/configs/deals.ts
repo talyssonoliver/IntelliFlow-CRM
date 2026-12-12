@@ -66,6 +66,12 @@ const VIEW_SECTIONS: SidebarConfig['sections'] = [
         color: 'text-warning',
         href: '/deals?segment=stalled',
       },
+      {
+        id: 'archived',
+        label: 'Archived',
+        icon: 'archive',
+        href: '/deals?segment=archived',
+      },
     ],
   },
   {

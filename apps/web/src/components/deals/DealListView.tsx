@@ -249,7 +249,7 @@ export const DealListView = React.memo(function DealListView() {
   const [sortOrder, setSortOrder] = useState<string>('newest');
   const [currentPage, setCurrentPage] = useState(1);
 
-  // The sidebar's segments (/deals?segment=hot|stalled) filter the list for real (owner 26/11).
+  // The sidebar's segments (/deals?segment=hot|stalled|archived) filter the list for real (owner 26/11).
   const searchParams = useSearchParams();
   const segment = parseDealSegment(searchParams.get('segment'));
   // The Stalled cutoff follows the UTC day, also in a tab left open overnight (codex 27/11).
@@ -287,6 +287,7 @@ export const DealListView = React.memo(function DealListView() {
       stage: stageFilter ? [stageFilter as OpportunityStage] : segmentFilter?.stage,
       minProbability: segmentFilter?.minProbability,
       updatedBefore: segmentFilter?.updatedBefore,
+      archived: segmentFilter?.archived,
       sortBy: sortParams.sortBy,
       sortOrder: sortParams.sortOrder,
       limit: PAGE_SIZE,
