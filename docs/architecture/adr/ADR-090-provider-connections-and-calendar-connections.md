@@ -102,7 +102,7 @@ Chosen: option 3.
 
 Expand, backfill, switch, contract in a later release.
 
-1. Migration `20261211100000_provider_and_calendar_connections` adds the tables
+1. Migration `20261212090000_provider_and_calendar_connections` adds the tables
    and columns. Nothing is dropped.
 2. It backfills in SQL: for each user's mailbox that is, or was, a Google
    calendar (a Gmail mailbox with the calendar permission, or any mailbox that

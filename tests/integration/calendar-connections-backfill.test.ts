@@ -23,7 +23,7 @@ const describeDb = DB_URL ? describe : describe.skip;
 
 const MIGRATION = resolve(
   __dirname,
-  '../../packages/db/prisma/migrations/20261211100000_provider_and_calendar_connections/migration.sql'
+  '../../packages/db/prisma/migrations/20261212090000_provider_and_calendar_connections/migration.sql'
 );
 const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 const SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';

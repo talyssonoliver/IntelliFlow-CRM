@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-11T20:34:13.099Z",
+  "timestamp": "2026-12-12T08:28:54.214Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1546,7 +1546,7 @@
   },
   "database_inventory": {
     "total_tables": 227,
-    "total_fields": 3420,
+    "total_fields": 3423,
     "total_indexes": 996,
     "total_relations": 337,
     "tables_with_embeddings": 4,
@@ -1567,18 +1567,18 @@
         "hasEmbedding": false
       },
       {
+        "name": "Lead",
+        "fields": 59,
+        "indexes": 16,
+        "relations": 3,
+        "hasEmbedding": true
+      },
+      {
         "name": "User",
         "fields": 56,
         "indexes": 7,
         "relations": 14,
         "hasEmbedding": false
-      },
-      {
-        "name": "Lead",
-        "fields": 56,
-        "indexes": 16,
-        "relations": 3,
-        "hasEmbedding": true
       },
       {
         "name": "Appointment",

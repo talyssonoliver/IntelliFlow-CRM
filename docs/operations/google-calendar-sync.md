@@ -192,7 +192,7 @@ for our own accounts.
 
 ## Migration and deploy notes (INT-01)
 
-- `20261211100000_provider_and_calendar_connections` is additive. It creates the
+- `20261212090000_provider_and_calendar_connections` is additive. It creates the
   three tables (with row-level security), backfills one credential and one
   calendar connection for every user's own mailbox that was granted the Google
   calendar permission or has event links (a mailbox that is no longer Gmail or
@@ -203,7 +203,7 @@ for our own accounts.
   `calendar_event_links.mailboxId` stay for now (their removal is a later
   change, INT-13). A trigger fills `calendarConnectionId` for a link inserted by
   an older API instance during a rolling deploy.
-- `20261211100100_provider_and_calendar_connections_validate` validates the
+- `20261212090100_provider_and_calendar_connections_validate` validates the
   constraints added `NOT VALID`.
 - Apply the migrations before promoting the API. During the overlap an old
   instance may still sync from `email_mailboxes`; set `GOOGLE_CALENDAR_SYNC=off`
