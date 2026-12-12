@@ -450,13 +450,12 @@ export function createGate(d) {
     // A carried finding may have been fixed away from the line it is anchored on: Codex is asked
     // again, and only its own "resolved" clears it (lib/codex-recheck.mjs).
     const waivers = d.loadWaivers();
-    const stamped = (f) => f.fingerprint || d.fingerprintOf(f);
-    const open = carried
-      .map((f) => ({ ...f, fingerprint: stamped(f) }))
-      .filter((f) => needsRecheck(f, waivers));
+    carried = carried.map((f) => ({ ...f, fingerprint: f.fingerprint || d.fingerprintOf(f) }));
+    const open = carried.filter((f) => needsRecheck(f, waivers));
     const recheckRuns = [];
     let recheckNote = '';
     let cacheable = cache;
+    let recheckAnswered = false;
     if (open.length > 0) {
       nameReviewer();
       const prompt = recheckPrompt({ findings: open, sections, baseRef });
@@ -482,9 +481,11 @@ export function createGate(d) {
           `[codex-review] re-check: ${r.id} ${r.finding.rule} resolved by codex: ${r.evidence}\n`
         );
       }
-      const gone = new Set(resolved.map((r) => r.finding.fingerprint));
-      carried = carried.filter((f) => !gone.has(stamped(f)));
-      if (answer.parsed) {
+      // By object, not fingerprint: two findings on the same source line share one.
+      const gone = new Set(resolved.map((r) => r.finding));
+      carried = carried.filter((f) => !gone.has(f));
+      recheckAnswered = Boolean(answer.parsed);
+      if (recheckAnswered) {
         recheckNote = `re-check: ${resolved.length} of ${open.length} carried finding(s) resolved`;
       } else {
         recheckNote = `re-check: no verdict from codex, ${open.length} finding(s) kept open`;
@@ -523,11 +524,12 @@ export function createGate(d) {
         ctx,
         sections,
         prev,
-        modelRound: false,
+        // An answered re-check is a model round: the round limit bounds those too.
+        modelRound: recheckAnswered,
         meta: {
           ...common,
           mode: delta.newHunks === 0 ? 'delta-empty' : 'skipped',
-          round: 0,
+          round: recheckAnswered ? prev.rounds + 1 : 0,
           tier: 'skip',
           why: deltaSizing.reason,
           ...(asked ? { reviewer: asked.reviewer, model: asked.model, tokens: asked.tokens } : {}),

@@ -538,7 +538,8 @@ describe('createGate: a carried finding is re-checked until codex says it is res
     const g = gate(dir, { runCodexReviewer: codex });
     expect(g.run()).toBe(0);
     expect(codex).toHaveBeenCalledTimes(1);
-    expect(g.metrics().at(-1)).toMatchObject({ mode: 'delta-empty', round: 0, verdict: 'PASS' });
+    expect(g.metrics().at(-1)).toMatchObject({ mode: 'delta-empty', round: 2, verdict: 'PASS' });
+    expect(state(dir).rounds).toBe(0);
   });
 
   it.each([
@@ -581,6 +582,35 @@ describe('createGate: a carried finding is re-checked until codex says it is res
     const still = () => answering(() => ok(verdicts({ ...resolved, status: 'still_present' })));
     gate(dir, { runCodexReviewer: still() }).run();
     expect(state(dir).rounds).toBe(2);
+  });
+
+  it('clears only the finding codex resolved when two share a source fingerprint', () => {
+    const { dir, commit } = makeRepo({ [caller]: text(broken) }, { [anchor]: text(A1) });
+    const shared = { fingerprintOf: () => 'same-line' };
+    const two = [
+      finding({ file: anchor, line: 1, rule: 'first' }),
+      finding({ file: anchor, line: 1, rule: 'second' }),
+    ];
+    gate(dir, { ...shared, runCodexReviewer: vi.fn(() => ok(answer(...two))) }).run();
+    commit({});
+    const codex = answering(() =>
+      ok(verdicts(resolved, { ...resolved, id: 'F2', status: 'still_present' }))
+    );
+    expect(gate(dir, { ...shared, runCodexReviewer: codex }).run()).toBe(1);
+    expect(state(dir).findings).toEqual([expect.objectContaining({ rule: 'second' })]);
+  });
+
+  it('counts a round for a re-check alone only when codex answered', () => {
+    const { dir, commit } = raised(anchor, {}, false);
+    const still = () => answering(() => ok(verdicts({ ...resolved, status: 'still_present' })));
+    const down = answering(() => ({ status: 1, stdout: '', stderr: 'network error' }));
+    commit({});
+    gate(dir, { runCodexReviewer: down }).run();
+    expect(state(dir).rounds).toBe(1);
+    const answered = gate(dir, { runCodexReviewer: still() });
+    answered.run();
+    expect(state(dir).rounds).toBe(2);
+    expect(answered.metrics().at(-1)).toMatchObject({ mode: 'delta-empty', round: 2 });
   });
 
   it('does not call a model for a carried finding that cannot block', () => {
