@@ -1,7 +1,7 @@
 # IntelliFlow CRM - Information Architecture
 
 > **Location**: `docs/design/information-architecture.md` **Last Updated**:
-> 2026-05-02 **Total Pages**: 224 | **Total Flows**: 48 | **API Routers**: 86
+> 2026-05-02 **Total Pages**: 225 | **Total Flows**: 48 | **API Routers**: 86
 > (381 procedures) | **Ghost Links**: 0
 
 > **Canonical counts**: "Total Pages" reflects the filesystem total emitted by
@@ -541,10 +541,10 @@ Four distinct layout patterns used across modules.
 
 | Category        | Count |
 | --------------- | ----- |
-| **Total Pages** | 224   |
+| **Total Pages** | 225   |
 | Public Pages    | 36    |
 | Developer Pages | 14    |
-| Protected Pages | 174   |
+| Protected Pages | 175   |
 
 ### Flow Coverage
 

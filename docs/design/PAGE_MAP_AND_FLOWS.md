@@ -35,10 +35,10 @@ structure, and user flows in the IntelliFlow CRM web application.
 
 | Category                                        | Count |
 | ----------------------------------------------- | ----- |
-| Total Pages                                     | 224   |
+| Total Pages                                     | 225   |
 | Public Pages                                    | 36    |
 | Developer Pages                                 | 14    |
-| Protected Pages                                 | 174   |
+| Protected Pages                                 | 175   |
 | Next.js API handlers (excluded from page total) | 19    |
 | Layouts                                         | 36    |
 

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-28T04:24:50.961Z",
+  "generated_at": "2026-12-12T18:04:44.689Z",
   "tool_version": "1.2.0",
   "routes": [
     {
@@ -8243,6 +8243,69 @@
       "notes": ""
     },
     {
+      "route": "/email/triage",
+      "file_path": "apps/web/src/app/email/triage/page.tsx",
+      "access_tier": "auth-gated",
+      "metadata": {
+        "title": {
+          "value": "Email",
+          "source": "layout"
+        },
+        "description": {
+          "value": "Inbound mail Aurora did not treat as a new enquiry, and mail that needs a look.",
+          "source": "page",
+          "length": 79
+        },
+        "og_title": {
+          "value": "Aurora, the AI CRM that asks before it acts",
+          "source": "root-layout"
+        },
+        "og_description": {
+          "value": "Lead scoring, pipeline and follow-ups drafted by AI agents, with every action waiting for your yes.",
+          "source": "root-layout"
+        },
+        "og_url": {
+          "value": "https://intelli-flow-crm-web.vercel.app",
+          "source": "root-layout"
+        },
+        "og_site_name": {
+          "value": "Aurora",
+          "source": "root-layout"
+        },
+        "og_image": {
+          "value": null,
+          "source": null
+        },
+        "twitter_card": {
+          "value": "summary_large_image",
+          "source": "root-layout"
+        },
+        "twitter_title": {
+          "value": "Aurora, the AI CRM that asks before it acts",
+          "source": "root-layout"
+        },
+        "twitter_description": {
+          "value": "Lead scoring, pipeline and follow-ups drafted by AI agents, with every action waiting for your yes.",
+          "source": "root-layout"
+        },
+        "robots_noindex": false
+      },
+      "seo_score": null,
+      "in_sitemap": false,
+      "sitemap_last_modified_method": null,
+      "http_status": null,
+      "response_time_ms": null,
+      "http_measurement_method": "pending-runtime",
+      "stale_content": {
+        "classification": "none",
+        "patterns_found": [],
+        "data_sources": []
+      },
+      "ghost_links": [],
+      "broken_inpage_links": [],
+      "notes": ""
+    },
+    {
       "route": "/features",
       "file_path": "apps/web/src/app/(public)/features/page.tsx",
       "access_tier": "public",
@@ -14230,12 +14293,12 @@
     }
   ],
   "summary": {
-    "total_routes": 224,
+    "total_routes": 225,
     "public_routes": 36,
-    "auth_gated_routes": 174,
+    "auth_gated_routes": 175,
     "developer_routes": 14,
     "routes_with_seo_score": 36,
-    "routes_pending_runtime_measurement": 224,
+    "routes_pending_runtime_measurement": 225,
     "average_seo_score_public": 85,
     "legal_pages_missing": [],
     "ghost_link_count": 0
