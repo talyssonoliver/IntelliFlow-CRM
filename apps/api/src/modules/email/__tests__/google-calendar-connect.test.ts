@@ -77,6 +77,8 @@ const mailboxRow = (data: Record<string, unknown>) => ({
 });
 
 beforeEach(() => {
+  // The cross-tenant check: no other tenant holds the Google account.
+  (prismaMock.$queryRaw as any).mockResolvedValue([{ in_use: false }]);
   vi.clearAllMocks();
   vi.stubEnv('PRISMA_FIELD_ENCRYPTION_KEY', 'k'.repeat(44));
   __resetAccessTokenCache();

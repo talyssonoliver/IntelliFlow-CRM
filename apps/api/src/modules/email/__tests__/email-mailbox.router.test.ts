@@ -112,6 +112,8 @@ beforeEach(() => {
     smtpRow({ ...data, smtpPassword: storedCiphertext })
   );
   (prismaMock.emailMailbox.updateMany as any).mockResolvedValue({ count: 1 });
+  // The cross-tenant check: no other tenant holds the Google account.
+  (prismaMock.$queryRaw as any).mockResolvedValue([{ in_use: false }]);
 });
 
 describe('emailMailbox.getMine / getTenant', () => {
@@ -869,6 +871,15 @@ describe('emailMailbox.disconnect', () => {
     expect((prismaMock.emailMailbox.count as any).mock.calls[0][0].where.id).toEqual({
       not: 'mb1',
     });
+  });
+
+  it('keeps the Google grant while another tenant holds the account', async () => {
+    (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
+      smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null, ...GOOGLE_ACCOUNT })
+    );
+    (prismaMock.$queryRaw as any).mockResolvedValue([{ in_use: true }]);
+    await member().disconnect({ scope: 'USER' });
+    expect(t.oauthClient.revoke).not.toHaveBeenCalled();
   });
 
   it('a company (TENANT) Gmail mailbox is checked the same way', async () => {

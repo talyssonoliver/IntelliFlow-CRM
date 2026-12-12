@@ -26,7 +26,10 @@ import { requireEncryptionKey } from '../email/encryption-guard';
 import { connectAccount, connectStartUrl } from '../email/oauth-connect';
 import { forgetAccessToken, type MailboxTransports } from '../email/mailbox-transport';
 import { hasGoogleCalendar } from '../email/mail-sync-scopes';
-import { revokeGoogleGrantUnlessInUse } from './calendar-connection-grant';
+import {
+  CREDENTIAL_PUBLIC_FIELDS,
+  revokeGoogleGrantUnlessInUse,
+} from './calendar-connection-grant';
 
 interface Ctx {
   prisma: any;
@@ -137,7 +140,7 @@ export const calendarConnectionRouter = createTRPCRouter({
     const c = ctx as unknown as Ctx;
     const row = await c.prismaWithTenant.calendarConnection.findFirst({
       where: mine(c),
-      include: { connection: true },
+      include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
     });
     const transports = c.adapters?.mailboxTransports as MailboxTransports | undefined;
     return toOverview(row, Boolean(transports?.oauthConfigured?.GMAIL));
@@ -289,7 +292,7 @@ export const calendarConnectionRouter = createTRPCRouter({
     const transports = transportsOf(c);
     const row = await c.prismaWithTenant.calendarConnection.findFirst({
       where: mine(c),
-      include: { connection: true },
+      include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
     });
     if (!row || row.status === 'DISCONNECTED') {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'No calendar is connected.' });
@@ -410,7 +413,7 @@ async function storeConnection(
       calendar = await tx.calendarConnection.update({
         where: { id: existing.id, tenantId },
         data: fresh,
-        include: { connection: true },
+        include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
       });
       // The user moved to another Google account: the old credential is retired.
       if (existing.connectionId !== credential.id) {
@@ -423,7 +426,7 @@ async function storeConnection(
     } else {
       calendar = await tx.calendarConnection.create({
         data: { tenantId, userId, mode: 'TWO_WAY', externalCalendarId: 'primary', ...fresh },
-        include: { connection: true },
+        include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
       });
     }
     return {

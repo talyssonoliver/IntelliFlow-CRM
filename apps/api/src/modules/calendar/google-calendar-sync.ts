@@ -23,6 +23,7 @@ import {
   type TransportMailbox,
 } from '../email/mailbox-transport';
 import { hasGoogleCalendar } from '../email/mail-sync-scopes';
+import { CREDENTIAL_PUBLIC_FIELDS } from './calendar-connection-grant';
 import { NO_SMTP_ACCOUNT, NO_SMTP_ENDPOINT } from '@intelliflow/validators';
 import { errorCause, logNoClient } from '../email/mail-sync-report';
 import {
@@ -216,7 +217,7 @@ async function syncConnection(
 ): Promise<void> {
   const row: SyncConnectionRow | null = await deps.prisma.calendarConnection.findFirst({
     where: { id: claim.id },
-    include: { connection: true },
+    include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
   });
   if (!row) return;
   // The token is read with a top-level query: the field encryption extension decrypts only those, so

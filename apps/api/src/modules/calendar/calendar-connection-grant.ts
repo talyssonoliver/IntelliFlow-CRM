@@ -5,6 +5,21 @@
  * revoke and giveBack on a Google token goes through this file.
  */
 
+/**
+ * What a nested `connection` include may load: never the token. The field encryption extension decrypts
+ * top-level reads only, so a nested token would be ciphertext; the token is read with its own query.
+ */
+export const CREDENTIAL_PUBLIC_FIELDS = {
+  id: true,
+  tenantId: true,
+  provider: true,
+  status: true,
+  accountAddress: true,
+  providerAccountId: true,
+  grantedScopes: true,
+  tokenVersion: true,
+} as const;
+
 export interface GoogleAccountRef {
   /** Google's immutable account id (`sub`), when known. */
   providerAccountId: string | null | undefined;
@@ -39,7 +54,7 @@ function accountMatch(
 
 /**
  * Whether any Gmail mailbox (the user's own or the company's, any status but DISCONNECTED) or any
- * provider connection (any status but DISCONNECTED) of the tenant still holds a token for this
+ * provider connection (any status but DISCONNECTED), in this tenant or any other, still holds a token for this
  * Google account. When the account cannot be identified (no id and no address) the answer is true:
  * when unsure, nothing is revoked.
  */
@@ -70,7 +85,29 @@ export async function googleGrantInUse(
       OR: calendarMatch,
     },
   });
-  return (connections ?? 0) > 0;
+  if ((connections ?? 0) > 0) return true;
+  return otherTenantsHoldGrant(prisma, tenantId, ref);
+}
+
+/**
+ * The OAuth client is shared by every tenant, so the same Google account in another tenant shares this
+ * grant. Row-level security hides those rows, so a SECURITY DEFINER function answers (true or false only).
+ * Anything but a clear "false", including an error, counts as in use.
+ */
+async function otherTenantsHoldGrant(
+  prisma: any,
+  tenantId: string,
+  ref: GoogleAccountRef
+): Promise<boolean> {
+  try {
+    const rows: Array<{ in_use: boolean | null }> | undefined = await prisma.$queryRaw`
+      SELECT google_grant_in_use_elsewhere(
+        ${ref.providerAccountId || null}, ${ref.accountAddress?.trim() || null}, ${tenantId}
+      ) AS in_use`;
+    return rows?.[0]?.in_use !== false;
+  } catch {
+    return true;
+  }
 }
 
 /**

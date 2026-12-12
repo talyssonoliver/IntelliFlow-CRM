@@ -112,6 +112,7 @@ beforeEach(() => {
   );
   (prismaMock.$transaction as any).mockImplementation(async (work: any) => work(prismaMock));
   (prismaMock.providerConnection.count as any).mockResolvedValue(0);
+  (prismaMock.$queryRaw as any).mockResolvedValue([{ in_use: false }]);
   (prismaMock.providerConnection.create as any).mockResolvedValue(credentialRow());
   (prismaMock.providerConnection.update as any).mockResolvedValue(credentialRow());
   (prismaMock.calendarConnection.create as any).mockResolvedValue(calendarRow());
@@ -545,6 +546,18 @@ describe('the Google grant is shared: it is given back only when nothing else ho
 
     await caller().disconnect();
 
+    expect(google.revoke).not.toHaveBeenCalled();
+  });
+
+  it('disconnect keeps the grant while another tenant holds the account, and when the check fails', async () => {
+    (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(calendarRow());
+    credentialsById.pc1 = credentialRow();
+    (prismaMock.$queryRaw as any).mockResolvedValue([{ in_use: true }]);
+    await caller().disconnect();
+    expect(google.revoke).not.toHaveBeenCalled();
+
+    (prismaMock.$queryRaw as any).mockRejectedValue(new Error('no such function'));
+    await caller().disconnect();
     expect(google.revoke).not.toHaveBeenCalled();
   });
 

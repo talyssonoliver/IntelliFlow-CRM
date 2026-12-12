@@ -228,6 +228,109 @@ describeDb('calendar credential tokens through the field encryption extension', 
     expect(old).toMatchObject({ status: 'DISCONNECTED', refreshToken: null });
   });
 
+  describe('the same Google account in two tenants shares one grant', () => {
+    const shared = `sub-shared-${run}`;
+    let holderId: string;
+
+    async function addHolderInOtherTenant() {
+      const userId = `${otherTenantId}-holder-${++seq}`;
+      await plain.user.create({
+        data: { id: userId, tenantId: otherTenantId, email: `${userId}@example.invalid` },
+      });
+      holderId = (
+        await plain.providerConnection.create({
+          data: {
+            tenantId: otherTenantId,
+            scope: 'USER',
+            userId,
+            provider: 'GOOGLE',
+            accountAddress: `shared-${run}@example.invalid`,
+            providerAccountId: shared,
+            refreshToken: encryptField(tokenOf('holder'), key),
+            grantedScopes: ['openid', CALENDAR_SCOPE],
+          },
+        })
+      ).id;
+    }
+
+    it('disconnecting in tenant A keeps the grant while tenant B holds it, and gives it back once B is gone', async () => {
+      await addHolderInOtherTenant();
+      const first = await addUser('shareda', shared, `shared-${run}@example.invalid`);
+      const google = googleClient();
+
+      await calendarConnectionRouter.createCaller(ctxFor(first.userId, google)).disconnect();
+
+      expect(google.revoke).not.toHaveBeenCalled();
+
+      await plain.providerConnection.update({
+        where: { id: holderId },
+        data: { status: 'DISCONNECTED', refreshToken: null },
+      });
+      const second = await addUser('sharedb', shared, `shared-${run}@example.invalid`);
+      await calendarConnectionRouter.createCaller(ctxFor(second.userId, google)).disconnect();
+
+      expect(google.revoke).toHaveBeenCalledTimes(1);
+      expect((google.revoke.mock.calls[0] as unknown[])[0]).toBe(second.token);
+    });
+
+    it('a mailbox of another tenant, matched by address when it has no account id, holds it too', async () => {
+      const userId = `${otherTenantId}-mb-${++seq}`;
+      await plain.user.create({
+        data: { id: userId, tenantId: otherTenantId, email: `${userId}@example.invalid` },
+      });
+      await plain.emailMailbox.create({
+        data: {
+          tenantId: otherTenantId,
+          scope: 'USER',
+          userId,
+          kind: 'GMAIL',
+          status: 'ERROR',
+          fromAddress: `addr-${run}@example.invalid`,
+          accountAddress: `Addr-${run}@example.invalid`,
+          refreshToken: encryptField(tokenOf('mb'), key),
+        },
+      });
+
+      const unknownId = `other-${run}`;
+      const address = `addr-${run}@example.invalid`;
+      const rows = await plain.$queryRaw<Array<Record<string, unknown>>>`
+        SELECT google_grant_in_use_elsewhere(${unknownId}, ${address}, ${tenantId}) AS in_use`;
+
+      expect(rows).toEqual([{ in_use: true }]);
+    });
+
+    it('returns one boolean and nothing else, and is true when the account cannot be identified', async () => {
+      const nobody = `nobody-${run}`;
+      const rows = await plain.$queryRaw<Array<Record<string, unknown>>>`
+        SELECT * FROM google_grant_in_use_elsewhere(${nobody}, ${null}, ${tenantId})`;
+      expect(rows).toEqual([{ google_grant_in_use_elsewhere: false }]);
+      const unsure = await plain.$queryRaw<Array<Record<string, unknown>>>`
+        SELECT * FROM google_grant_in_use_elsewhere(${null}, ${null}, ${tenantId})`;
+      expect(unsure).toEqual([{ google_grant_in_use_elsewhere: true }]);
+    });
+
+    it('is callable by the API role and not by PUBLIC, anon or a role with no grant', async () => {
+      const role = `grant_probe_${run.replaceAll('-', '')}`;
+      await plain.$executeRawUnsafe(`CREATE ROLE ${role} NOLOGIN`);
+      try {
+        await expect(
+          plain.$transaction(async (tx) => {
+            await tx.$executeRawUnsafe(`SET LOCAL ROLE ${role}`);
+            return tx.$queryRaw`SELECT google_grant_in_use_elsewhere('x', 'x@example.invalid', 't')`;
+          })
+        ).rejects.toThrow(/permission denied/i);
+        const grants = await plain.$queryRaw<Array<{ grantee: string }>>`
+          SELECT grantee FROM information_schema.routine_privileges
+          WHERE routine_name = 'google_grant_in_use_elsewhere' AND privilege_type = 'EXECUTE'`;
+        const who = grants.map((g) => g.grantee);
+        expect(who).toContain('postgres');
+        for (const denied of ['PUBLIC', 'anon', 'authenticated']) expect(who).not.toContain(denied);
+      } finally {
+        await plain.$executeRawUnsafe(`DROP ROLE IF EXISTS ${role}`);
+      }
+    });
+  });
+
   describe('googleGrantInUse on a real database', () => {
     const sub = (n: string) => `grant-${n}-${run}`;
     const addr = (n: string) => `grant-${n}-${run}@example.invalid`;
@@ -265,12 +368,12 @@ describeDb('calendar credential tokens through the field encryption extension', 
         ...over,
       });
 
-    it('is false for an account nothing holds, and for another tenant', async () => {
+    it('is false for an account nothing holds, and true for one held by another tenant', async () => {
       expect(await inUse('free')).toBe(false);
       await mailbox('elsewhere', { oauthAccountId: sub('elsewhere') }, 'TENANT').then((m) =>
         plain.emailMailbox.update({ where: { id: m.id }, data: { tenantId: otherTenantId } })
       );
-      expect(await inUse('elsewhere')).toBe(false);
+      expect(await inUse('elsewhere')).toBe(true);
     });
 
     it('sees the company mailbox, and a mailbox in ERROR, by account id', async () => {

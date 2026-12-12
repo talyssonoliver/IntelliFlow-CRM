@@ -5,9 +5,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { googleGrantInUse, revokeGoogleGrantUnlessInUse } from '../calendar-connection-grant';
 
-const db = (mail = 0, calendar = 0) => ({
+/** `elsewhere` is what the cross-tenant SQL function answers; 'throws' makes the call fail. */
+const db = (mail = 0, calendar = 0, elsewhere: boolean | null | 'throws' = false) => ({
   emailMailbox: { count: vi.fn(async () => mail) },
   providerConnection: { count: vi.fn(async () => calendar) },
+  $queryRaw: vi.fn(async () => {
+    if (elsewhere === 'throws') throw new Error('function missing');
+    return [{ in_use: elsewhere }];
+  }),
 });
 
 describe('googleGrantInUse', () => {
@@ -54,6 +59,50 @@ describe('googleGrantInUse', () => {
     expect((prisma.providerConnection.count.mock.calls[0] as any)[0].where.id).toEqual({
       not: 'pc1',
     });
+  });
+});
+
+describe('other tenants share the Google grant', () => {
+  const ref = { providerAccountId: 'sub', accountAddress: 'A@x.example.invalid' };
+
+  it('asks the SECURITY DEFINER function after the in-tenant check, with the tenant to leave out', async () => {
+    const prisma = db();
+
+    expect(await googleGrantInUse(prisma, 't1', ref)).toBe(false);
+
+    const [, ...values] = prisma.$queryRaw.mock.calls[0] as unknown as unknown[];
+    expect(values).toEqual(['sub', 'A@x.example.invalid', 't1']);
+  });
+
+  it('is in use when another tenant holds the account', async () => {
+    expect(await googleGrantInUse(db(0, 0, true), 't1', ref)).toBe(true);
+  });
+
+  it('does not ask when this tenant already holds it', async () => {
+    const prisma = db(1);
+
+    expect(await googleGrantInUse(prisma, 't1', ref)).toBe(true);
+
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the function throws', 'throws' as const],
+    ['it answers null', null],
+  ])('is in use, and nothing is revoked, when %s', async (_n, answer) => {
+    const prisma = db(0, 0, answer);
+    const revoke = vi.fn(async () => undefined);
+
+    expect(await googleGrantInUse(prisma, 't1', ref)).toBe(true);
+    expect(await revokeGoogleGrantUnlessInUse(prisma, 't1', ref, revoke)).toBe(false);
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it('is in use when there is no answer at all', async () => {
+    const prisma = db();
+    prisma.$queryRaw.mockResolvedValue(undefined as never);
+
+    expect(await googleGrantInUse(prisma, 't1', ref)).toBe(true);
   });
 });
 
