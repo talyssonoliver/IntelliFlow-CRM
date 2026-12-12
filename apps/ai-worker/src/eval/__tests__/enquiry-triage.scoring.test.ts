@@ -1,0 +1,115 @@
+import { describe, it, expect } from 'vitest';
+import { scoreEval, valueMatches, formatReport, type Case } from '../enquiry-triage.scoring';
+
+const none = { work: null, address: null, postcode: null, when: null, budget: null, phone: null };
+const got = (triageClass: any, extraction = none) => ({
+  kind: 'classified' as const,
+  triageClass,
+  extraction,
+});
+
+const cases: Case[] = [
+  {
+    id: 'a',
+    expected: {
+      triageClass: 'new_enquiry',
+      details: { work: 'boiler repair', postcode: 'SW1A 1AA', phone: '07700 900123' },
+    },
+    outcome: got('new_enquiry', {
+      ...none,
+      work: 'Boiler repair',
+      postcode: 'SW1A 1AA',
+      phone: '07700900123',
+    }),
+  },
+  {
+    id: 'b',
+    expected: {
+      triageClass: 'new_enquiry',
+      details: { work: 'rewire', postcode: null, phone: null },
+    },
+    // wrong postcode returned for a mail that states none: invented
+    outcome: got('new_enquiry', { ...none, work: 'full rewire', postcode: 'E1 6AN' }),
+  },
+  {
+    id: 'c',
+    expected: { triageClass: 'new_enquiry', details: { work: 'roof', postcode: 'N1 9GU' } },
+    outcome: { kind: 'needs_look' },
+  },
+  { id: 'd', expected: { triageClass: 'supplier' }, outcome: got('supplier') },
+  { id: 'e', expected: { triageClass: 'supplier' }, outcome: got('spam_automated') },
+  { id: 'f', expected: { triageClass: 'spam_automated' }, outcome: got('new_enquiry') },
+  { id: 'g', expected: { triageClass: 'spam_automated' }, outcome: got('spam_automated') },
+  { id: 'h', expected: { triageClass: 'existing_customer' }, outcome: got('existing_customer') },
+];
+
+describe('valueMatches', () => {
+  it('ignores case, spacing and punctuation, and accepts one containing the other', () => {
+    expect(valueMatches('07700900123', '07700 900123')).toBe(true);
+    expect(valueMatches('Boiler repair at the house', 'boiler repair')).toBe(true);
+    expect(valueMatches('sw1a1aa', 'SW1A 1AA')).toBe(true);
+  });
+  it('rejects a different value, an empty one or null', () => {
+    expect(valueMatches('E1 6AN', 'SW1A 1AA')).toBe(false);
+    expect(valueMatches('', 'x')).toBe(false);
+    expect(valueMatches(null, 'x')).toBe(false);
+  });
+});
+
+describe('scoreEval', () => {
+  const r = scoreEval(cases, 0.08);
+
+  it('scores class accuracy over all mails and over the mails the chain committed to', () => {
+    expect(r.total).toBe(8);
+    // correct: a, b, d, g, h = 5 of 8; one left for a person (c)
+    expect(r.classAccuracy).toBeCloseTo(5 / 8);
+    expect(r.accuracyWhenClassified).toBeCloseTo(5 / 7);
+    expect(r.needsLook).toBe(1);
+  });
+
+  it('scores each class and counts the mails left for a person under it', () => {
+    expect(r.perClass.new_enquiry).toEqual({ total: 3, correct: 2, accuracy: 2 / 3, needsLook: 1 });
+    expect(r.perClass.supplier.accuracy).toBe(0.5);
+    expect(r.perClass.spam_automated.accuracy).toBe(0.5);
+    expect(r.perClass.existing_customer.accuracy).toBe(1);
+  });
+
+  it('builds the confusion matrix', () => {
+    expect(r.confusion.supplier.spam_automated).toBe(1);
+    expect(r.confusion.spam_automated.new_enquiry).toBe(1);
+    expect(r.confusion.new_enquiry.needs_look).toBe(1);
+  });
+
+  it('counts spam or automated mail that would have become a lead', () => {
+    expect(r.spamBecameLead).toBe(1);
+  });
+
+  it('scores extraction only where the email states the field, and counts invented values', () => {
+    // work: a and b state it (c was left for a person, not scored); both match
+    expect(r.fields.work).toEqual({ stated: 2, correct: 2, accuracy: 1 });
+    expect(r.fields.postcode).toEqual({ stated: 1, correct: 1, accuracy: 1 });
+    expect(r.fields.phone).toEqual({ stated: 1, correct: 1, accuracy: 1 });
+    expect(r.invented).toBe(1); // b's postcode
+  });
+
+  it('reports cost per email, or null when it was not measured', () => {
+    expect(r.costPerEmailUsd).toBeCloseTo(0.01);
+    expect(scoreEval(cases, null).costPerEmailUsd).toBeNull();
+  });
+
+  it('gives null accuracies for an empty corpus or a class with no mails', () => {
+    const empty = scoreEval([], null);
+    expect(empty.classAccuracy).toBeNull();
+    expect(empty.perClass.supplier.accuracy).toBeNull();
+    expect(empty.fields.work.accuracy).toBeNull();
+  });
+
+  it('formats a readable report', () => {
+    const text = formatReport(r);
+    expect(text).toContain('emails: 8');
+    expect(text).toContain('class accuracy (all mails): 62.5%');
+    expect(text).toContain('new_enquiry: 2/3');
+    expect(text).toContain('cost per email: $0.01000');
+    expect(formatReport(scoreEval(cases, null))).toContain('cost per email: not measured');
+  });
+});

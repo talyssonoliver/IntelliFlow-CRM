@@ -16,7 +16,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:chains": "vitest run --testPathPattern=chains",
-    "ai:benchmark": "tsx src/scripts/benchmark.ts"
+    "ai:benchmark": "tsx src/scripts/benchmark.ts",
+    "ai:eval-triage": "tsx src/scripts/eval-enquiry-triage.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.6.0",

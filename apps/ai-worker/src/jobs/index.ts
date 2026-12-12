@@ -96,6 +96,12 @@ export {
 } from './reply-draft.job';
 
 export {
+  processEnquiryTriageJob,
+  EnquiryTriageJobDataSchema,
+  type EnquiryTriageJobData,
+} from './enquiry-triage.job';
+
+export {
   processAccountScoringJob,
   AccountScoringJobDataSchema,
   type AccountScoringJobData,
@@ -129,6 +135,8 @@ export const AI_WORKER_QUEUES = [
   'ai-enrichment',
   'ai-entity-insight',
   'ai-reply-draft',
+  // IFC-333 — inbound mail triage
+  'ai-enquiry-triage',
   'ai-account-scoring',
   'ai-tag-suggestion',
   // IFC-314 â€” portal delivery sweep heartbeat
