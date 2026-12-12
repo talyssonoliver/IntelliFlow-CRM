@@ -16,6 +16,9 @@ export const taskStatusSchema = z.enum(TASK_STATUSES);
 export type TaskPriority = z.infer<typeof taskPrioritySchema>;
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 
+// PG-081: minutes before the due date the task reminds. null = tenant default, 0 = off.
+export const taskReminderMinutesSchema = z.number().int().min(0).max(40320);
+
 // Create Task Schema
 export const createTaskSchema = z.object({
   title: z.string().min(1).max(200),
@@ -27,6 +30,7 @@ export const createTaskSchema = z.object({
   contactId: idSchema.optional(),
   opportunityId: idSchema.optional(),
   calendarId: z.string().optional().nullable(),
+  reminderMinutesBefore: taskReminderMinutesSchema.optional().nullable(),
 });
 
 export type CreateTaskInput = z.infer<typeof createTaskSchema>;
@@ -43,6 +47,7 @@ export const updateTaskSchema = z.object({
   contactId: idSchema.optional().nullable(),
   opportunityId: idSchema.optional().nullable(),
   calendarId: z.string().optional().nullable(),
+  reminderMinutesBefore: taskReminderMinutesSchema.optional().nullable(),
 });
 
 export type UpdateTaskInput = z.infer<typeof updateTaskSchema>;
