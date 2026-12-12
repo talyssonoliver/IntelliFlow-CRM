@@ -121,6 +121,14 @@ function record(over: Record<string, unknown> = {}) {
   };
 }
 
+/** The statement that links the mail to its lead: its SQL text and its bound values. */
+function linkStatement(prisma: any): { sql: string; values: unknown[] } {
+  const call = prisma.$executeRaw.mock.calls.find((c: any[]) =>
+    String(c[0].join('?')).includes('"triageLeadId" = ')
+  );
+  return { sql: String(call[0].join('?')), values: call.slice(1) };
+}
+
 function harness(over: Partial<SettleDeps> = {}) {
   const prisma: any = {
     emailRecord: {
@@ -198,10 +206,10 @@ describe('settleTriagedEnquiries', () => {
       prisma
     );
     // The email record is linked to the lead, under its tenant, only while not yet linked.
-    expect(prisma.emailRecord.updateMany).toHaveBeenCalledWith({
-      where: expect.objectContaining({ id: 'rec-1', tenantId: TENANT, triageLeadId: null }),
-      data: { triageLeadId: 'lead-1', metadata: expect.objectContaining({ leadId: 'lead-1' }) },
-    });
+    const link = linkStatement(prisma);
+    expect(link.values).toEqual(['lead-1', 'lead-1', 'rec-1', TENANT]);
+    expect(link.sql).toContain('"tenantId" = ');
+    expect(link.sql).toContain('"triageLeadId" IS NULL');
     expect(prisma.leadActivity.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -267,36 +275,33 @@ describe('settleTriagedEnquiries', () => {
     expect(report.leadsCreated).toBe(0);
   });
 
-  it('links only while the mail is still a new enquiry', async () => {
+  it('links in one atomic statement that merges the lead id into the metadata as it is now', async () => {
     const { deps, prisma } = harness();
     await settleTriagedEnquiries(deps);
-    const link = prisma.emailRecord.updateMany.mock.calls.find(
-      (c: any[]) => c[0].data.triageLeadId
-    );
-    expect(link![0].where).toMatchObject({ triageStatus: 'CLASSIFIED', triageLeadId: null });
-    expect(link![0].where.OR).toEqual([
-      { triageOverrideClass: 'new_enquiry' },
-      { triageOverrideClass: null, triageClass: 'new_enquiry' },
-    ]);
+    const link = linkStatement(prisma);
+    // merged inside the database, never read, changed and written back by the settle step
+    expect(link.sql).toContain("jsonb_build_object('leadId'");
+    expect(link.sql).toMatch(/\)\s*\|\|\s*jsonb_build_object/);
+    expect(link.sql).toContain("'{}'::jsonb");
+    expect(
+      prisma.emailRecord.updateMany.mock.calls.some((c: any[]) => 'triageLeadId' in c[0].data)
+    ).toBe(false);
+    // only while still an unlinked, classified new enquiry
+    expect(link.sql).toContain(`"triageStatus" = 'CLASSIFIED'`);
+    expect(link.sql).toContain('"triageLeadId" IS NULL');
+    expect(link.sql).toContain(`"triageOverrideClass" = 'new_enquiry'`);
+    expect(link.sql).toContain(`"triageOverrideClass" IS NULL AND "triageClass" = 'new_enquiry'`);
   });
 
-  it('links with the metadata as it is now, keeping what was added since the batch was read', async () => {
-    const { deps, prisma } = harness();
-    prisma.emailRecord.findFirst.mockImplementation(async (args: any) =>
-      args.select.metadata
-        ? { metadata: { fromName: 'Sam Rowe', conversationId: 'conv-1', label: 'added-later' } }
-        : { id: 'rec-1' }
+  it('writes nothing more when the mail was no longer linkable', async () => {
+    const { deps, prisma, queueLeadAi } = harness();
+    prisma.$executeRaw.mockImplementation(async (strings: any) =>
+      String(strings.join('?')).includes('"triageLeadId" = ') ? 0 : 1
     );
-    await settleTriagedEnquiries(deps);
-    const link = prisma.emailRecord.updateMany.mock.calls.find(
-      (c: any[]) => c[0].data.triageLeadId
-    );
-    expect(link![0].data.metadata).toEqual({
-      fromName: 'Sam Rowe',
-      conversationId: 'conv-1',
-      label: 'added-later',
-      leadId: 'lead-1',
-    });
+    const report = await settleTriagedEnquiries(deps);
+    expect(report.linked).toBe(0);
+    expect(prisma.leadActivity.create).not.toHaveBeenCalled();
+    expect(queueLeadAi).not.toHaveBeenCalled();
   });
 
   it('lists the mail for a person when the lead use case refuses it', async () => {
@@ -354,8 +359,14 @@ describe('settleTriagedEnquiries', () => {
     );
     prisma.emailRecord.updateMany.mockImplementation(async (args: any) => {
       if (args.data.triageStatus) status.set(args.where.id, args.data.triageStatus);
-      if (args.data.triageLeadId) status.set(args.where.id, 'LINKED');
       return { count: 1 };
+    });
+    // The link is one raw statement: values are (lead id, lead id, record id, tenant id).
+    prisma.$executeRaw.mockImplementation(async (strings: any, ...values: unknown[]) => {
+      if (!String(strings.join('?')).includes('"triageLeadId" = ')) return 1;
+      if (status.get(values[2] as string) !== 'CLASSIFIED') return 0;
+      status.set(values[2] as string, 'LINKED');
+      return 1;
     });
     prisma.emailMailbox.findFirst.mockImplementation(async (args: any) => ({
       id: args.where.id,

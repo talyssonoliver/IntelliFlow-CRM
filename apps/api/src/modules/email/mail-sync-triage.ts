@@ -299,17 +299,19 @@ async function settleOne(
   const note = enquiryDetailsNote(details);
   const linked: boolean = await deps.prisma.$transaction(async (tx: any) => {
     // Only the call that links the record writes the rest: a repeated settle adds nothing twice.
-    // The metadata as it is now, not as the batch read it: a later update is never overwritten.
-    const current: { metadata?: unknown } | null = await tx.emailRecord.findFirst({
-      where: { id: record.id, tenantId },
-      select: { metadata: true },
-    });
-    const meta = ((current?.metadata ?? record.metadata) as Record<string, unknown> | null) ?? {};
-    const result = await tx.emailRecord.updateMany({
-      where: { id: record.id, tenantId, ...NEW_ENQUIRY_WHERE },
-      data: { triageLeadId: leadId, metadata: { ...meta, leadId } },
-    });
-    if (result.count === 0) return false;
+    // One atomic statement: the lead id is merged into the metadata as it is in the database now
+    // (a read, change and write would drop an update made in between), and only while the mail is
+    // still an unlinked, classified new enquiry (the same predicates as NEW_ENQUIRY_WHERE).
+    const linkedRows: number = await tx.$executeRaw`
+      UPDATE email_records
+      SET "triageLeadId" = ${leadId},
+        metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+          || jsonb_build_object('leadId', ${leadId}::text)
+      WHERE id = ${record.id} AND "tenantId" = ${tenantId}
+        AND "triageStatus" = 'CLASSIFIED' AND "triageLeadId" IS NULL
+        AND ("triageOverrideClass" = 'new_enquiry'
+          OR ("triageOverrideClass" IS NULL AND "triageClass" = 'new_enquiry'))`;
+    if (linkedRows === 0) return false;
     await logOnLead({ prisma: tx }, mailbox, message, leadId, record.id, 'inbox');
     await fillLeadFromEnquiry(tx, tenantId, leadId, details);
     if (note) {

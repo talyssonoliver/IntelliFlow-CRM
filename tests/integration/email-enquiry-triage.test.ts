@@ -286,6 +286,45 @@ describeDb('enquiry triage on a database', () => {
     expect(await prisma.lead.count({ where: { tenantId: tenantA } })).toBe(before);
   });
 
+  it('keeps a metadata update made while the lead was being created (atomic merge)', async () => {
+    const msg = message(
+      `late-${run}@sender.example.invalid`,
+      'Fence repair',
+      'Need a fence fixed.'
+    );
+    await store(msg);
+    const rec = await recordOf(msg);
+    await classify(rec.id, {
+      triageClass: 'new_enquiry',
+      triageConfidence: 0.9,
+      triageReason: 'asks for work',
+      triageModel: 'enquiry-triage-v1',
+    });
+    const racing = async (...args: Parameters<typeof createLead>) => {
+      // Another writer adds a key after the settle step read the record, before it links.
+      await prisma.$executeRaw`
+        UPDATE email_records
+        SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('readLater', 'kept'::text)
+        WHERE id = ${rec.id}`;
+      return createLead(...args);
+    };
+    await settleTriagedEnquiries({
+      prisma,
+      createLead: racing as never,
+      queueLeadAi,
+      triage: { queueTriage },
+      isRestricted: async () => false,
+      now: () => new Date('2026-12-12T12:00:00.000Z'),
+    });
+    const after = await prisma.emailRecord.findUniqueOrThrow({ where: { id: rec.id } });
+    expect(after.triageLeadId).not.toBeNull();
+    expect(after.metadata).toMatchObject({
+      leadId: after.triageLeadId,
+      readLater: 'kept',
+      fromName: 'Sam Rowe',
+    });
+  });
+
   it('never reaches across tenants', async () => {
     const other = await prisma.emailRecord.create({
       data: {
