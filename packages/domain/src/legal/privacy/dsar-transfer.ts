@@ -6,7 +6,7 @@
  * administrator names the recipient, and the recipient gets a single-use link, valid for
  * `DSAR_TRANSFER_LIMITS.linkHours`, to the same export the person would get. Every step is
  * recorded as an event on the request. Pure rules shared by the validators, the service, the
- * adapters and the CHECKs of migration 20261128100000_dsar_transfers.
+ * adapters and the CHECKs of migration 20261212120000_dsar_transfers.
  */
 import type { DsarRequestType, DsarStatus } from './dsar';
 

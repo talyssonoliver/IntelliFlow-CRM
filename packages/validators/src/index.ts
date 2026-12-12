@@ -161,3 +161,4 @@ export * from './smtp-endpoint'; // #1103: the SMTP endpoint and account halves
 export * from './smtp-account';
 export * from './email-settings';
 export * from './email-signatures';
+export * from './deal-release';

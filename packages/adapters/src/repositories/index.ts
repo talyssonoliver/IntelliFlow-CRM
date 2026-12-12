@@ -72,6 +72,7 @@ export * from './PrismaDsarRepository';
 export * from './PrismaDsarTransferRepository'; // IFC-317 Art 20(2)
 export * from './PrismaProcessingRestrictionRepository';
 export * from './PrismaSubjectDataRepository';
+export * from './PrismaStoredObjectRepository'; // IFC-316
 
 // In-memory implementations (testing)
 export * from './InMemorySetupInstalmentRepository';

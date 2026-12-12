@@ -336,6 +336,7 @@ export const mockAdapters = {
   dsarTransferRepository: mockDeep<any>(),
   processingRestrictionRepository: mockDeep<any>(),
   subjectDataRepository: mockDeep<any>(),
+  storedObjectRepository: mockDeep<any>(),
   quotaRepository: mockDeep<any>(),
   mailboxTransports: mockDeep<any>(),
 };
@@ -607,6 +608,9 @@ export const mockLead = {
   landingPath: null,
   outreachSlug: null,
   outreachSlugEventAt: null,
+  receivedAt: null,
+  actorClass: null,
+  actorReason: null,
   scoringStatus: 'NONE' as const,
   scoredAt: null,
   scoreConfidence: null,

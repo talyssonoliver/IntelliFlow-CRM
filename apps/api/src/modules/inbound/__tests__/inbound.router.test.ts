@@ -329,3 +329,135 @@ describe('inboundRouter.createLead — submission persistence', () => {
     await expect(caller.createLead(BASE_INPUT)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 });
+
+describe('inboundRouter.createLead — actor class and received time', () => {
+  beforeEach(() => {
+    vi.stubEnv('PORTAL_INTERNAL_SECRET', SECRET);
+    vi.stubEnv('LEANGENCY_TENANT_ID', TENANT_ID);
+    vi.stubEnv('LEANGENCY_SYSTEM_USER_ID', SYSTEM_USER_ID);
+    prismaMock.lead.updateMany.mockClear();
+    prismaMock.domainEvent.create.mockClear();
+  });
+
+  const created = (id: string) =>
+    (mockServices.lead.createLead as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      isFailure: false,
+      value: { id: { value: id } },
+    });
+
+  const stamped = (): Record<string, unknown>[] =>
+    prismaMock.lead.updateMany.mock.calls.map(
+      (c) => (c[0] as { data: Record<string, unknown> }).data
+    );
+
+  it('does not stamp an older lead from a duplicate-email enquiry', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    (mockServices.lead.createLead as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      isFailure: true,
+      error: { message: 'Lead with email jane@acme.example already exists' },
+    });
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: 'lead_dup_actor' } as never);
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.createLead({
+      ...BASE_INPUT,
+      actorClass: 'likely_human',
+      submissionPayload: { receivedAt: new Date(Date.now() - 60_000).toISOString() },
+    });
+    expect(result.created).toBe(false);
+    // A duplicate email is ANOTHER enquiry: its time and class are never put on the older
+    // lead. With no original event vouching for the lead's age, nothing is written.
+    expect(prismaMock.lead.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('stores a valid class and reason on the lead row and in the inbox event', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    created('lead_actor_1');
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.createLead({
+      ...BASE_INPUT,
+      actorClass: 'automated',
+      actorReason: '  honeypot-filled ',
+      submissionPayload: { receivedAt: new Date(Date.now() - 60_000).toISOString() },
+    });
+    expect(stamped()).toEqual([
+      {
+        receivedAt: expect.any(Date),
+        actorClass: 'automated',
+        actorReason: 'honeypot-filled',
+      },
+    ]);
+    const event = prismaMock.domainEvent.create.mock.calls[0]![0] as {
+      data: { payload: Record<string, unknown> };
+    };
+    expect(event.data.payload).toMatchObject({
+      actorClass: 'automated',
+      actorReason: 'honeypot-filled',
+    });
+  });
+
+  it.each([
+    ['human', 'a'],
+    ['CONFIRMED_HUMAN', 'a'],
+    [42, 'a'],
+    [null, 'a'],
+    [{ x: 1 }, 'a'],
+    [undefined, 'x'.repeat(10_000)],
+  ])('keeps the lead for wrong class %j and stores unknown', async (actorClass, actorReason) => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    created('lead_actor_2');
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.createLead({ ...BASE_INPUT, actorClass, actorReason });
+    expect(result).toMatchObject({ leadId: 'lead_actor_2', created: true });
+    const actor = stamped().find((d) => 'actorClass' in d) as {
+      actorClass: string;
+      actorReason: string | null;
+    };
+    expect(actor.actorClass).toBe('unknown');
+    expect((actor.actorReason ?? '').length).toBeLessThanOrEqual(120);
+  });
+
+  it('stores unknown when the sender sent no class at all', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    created('lead_actor_3');
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.createLead(BASE_INPUT);
+    expect(stamped()).toEqual([
+      { receivedAt: expect.any(Date), actorClass: 'unknown', actorReason: null },
+    ]);
+  });
+
+  it('a replay of the same submission only asks to fill NULL columns, with the lead and tenant', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: 'lead_existing_9' } as never);
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.createLead({
+      ...BASE_INPUT,
+      actorClass: 'likely_human',
+      submissionPayload: { receivedAt: new Date().toISOString() },
+    });
+    const wheres = prismaMock.lead.updateMany.mock.calls.map(
+      (c) => (c[0] as { where: Record<string, unknown> }).where
+    );
+    expect(wheres).toEqual([
+      { id: 'lead_existing_9', tenantId: TENANT_ID, receivedAt: null, actorClass: null },
+    ]);
+  });
+
+  it('a replay with no source time never invents one on a lead stored before the columns', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: 'lead_existing_10' } as never);
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.createLead({ ...BASE_INPUT, actorClass: 'likely_human' });
+    expect(prismaMock.lead.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('still creates the lead when stamping it fails', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    created('lead_actor_4');
+    prismaMock.lead.updateMany.mockRejectedValueOnce(new Error('column missing'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await expect(caller.createLead(BASE_INPUT)).resolves.toMatchObject({
+      leadId: 'lead_actor_4',
+      created: true,
+    });
+  });
+});

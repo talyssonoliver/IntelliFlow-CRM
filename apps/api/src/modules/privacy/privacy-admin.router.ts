@@ -28,6 +28,7 @@ import {
   type DsarCreateTransferResultDto,
   type DsarErasureResultDto,
   type DsarExportDto,
+  type DsarKeptFileDto,
   type DsarRequestDto,
   type DsarTransferDto,
   type ProcessingRestrictionStatusDto,
@@ -55,6 +56,8 @@ const INVALID_MESSAGES: Record<string, string> = {
   type: 'This action does not apply to this type of request.',
   transferNotAllowed:
     'Only a confirmed portability request can be sent to another controller (Article 20(2)).',
+  status: 'Only a completed erasure has stored files to clean up.',
+  storage: 'File storage is not available, so the stored files cannot be deleted now.',
 };
 
 const REFUSED_MESSAGES: Record<string, string> = {
@@ -227,7 +230,31 @@ export const privacyAdminRouter = createTRPCRouter({
     .query(async ({ ctx, input }): Promise<DsarRequestDto[]> => {
       const now = new Date();
       const rows = await dsarService(ctx).list(ctx.tenant.tenantId, input.status);
-      return rows.map((r) => toDsarRequestDto(r, now)).sort(byUrgency);
+      // IFC-316: a completed erasure shows how many stored files are still not deleted.
+      // Locations kept outside the CRM's storage expire 30 days after the erasure (IFC-316).
+      await dsarService(ctx).expireKeptLocations(ctx.tenant.tenantId, now);
+      // Said only when known: an erasure from before the queue, or a failed lookup, makes no
+      // claim that the files are gone.
+      const erased = rows.filter((r) => r.type === 'ERASURE' && r.status === 'COMPLETED');
+      const left = await dsarService(ctx).storedFilesLeft(
+        ctx.tenant.tenantId,
+        erased.map((r) => r.id)
+      );
+      return rows
+        .map((r) => {
+          const dto = toDsarRequestDto(r, now);
+          const entry = left?.[r.id];
+          return entry
+            ? {
+                ...dto,
+                storedFilesLeft: entry.queued,
+                storedFilesKeptShared: entry.keptShared,
+                storedFilesKeptUnmanaged: entry.keptUnmanaged,
+                storedFilesDeleted: entry.deleted,
+              }
+            : dto;
+        })
+        .sort(byUrgency);
     }),
 
   restrictions: adminTenantProcedure.query(async ({ ctx }) => {
@@ -334,6 +361,43 @@ export const privacyAdminRouter = createTRPCRouter({
         externalStopMethodGiven: Boolean(input.marketingStopMethod),
       });
       return { erasure: null };
+    }),
+
+  /**
+   * IFC-316: runs the stored-file cleanup again for a completed erasure (a delete failed or
+   * storage was down). Only what is still queued is touched; returns what is left.
+   */
+  retryFileCleanup: adminTenantProcedure
+    .input(dsarIdInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const result = await dsarService(ctx).retryFileCleanup({
+        tenantId: ctx.tenant.tenantId,
+        id: input.id,
+        now: new Date(),
+      });
+      assertOk(result);
+      await audit(ctx, 'UPDATE', input.id, {
+        change: 'FILE_CLEANUP_RETRIED',
+        deleted: result.deleted,
+        checklist: result.checklist,
+      });
+      return { deleted: result.deleted, checklist: result.checklist };
+    }),
+
+  /**
+   * IFC-316: where the files kept outside the CRM's storage are. Read-only, administrators
+   * only, no action; empty once 30 days have passed since the erasure completed.
+   */
+  keptFiles: adminTenantProcedure
+    .input(dsarIdInputSchema)
+    .query(async ({ ctx, input }): Promise<DsarKeptFileDto[]> => {
+      const result = await dsarService(ctx).keptFiles({
+        tenantId: ctx.tenant.tenantId,
+        id: input.id,
+        now: new Date(),
+      });
+      assertOk(result);
+      return result.files;
     }),
 
   completeAccess: adminTenantProcedure

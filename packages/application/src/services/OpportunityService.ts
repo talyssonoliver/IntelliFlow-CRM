@@ -13,6 +13,7 @@ import {
   ContactId,
   CreateOpportunityProps,
   STAGE_TRANSITION_RULES,
+  DEFAULT_STAGE_PROBABILITIES,
 } from '@intelliflow/domain';
 import { EventBusPort } from '../ports/external';
 import { PersistenceError, ValidationError, NotFoundError } from '../errors';
@@ -24,15 +25,7 @@ export { STAGE_TRANSITION_RULES };
 /**
  * Default probabilities for each stage
  */
-export const STAGE_PROBABILITIES: Record<OpportunityStage, number> = {
-  PROSPECTING: 10,
-  QUALIFICATION: 20,
-  NEEDS_ANALYSIS: 40,
-  PROPOSAL: 60,
-  NEGOTIATION: 80,
-  CLOSED_WON: 100,
-  CLOSED_LOST: 0,
-};
+export const STAGE_PROBABILITIES = DEFAULT_STAGE_PROBABILITIES;
 
 /**
  * Pipeline forecast result

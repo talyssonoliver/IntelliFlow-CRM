@@ -62,3 +62,4 @@ export * from './FeedbackService';
 export * from './events';
 export * from './DataSubjectRequestService'; // PG-203 DSAR
 export * from './DsarTransferService'; // IFC-317 Art 20(2)
+export * from './ErasedFilesCleanupService'; // IFC-316

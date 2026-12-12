@@ -19,6 +19,7 @@ vi.mock('../../../security/audit-logger', () => ({
 
 import { dispatchUserMail, emailSendErrorFromCause } from '../mailbox-sender';
 import { smtpAccountFields, smtpEndpointFields } from '@intelliflow/validators';
+import { MAILBOX_KINDS } from '@intelliflow/domain';
 
 const tenantId = TEST_UUIDS.tenant;
 const NOW = new Date(Date.UTC(2026, 9, 20, 12));
@@ -774,5 +775,85 @@ describe('emailSendErrorFromCause', () => {
     expect(emailSendErrorFromCause(undefined)).toBeNull();
     expect(emailSendErrorFromCause(new Error('x'))).toBeNull();
     expect(emailSendErrorFromCause({ emailSendError: 'OTHER' })).toBeNull();
+  });
+});
+
+describe('mailbox-sender.refuses-rul018-tagged-mail (RUL-018 V8, channel_not_allowed)', () => {
+  const oauth = { smtpHost: null, smtpPassword: null, refreshToken: secret };
+  const mailboxFor = (kind: string) => ({
+    ...ownMailbox,
+    kind,
+    ...(kind === 'SMTP' ? {} : oauth),
+  });
+
+  const send = (options: unknown) =>
+    dispatchUserMail(
+      createTestContext() as never,
+      { ...input, purpose: 'SERVICE' },
+      deps(),
+      options as never
+    );
+
+  async function expectRefused(options: unknown) {
+    const error = await errorOf(send(options));
+    expect(error.code).toBe('PRECONDITION_FAILED');
+    expect(error.message).toMatch(/^channel_not_allowed:/);
+    expect(prismaMock.emailMailbox.findMany).not.toHaveBeenCalled();
+    expect(transport.claim).not.toHaveBeenCalled();
+    expect(quota.reserveQuota).not.toHaveBeenCalled();
+    expect(prismaMock.emailRecord.create).not.toHaveBeenCalled();
+    expect(transport.send).not.toHaveBeenCalled();
+  }
+
+  describe.each(MAILBOX_KINDS)('%s mailbox', (kind) => {
+    beforeEach(() => {
+      (prismaMock.emailMailbox.findMany as any).mockResolvedValue([mailboxFor(kind)]);
+    });
+
+    it('refuses a rul018 tag', async () => {
+      await expectRefused({ rul018: true });
+    });
+
+    it('still sends the same mail without the tag', async () => {
+      await expect(send({})).resolves.toMatchObject({ status: 'SENT' });
+      expect(transport.send).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('refuses a rul018 tag on the company mailbox fallback', async () => {
+    (prismaMock.emailMailbox.findMany as any).mockResolvedValue([tenantMailbox]);
+    await expectRefused({ rul018: { operationId: 'CLS-02.01.02.03' } });
+  });
+
+  it.each([
+    ['false', { rul018: false }],
+    ['undefined', { rul018: undefined }],
+    ['another spelling', { RUL018: true }],
+    ['beside allowed metadata', { metadata: { source: 'ai-reply' }, rul018: true }],
+    ['inside the metadata', { metadata: { rul018: true } }],
+    ['an unlisted option', { priority: 'high' }],
+    ['an unlisted metadata key', { metadata: { templateId: 'PORTAL-WEEKLY-DIGEST-v1' } }],
+    ['an inherited tag', Object.create({ rul018: true })],
+    ['null options', null],
+    ['a string for options', 'rul018'],
+    ['null metadata', { metadata: null }],
+    ['an array for metadata', { metadata: ['rul018'] }],
+    ['an empty array for metadata', { metadata: [] }],
+    ['an empty array for options', []],
+  ])('refuses %s', async (_name, options) => {
+    await expectRefused(options);
+  });
+
+  it('accepts every listed metadata key', async () => {
+    const metadata = {
+      replyDraftId: 'd-1',
+      replyDraftAttempt: 'a-1',
+      source: 'ai-reply',
+      isForward: true,
+      originalEmailId: 'e-1',
+    };
+    await expect(send({ metadata })).resolves.toMatchObject({ status: 'SENT' });
+    const created = (prismaMock.emailRecord.create as any).mock.calls[0][0].data;
+    expect(created.metadata).toMatchObject(metadata);
   });
 });

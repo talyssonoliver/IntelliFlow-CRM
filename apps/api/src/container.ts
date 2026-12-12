@@ -36,6 +36,7 @@ import {
   PrismaDsarTransferRepository,
   PrismaProcessingRestrictionRepository,
   PrismaSubjectDataRepository,
+  PrismaStoredObjectRepository,
   InMemoryEventBus,
   PrismaTransactionManager,
   MockAIService,
@@ -93,6 +94,7 @@ import {
   ConversationSearchService,
   DataSubjectRequestService,
   DsarTransferService,
+  ErasedFilesCleanupService,
 } from '@intelliflow/application';
 import {
   getAuditLogger,
@@ -359,6 +361,8 @@ const createAdapters = async (prismaClient: PrismaClient) => {
   const dsarTransferRepository = new PrismaDsarTransferRepository(prismaClient);
   const processingRestrictionRepository = new PrismaProcessingRestrictionRepository(prismaClient);
   const subjectDataRepository = new PrismaSubjectDataRepository(prismaClient);
+  // IFC-316: the queue of an erased person's stored files.
+  const storedObjectRepository = new PrismaStoredObjectRepository(prismaClient);
 
   // Storage & AV (IFC-094)
   const storageService = new SupabaseStorageAdapter(
@@ -517,6 +521,7 @@ const createAdapters = async (prismaClient: PrismaClient) => {
     dsarTransferRepository,
     processingRestrictionRepository,
     subjectDataRepository,
+    storedObjectRepository,
     eventBus,
     transactionManager,
     aiService,
@@ -591,6 +596,11 @@ const createServices = async (prismaClient: PrismaClient) => {
   const dataSubjectRequestService = new DataSubjectRequestService({
     repo: adapters.dsarRepository,
     subjectData: adapters.subjectDataRepository,
+    // IFC-316: after an erasure commits, its stored files are deleted from storage.
+    erasedFiles: new ErasedFilesCleanupService(
+      adapters.storedObjectRepository,
+      adapters.storageService
+    ),
     restrictions: adapters.processingRestrictionRepository,
     notifications: dsarNotifications,
     tokens: dsarTokens,

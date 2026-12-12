@@ -14,17 +14,8 @@ import {
   OpportunityProbabilityUpdatedEvent,
   OpportunityCloseDateChangedEvent,
   OpportunityReopenedEvent,
+  DEFAULT_STAGE_PROBABILITIES,
 } from './OpportunityEvents';
-
-const DEFAULT_STAGE_PROBABILITIES: Record<OpportunityStage, number> = {
-  PROSPECTING: 10,
-  QUALIFICATION: 20,
-  NEEDS_ANALYSIS: 40,
-  PROPOSAL: 60,
-  NEGOTIATION: 80,
-  CLOSED_WON: 100,
-  CLOSED_LOST: 0,
-};
 
 export class OpportunityAlreadyClosedError extends DomainError {
   readonly code = 'OPPORTUNITY_ALREADY_CLOSED';

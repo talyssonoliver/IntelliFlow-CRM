@@ -1,0 +1,90 @@
+{
+  "$schema": "../../../../../apps/project-tracker/docs/metrics/schemas/attestation.schema.json",
+  "schema_version": "1.0.0",
+  "task_id": "IFC-283",
+  "run_id": "s0717-opportunities-2026-11-30",
+  "attestor": "Claude Code (claude-sonnet-5-5), S-0717 lane",
+  "attestation_timestamp": "2026-11-30T11:20:11Z",
+  "verdict": "COMPLETE",
+  "context_acknowledgment": {
+    "files_read": [
+      {
+        "path": "apps/workers/events-worker/src/handlers/opportunity-lifecycle.ts",
+        "sha256": "4541451b076aea0ad1319d80c085ff365992dee411667a51b0efa9deb93d3821"
+      },
+      {
+        "path": "apps/workers/events-worker/src/main.ts",
+        "sha256": "70d7d0aebd0a4dcecede01dd5d15de02d70287b5c57a0697953e1b6f603caeb1"
+      },
+      {
+        "path": "packages/domain/src/crm/opportunity/OpportunityEvents.ts",
+        "sha256": "9f50cc39169c238cda0dee916b994f7a38a87af27cc7e9f004f14e169ca461f9"
+      }
+    ],
+    "invariants_acknowledged": [
+      "All five opportunity events have a registered handler in the events worker; the four lifecycle handlers log only."
+    ],
+    "acknowledged_at": "2026-11-30T11:20:11Z"
+  },
+  "evidence_summary": {
+    "delivered_by": [
+      "#768"
+    ]
+  },
+  "validation_results": [
+    {
+      "name": "Typecheck and lint, touched packages",
+      "command": "pnpm exec turbo run typecheck lint --filter=@intelliflow/domain --filter=@intelliflow/validators --filter=@intelliflow/application --filter=@intelliflow/api --filter=@intelliflow/web --filter=@intelliflow/events-worker",
+      "exit_code": 0,
+      "passed": true,
+      "timestamp": "2026-11-30T11:20:11Z"
+    },
+    {
+      "name": "Domain tests (3577 passed)",
+      "command": "pnpm --filter @intelliflow/domain exec vitest run",
+      "exit_code": 0,
+      "passed": true,
+      "timestamp": "2026-11-30T11:20:11Z"
+    },
+    {
+      "name": "Handler tests (5 passed); coverage 100% lines, 100% functions, 83% branches",
+      "command": "pnpm exec vitest run opportunity-lifecycle --coverage.enabled --coverage.include=src/handlers/opportunity-lifecycle.ts",
+      "exit_code": 0,
+      "passed": true,
+      "timestamp": "2026-11-30T11:20:11Z"
+    }
+  ],
+  "gate_results": [
+    {
+      "gate_id": "definition-of-done",
+      "passed": true
+    }
+  ],
+  "kpi_results": [
+    {
+      "kpi": "Line coverage of the new handler file",
+      "target": ">=90%",
+      "actual": "100%",
+      "met": true
+    }
+  ],
+  "definition_of_done_items": [
+    {
+      "criterion": "Events worker has handlers for opportunity.created/stage_changed/lost",
+      "met": true
+    },
+    {
+      "criterion": "OpportunityDescriptionUpdatedEvent added to domain",
+      "met": true
+    },
+    {
+      "criterion": "All 5 event types handled",
+      "met": true
+    },
+    {
+      "criterion": "Tests >=90% (lines)",
+      "met": true
+    }
+  ],
+  "notes": "The code merged on 2026-10-06 in #768; the plan row was never updated. Handlers are logging stubs, as #768 states."
+}

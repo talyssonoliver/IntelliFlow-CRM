@@ -17,7 +17,7 @@
         "sha256": "ba943edc86c60ea9c35c7712a8e2a2eeb84d9c6d1ba9df36193c0ed0aee236e4"
       },
       {
-        "path": "packages/db/prisma/migrations/20261128100000_dsar_transfers/migration.sql",
+        "path": "packages/db/prisma/migrations/20261212120000_dsar_transfers/migration.sql",
         "sha256": "1e9c35d579f3c22eee23534064b8b30b05130fb0f94a8fe23f0c426b17b5d20b"
       },
       {
@@ -201,5 +201,5 @@
       "evidence": "tests/integration/dsar-transfer.test.ts (real database), DsarTransferService.test.ts and PrismaDsarTransferRepository.test.ts."
     }
   ],
-  "notes": "Two halves: the CSV export (#1365) and the Art 20(2) transfer (#1605). Migration 20261128100000_dsar_transfers is Class A and additive (two new tables). Not verified in a real browser at phone width: the admin dialog and the public page were tested with jsdom and axe only. /dsar/transfer is a dynamic route like every other (public) page, because the shared (public) layout reads the auth cookie; the page itself does no server work."
+  "notes": "Two halves: the CSV export (#1365) and the Art 20(2) transfer (#1605). Migration 20261212120000_dsar_transfers is Class A and additive (two new tables). Not verified in a real browser at phone width: the admin dialog and the public page were tested with jsdom and axe only. /dsar/transfer is a dynamic route like every other (public) page, because the shared (public) layout reads the auth cookie; the page itself does no server work."
 }

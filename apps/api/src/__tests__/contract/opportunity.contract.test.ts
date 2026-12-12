@@ -30,6 +30,7 @@ import {
 const opportunityStages = [
   'PROSPECTING',
   'QUALIFICATION',
+  'NEEDS_ANALYSIS',
   'PROPOSAL',
   'NEGOTIATION',
   'CLOSED_WON',

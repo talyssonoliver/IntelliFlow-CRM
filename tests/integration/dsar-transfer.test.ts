@@ -1,7 +1,7 @@
 /**
  * IFC-317 — Art 20(2) direct transfer to another controller, real-Database integration test.
  *
- * Proves migration 20261128100000_dsar_transfers on a real Postgres (named CHECKs, the composite
+ * Proves migration 20261212120000_dsar_transfers on a real Postgres (named CHECKs, the composite
  * tenant FKs, the unique token hash and the unique step per kind) and drives the real adapters
  * and service against it:
  *   - the link token is stored only as its keyed hash, in no column of any row;
@@ -97,7 +97,7 @@ describeDb('IFC-317 DSAR transfers (real DB)', () => {
     );
     if (probe.length === 0) {
       console.log(
-        'Skipping DSAR transfer integration test: migration 20261128100000_dsar_transfers not applied'
+        'Skipping DSAR transfer integration test: migration 20261212120000_dsar_transfers not applied'
       );
       return;
     }

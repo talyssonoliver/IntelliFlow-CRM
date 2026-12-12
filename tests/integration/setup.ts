@@ -55,8 +55,11 @@ try {
 }
 
 try {
+  // Load the client by path, as the integration tests do. '@intelliflow/db' resolved here only
+  // through the NODE_PATH that pnpm's .bin/vitest shim sets, so a run launched without the shim
+  // (scripts/run-coverage.js starts node_modules/vitest/vitest.mjs directly) could not find it.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const db = require('@intelliflow/db');
+  const db = require('../../packages/db/generated/prisma/client');
   PrismaClient = db.PrismaClient;
   isInfrastructureAvailable = true;
 } catch (error) {

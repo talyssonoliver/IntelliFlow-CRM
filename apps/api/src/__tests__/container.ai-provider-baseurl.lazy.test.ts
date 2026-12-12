@@ -65,6 +65,7 @@ vi.mock('@intelliflow/adapters', () => {
     PrismaDsarTransferRepository: named('dsarTransferRepository'),
     PrismaProcessingRestrictionRepository: named('processingRestrictionRepository'),
     PrismaSubjectDataRepository: named('subjectDataRepository'),
+    PrismaStoredObjectRepository: named('storedObjectRepository'),
     PrismaTransactionManager: class {
       async run(work: (tx: unknown) => Promise<unknown>) {
         return work({});
@@ -163,6 +164,7 @@ vi.mock('@intelliflow/application', () => {
     LeadService: named('leadService'),
     DataSubjectRequestService: named('dataSubjectRequestService'),
     DsarTransferService: named('dsarTransferService'),
+    ErasedFilesCleanupService: named('erasedFilesCleanupService'),
     QuotaService: named('quotaService'),
     ContactService: named('contactService'),
     AccountService: named('accountService'),

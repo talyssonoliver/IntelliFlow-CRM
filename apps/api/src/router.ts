@@ -18,6 +18,7 @@ import { accountSettingsRouter } from './modules/account/account-settings.router
 import { accountTiersRouter } from './modules/account/account-tiers.router';
 import { accountTerritoriesRouter } from './modules/account/account-territories.router';
 import { opportunityRouter } from './modules/opportunity/opportunity.router';
+import { dealReleaseRouter } from './modules/deal-release/deal-release.router';
 import { pipelineConfigRouter } from './modules/opportunity/pipeline-config.router';
 import { dealSettingsRouter } from './modules/opportunity/deal-settings.router';
 import { taskRouter } from './modules/task/task.router';
@@ -157,6 +158,7 @@ export const appRouter = createTRPCRouter({
   replyDraft: replyDraftRouter,
   account: accountRouter,
   opportunity: opportunityRouter,
+  dealRelease: dealReleaseRouter,
   pipelineConfig: pipelineConfigRouter,
   task: taskRouter,
   ticket: ticketRouter,
