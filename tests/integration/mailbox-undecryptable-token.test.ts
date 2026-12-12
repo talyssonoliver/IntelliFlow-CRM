@@ -179,6 +179,19 @@ describeDb('an undecryptable mailbox token (#1627)', () => {
         tokenVersion: mailbox.tokenVersion,
       })
     );
+    // Each test starts from the same tokens: the bad rows sealed with the wrong key, the others right.
+    for (const [key, id] of Object.entries(ids)) {
+      await plain.emailMailbox.update({
+        where: { id },
+        data: {
+          refreshToken: encryptField(
+            'placeholder-token',
+            key.endsWith('-bad') ? wrongKey : rightKey
+          ),
+          tokenVersion: 0,
+        },
+      });
+    }
     await plain.emailMailbox.updateMany({
       where: { id: { in: allIds() } },
       data: {
@@ -364,6 +377,95 @@ describeDb('an undecryptable mailbox token (#1627)', () => {
       expect(rows.map((r) => r.status)).toEqual(allIds().map(() => 'ACTIVE'));
       expect(rows.map((r) => r.lastErrorCode)).toEqual(allIds().map(() => null));
       expect(JSON.stringify(errors)).not.toContain('placeholder-token');
+    });
+
+    it('does not mark anything when the only candidates are plaintext under a wrong key', async () => {
+      // One row sealed with another key, every other row plaintext (backfill-era): plaintext reads
+      // fine with any key, so it proves nothing about the key.
+      await plain.emailMailbox.updateMany({
+        where: { id: { in: allIds() } },
+        data: { refreshToken: 'plaintext-token', nextSyncAt: new Date(Date.now() + 60 * MINUTE) },
+      });
+      await plain.emailMailbox.update({
+        where: { id: ids['inbox-bad'] },
+        data: { refreshToken: encryptField('placeholder-token', wrongKey), nextSyncAt: null },
+      });
+      const deps: InboxSyncDeps = {
+        prisma: narrowed('"nextSyncAt"'),
+        transports: {} as never,
+        isRestricted: async () => false,
+        now: () => new Date(),
+        readers: { MICROSOFT: { provider: 'MICROSOFT', canRead: () => true, read: vi.fn() } },
+      };
+
+      await expect(runInboxSync(deps)).resolves.toBeDefined();
+
+      const row = await plain.emailMailbox.findUniqueOrThrow({ where: { id: ids['inbox-bad'] } });
+      expect(row.status).toBe('ACTIVE');
+      expect(errors.some((l) => String(l[0]).includes(KEY_ERROR))).toBe(true);
+    });
+  });
+
+  describe('a disconnect that lands after the failed read', () => {
+    it('stays DISCONNECTED: the failure is not written over it', async () => {
+      const bad = ids['inbox-bad'];
+      const reader: MailSyncReader = {
+        provider: 'MICROSOFT',
+        canRead: () => true,
+        read: async ({ folder }) => ({
+          messages: [],
+          cursor: folder,
+          complete: true,
+          expired: false,
+        }),
+      };
+      const base = narrowed('"nextSyncAt"');
+      // The disconnect (status, credentials, tokenVersion) lands right after the bad read throws.
+      const prisma = new Proxy(base, {
+        get(target, prop) {
+          if (prop !== 'emailMailbox') return Reflect.get(target, prop, target);
+          const model = Reflect.get(target, prop, target);
+          return new Proxy(model, {
+            get(m, method) {
+              const fn = Reflect.get(m, method, m);
+              if (method !== 'findFirst') return typeof fn === 'function' ? fn.bind(m) : fn;
+              return async (args: { where: { id: string } }) => {
+                try {
+                  return await fn.call(m, args);
+                } catch (error) {
+                  if (args.where.id === bad) {
+                    await plain.emailMailbox.update({
+                      where: { id: bad },
+                      data: {
+                        status: 'DISCONNECTED',
+                        refreshToken: null,
+                        tokenVersion: { increment: 1 },
+                      },
+                    });
+                  }
+                  throw error;
+                }
+              };
+            },
+          });
+        },
+      }) as PrismaClient;
+      await plain.emailMailbox.updateMany({
+        where: { id: { in: allIds().filter((id) => id !== bad) } },
+        data: { nextSyncAt: new Date(Date.now() + 60 * MINUTE) },
+      });
+
+      await runInboxSync({
+        prisma,
+        transports: {} as never,
+        isRestricted: async () => false,
+        now: () => new Date(),
+        readers: { MICROSOFT: reader },
+      });
+
+      const row = await plain.emailMailbox.findUniqueOrThrow({ where: { id: bad } });
+      expect(row.status).toBe('DISCONNECTED');
+      expect(row.lastErrorCode).toBeNull();
     });
   });
 });

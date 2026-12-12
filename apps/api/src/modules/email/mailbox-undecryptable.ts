@@ -50,13 +50,22 @@ interface MailboxClaimRef {
   leaseUntil: Date;
 }
 
-/** True when some other ACTIVE mailbox still decrypts: the key works, so this row alone is bad. */
+/**
+ * True only when real ciphertext of another ACTIVE mailbox decrypts with the configured key. The
+ * field encryption passes a stored value that does not start with "v1:" through unchanged, so a read
+ * that merely succeeds proves nothing: candidates are picked by a raw, non-decrypting prefix check
+ * (the token itself is never selected), then one is read through the encrypting client and its
+ * token must come back non-null and no longer in the "v1:" form. A deleted candidate, or no
+ * ciphertext candidate at all, is "not proven".
+ */
 async function keyStillWorks(prisma: any, claimId: string): Promise<boolean> {
+  // `select: { id }` returns no encrypted field, so nothing is decrypted here (and no secret column is
+  // named in raw SQL: the PG-207 architecture guard).
   const candidates: Array<{ id: string }> = await prisma.emailMailbox.findMany({
     where: {
       id: { not: claimId, notIn: [...failedAt.keys()] },
       status: 'ACTIVE',
-      refreshToken: { not: null },
+      refreshToken: { startsWith: 'v1:' },
     },
     select: { id: true },
     orderBy: { id: 'asc' },
@@ -64,13 +73,25 @@ async function keyStillWorks(prisma: any, claimId: string): Promise<boolean> {
   });
   for (const { id } of candidates) {
     try {
-      await prisma.emailMailbox.findFirst({ where: { id } });
-      return true;
+      const row = await prisma.emailMailbox.findFirst({ where: { id } });
+      const token: unknown = row?.refreshToken;
+      if (typeof token === 'string' && !token.startsWith('v1:')) return true;
     } catch (error) {
       if (!isDecryptFailure(error)) throw error;
     }
   }
   return false;
+}
+
+/** The mailbox's status and credential version; no encrypted field is selected, so none is decrypted. */
+async function stateOf(
+  prisma: any,
+  id: string
+): Promise<{ status: string; tokenVersion: number } | null> {
+  return prisma.emailMailbox.findFirst({
+    where: { id },
+    select: { status: true, tokenVersion: true },
+  });
 }
 
 /**
@@ -98,16 +119,26 @@ export async function readClaimedMailbox<T>(
       );
       return null;
     }
-    // updateMany returns a count, never the row, so nothing is decrypted on the way back. Only while
-    // this worker still holds the lease: another worker's state stands.
-    await prisma.emailMailbox.updateMany({
-      where: { id: claim.id, [leaseColumn]: claim.leaseUntil },
+    // Marked only while the row is still the ACTIVE one that failed: an explicit disconnect or a
+    // reconnect meanwhile (status or tokenVersion moved on) stands. The state is read without
+    // decrypting, and updateMany returns a count, so nothing is decrypted on the way. The lease must still be ours.
+    const state = await stateOf(prisma, claim.id);
+    if (state?.status !== 'ACTIVE') return null;
+    const { count } = await prisma.emailMailbox.updateMany({
+      where: {
+        id: claim.id,
+        status: 'ACTIVE',
+        tokenVersion: state.tokenVersion,
+        [leaseColumn]: claim.leaseUntil,
+      },
       data: { status: 'ERROR', lastErrorCode: 'TOKEN_REVOKED', [leaseColumn]: null },
     });
-    log.error('[email] mailbox token cannot be decrypted: marked for reconnect', {
-      mailboxId: claim.id,
-      cause: (error as Error).name,
-    });
+    if (count > 0) {
+      log.error('[email] mailbox token cannot be decrypted: marked for reconnect', {
+        mailboxId: claim.id,
+        cause: (error as Error).name,
+      });
+    }
     return null;
   }
 }
