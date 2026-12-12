@@ -42,6 +42,7 @@ export const AI_WORKER_QUEUES: ReadonlySet<string> = new Set([
   'ai-enrichment',
   'ai-entity-insight',
   'ai-reply-draft',
+  'ai-enquiry-triage',
   'ai-account-scoring',
   'ai-tag-suggestion',
   'intelliflow-contact-embed',

@@ -132,6 +132,10 @@ vi.mock('@/lib/api', () => ({
         useQuery: () => ({ data: mockEmailEngagement.current }),
       },
     },
+    // IFC-333: the enquiry details card reads the triaged email a lead was made from.
+    emailTriage: {
+      forLead: { useQuery: () => ({ data: null }) },
+    },
     home: {
       getInsightById: {
         useQuery: () => ({ data: undefined }),

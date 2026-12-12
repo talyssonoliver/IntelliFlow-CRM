@@ -41,6 +41,7 @@ import { foldRepeats } from '@/lib/leads/fold-repeats';
 import { ActivityCountLine } from '@/components/leads/ActivityCountLine';
 import { ActivityFilterBar } from '@/components/leads/ActivityFilterBar';
 import { LeadEmailsTab } from '@/components/leads/LeadEmailsTab';
+import { EnquiryDetailsCard } from '@/components/leads/EnquiryDetailsCard';
 import { leadEmailRows } from '@/lib/leads/lead-emails';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
 import { useTimezoneContext } from '@/providers/TimezoneProvider';
@@ -2677,15 +2678,22 @@ export default function Lead360Page() {
           />
 
           {activeTab === 'overview' && (
-            <LeadOverviewTab
-              lead={lead}
-              activities={activities}
-              leadMetrics={leadMetrics}
-              leadId={leadId}
-              timezone={timezone}
-              onViewAllActivity={() => setActiveTab('activity')}
-              onViewAllTasks={() => setActiveTab('tasks')}
-            />
+            <>
+              <EnquiryDetailsCard
+                leadId={leadId}
+                enabled={canLoadLead}
+                onOpenEmails={() => setActiveTab('emails')}
+              />
+              <LeadOverviewTab
+                lead={lead}
+                activities={activities}
+                leadMetrics={leadMetrics}
+                leadId={leadId}
+                timezone={timezone}
+                onViewAllActivity={() => setActiveTab('activity')}
+                onViewAllTasks={() => setActiveTab('tasks')}
+              />
+            </>
           )}
 
           {activeTab === 'activity' && (
