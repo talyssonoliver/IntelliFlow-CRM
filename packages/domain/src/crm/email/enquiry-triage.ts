@@ -145,12 +145,22 @@ function compactPostcode(text: string): string {
   return text.replaceAll(/\s+/g, '').toUpperCase();
 }
 
-/** A phone number as national digits: no 00, no country code 44, no leading 0. */
+/**
+ * A phone number as national digits: the international prefix (+ or 00) and country code 44 are
+ * dropped, then the trunk 0, also when it is written in brackets after the code. So
+ * "+44 (0)20 7946 0000", "+44 20 7946 0000", "0044 20 7946 0000" and "020 7946 0000" all give
+ * "2079460000".
+ */
 function nationalDigits(text: string): string {
   let digits = digitsOf(text);
-  if (digits.startsWith('00')) digits = digits.slice(2);
-  if (digits.startsWith('44')) digits = digits.slice(2);
-  else if (digits.startsWith('0')) digits = digits.slice(1);
+  let international = text.trim().startsWith('+');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+    international = true;
+  }
+  // 44 without a plus is a country code only on a number long enough to carry it (447700900123).
+  if ((international || digits.length >= 12) && digits.startsWith('44')) digits = digits.slice(2);
+  if (digits.startsWith('0')) digits = digits.slice(1);
   return digits;
 }
 

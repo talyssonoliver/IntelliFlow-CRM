@@ -234,6 +234,37 @@ describe('verifyExtraction', () => {
     ).toBe('14 Mill Lane');
   });
 
+  it.each([
+    '+44 (0)20 7946 0000',
+    '+44 20 7946 0000',
+    '0044 20 7946 0000',
+    '020 7946 0000',
+    '(020) 7946-0000',
+    '+442079460000',
+  ])('accepts a London number written as %s for any other form of it', (written) => {
+    for (const stated of [
+      '+44 (0)20 7946 0000',
+      '+44 20 7946 0000',
+      '0044 20 7946 0000',
+      '020 7946 0000',
+    ]) {
+      const out = verifyExtraction(
+        { ...raw, phone: { value: stated, quote: written } },
+        `Please ring me on ${written} after five.`
+      );
+      expect(out.phone).toBe(stated);
+    }
+  });
+
+  it('does not match a different number that only shares the trunk prefix or country code', () => {
+    const text = 'Ring 020 7946 0001 please.';
+    for (const stated of ['+44 (0)20 7946 0000', '020 7946 0000', '0044 20 7946 0000']) {
+      expect(
+        verifyExtraction({ ...raw, phone: { value: stated, quote: '020 7946 0001' } }, text).phone
+      ).toBeNull();
+    }
+  });
+
   it('does not join the digits of unrelated numbers into a phone number', () => {
     const out = verifyExtraction(
       { ...raw, phone: { value: '07700 900123', quote: 'Order 07700' } },
