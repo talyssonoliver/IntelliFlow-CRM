@@ -14,7 +14,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: nav.replace }),
 }));
 const api = vi.hoisted(() => ({
-  overview: { data: undefined as any, isSuccess: true },
+  overview: { data: undefined as any, isSuccess: true, isError: false, refetch: vi.fn() },
   start: { mutateAsync: vi.fn(), isPending: false },
   disconnect: { mutateAsync: vi.fn(), isPending: false },
   invalidate: vi.fn(),
@@ -112,6 +112,36 @@ describe('the status line and the actions', () => {
     show('NOT_CONNECTED', '', { googleAvailable: false });
     expect(screen.getByRole('button', { name: 'Connect Google Calendar' })).toBeDisabled();
     expect(screen.getByText('Google sign-in is not set up on this server.')).toBeInTheDocument();
+  });
+
+  it('does not say "Not connected" while the status is still loading, and offers no action', () => {
+    nav.params = new URLSearchParams();
+    api.overview.data = undefined;
+    api.overview.isSuccess = false;
+    render(<GoogleCalendarConnection />);
+
+    expect(screen.getByTestId('google-calendar-status')).toHaveTextContent('Checking');
+    expect(screen.queryByText('Not connected.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    api.overview.isSuccess = true;
+  });
+
+  it('says the status could not be loaded, and retries', () => {
+    nav.params = new URLSearchParams();
+    api.overview.data = undefined;
+    api.overview.isSuccess = false;
+    api.overview.isError = true;
+    render(<GoogleCalendarConnection />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be loaded');
+    expect(screen.queryByText('Not connected.')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Connect Google Calendar/ })
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(api.overview.refetch).toHaveBeenCalledTimes(1);
+    api.overview.isSuccess = true;
+    api.overview.isError = false;
   });
 
   it('has no axe violations', async () => {

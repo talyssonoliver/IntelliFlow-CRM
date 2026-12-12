@@ -76,6 +76,8 @@ export function GoogleCalendarConnection() {
   };
 
   const data = overview.data;
+  // Until the status is known the card shows neither a state nor a Connect or Disconnect button.
+  const known = data !== undefined;
   const state = data?.connection.state ?? 'NOT_CONNECTED';
   const canConnect = data?.googleAvailable === true;
   const busy = start.isPending || disconnect.isPending;
@@ -91,9 +93,7 @@ export function GoogleCalendarConnection() {
         <h4 id="google-calendar-title" className="font-medium text-foreground">
           Google Calendar
         </h4>
-        <p className="text-muted-foreground" data-testid="google-calendar-status">
-          {statusLine(state, data?.connection.accountAddress ?? null, data?.connection.syncedAt)}
-        </p>
+        <ConnectionStatus overview={overview} />
       </div>
       {message?.kind === 'alert' && (
         <div
@@ -119,7 +119,7 @@ export function GoogleCalendarConnection() {
         </output>
       )}
       <div className="flex flex-wrap gap-2">
-        {state === 'NOT_CONNECTED' && (
+        {known && state === 'NOT_CONNECTED' && (
           <Button
             type="button"
             size="sm"
@@ -129,7 +129,7 @@ export function GoogleCalendarConnection() {
             Connect Google Calendar
           </Button>
         )}
-        {state === 'NEEDS_RECONNECT' && (
+        {known && state === 'NEEDS_RECONNECT' && (
           <Button
             type="button"
             size="sm"
@@ -139,7 +139,7 @@ export function GoogleCalendarConnection() {
             Reconnect Google Calendar
           </Button>
         )}
-        {state !== 'NOT_CONNECTED' && (
+        {known && state !== 'NOT_CONNECTED' && (
           <Button
             type="button"
             size="sm"
@@ -159,6 +159,53 @@ export function GoogleCalendarConnection() {
         mailbox is separate: disconnecting one leaves the other connected.
       </p>
     </section>
+  );
+}
+
+/** The status line; before the status is known it says so, and after a failed load it offers a retry. */
+function ConnectionStatus({
+  overview,
+}: Readonly<{
+  overview: {
+    data?: {
+      connection: {
+        state: 'ON' | 'NEEDS_RECONNECT' | 'NOT_CONNECTED';
+        accountAddress: string | null;
+        syncedAt: string | null;
+      };
+    };
+    isError: boolean;
+    refetch: () => unknown;
+  };
+}>) {
+  const { data } = overview;
+  if (data) {
+    return (
+      <p className="text-muted-foreground" data-testid="google-calendar-status">
+        {statusLine(
+          data.connection.state,
+          data.connection.accountAddress,
+          data.connection.syncedAt
+        )}
+      </p>
+    );
+  }
+  if (overview.isError) {
+    return (
+      <div className="flex flex-wrap items-center gap-2" data-testid="google-calendar-status">
+        <p role="alert" className="text-red-700 dark:text-red-300">
+          The Google Calendar status could not be loaded.
+        </p>
+        <Button type="button" size="sm" variant="outline" onClick={() => void overview.refetch()}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <p className="text-muted-foreground" data-testid="google-calendar-status">
+      Checking Google Calendar...
+    </p>
   );
 }
 
