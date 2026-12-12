@@ -8,9 +8,9 @@
  * the purpose ceiling) once per email, so it costs money. It is NOT run by the tests or CI; it is run
  * by hand, on production, under the capped-run rule. The corpus is made up (*.example.invalid), so
  * no customer data is sent. Like the worker, it registers the Redis monthly budget store first (a
- * paid call is refused without one); cost is the shared month total after the run less the total
- * before it, read after the store is registered; "not measured" when it cannot be read. The Redis
- * connection is closed at the end.
+ * paid call is refused without one); cost is what this process billed during the run (a
+ * process-local counter, so other workers' spend is not included). The Redis connection is closed at
+ * the end.
  */
 import { createRequire } from 'node:module';
 import { settleClassification } from '@intelliflow/domain';

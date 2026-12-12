@@ -4,7 +4,7 @@
  * must do the same, or a paid call is refused (the spend cannot be checked) and the cost cannot be
  * read. The baseline is taken after the store is registered, and the connection is closed at the end.
  */
-import { monthlyBudgetKey, monthToDateUsd, setMonthlyBudgetStore } from '../lib/monthly-budget';
+import { billedSpendUsd, monthlyBudgetKey, setMonthlyBudgetStore } from '../lib/monthly-budget';
 import type { MonthlyBudgetStore } from '../lib/monthly-budget';
 
 const MICROS_PER_USD = 1_000_000;
@@ -26,10 +26,13 @@ export function redisOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Recor
 }
 
 export interface EvalBudget {
-  /** This month's spend before the run, read from the shared total. */
+  /** This month's shared spend before the run (for the log only); null when it cannot be read. */
   baselineUsd: number | null;
-  /** What the run spent: the shared total now, less the baseline; null when it cannot be read. */
-  spentUsd(): Promise<number | null>;
+  /**
+   * What this run's own calls cost: the process-local billed total now, less the total when the
+   * budget was opened. Other workers' spend never enters it (the shared total does not).
+   */
+  spentUsd(): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -44,16 +47,15 @@ async function readUsd(store: MonthlyBudgetStore): Promise<number | null> {
   }
 }
 
-/** Register the Redis budget store as the worker does, then take the baseline. */
+/** Register the Redis budget store as the worker does (it enforces the cap), then take the baselines. */
 export async function openEvalBudget(client: EvalRedis): Promise<EvalBudget> {
   setMonthlyBudgetStore(client);
   const baselineUsd = await readUsd(client);
+  const billedAtOpen = billedSpendUsd();
   return {
     baselineUsd,
     async spentUsd() {
-      // The process's own view includes spend not yet written to the store.
-      const now = monthToDateUsd() ?? (await readUsd(client));
-      return baselineUsd === null || now === null ? null : Math.max(0, now - baselineUsd);
+      return Math.max(0, billedSpendUsd() - billedAtOpen);
     },
     async close() {
       setMonthlyBudgetStore(null);

@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   _resetPendingSpend,
   assertWithinMonthlyBudget,
+  billedSpendUsd,
   monthlyBudgetKey,
+  recordMonthlySpend,
 } from '../../lib/monthly-budget';
 import { openEvalBudget, redisOptionsFromEnv, type EvalRedis } from '../enquiry-triage.budget';
 
@@ -29,22 +31,30 @@ describe('openEvalBudget', () => {
     expect(client.get.mock.calls.length).toBeGreaterThan(before);
   });
 
-  it('reports the spend since the baseline, never negative', async () => {
+  it('reports what this process billed since the baseline, not the shared total', async () => {
     const client = fakeRedis('1000000');
     const budget = await openEvalBudget(client);
-    client.get.mockResolvedValue('1250000');
-    expect(await budget.spentUsd()).toBeCloseTo(0.25);
-    client.get.mockResolvedValue('500000');
+    await recordMonthlySpend('claude-haiku-5-5', 0, 1_000_000);
+    // other workers move the shared total a lot more
+    client.get.mockResolvedValue('900000000');
+    const billed = billedSpendUsd();
+    expect(billed).toBeGreaterThan(0);
+    expect(await budget.spentUsd()).toBeCloseTo(billed, 9);
+  });
+
+  it('measures from the counter at open, so earlier spend in the process is not counted', async () => {
+    const client = fakeRedis('0');
+    await recordMonthlySpend('claude-haiku-5-5', 0, 1_000_000);
+    const budget = await openEvalBudget(client);
     expect(await budget.spentUsd()).toBe(0);
   });
 
-  it('treats a missing month key as zero and an unreadable store as not measured', async () => {
-    expect((await openEvalBudget(fakeRedis(null))).baselineUsd).toBe(0);
+  it('still measures the cost when the shared total cannot be read', async () => {
     const broken = fakeRedis(null);
     broken.get.mockRejectedValue(new Error('down'));
     const budget = await openEvalBudget(broken);
     expect(budget.baselineUsd).toBeNull();
-    expect(await budget.spentUsd()).toBeNull();
+    expect(await budget.spentUsd()).toBe(0);
   });
 
   it('closes the connection', async () => {
