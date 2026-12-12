@@ -1,0 +1,7 @@
+# Local run, ai-worker started with NODE_ENV=development, which loads the tracked .env.development: AI_PROVIDER=ollama, http://localhost:11434. Ollama is not installed on this PC, so the model is UNREACHABLE (ECONNREFUSED). Code at origin/main 139652ac5.
+# One enquiry stored through storeSyncedMessage; the worker's job 'reply-draft-<recordId>' completed.
+ status |                 draftSubject                 |                                                draftBody                                                 | confidence |      modelVersion      | on_a_lead 
+--------+----------------------------------------------+----------------------------------------------------------------------------------------------------------+------------+------------------------+-----------
+ DRAFT  | Re: Radiator valve stuck open in the hallway | Thanks for reaching out. I wanted to acknowledge your message and will follow up with specifics shortly. |          0 | contact-reply-draft-v1 | t
+(1 row)
+

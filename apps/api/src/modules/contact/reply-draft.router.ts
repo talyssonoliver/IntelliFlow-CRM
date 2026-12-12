@@ -148,6 +148,9 @@ async function notDelivered(c: EmailRouterCtx, attempt: string, error: unknown):
   return record === null;
 }
 
+/** What the timeline row of a sent reply says it is. */
+export const SENT_REPLY_LABEL = 'Reply sent (drafted by Aurora)';
+
 /**
  * Puts the sent reply on its contact's or lead's timeline, the way "Log to contact" does (a lead
  * gets its EMAIL activity, a contact its contactId), so it shows on the lead's Emails tab (codex).
@@ -179,7 +182,8 @@ export async function linkSentReply(
         userId: c.tenant.userId,
       },
       { contactId: draft.contactId, leadId: draft.leadId },
-      { source: 'ai-reply', userName: 'Reply drafted by Aurora' }
+      // A sent reply says so on the timeline; it is no longer a draft (MVP-012).
+      { source: 'ai-reply', userName: SENT_REPLY_LABEL }
     );
   } catch (error) {
     console.warn('[reply-draft] sent reply not linked to its timeline', {

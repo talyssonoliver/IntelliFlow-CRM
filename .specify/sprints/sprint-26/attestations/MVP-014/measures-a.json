@@ -1,0 +1,46 @@
+{
+  "dashboard-390-card": {
+    "cardText": "5 waiting for a reply",
+    "rows": [
+      "Ruth Bellamy Reply · waiting 6 days · Re: Leaking kitchen tap and a boiler service, Ealing W5 chevron_right",
+      "Daniel Osei Reply · waiting 3 days · Re: How much to replace a bathroom radiator? chevron_right",
+      "Sam Whitfield Reply · waiting 1 day · Re: Quick question chevron_right",
+      "See leads waiting for a reply"
+    ]
+  },
+  "dashboard-390": {
+    "scrollWidth": 390,
+    "clientWidth": 390,
+    "bodyScrollWidth": 390,
+    "noHorizontalScroll": true
+  },
+  "leads-waiting-390-text": "menu | Leads | home | Dashboard | chevron_right | Leads | Waiting for reply | Leads who wrote to you and have had no reply yet. (5 total) | add | New Lead | upload | Search leads | search | tune | Filters | RB | Ruth Bellamy | Not scored | New Lead | 1 hour ago | ruth.bellamy@customer-a.example.invalid | phone | mail | more_vert | DO | Daniel Osei | Not scored | New Lead | 1 hour ago | daniel.osei@customer-b.example.invalid | phone | mail | more_vert | SW | Sam Whitfield | Not scored | New Lead | 1 hour ago | sam.whitfield@customer-c.example.invalid | phone | mail | more_vert | PN | Priya Nair | Not scored | New Lead | 1 hour ago | priya.nair@customer-d.example.invalid | phone | mail | more_vert | JL | Jörg Lindqvist | Not scored | New Lead | 1 hour ago | joerg.lindqvist@customer-e.example.invalid | phone | mail | more_vert | Showing 1 to 5 of 5 leads | Previous | Page 1 of 1 | Next",
+  "leads-waiting-390": {
+    "scrollWidth": 390,
+    "clientWidth": 390,
+    "bodyScrollWidth": 390,
+    "noHorizontalScroll": true
+  },
+  "dashboard-desktop-card": {
+    "cardText": "5 waiting for a reply",
+    "rows": [
+      "Ruth Bellamy Reply · waiting 6 days · Re: Leaking kitchen tap and a boiler service, Ealing W5 chevron_right",
+      "Daniel Osei Reply · waiting 3 days · Re: How much to replace a bathroom radiator? chevron_right",
+      "Sam Whitfield Reply · waiting 1 day · Re: Quick question chevron_right",
+      "See leads waiting for a reply"
+    ]
+  },
+  "dashboard-desktop": {
+    "scrollWidth": 1440,
+    "clientWidth": 1440,
+    "bodyScrollWidth": 1440,
+    "noHorizontalScroll": true
+  },
+  "leads-waiting-desktop-text": "home | Dashboard | chevron_right | Leads | Waiting for reply | Leads who wrote to you and have had no reply yet. (5 total) | add | New Lead | upload | Import | Search leads | search | Status | filter_list | Status | New | Contacted | Qualified | Negotiating | Unqualified | Converted | Lost | expand_more | Score | military_tech | Score | High (80+) | Medium (50-79) | Low (<50) | expand_more | Sort order | sort | Newest First | Oldest First | Highest Score | Lowest Score | expand_more | \tLEAD NAME / COMPANY\tEMAIL\tSCORE\tSTATUS\tCREATED DATE\t | ACTIONS | \t | RB | Ruth Bellamy | \truth.bellamy@customer-a.example.invalid\tNot scored\tNew Lead\t1 hour ago\t | phone | mail | more_vert | \t | DO | Daniel Osei | \tdaniel.osei@customer-b.example.invalid\tNot scored\tNew Lead\t1 hour ago\t | phone | mail | more_vert | \t | SW | Sam Whitfield | \tsam.whitfield@customer-c.example.invalid\tNot scored\tNew Lead\t1 hour ago\t | phone | mail | more_vert | \t | PN | Priya Nair | \tpriya.nair@customer-d.example.invalid\tNot scored\tNew Lead\t1 hour ago\t | phone | mail | more_vert | \t | JL | Jörg Lindqvist | \tjoerg.lindqvist@customer-e.example.invalid\tNot scored\tNew Lead\t1 hour ago\t | phone | mail | more_vert | Showing 1 to 5 of 5 leads | Previous | Page 1 of 1 | Next",
+  "leads-waiting-desktop": {
+    "scrollWidth": 1440,
+    "clientWidth": 1440,
+    "bodyScrollWidth": 1440,
+    "noHorizontalScroll": true
+  }
+}

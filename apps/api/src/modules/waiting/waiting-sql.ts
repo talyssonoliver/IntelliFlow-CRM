@@ -85,6 +85,26 @@ const storedDirection = (col: string): string =>
 const truthy = (v: string): string =>
   `(CASE jsonb_typeof(${v}) WHEN 'string' THEN (${v} #>> '{}') <> '' WHEN 'number' THEN (${v})::text::numeric <> 0 WHEN 'boolean' THEN ${v} = 'true'::jsonb WHEN 'array' THEN true WHEN 'object' THEN true ELSE false END)`;
 
+/** The last SELECT of the waiting statement: lead ids with their wait, lead ids only, or the rows. */
+function finalSelect(opts: {
+  leadSince?: boolean | undefined;
+  leadIdsOnly?: boolean | undefined;
+}): Prisma.Sql {
+  if (opts.leadSince) {
+    return Prisma.sql`SELECT id, since FROM listed WHERE kind = 'lead' ORDER BY since, id COLLATE "C"`;
+  }
+  if (opts.leadIdsOnly) {
+    return Prisma.sql`SELECT id FROM listed WHERE kind = 'lead' ORDER BY since, id COLLATE "C"`;
+  }
+  return Prisma.sql`SELECT kind, id, "firstName", "lastName", email, company, since, subject, latest,
+       unanswered::int AS unanswered,
+       count(*) OVER ()::int AS total,
+       (count(*) FILTER (WHERE kind = 'lead') OVER ())::int AS "leadTotal",
+       (count(*) FILTER (WHERE kind = 'contact') OVER ())::int AS "contactTotal"
+FROM listed
+ORDER BY since, id COLLATE "C"`;
+}
+
 /**
  * The statement. `limit` cuts the page; the totals are counted over the full result before it.
  * `leadIdsOnly` is the leads-list filter's mode: one column, the id of each waiting lead in the
@@ -92,7 +112,11 @@ const truthy = (v: string): string =>
  */
 export function waitingSql(
   viewer: MailViewer,
-  opts: { limit?: number | undefined; leadIdsOnly?: boolean | undefined } = {}
+  opts: {
+    limit?: number | undefined;
+    leadIdsOnly?: boolean | undefined;
+    leadSince?: boolean | undefined;
+  } = {}
 ): Prisma.Sql {
   const t = viewer.tenantId;
   const limit = opts.limit === undefined ? Prisma.empty : Prisma.sql`LIMIT ${opts.limit}`;
@@ -225,17 +249,7 @@ listed AS (
     SELECT 1 FROM waiting_dismissals d
     WHERE d."tenantId" = ${t} AND d."personKey" = p.kind || ':' || p.id AND w.latest <= d."latestAt")
 )
-${
-  opts.leadIdsOnly
-    ? Prisma.sql`SELECT id FROM listed WHERE kind = 'lead' ORDER BY since, id COLLATE "C"`
-    : Prisma.sql`SELECT kind, id, "firstName", "lastName", email, company, since, subject, latest,
-       unanswered::int AS unanswered,
-       count(*) OVER ()::int AS total,
-       (count(*) FILTER (WHERE kind = 'lead') OVER ())::int AS "leadTotal",
-       (count(*) FILTER (WHERE kind = 'contact') OVER ())::int AS "contactTotal"
-FROM listed
-ORDER BY since, id COLLATE "C"`
-}
+${finalSelect(opts)}
 ${limit}`;
 }
 
@@ -291,6 +305,23 @@ export async function loadWaitingLeadIds(db: RawDb, viewer: MailViewer): Promise
     waitingSql(viewer, { leadIdsOnly: true })
   );
   return rows.map((r) => r.id);
+}
+
+/**
+ * The leads waiting for our reply with the time each one has waited since (the first unanswered
+ * inbound mail, what the dashboard card counts from), oldest wait first. The leads list shows and
+ * orders by this, so it agrees with the card.
+ */
+export async function loadWaitingLeadSince(
+  db: RawDb,
+  viewer: MailViewer
+): Promise<Array<{ id: string; since: Date }>> {
+  const rows = await runBound<Array<{ id: string; since: Date | string }>>(
+    db,
+    viewer,
+    waitingSql(viewer, { leadSince: true })
+  );
+  return rows.map((r) => ({ id: r.id, since: new Date(r.since) }));
 }
 
 /**

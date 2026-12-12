@@ -18,7 +18,7 @@ import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import { loadBullMQ } from '../../lib/load-bullmq';
 import { enqueueLeadAi } from './lead-scoring-enqueue';
 import { buildLeadListWhere, leadListOrderBy } from './lead-list-query';
-import { narrowToWaiting } from '../waiting/waiting-lead-filter';
+import { waitingScope } from '../waiting/waiting-lead-filter';
 import { directionMetadata } from './lead-activity-direction';
 import { readScoringState, scoreUpdateActivity } from './lead-score-log';
 import {
@@ -406,6 +406,17 @@ async function writeLeadActivityLog(
   }
 }
 
+/** The waiting leads by how long they have waited: oldest wait first for `asc`; ties by id. */
+function sortByWait<T extends { id: string }>(
+  rows: T[],
+  sinceOf: (id: string) => Date | null,
+  sortOrder: 'asc' | 'desc'
+): T[] {
+  const time = (id: string): number => sinceOf(id)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+  const dir = sortOrder === 'asc' ? 1 : -1;
+  return [...rows].sort((x, y) => dir * (time(x.id) - time(y.id)) || x.id.localeCompare(y.id));
+}
+
 export const leadRouter = createTRPCRouter({
   /**
    * Create a new lead using LeadService
@@ -573,38 +584,32 @@ export const leadRouter = createTRPCRouter({
     const skip = (page - 1) * limit;
 
     // Apply tenant filtering; MVP-014 "Waiting for reply" narrows `ids` to the leads waiting
+    const waiting = await waitingScope(typedCtx, filters);
     const where = createTenantWhereClause(
       typedCtx.tenant,
-      buildLeadListWhere({ ...filters, ids: await narrowToWaiting(typedCtx, filters) })
+      buildLeadListWhere({ ...filters, ids: waiting.ids })
     );
+    // On that view the date sort is by how long each lead has waited (the first unanswered
+    // inbound mail, as on the dashboard card), not by when the lead was created.
+    const byWait = waiting.since !== null && sortBy === 'createdAt';
+    const include = {
+      owner: { select: { id: true, email: true, name: true } },
+      contact: { select: { id: true, email: true, firstName: true, lastName: true } },
+    };
 
     // Execute queries in parallel using tenant-scoped Prisma
-    const [leads, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       typedCtx.prismaWithTenant.lead.findMany({
         where,
-        skip,
-        take: limit,
+        ...(byWait ? {} : { skip, take: limit }),
         orderBy: leadListOrderBy(sortBy, sortOrder),
-        include: {
-          owner: {
-            select: {
-              id: true,
-              email: true,
-              name: true,
-            },
-          },
-          contact: {
-            select: {
-              id: true,
-              email: true,
-              firstName: true,
-              lastName: true,
-            },
-          },
-        },
+        include,
       }),
       typedCtx.prismaWithTenant.lead.count({ where }),
     ]);
+    const sinceOf = (id: string): Date | null => waiting.since?.get(id) ?? null;
+    const ordered = byWait ? sortByWait(rows, sinceOf, sortOrder).slice(skip, skip + limit) : rows;
+    const leads = ordered.map((lead) => ({ ...lead, waitingSince: sinceOf(lead.id) }));
 
     return {
       data: leads,

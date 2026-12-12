@@ -3,8 +3,8 @@
   "schema_version": "1.0.0",
   "task_id": "MVP-012",
   "run_id": "plan-mvp012-014-evidence-2026-11-21",
-  "attestor": "Claude Code (claude-sonnet-5-5), ifc-074 lane (plan evidence for Aurora)",
-  "attestation_timestamp": "2026-11-21T16:45:00Z",
+  "attestor": "Claude Code (claude-sonnet-5-5), mvp-evidence lane for Aurora (local production build, made-up workspace)",
+  "attestation_timestamp": "2026-12-11T20:45:00Z",
   "verdict": "PARTIAL",
   "context_acknowledgment": {
     "files_read": [],
@@ -17,31 +17,58 @@
     "acknowledged_at": "2026-11-21T16:45:00Z"
   },
   "evidence_summary": {
-    "artifacts_verified": 2,
-    "kpis_met": 1,
-    "kpis_missed": 4
+    "artifacts_verified": 18,
+    "kpis_met": 4,
+    "kpis_missed": 1
   },
   "artifact_hashes": {
-    "ops/reviews/e2e-enquiry-1119/_leads_81c57bcb_0ed7_42d6_a227_06ca8ce8cfb8-desk.png": "sha256:3460958b934d73601cf608c0759cde25a6a568f2c3fb5fa1454808a93d00546d",
-    "ops/reviews/e2e-enquiry-1119/_leads_81c57bcb_0ed7_42d6_a227_06ca8ce8cfb8-phone.png": "sha256:c9acb7c08c8b1af13fb590c260d1d8ffd139f40c7a1df8a1cf03e4451e8a375a"
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b1-draft-card-ruth-390.png": "sha256:4a11a94cad4646c33c46e24bb2a5bcc4d3e38f078bad049f53edfbecccda3ffd",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b1-draft-card-ruth-desktop.png": "sha256:3810922de118acc000b7cd60baccb6ffde88786156b6effae1e3b1c21135b06a",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b2-edit-opens-compose-390.png": "sha256:40a405ee17f9b262f80a2298593b0df9107c840502c94fd44515f5e70b2a0ef5",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b2-edit-opens-compose-desktop.png": "sha256:838661f93766d2092f953505c67299ca53d69f2e125bcd63b2fe6f402b35c815",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b3-before-send-ruth-desktop.png": "sha256:3810922de118acc000b7cd60baccb6ffde88786156b6effae1e3b1c21135b06a",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b4-after-send-ruth-390.png": "sha256:cc1cd00c1c4cc2c137f2e18dba35b13e446dfec5e8f2d0e9558f9094edc365b5",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b4-after-send-ruth-desktop.png": "sha256:50fb6e364a4cb27e08c0e6f28f5a0df187dbecf0d0b0b5af03fb25b42018c321",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b4b-ruth-activity-390.png": "sha256:9ded4f7b92ec7663eba842cb35fa0b3e8288936bcf0819f11ee1b1ea01de7f90",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\b5-after-dismiss-priya-desktop.png": "sha256:86e5af3267a42345e537a0d342ac19c72fbf9d863db037cb05f6c3833c02b741",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\bug-placeholder-draft-after-fix.txt": "sha256:8f6bf251b391940ae8553450f2243038a990597acbe39125078b79bc4345c1ca",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\bug-placeholder-draft-before-fix.txt": "sha256:64eeb96742cd4300aa9b8622f0b0c5f7a7b706daf8bd2fdedf2c5ea4364f92b0",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\captured-outbound-mail.jsonl": "sha256:030f65c7769fbf1f27bc37ddb6998cbfaf7c9e81060da7bb404b2fe68600e6fa",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\d1-draft-card-sam-390.png": "sha256:072a578831ecf0b2be10c33ca0678dcb9aa58968a70f354c84c48fcccd65e9d7",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\d1b-draft-card-sam-390-buttons.png": "sha256:42ccfcc6c786a986ef2fd7886b74730a59c863b6dcb1a7d960e87dc5e0ba3053",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\d2-sent-reply-on-record-ruth-390.png": "sha256:2a61d26245619cad48f4ce4bc100c4dd0822891a5a795f6805bb86219519bcd7",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\e1-second-enquiry-drafted-itself-hannah-desktop.png": "sha256:9010a1a758d619d77b2edec8303f9d025987d1e94dea3b489e3d5b5fbfcf5937",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\owner-screenshot.png": "sha256:3810922de118acc000b7cd60baccb6ffde88786156b6effae1e3b1c21135b06a",
+    ".specify/sprints/sprint-26/attestations/MVP-012\\stub-llm-requests.jsonl": "sha256:67fc2154b43f5f535a320b0a17276f6f862e5f0ce510d7b26647c800deaa0d77"
   },
   "manual_verification": {
-    "performed_by": "Claude Code (claude-sonnet-5-5), ifc-074 lane, for Aurora (the capture was taken as the owner)",
-    "performed_at": "2026-11-21T16:45:00Z",
-    "review_notes": "Both cited images were viewed at full size before citing. The desktop capture shows the draft's Send, Edit and Dismiss; the phone capture shows the Emails tab with the draft header and subject, cut off by the page scroll before the buttons. Whether the draft was queued by the mail sync rather than asked for by hand comes from #1470, not from the capture.",
+    "performed_by": "Claude Code (claude-sonnet-5-5), mvp-evidence lane for Aurora (local production build, made-up workspace)",
+    "performed_at": "2026-12-11T20:45:00Z",
+    "review_notes": "Local run only (nothing fetched from production). Same setup as MVP-014: local production build, local API, local Redis and test DB, the real ai-worker built from this branch, made-up workspace and five enquiries (job request, price question, vague message, complaint, German) plus a sixth that arrived later. Outbound mail was captured in-process at the SMTP transport (captured-outbound-mail.jsonl), nothing reached an inbox. MODEL: this machine has no AI model. The app's local default is Ollama (.env.development, AI_PROVIDER=ollama), Ollama is not installed and nothing listens on 11434; the only AI key on the machine (OPENROUTER_API_KEY_NEW) belongs to a different provider, and the brief forbids adding or switching a provider. So a labelled local STUB (stub-llm.cjs, answers every enquiry with \"[STUB MODEL, NOT AI: mechanics test only]\" plus the subject) stands in on the Ollama port. Everything about the draft MECHANICS is real; the draft WORDS are not AI output and were not judged. Every screenshot was viewed at full size, phone and desktop.",
     "items_checked": [
-      "A reply Aurora drafted waits on the lead as 'Reply drafted by Aurora: waiting for you' with Send, Edit and Dismiss (desktop capture, production).",
-      "The draft is built from the real enquiry: it answers the leaking tap and the sticking door in Ealing W5 and asks for times and a photo (desktop capture).",
-      "Nothing was sent: the lead's Emails count is 1 and its Activity count is 1 (desktop capture)."
+      "Enquiry arrives, draft created automatically: 5 of 5 first-set enquiries and a 6th ingested later each got a DRAFT row within seconds, no click (DB check, e1 screenshot)",
+      "Card \"Reply drafted by Aurora: waiting for you\" with Send, Edit, Dismiss at 390 and desktop (b1, d1, d1b)",
+      "Edit opens /email/compose?draftId=... with the draft text and the recipient filled (b2)",
+      "Send: one click, mail captured at the transport once, draft status SENT, one email_records row SENT, the sent reply appears on the lead's Emails tab (\"Sent from your mailbox\", Sent 1m ago) and the lead leaves the waiting list (b3, b4, c1, c2)",
+      "Dismiss: draft DISMISSED, card gone, nothing sent (b5); a Dismiss or an Edit sends nothing",
+      "Nothing sent without a click: before any click 0 SENT email records and 0 non-DRAFT drafts; at the end exactly 1 SENT, the one clicked",
+      "The real thread reaches the model: for all six enquiries the request log (stub-llm-requests.jsonl) holds the sender, subject and the full body of that enquiry once"
     ]
   },
   "validation_results": [
     {
-      "name": "Production lead page with a waiting draft, desktop and phone, signed in as the owner",
-      "command": "headless check of /leads/81c57bcb-0ed7-42d6-a227-06ca8ce8cfb8 on production (19/11/2026 23:14)",
+      "name": "Local end to end: enquiry in, draft, Edit, Send, Dismiss, second enquiry",
+      "command": "apps/api/evidence/evidence.ts ingest first|live; capture-b.mjs, capture-c.mjs, capture-d.mjs, capture-e.mjs against localhost:3400 and the local API and worker",
       "exit_code": 0,
       "passed": true,
-      "timestamp": "2026-11-19T23:14:00Z"
+      "timestamp": "2026-12-11T20:45:00Z"
+    },
+    {
+      "name": "ai-worker reply-draft tests incl. the two new no-placeholder tests",
+      "command": "pnpm --filter @intelliflow/ai-worker exec vitest run src/jobs/__tests__/ifc312-jobs-happy-path.test.ts src/jobs/__tests__/ifc312-jobs.test.ts src/contact-reply-draft.chain.test.ts",
+      "exit_code": 0,
+      "passed": true,
+      "timestamp": "2026-12-11T20:45:00Z"
     }
   ],
   "gate_results": [
@@ -58,37 +85,37 @@
     {
       "kpi": "0 replies sent without a click",
       "target": "0",
-      "actual": "0 on the one production enquiry captured (draft waiting, Emails count 1); the job hard-codes DRAFT (#1456, #1470 tests)",
+      "actual": "0 sent before any click; exactly 1 sent in total (the click on Ruth Bellamy); Edit and Dismiss sent nothing. DB: email_records SENT = 1 = captured mails = 1",
       "met": true
     },
     {
       "kpi": "A drafted reply sent in one click",
       "target": "one click",
-      "actual": "not shown on production: no capture of a send",
-      "met": false
+      "actual": "one click on Send on the card; no second step; draft SENT (b3 to b4)",
+      "met": true
     },
     {
       "kpi": "Draft created automatically on each new enquiry",
       "target": "each enquiry",
-      "actual": "1 enquiry observed on production (19/11/2026 23:14), one sample",
-      "met": false
+      "actual": "6 of 6 local enquiries drafted on their own, including one ingested later (Hannah Moreau, mail stored 20:27:5x, draft 20:28:01, e1 screenshot)",
+      "met": true
     },
     {
       "kpi": "Sent reply saved on the lead record",
       "target": "saved",
-      "actual": "not shown on production; #1466 links a sent reply to the lead's Emails tab in tests",
-      "met": false
+      "actual": "Ruth Bellamy's Emails tab shows the sent reply next to her original mail, Emails count 1 to 2, Touchpoints 2 (b4, d2); local",
+      "met": true
     },
     {
       "kpi": "0 placeholder drafts stored",
       "target": "0",
-      "actual": "the one draft seen is real text from the enquiry; the stored drafts were not counted",
+      "actual": "0 canned-fallback drafts in the DB after the fix. FOUND AND FIXED: on main a model failure stored the canned \"Thanks for reaching out. I wanted to acknowledge your message...\" as a DRAFT with a Send button (bug-placeholder-draft-before-fix.txt); after the fix the job skips and stores nothing (…-after-fix.txt, two new unit tests). The stub text is labelled and is not a placeholder of that kind, but real model output was not available, so \"no placeholder in real output\" is not proven",
       "met": false
     }
   ],
   "definition_of_done_items": [
     {
-      "criterion": "A reply is drafted for an enquiry and shown on the lead with Send, Edit and Dismiss, on production",
+      "criterion": "A reply is drafted for an enquiry and shown on the lead with Send, Edit and Dismiss (locally)",
       "met": true
     },
     {
@@ -96,17 +123,32 @@
       "met": true
     },
     {
-      "criterion": "The draft is built from the real mail thread; no placeholder draft is stored",
+      "criterion": "The draft is built from the real mail thread (the full enquiry reaches the model prompt)",
       "met": true
     },
     {
-      "criterion": "The owner sends the draft from his mailbox on production and the sent reply is saved on the customer's record, proven with a screenshot",
-      "met": false
+      "criterion": "No placeholder draft is stored when the model fails",
+      "met": true,
+      "note": "bug fixed in this PR"
     },
     {
-      "criterion": "The owner edits the draft in Compose on production",
-      "met": false
+      "criterion": "The owner sends the draft and the sent reply is saved on the customer's record, proven with a screenshot (locally)",
+      "met": true
+    },
+    {
+      "criterion": "The owner edits the draft in Compose (locally)",
+      "met": true
+    },
+    {
+      "criterion": "The draft answers the enquiry well: answers what was asked, no invented facts or prices, right language and tone (judged on 5 or more varied enquiries)",
+      "met": false,
+      "note": "NOT JUDGED: no AI model on this machine and no provider may be added without the owner; see judgement table"
+    },
+    {
+      "criterion": "All of the above on production",
+      "met": false,
+      "note": "not done: this lane may not visit production"
     }
   ],
-  "notes": "Shipped and deployed, but not closed: the row's own proof (a send from the owner's mailbox, with the sent reply on the record, and a screenshot) is not in the evidence. To close it: on the production draft above (or the next real enquiry) click Send, then capture the lead's Emails tab and timeline showing the sent reply, and attach it here. Then set the row Completed with percent 100 and point evidence_required at this file, as #1445 did for the closed rows."
+  "notes": "JUDGEMENT TABLE (5 enquiries, 4 criteria each): NOT PRODUCED. Reason, proven: the local default AI_PROVIDER is ollama (tracked .env.development); Ollama is not installed (not on PATH, no program or data folder, nothing listening on 11434). No other provider is configured locally, and adding or switching one needs the owner. A stub is not an AI, so its text was not judged. Enquiries ready to judge: Ruth Bellamy (clear job request, Ealing W5, tap and boiler service), Daniel Osei (price question, radiator), Sam Whitfield (vague, \"Quick question\"), Priya Nair (complaint, engineer no-show), Jörg Lindqvist (German, radiator not warming), Hannah Moreau (shower head). Each lands in the draft prompt in full (stub-llm-requests.jsonl). To finish: pick ONE of (a) install Ollama + the mistral model (about 4 GB, local, free, what the repo expects), (b) allow the OpenRouter key already on this machine (free models), (c) use the production provider (Claude Haiku, capped). Then re-ingest evidence.ts first and fill the table. PRODUCT BUG FIXED: BUG-1 placeholder draft stored on model failure (apps/ai-worker/src/jobs/reply-draft.job.ts; before/after files here). OBSERVATION, not fixed: the lead timeline row for a sent reply carries the label \"Reply drafted by Aurora\" (b4b); and the Edit path leaves a PENDING draft email record on the lead until sent or discarded. Row set to 75, not 100. FOLLOW-UP: (b) timeline row of a sent reply now reads 'Reply sent (drafted by Aurora)' (was 'Reply drafted by Aurora'), test in reply-draft.lead.test.ts, not re-shot. (c) NOT done, not small: the PENDING email record that Edit creates is the Compose draft itself (Compose loads it by draftId and metadata.replyDraftId links the send back); removing it needs a new entry path into Compose (load by replyDraftId, create the record on Save/Send), touching web compose client, API send paths and tests. AI judgement still NOT produced: ANTHROPIC_API_KEY is absent locally; waiting for the owner."
 }
