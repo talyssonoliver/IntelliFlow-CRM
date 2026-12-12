@@ -38,6 +38,10 @@ const SYSTEM_PATHS: Record<string, string> = {
   'apps/api/src/modules/email/mail-sync-links.ts': 'the sync engine, reading its own mailbox',
   'apps/api/src/modules/email/mail-sync-match.ts': 'the sync engine, reading its own mailbox',
   'apps/api/src/modules/email/mail-sync-reply-draft.ts': 'the sync engine, reading its own mailbox',
+  'apps/api/src/modules/email/mail-sync-triage.ts':
+    "the sync engine, settling its own mailbox's mail",
+  'apps/ai-worker/src/jobs/enquiry-triage.job.ts':
+    'the triage worker, reading the one queued mail of its tenant',
   'apps/ai-worker/src/jobs/reply-draft-thread.ts':
     "reads one mailbox's own conversation to draft that mailbox's reply (never another mailbox)",
   'packages/adapters/src/repositories/PrismaConversionUndoAdapter.ts':
