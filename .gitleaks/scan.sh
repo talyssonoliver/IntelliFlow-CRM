@@ -10,8 +10,8 @@
 #   .gitleaks/scan.sh tree              scan every tracked file at HEAD
 #
 # Prints only file:line and the rule id, never the matched value. Blocks on
-# any finding. Inline `gitleaks:allow` comments and .gitleaksignore files are
-# ignored: the only allowlist is .gitleaks.toml, one file per entry, each
+# any finding. Inline `gitleaks:allow` comments are ignored and a
+# .gitleaksignore file blocks: the only allowlist is .gitleaks.toml, one file per entry, each
 # with a reason. Fails closed: a missing gitleaks, an unreadable range or a
 # scanner error all block.
 set -u
@@ -35,7 +35,18 @@ trap 'rm -rf "$work"' EXIT
 report="$work/report"
 conf="$root/.gitleaks.toml"
 tmpl="$root/.gitleaks/report.tmpl"
-ignore="$root/.gitleaks"
+
+# gitleaks reads a .gitleaksignore from the folder it scans whatever it is told,
+# so its presence blocks. The ignore path it is given is an empty folder.
+if [ -e "$root/.gitleaksignore" ] || [ -e "$root/.gitleaks/.gitleaksignore" ]; then
+  echo "secret-scan: a .gitleaksignore file is present; it would hide findings. Remove it. Blocking." >&2
+  exit 1
+fi
+ignore="$work/noignore"
+mkdir "$ignore" || exit 1
+# Git reads no .gitattributes from the repository while it is being scanned, so
+# an attribute cannot hide a file from the diff.
+attr=$(git hash-object -t tree /dev/null) || exit 2
 
 findings_help() {
   echo "secret-scan: credential-shaped string(s) found. Fake values count too." >&2
@@ -53,7 +64,7 @@ findings_help() {
 # as well: any error line blocks.
 gl() {
   : >"$report"
-  gitleaks "$@" \
+  GIT_ATTR_SOURCE=$attr gitleaks "$@" \
     --config "$conf" \
     --gitleaks-ignore-path "$ignore" \
     --ignore-gitleaks-allow \
@@ -90,12 +101,93 @@ scan_commits() {
   done
 }
 
-# Messages of the commits named by the rev arguments.
+# Scans a folder of files as they are, with this repository's config.
+scan_dir() {
+  # `gitleaks dir` silently skips a file whose first bytes look like a program,
+  # an archive or a PDF. A leading space stops that and keeps the line numbers.
+  perl -MFile::Find -e '
+    find({ no_chdir => 1, wanted => sub {
+      return if -l $_ || !-f _;
+      open my $h, "+<:raw", $_ or die "open: $!\n";
+      local $/;
+      my $data = <$h>;
+      seek $h, 0, 0 or die "seek: $!\n";
+      print {$h} " ", defined $data ? $data : "" or die "write: $!\n";
+      close $h or die "close: $!\n";
+    } }, $ARGV[0]);' "$1" ||
+    { echo "secret-scan: cannot prepare the files for scanning; blocking." >&2; return 1; }
+  { cp "$root/.gitleaks.toml" "$1/.gitleaks.toml" && mkdir -p "$1/.gitleaks" &&
+    cp "$root/.gitleaks/shared.toml" "$root/.gitleaks/report.tmpl" "$1/.gitleaks/"; } || return 1
+  rm -f "$1/.gitleaksignore"
+  (cd "$1" || exit 1; conf=.gitleaks.toml; tmpl=.gitleaks/report.tmpl; gl dir .)
+}
+
+# A file git will not show as text (UTF-16, a NUL byte) is missing from every
+# diff. Each one is scanned whole, with the NUL bytes removed. gitleaks also
+# skips some file names (images, fonts, documents, archives, .bin) whatever they
+# hold, so a text file with such a name is scanned under a .txt name; a file
+# git calls binary keeps its name, unless it is UTF-16 text. An archive
+# extension counts anywhere in the name, and no dot may stay in the copy's name.
+skipped='[.](bmp|gif|jpe?g|png|svg|tiff?|eot|[ot]tf|woff2?|docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|pdb|exe|gltf)"?$|[.](zip|gz|tgz|tar|rar|7z|bz2|xz|zst|lz4|br|sz|zz)'
+# Turns numstat lines into "<commit> TAB <b|t> TAB <path>" for the files to scan.
+pick_files() {
+  awk -F'\t' -v skipped="$skipped" '
+    /^\001/ { c = substr($0, 2); next }
+    NF >= 3 {
+      kind = ($1 == "-" && $2 == "-") ? "b" : "t"
+      if (kind == "b" || tolower($3) ~ skipped) print (c == "" ? "-" : c) "\t" kind "\t" $3
+    }' "$work/numstat" >"$work/binary"
+}
+# add_blob REV PATH DIR KIND   (empty REV = the index)
+add_blob() {
+  case "$2" in '"'*) echo "secret-scan: a binary file has a name that cannot be read; blocking." >&2; return 1 ;; esac
+  { mkdir -p "$3/$(dirname "$2")" && git cat-file blob "$1:$2" >"$work/blob"; } ||
+    { echo "secret-scan: cannot read $2; blocking." >&2; return 1; }
+  dest="$3/$2"
+  if printf '%s' "$2" | tr 'A-Z' 'a-z' | grep -qE "$skipped"; then
+    case "$4:$(head -c 2 "$work/blob" | od -An -tx1 | tr -d ' \n')" in
+      t:* | b:fffe | b:feff) dest="$3/$(dirname -- "$2")/$(basename -- "$2" | tr . _).scanned-as-text.txt" ;;
+    esac
+  fi
+  tr -d '\000' <"$work/blob" >"$dest" || { echo "secret-scan: cannot write a copy of $2; blocking." >&2; return 1; }
+}
+scan_binary_commits() {
+  GIT_ATTR_SOURCE=$attr git -c core.quotepath=off log --format='%x01%H' --numstat --no-renames --diff-filter=d --diff-merges=first-parent "$@" >"$work/numstat" ||
+    { echo "secret-scan: cannot list the changed files; blocking." >&2; return 1; }
+  pick_files || return 1
+  [ -s "$work/binary" ] || return 0
+  rm -rf "$work/blobs"
+  while IFS='	' read -r c kind p; do add_blob "$c" "$p" "$work/blobs/$c" "$kind" || return 1; done <"$work/binary"
+  found=0
+  for d in "$work/blobs"/*; do
+    scan_dir "$d" || { echo "  (in commit $(basename "$d" | cut -c1-12))" >&2; found=1; }
+  done
+  return "$found"
+}
+scan_binary_staged() {
+  GIT_ATTR_SOURCE=$attr git -c core.quotepath=off diff --cached --numstat --no-renames --diff-filter=d >"$work/numstat" ||
+    { echo "secret-scan: cannot list the staged files; blocking." >&2; return 1; }
+  pick_files || return 1
+  [ -s "$work/binary" ] || return 0
+  rm -rf "$work/blobs"
+  while IFS='	' read -r c kind p; do add_blob "" "$p" "$work/blobs" "$kind" || return 1; done <"$work/binary"
+  scan_dir "$work/blobs"
+}
+
+# A push or range is judged by the committed config: an edit that is only on disk
+# could exempt anything.
+config_is_committed() {
+  git diff --quiet HEAD -- .gitleaks.toml .gitleaks/shared.toml && return 0
+  echo "secret-scan: .gitleaks.toml or shared.toml has uncommitted changes; commit or undo them. Blocking." >&2
+  return 1
+}
+
+# Author, committer and message of the commits named by the rev arguments.
 scan_messages() {
-  git log --format=%B "$@" >"$work/messages" || { echo "secret-scan: cannot read commit messages; blocking." >&2; return 1; }
+  git log --format='%an <%ae>%n%cn <%ce>%n%B' "$@" >"$work/messages" || { echo "secret-scan: cannot read commit messages; blocking." >&2; return 1; }
   gl stdin <"$work/messages" && return 0
   for c in $(git rev-list "$@"); do
-    git log -1 --format=%B "$c" >"$work/one"
+    git log -1 --format='%an <%ae>%n%cn <%ce>%n%B' "$c" >"$work/one"
     gl stdin <"$work/one" >/dev/null 2>&1 || echo "  in the message of commit $c" | cut -c1-40 >&2
   done
   return 1
@@ -123,8 +215,10 @@ case "$mode" in
         GIT_COMMITTER_NAME=secret-scan GIT_COMMITTER_EMAIL=secret-scan@example.invalid \
         git commit-tree "$tree" -p "$merge_head" -m "secret-scan merge diff") || exit 2
       gl git "--log-opts=$merge_head..$tip" . || exit 1
+      scan_binary_commits "$merge_head..$tip" || exit 1
     else
       gl git --pre-commit --staged . || exit 1
+      scan_binary_staged || exit 1
     fi
     ;;
   message)
@@ -133,15 +227,24 @@ case "$mode" in
       /* | [A-Za-z]:*) file=$2 ;;
       *) file="$root/$2" ;;
     esac
-    # `git commit -v` appends the diff below a scissors line and git cuts it, but
-    # a message given with -m keeps that text. So below the line only the diff's
-    # removed lines are left out.
-    sed '/^# -\{24\} >8 -\{24\}$/,${/^-/d;}' "$file" >"$work/message" ||
-      { echo "secret-scan: cannot read the commit message; blocking." >&2; exit 1; }
     [ -f "$file" ] || { echo "secret-scan: no commit message file; blocking." >&2; exit 1; }
+    # `git commit -v` appends the diff below a scissors line and git cuts it, but
+    # a message given with -m keeps that text. So below the line only lines this
+    # commit really removes are left out (HEAD^ covers --amend).
+    {
+      git diff --cached -U0 --no-color --no-ext-diff
+      git diff --cached -U0 --no-color --no-ext-diff HEAD^ 2>/dev/null
+    } | grep '^-' | tr -d '\r' >"$work/removed"
+    tr -d '\r' <"$file" | awk -v list="$work/removed" '
+      BEGIN { while ((getline l < list) > 0) gone[l] = 1 }
+      /^# -+ >8 -+$/ { cut = 1 }
+      cut && ($0 in gone) { next }
+      { print }' >"$work/message" ||
+      { echo "secret-scan: cannot read the commit message; blocking." >&2; exit 1; }
     gl stdin <"$work/message" || { echo "  (in the commit message)" >&2; exit 1; }
     ;;
   push)
+    config_is_committed || exit 1
     remote=${2:-origin}
     cat >"$work/refs" || { echo "secret-scan: cannot read the pushed refs; blocking." >&2; exit 1; }
     bad=0
@@ -168,6 +271,7 @@ case "$mode" in
       count=$(git rev-list --count "$@") || { echo "secret-scan: cannot list the commits for $lref; blocking." >&2; bad=1; continue; }
       [ "$count" = 0 ] && continue
       scan_commits "$@" || bad=1
+      scan_binary_commits "$@" || bad=1
       scan_messages "$@" || bad=1
     done <"$work/refs"
     [ "$bad" = 0 ] || exit 1
@@ -176,23 +280,26 @@ case "$mode" in
     if [ -z "${2:-}" ] || [ -z "${3:-}" ]; then echo "usage: scan.sh range BASE HEAD" >&2; exit 2; fi
     base=$(git rev-parse -q --verify "$2^{commit}") || { echo "secret-scan: unknown base $2; blocking." >&2; exit 1; }
     head=$(git rev-parse -q --verify "$3^{commit}") || { echo "secret-scan: unknown head $3; blocking." >&2; exit 1; }
+    config_is_committed || exit 1
     bad=0
     scan_commits "$base..$head" || bad=1
+    scan_binary_commits "$base..$head" || bad=1
     scan_messages "$base..$head" || bad=1
     [ "$bad" = 0 ] || exit 1
     ;;
   tree)
-    # Tracked files only, exactly as committed at HEAD. The [extend] path in
-    # .gitleaks.toml is relative to the cwd, so run from a copy that has it.
+    # Tracked files only, exactly as committed at HEAD. Checked out through a
+    # throwaway index: `git archive` would leave out export-ignore files. The
+    # [extend] path in .gitleaks.toml is relative to the cwd, so scan_dir runs
+    # from a copy that has it.
     snap="$work/tree"
     mkdir -p "$snap"
-    git archive HEAD | tar -x -C "$snap" || exit 2
-    { cp .gitleaks.toml "$snap/.gitleaks.toml" && mkdir -p "$snap/.gitleaks" && cp .gitleaks/* "$snap/.gitleaks/"; } || exit 2
-    cd "$snap" || exit 2
-    conf=".gitleaks.toml"; tmpl=".gitleaks/report.tmpl"; ignore=".gitleaks"
-    gl dir . ; status=$?
-    cd "$root" || exit 2
-    [ "$status" = 0 ] || exit 1
+    GIT_INDEX_FILE="$work/index" git read-tree HEAD || exit 2
+    GIT_INDEX_FILE="$work/index" GIT_ATTR_SOURCE=$attr git -c core.autocrlf=false checkout-index -a --prefix="$snap/" || exit 2
+    GIT_ATTR_SOURCE=$attr git -c core.quotepath=off diff --numstat --no-renames "$attr" HEAD >"$work/numstat" || exit 2
+    pick_files || exit 2
+    while IFS='	' read -r c kind p; do add_blob HEAD "$p" "$snap" "$kind" || exit 1; done <"$work/binary"
+    scan_dir "$snap" || exit 1
     ;;
   *)
     echo "usage: scan.sh staged | message FILE | push [REMOTE] | range BASE HEAD | tree" >&2
