@@ -281,6 +281,46 @@ describe('verifyExtraction', () => {
     expect(out.phone).toBe('020 7946 0000');
   });
 
+  it.each([
+    ['£350,000', '50,000'],
+    ['£350,000', '£350'],
+    ['£350,000', '350'],
+    ['21 March', '1 March'],
+    ['3.5k budget', '5k budget'],
+  ])('rejects a quote cut out of the middle of a larger token (%s, %s)', (email, quote) => {
+    const text = `My budget is ${email} for the job.`;
+    expect(verifyExtraction({ ...raw, budget: { value: quote, quote } }, text).budget).toBeNull();
+  });
+
+  it('keeps a quote that sits on token boundaries, and slices the valid occurrence', () => {
+    const text = 'Not 21 March but 1 March works. Budget £350,000.';
+    const when = verifyExtraction({ ...raw, when: { value: '1 March', quote: '1 March' } }, text);
+    expect(when.when).toBe('1 March');
+    const budget = verifyExtraction(
+      { ...raw, budget: { value: '£350,000', quote: '£350,000' } },
+      text
+    );
+    expect(budget.budget).toBe('£350,000');
+    // The first occurrence ("1 March" inside "21 March") is skipped for the real one later on.
+    expect(text.indexOf('1 March')).toBeLessThan(text.lastIndexOf('1 March'));
+  });
+
+  it.each([
+    ['Flat 12. 07700 900123 thanks'],
+    ['ring 07700 900123 - 5pm'],
+    ['ring 07700\u00A0900123 please'],
+    ['ring 07700\u2009900123 please'],
+    ['ring 07700\u202F900123 please'],
+    ['ring 07700\u2013900123 please'],
+    ['ring 07700\u2010900123 please'],
+  ])('finds a phone inside a longer number run or with unicode spacing (%s)', (text) => {
+    const out = verifyExtraction(
+      { ...raw, phone: { value: '07700 900123', quote: '07700 900123' } },
+      text
+    );
+    expect(out.phone).toBe('07700 900123');
+  });
+
   it('gives null for absent, empty or blank fields', () => {
     const out = verifyExtraction(
       {

@@ -190,11 +190,34 @@ function phoneSpans(text: string): string[] {
   return spans;
 }
 
-/** The phone is in the email when one phone-shaped span of it has the same national digits. */
+/** Unicode spaces and dashes written for ASCII ones (NBSP, thin spaces, en and em dashes). */
+function asciiPunctuation(text: string): string {
+  return text
+    .replaceAll(/[\u00A0\u2000-\u200A\u202F\u3000]/g, ' ')
+    .replaceAll(/[\u2010-\u2015\u2212]/g, '-');
+}
+
+/** Whether any run of whole digit groups of the span has the wanted national digits. */
+function spanHoldsPhone(span: string, wanted: string): boolean {
+  const groups = span.match(/\d+/g) ?? [];
+  const plus = span.startsWith('+') ? '+' : '';
+  for (let from = 0; from < groups.length; from += 1) {
+    for (let to = from; to < groups.length; to += 1) {
+      const prefix = from === 0 ? plus : '';
+      if (nationalDigits(prefix + groups.slice(from, to + 1).join('')) === wanted) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The phone is in the email when a run of whole digit groups of one phone-shaped span has the same
+ * national digits ("Flat 12. 07700 900123" holds the number after the flat number).
+ */
 function phoneInText(phone: string, text: string): boolean {
   const wanted = nationalDigits(phone);
   if (wanted.length < 7) return false;
-  return phoneSpans(text).some((span) => nationalDigits(span) === wanted);
+  return phoneSpans(asciiPunctuation(text)).some((span) => spanHoldsPhone(span, wanted));
 }
 
 /** Whole words of a text: letters and digits only, so a postcode is never found inside another. */
@@ -224,12 +247,37 @@ function wordsOf(text: string): string[] {
   return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+const isWordChar = (ch: string | undefined) => ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
+const isNumberJoiner = (ch: string | undefined) => ch === ',' || ch === '.';
+
+/** The quote does not start or end inside a larger word or number in the text. */
+function onTokenBoundaries(text: string, at: number, quote: string): boolean {
+  const first = quote.charAt(0);
+  const last = quote.charAt(quote.length - 1);
+  const before = text.charAt(at - 1) || undefined;
+  const after = text.charAt(at + quote.length) || undefined;
+  if (isWordChar(first) && isWordChar(before)) return false;
+  if (isWordChar(last) && isWordChar(after)) return false;
+  // "50,000" is not in "350,000" and "350" is not in "350,000": no digit across a , or .
+  const digitBefore = isNumberJoiner(before) && /\d/.test(text.charAt(at - 2));
+  const digitAfter = isNumberJoiner(after) && /\d/.test(text.charAt(at + quote.length + 1));
+  if (/\d/.test(first) && digitBefore) return false;
+  return !(/\d/.test(last) && digitAfter);
+}
+
+/** Where the quote first occurs in the (lower case) text on token boundaries, or -1. */
+function findQuote(text: string, quote: string): number {
+  let at = text.indexOf(quote);
+  while (at >= 0 && !onTokenBoundaries(text, at, quote)) at = text.indexOf(quote, at + 1);
+  return at;
+}
+
 /** The email's own wording of a quote (original case), found ignoring case and spacing. */
 function sourceWording(emailText: string, quote: string): string | null {
   const collapsed = emailText.replaceAll(/\s+/g, ' ');
   const lower = collapsed.toLowerCase();
   if (lower.length !== collapsed.length) return cleanValue(quote);
-  const at = lower.indexOf(quote);
+  const at = findQuote(lower, quote);
   return at < 0 ? null : cleanValue(collapsed.slice(at, at + quote.length));
 }
 
@@ -250,7 +298,7 @@ function verifyField(
     return postcodeInText(value, emailText) ? value.toUpperCase().replaceAll(/\s+/g, ' ') : null;
   }
   const quote = squash(reading.quote ?? '');
-  if (quote.length < MIN_QUOTE || !squashedText.includes(quote)) return null;
+  if (quote.length < MIN_QUOTE || findQuote(squashedText, quote) < 0) return null;
   // The email's own words for an amount or a date.
   if (SOURCE_WORDING_FIELDS.includes(field)) return sourceWording(emailText, quote);
   // Work and address: the value may be shorter than its quote, but every word of it must be in it
