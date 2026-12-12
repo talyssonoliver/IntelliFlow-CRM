@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-11T18:19:10.252Z",
+  "timestamp": "2026-12-12T15:07:04.527Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1540,8 +1540,8 @@
   },
   "database_inventory": {
     "total_tables": 224,
-    "total_fields": 3368,
-    "total_indexes": 982,
+    "total_fields": 3369,
+    "total_indexes": 983,
     "total_relations": 330,
     "tables_with_embeddings": 4,
     "enums": 86,
@@ -1631,6 +1631,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "Opportunity",
+        "fields": 32,
+        "indexes": 15,
+        "relations": 4,
+        "hasEmbedding": false
+      },
+      {
         "name": "AuditLogEntry",
         "fields": 32,
         "indexes": 8,
@@ -1642,13 +1649,6 @@
         "fields": 32,
         "indexes": 10,
         "relations": 2,
-        "hasEmbedding": false
-      },
-      {
-        "name": "Opportunity",
-        "fields": 31,
-        "indexes": 14,
-        "relations": 4,
         "hasEmbedding": false
       },
       {
@@ -3480,7 +3480,7 @@
   },
   "validators_inventory": {
     "total_validators": 76,
-    "total_schemas": 699,
+    "total_schemas": 703,
     "by_complexity": {
       "complex": 39,
       "moderate": 27,
@@ -3572,6 +3572,12 @@
         "complexity": "complex"
       },
       {
+        "name": "opportunity",
+        "file": "opportunity.ts",
+        "schemas": 17,
+        "complexity": "complex"
+      },
+      {
         "name": "activity-feed",
         "file": "activity-feed.ts",
         "schemas": 16,
@@ -3610,12 +3616,6 @@
       {
         "name": "lead",
         "file": "lead.ts",
-        "schemas": 13,
-        "complexity": "complex"
-      },
-      {
-        "name": "opportunity",
-        "file": "opportunity.ts",
         "schemas": 13,
         "complexity": "complex"
       },

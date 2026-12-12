@@ -1384,6 +1384,8 @@ model Opportunity {
   updatedAt     DateTime            @updatedAt
   closedAt      DateTime?
   deletedAt     DateTime?
+  // PG-074: Archive hides the deal from lists and pipeline totals without trashing it; null = live.
+  archivedAt    DateTime?
 
   // Multi-tenancy
   tenantId      String
@@ -1432,6 +1434,7 @@ model Opportunity {
   // HOME-PERF: home.getAIInsights deals-at-risk query (stage NOT IN, updatedAt <)
   @@index([tenantId, ownerId, stage, updatedAt])
   @@index([deletedAt])
+  @@index([archivedAt])
   @@map("opportunities")
 }
 

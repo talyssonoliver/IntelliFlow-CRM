@@ -65,6 +65,11 @@ export const opportunityQuerySchema = paginationSchema.extend({
   dateTo: z.coerce.date().optional(),
   /** Only deals not updated since this moment (the Deals sidebar's "Stalled" segment). */
   updatedBefore: z.coerce.date().optional(),
+  /**
+   * PG-074: archived deals are hidden from the list by default ('exclude'); 'only' lists just the
+   * archived ones, 'include' lists both.
+   */
+  archived: z.enum(['exclude', 'only', 'include']).optional(),
 });
 
 export type OpportunityQueryInput = z.infer<typeof opportunityQuerySchema>;
@@ -154,6 +159,41 @@ export const opportunityProductsQuerySchema = z.object({
 });
 
 export type OpportunityProductsQueryInput = z.infer<typeof opportunityProductsQuerySchema>;
+
+// ============================================
+// Deal detail actions (PG-074): clone, archive, add product, attach file
+// ============================================
+
+/** Clone, archive and unarchive act on one deal by id. */
+export const dealActionSchema = z.object({ id: idSchema });
+
+export type DealActionInput = z.infer<typeof dealActionSchema>;
+
+/** One line item on a deal. The line total is quantity x unit price, computed by the server. */
+export const addDealProductSchema = z.object({
+  opportunityId: idSchema,
+  name: z.string().trim().min(1, 'Product name is required').max(200),
+  description: z.string().trim().max(500).optional(),
+  quantity: z.number().int().min(1).max(1_000_000).default(1),
+  unitPrice: z.number().min(0).max(1_000_000_000),
+});
+
+export type AddDealProductInput = z.infer<typeof addDealProductSchema>;
+
+/** Largest file a deal accepts through this endpoint (base64 travels in the request body). */
+export const DEAL_FILE_MAX_BYTES = 10 * 1024 * 1024;
+
+export const opportunityFilesQuerySchema = z.object({ opportunityId: idSchema });
+
+export const attachDealFileSchema = z.object({
+  opportunityId: idSchema,
+  filename: z.string().trim().min(1).max(255),
+  mimeType: z.string().min(1).max(200),
+  /** Base64 encoded file content. */
+  content: z.string().min(1),
+});
+
+export type AttachDealFileInput = z.infer<typeof attachDealFileSchema>;
 
 /**
  * Schema for querying pipeline visualization data
