@@ -201,13 +201,31 @@ function withoutAddress(column: string, email: string): Prisma.Sql {
       ORDER BY r.n), ',') END`;
 }
 
-async function eraseEmailRecords(tx: Tx, tenantId: string, email: string, ids: string[]) {
+async function eraseEmailRecords(
+  tx: Tx,
+  tenantId: string,
+  email: string,
+  ids: string[],
+  leadIds: string[]
+) {
+  // IFC-333: a lead is anonymised, not deleted, by an erasure, so the delete trigger does not fire:
+  // what was read from the mail the lead was made from goes here, even when its address differs.
+  await tx.$executeRaw`
+    UPDATE email_records SET "triageStatus" = NULL, "triageClass" = NULL,
+      "triageConfidence" = NULL, "triageReason" = NULL, "triageModel" = NULL,
+      "triageExtracted" = NULL, "triagedAt" = NULL, "triageLeadId" = NULL,
+      "triageOverrideClass" = NULL, "triageOverriddenBy" = NULL, "triageOverriddenAt" = NULL
+    WHERE "tenantId" = ${tenantId} AND "triageLeadId" = ANY(${leadIds}::text[])`;
   const records = await tx.$executeRaw`
     UPDATE email_records SET subject = 'Erased email', body = ${ERASED_NOTE}, metadata = NULL,
       "fromEmail" = ${withoutAddress('fromEmail', email)},
       "toEmail" = ${withoutAddress('toEmail', email)},
       "ccEmails" = ${withoutAddress('ccEmails', email)},
-      "bccEmails" = ${withoutAddress('bccEmails', email)}
+      "bccEmails" = ${withoutAddress('bccEmails', email)},
+      "triageStatus" = NULL, "triageClass" = NULL, "triageConfidence" = NULL,
+      "triageReason" = NULL, "triageModel" = NULL, "triageExtracted" = NULL, "triagedAt" = NULL,
+      "triageLeadId" = NULL, "triageOverrideClass" = NULL, "triageOverriddenBy" = NULL,
+      "triageOverriddenAt" = NULL
     WHERE "tenantId" = ${tenantId} AND id = ANY(${ids}::text[])`;
   // The file's name goes; its locator moves to the stored-file queue (subject-stored-files.ts).
   await tx.emailAttachment.updateMany({
@@ -312,7 +330,7 @@ export async function eraseCommunications(
 ): Promise<Record<string, number>> {
   const { tenantId, email, ids, now } = input;
   const c = await communicationIds(tx, tenantId, email, ids);
-  const emailRecords = await eraseEmailRecords(tx, tenantId, email, c.emailRecords);
+  const emailRecords = await eraseEmailRecords(tx, tenantId, email, c.emailRecords, ids.leadIds);
   const tickets = await eraseTickets(tx, tenantId, c.tickets, now);
   const chats = await eraseChats(tx, tenantId, c.chats, now);
   const feedback = await tx.feedbackSurvey.updateMany({
