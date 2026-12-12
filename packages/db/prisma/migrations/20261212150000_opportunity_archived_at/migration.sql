@@ -15,7 +15,7 @@
 SET LOCAL lock_timeout = '5s';
 
 -- AlterTable
-ALTER TABLE "opportunities" ADD COLUMN "archivedAt" TIMESTAMP(3);
+ALTER TABLE "opportunities" ADD COLUMN IF NOT EXISTS "archivedAt" TIMESTAMP(3);
 
 -- CreateIndex
 CREATE INDEX IF NOT EXISTS "opportunities_archivedAt_idx" ON "opportunities"("archivedAt");
