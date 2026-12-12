@@ -38,8 +38,10 @@ describe('API Integration Tests', () => {
       expect(data.status).toBe('healthy');
     });
 
+    // /api/health is a lean ping (status, timestamp, correlationId) so uptime monitors stay
+    // cheap; version comes from /api/health/detailed and uptime from /api/health/live.
     it.skipIf(!apiAvailable)('should include version information', async () => {
-      const response = await fetch(`${apiClient.baseURL}/api/health`);
+      const response = await fetch(`${apiClient.baseURL}/api/health/detailed`);
       const data = await response.json();
 
       expect(data).toHaveProperty('version');
@@ -47,7 +49,7 @@ describe('API Integration Tests', () => {
     });
 
     it.skipIf(!apiAvailable)('should return uptime information', async () => {
-      const response = await fetch(`${apiClient.baseURL}/api/health`);
+      const response = await fetch(`${apiClient.baseURL}/api/health/live`);
       const data = await response.json();
 
       expect(data).toHaveProperty('uptime');
