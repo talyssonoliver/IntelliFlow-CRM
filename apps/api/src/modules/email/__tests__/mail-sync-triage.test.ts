@@ -265,14 +265,18 @@ describe('settleTriagedEnquiries', () => {
     });
   });
 
-  it('makes no lead for a sender with a processing restriction', async () => {
-    const { deps, createLead } = harness({ isRestricted: vi.fn(async () => true) });
+  it('makes no lead for a sender with a processing restriction, and lists the mail for a person', async () => {
+    const { deps, prisma, createLead } = harness({ isRestricted: vi.fn(async () => true) });
     const report = await settleTriagedEnquiries(deps);
     expect(createLead).not.toHaveBeenCalled();
     expect(report.leadsCreated).toBe(0);
+    expect(prisma.emailRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: 'rec-1', tenantId: TENANT, triageLeadId: null, triageStatus: 'CLASSIFIED' },
+      data: { triageStatus: 'NEEDS_LOOK', triageReason: 'sender-restricted' },
+    });
   });
 
-  it('leaves a mail alone when its mailbox has no owner to assign the lead to', async () => {
+  it('lists a mail for a person when its mailbox has no owner to assign the lead to', async () => {
     const { deps, prisma, createLead } = harness();
     prisma.emailMailbox.findFirst.mockResolvedValue({
       id: 'mbx-1',
@@ -281,6 +285,44 @@ describe('settleTriagedEnquiries', () => {
     });
     await settleTriagedEnquiries(deps);
     expect(createLead).not.toHaveBeenCalled();
+    expect(prisma.emailRecord.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { triageStatus: 'NEEDS_LOOK', triageReason: 'no-mailbox-owner' },
+      })
+    );
+  });
+
+  it('settles a valid mail behind more ineligible mail than one batch holds', async () => {
+    const { deps, prisma, createLead } = harness();
+    const status = new Map<string, string>();
+    const rows = [
+      ...Array.from({ length: 25 }, (_, i) =>
+        record({ id: `bad-${i}`, mailboxId: 'mbx-bad', createdAt: new Date(2026, 11, 1, 0, i) })
+      ),
+      record({ id: 'good', createdAt: new Date(2026, 11, 2) }),
+    ];
+    for (const r of rows) status.set(r.id, 'CLASSIFIED');
+    prisma.emailRecord.findMany.mockImplementation(async (args: any) =>
+      args.where.triageStatus === 'PENDING'
+        ? []
+        : rows.filter((r) => status.get(r.id) === 'CLASSIFIED').slice(0, args.take)
+    );
+    prisma.emailRecord.updateMany.mockImplementation(async (args: any) => {
+      if (args.data.triageStatus) status.set(args.where.id, args.data.triageStatus);
+      if (args.data.triageLeadId) status.set(args.where.id, 'LINKED');
+      return { count: 1 };
+    });
+    prisma.emailMailbox.findFirst.mockImplementation(async (args: any) => ({
+      id: args.where.id,
+      tenantId: TENANT,
+      userId: args.where.id === 'mbx-bad' ? null : 'user-1',
+      accountAddress: 'me@shop.example.invalid',
+      fromAddress: 'me@shop.example.invalid',
+    }));
+    const report = await settleTriagedEnquiries(deps);
+    expect(report.parked).toBe(25);
+    expect(createLead).toHaveBeenCalledTimes(1);
+    expect(status.get('good')).toBe('LINKED');
   });
 
   it('does nothing without the lead use case', async () => {

@@ -8,6 +8,7 @@ import { prismaMock, createTestContext, TEST_UUIDS } from '../../../test/setup';
 vi.mock('../email-access', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../email-access')>()),
   visibleMail: vi.fn(async () => ({ VISIBLE: true })),
+  ownMail: vi.fn(() => ({ OWN: true })),
 }));
 import { emailTriageRouter, toTriageDto } from '../email-triage.router';
 
@@ -62,7 +63,7 @@ describe('emailTriage.list', () => {
     const out = await caller().list({ bucket: 'needs_look', limit: 10 });
     const args = (prismaMock.emailRecord.findMany as any).mock.calls[0][0];
     expect(args.where.AND[2]).toEqual({ triageStatus: 'NEEDS_LOOK' });
-    expect(args.take).toBe(10);
+    expect(args.take).toBe(11);
     expect(out.items[0]!.triageClass).toBeNull();
   });
 
@@ -81,14 +82,51 @@ describe('emailTriage.counts', () => {
   });
 });
 
+describe('emailTriage.list paging', () => {
+  const ids = [
+    'clh0000000000000000000e01',
+    'clh0000000000000000000e02',
+    'clh0000000000000000000e03',
+  ];
+
+  it('asks for one more than a page and returns the extra one as the next cursor', async () => {
+    (prismaMock.emailRecord.findMany as any).mockResolvedValue(ids.map((id) => row({ id })));
+    const out = await caller().list({ bucket: 'needs_look', limit: 2 });
+    const args = (prismaMock.emailRecord.findMany as any).mock.calls[0][0];
+    expect(args.take).toBe(3);
+    expect(args.cursor).toBeUndefined();
+    expect(out.items.map((i) => i.id)).toEqual([ids[0], ids[1]]);
+    expect(out.nextCursor).toBe(ids[2]);
+  });
+
+  it('has no next cursor on the last page', async () => {
+    (prismaMock.emailRecord.findMany as any).mockResolvedValue([row({ id: ids[2] })]);
+    const out = await caller().list({ bucket: 'needs_look', limit: 2, cursor: ids[2] });
+    const args = (prismaMock.emailRecord.findMany as any).mock.calls[0][0];
+    expect(args.cursor).toEqual({ id: ids[2] });
+    expect(out.nextCursor).toBeNull();
+    expect(out.items).toHaveLength(1);
+  });
+
+  it('keeps the tenant and visibility filters on a later page', async () => {
+    (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+    await caller().list({ bucket: 'not_enquiry', cursor: ids[1] });
+    const args = (prismaMock.emailRecord.findMany as any).mock.calls[0][0];
+    expect(args.where.AND[0]).toEqual({ tenantId });
+    expect(args.where.AND[1]).toEqual({ VISIBLE: true });
+  });
+});
+
 describe('emailTriage.overrule', () => {
-  it("stores the person's class with who and when, on mail of this tenant they can read", async () => {
+  it("stores the person's class with who and when, on mail of this tenant in their own or the company mailbox", async () => {
     (prismaMock.emailRecord.updateMany as any).mockResolvedValue({ count: 1 });
     const out = await caller().overrule({ emailId: EMAIL, triageClass: 'new_enquiry' });
     expect(out).toEqual({ emailId: EMAIL, triageClass: 'new_enquiry' });
     const args = (prismaMock.emailRecord.updateMany as any).mock.calls[0][0];
     expect(args.where.AND[0]).toEqual({ id: EMAIL, tenantId });
-    expect(args.where.AND[1]).toEqual({ VISIBLE: true });
+    // A write is authorised by own mail, not by what the caller can merely read.
+    expect(args.where.AND[1]).toEqual({ OWN: true });
+    expect(JSON.stringify(args.where)).not.toContain('VISIBLE');
     expect(args.data).toMatchObject({
       triageOverrideClass: 'new_enquiry',
       triageStatus: 'CLASSIFIED',

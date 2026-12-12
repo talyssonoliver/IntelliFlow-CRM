@@ -32,6 +32,7 @@ export const PREFILTER_VERSION = 'prefilter-v1';
 /** A mail waiting this long for its reading is queued again. */
 export const STALE_PENDING_MS = 10 * 60_000;
 /** New enquiries settled into leads per tick, and stale mails re-queued per tick. */
+const MAX_SETTLE_ROUNDS = 10;
 export const SETTLE_PER_TICK = 20;
 export const REQUEUE_PER_TICK = 50;
 
@@ -127,6 +128,8 @@ export interface SettleReport {
   linked: number;
   requeued: number;
   refused: number;
+  /** Mail listed for a person because it cannot become a lead (no owner, restricted sender). */
+  parked?: number;
 }
 
 interface PendingRecord {
@@ -240,17 +243,27 @@ async function settleOne(
   deps: SettleDeps,
   record: PendingRecord,
   report: SettleReport
-): Promise<void> {
+): Promise<'parked' | 'done'> {
   const { tenantId } = record;
+  // Mail that cannot become a lead is listed for a person with its reason, so it leaves this
+  // queue and never holds a place in the batch (it could starve every later mail).
+  const park = async (reason: string): Promise<'parked'> => {
+    await deps.prisma.emailRecord.updateMany({
+      where: { id: record.id, tenantId, triageLeadId: null, triageStatus: 'CLASSIFIED' },
+      data: { triageStatus: 'NEEDS_LOOK', triageReason: reason },
+    });
+    report.parked = (report.parked ?? 0) + 1;
+    return 'parked';
+  };
   const mailbox: (EnquiryMailbox & { id: string }) | null = record.mailboxId
     ? await deps.prisma.emailMailbox.findFirst({
         where: { id: record.mailboxId, tenantId },
         select: { id: true, tenantId: true, userId: true, accountAddress: true, fromAddress: true },
       })
     : null;
-  // No mailbox owner to assign the lead to: left as it is (a person can still see the mail).
-  if (!mailbox?.userId) return;
-  if (await deps.isRestricted(tenantId, record.fromEmail)) return;
+  // No mailbox owner to assign the lead to.
+  if (!mailbox?.userId) return park('no-mailbox-owner');
+  if (await deps.isRestricted(tenantId, record.fromEmail)) return park('sender-restricted');
 
   const message = messageOf(record);
   const existed = !!(await deps.prisma.lead.findFirst({
@@ -272,7 +285,7 @@ async function settleOne(
       data: { triageStatus: 'NEEDS_LOOK', triageReason: 'lead-refused' },
     });
     report.refused += 1;
-    return;
+    return 'done';
   }
   const details = detailsOf(record.triageExtracted);
   const note = enquiryDetailsNote(details);
@@ -293,7 +306,7 @@ async function settleOne(
     }
     return true;
   });
-  if (!linked) return;
+  if (!linked) return 'done';
   // The source's own time (the mail's) and who made it, once, as the website intake does.
   await stampLead(
     deps.prisma,
@@ -320,6 +333,7 @@ async function settleOne(
     { contactId: null, leadId },
     record.id
   );
+  return 'done';
 }
 
 /** Queue PENDING mail the worker has not answered for a while again; returns how many. */
@@ -358,6 +372,28 @@ async function requeueStale(
   return requeued;
 }
 
+/** One batch of classified new enquiries; returns how many were parked for a person. */
+async function settleRound(deps: SettleDeps, report: SettleReport): Promise<number> {
+  const ready: PendingRecord[] = await deps.prisma.emailRecord.findMany({
+    where: NEW_ENQUIRY_WHERE,
+    orderBy: { createdAt: 'asc' },
+    take: SETTLE_PER_TICK,
+    select: RECORD_SELECT,
+  });
+  let parked = 0;
+  for (const record of ready) {
+    try {
+      if ((await settleOne(deps, record, report)) === 'parked') parked += 1;
+    } catch (error) {
+      console.warn('[email-sync] enquiry settle failed', {
+        recordId: record.id,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    }
+  }
+  return parked;
+}
+
 /**
  * One tick's settling: queue stale PENDING mail again, then turn classified new enquiries into
  * leads. Never throws for one bad record: it is logged and the rest go on.
@@ -369,21 +405,10 @@ export async function settleTriagedEnquiries(deps: SettleDeps): Promise<SettleRe
 
   if (deps.triage) report.requeued = await requeueStale(deps, deps.triage, staleBefore);
 
-  const ready: PendingRecord[] = await deps.prisma.emailRecord.findMany({
-    where: NEW_ENQUIRY_WHERE,
-    orderBy: { createdAt: 'asc' },
-    take: SETTLE_PER_TICK,
-    select: RECORD_SELECT,
-  });
-  for (const record of ready) {
-    try {
-      await settleOne(deps, record, report);
-    } catch (error) {
-      console.warn('[email-sync] enquiry settle failed', {
-        recordId: record.id,
-        error: error instanceof Error ? error.name : 'unknown',
-      });
-    }
+  // Parked mail leaves the query, so go on while a round parked something: the valid mail behind
+  // a run of ineligible mail is reached in the same tick.
+  for (let round = 0; round < MAX_SETTLE_ROUNDS; round += 1) {
+    if ((await settleRound(deps, report)) === 0) break;
   }
   return report;
 }

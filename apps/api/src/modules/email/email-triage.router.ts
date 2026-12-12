@@ -16,7 +16,7 @@ import { TRIAGE_CLASSES, isTriageClass, type TriageClass } from '@intelliflow/do
 import { recordIdSchema } from '@intelliflow/validators/record-id';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import { assertTenantContext, createTenantWhereClause } from '../../security/tenant-context';
-import { emailViewerOf, visibleMail, type EmailRouterCtx } from './email-access';
+import { emailViewerOf, ownMail, visibleMail, type EmailRouterCtx } from './email-access';
 
 const NOT_ENQUIRY: readonly TriageClass[] = ['existing_customer', 'supplier', 'spam_automated'];
 const SNIPPET = 240;
@@ -108,20 +108,28 @@ export const emailTriageRouter = createTRPCRouter({
       z.object({
         bucket: z.enum(['not_enquiry', 'needs_look']),
         limit: z.number().int().min(1).max(100).default(DEFAULT_LIMIT),
+        /** The id of the last mail of the previous page (`nextCursor`). */
+        cursor: recordIdSchema.optional(),
       })
     )
-    .query(async ({ ctx, input }): Promise<{ items: TriageMailDto[] }> => {
-      assertTenantContext(ctx);
-      const c = ctx as unknown as EmailRouterCtx;
-      const visible = await visibleMail(ctx);
-      const rows: Row[] = await c.prismaWithTenant.emailRecord.findMany({
-        where: { AND: [{ tenantId: c.tenant.tenantId }, visible, bucketWhere[input.bucket]] },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: input.limit,
-        select: SELECT,
-      });
-      return { items: rows.map(toTriageDto) };
-    }),
+    .query(
+      async ({ ctx, input }): Promise<{ items: TriageMailDto[]; nextCursor: string | null }> => {
+        assertTenantContext(ctx);
+        const c = ctx as unknown as EmailRouterCtx;
+        const visible = await visibleMail(ctx);
+        const rows: Row[] = await c.prismaWithTenant.emailRecord.findMany({
+          where: { AND: [{ tenantId: c.tenant.tenantId }, visible, bucketWhere[input.bucket]] },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          // One more than a page: its presence says there is a next page.
+          take: input.limit + 1,
+          ...(input.cursor ? { cursor: { id: input.cursor }, skip: 0 } : {}),
+          select: SELECT,
+        });
+        const page = rows.slice(0, input.limit);
+        const nextCursor = rows.length > input.limit ? (rows[input.limit]?.id ?? null) : null;
+        return { items: page.map(toTriageDto), nextCursor };
+      }
+    ),
 
   counts: tenantProcedure.query(async ({ ctx }) => {
     assertTenantContext(ctx);
@@ -140,14 +148,15 @@ export const emailTriageRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       assertTenantContext(ctx);
       const c = ctx as unknown as EmailRouterCtx;
-      const visible = await visibleMail(ctx);
+      const own = ownMail(ctx);
       const viewer = emailViewerOf(ctx);
-      // Only mail the caller can read, already read by triage (not still waiting for its reading).
+      // A write: only mail in a mailbox that is the caller's or the company's, never mail they can
+      // merely read because it is logged to a lead. Already read by triage (not still waiting).
       const result = await c.prismaWithTenant.emailRecord.updateMany({
         where: {
           AND: [
             { id: input.emailId, tenantId: c.tenant.tenantId },
-            visible,
+            own,
             { triageStatus: { in: ['CLASSIFIED', 'NEEDS_LOOK'] } },
           ],
         },
