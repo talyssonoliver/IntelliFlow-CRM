@@ -49,6 +49,19 @@ import {
 } from './mail-sync-enquiry';
 
 export const INBOX_SYNC_INTERVAL_MS = 5 * 60_000;
+
+/**
+ * How long a caught-up mailbox waits before it is read again. Five minutes unless
+ * EMAIL_INBOX_SYNC_MAILBOX_INTERVAL_MS names a shorter wait (1 s to 5 min): the end-to-end run uses
+ * it to prove a reply shows up within one interval without waiting five minutes. A value outside
+ * that range or not a number is ignored.
+ */
+export function mailboxSyncIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const value = Number((env.EMAIL_INBOX_SYNC_MAILBOX_INTERVAL_MS ?? '').trim());
+  return Number.isFinite(value) && value >= 1_000 && value <= INBOX_SYNC_INTERVAL_MS
+    ? Math.floor(value)
+    : INBOX_SYNC_INTERVAL_MS;
+}
 const LEASE_MS = 5 * 60_000;
 const MAILBOXES_PER_TICK = 10;
 /** A tick stops claiming mailboxes after this, so one tick always ends well inside a lease. */
@@ -415,7 +428,7 @@ async function syncMailbox(
   // No OAuth client for this kind in this process (its env lacks it): a setup gap, not a mailbox
   // failure. Checked again next interval, no failure counted, no backoff.
   if (!hasOAuthClient(deps.transports, mailbox.kind)) {
-    const nextSyncAt = new Date(now.getTime() + INBOX_SYNC_INTERVAL_MS);
+    const nextSyncAt = new Date(now.getTime() + mailboxSyncIntervalMs());
     await release(deps, claim, mailbox.tokenVersion, { nextSyncAt });
     logNoClient(claim.id, mailbox.kind, oauthClientEnvNames(mailbox.kind));
     return;
@@ -469,7 +482,7 @@ async function syncMailbox(
       // More to read: due again on the next tick; caught up: wait the interval.
       nextSyncAt:
         inbox.complete && sent.complete && !lookback.more
-          ? new Date(now.getTime() + INBOX_SYNC_INTERVAL_MS)
+          ? new Date(now.getTime() + mailboxSyncIntervalMs())
           : now,
       syncFailureCount: 0,
       ...lookback.data,
@@ -485,7 +498,7 @@ async function syncMailbox(
   } catch (error) {
     report.failures += 1;
     const failures = mailbox.syncFailureCount + 1;
-    const backoff = Math.min(INBOX_SYNC_INTERVAL_MS * 2 ** failures, MAX_BACKOFF_MS);
+    const backoff = Math.min(mailboxSyncIntervalMs() * 2 ** failures, MAX_BACKOFF_MS);
     await release(deps, claim, version, {
       ...progress,
       syncFailureCount: failures,
