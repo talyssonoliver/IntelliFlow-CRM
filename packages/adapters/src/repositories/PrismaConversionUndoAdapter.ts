@@ -88,6 +88,7 @@ export class PrismaConversionUndoAdapter implements ConversionUndoPort {
     const dealRecords = await Promise.all([
       db.dealProduct.count({ where: { opportunityId } }),
       db.setupInstalment.count({ where: { opportunityId } }),
+      db.dealRelease.count({ where: { opportunityId } }),
       db.dealFile.count({ where: { opportunityId } }),
       db.activityEvent.count({ where: { opportunityId } }),
       db.emailRecord.count({ where: { dealId: opportunityId } }),

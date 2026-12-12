@@ -8,6 +8,10 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  DEFAULT_STAGE_PROBABILITIES as DOMAIN_STAGE_PROBABILITIES,
+  OPPORTUNITY_STAGES,
+} from '@intelliflow/domain';
+import {
   opportunityStageSchema,
   createOpportunitySchema,
   updateOpportunitySchema,
@@ -15,6 +19,7 @@ import {
   opportunityResponseSchema,
   opportunityListResponseSchema,
   moveStageSchema,
+  DEFAULT_STAGE_PROBABILITIES,
 } from '../src/opportunity';
 
 const VALID_UUID = '123e4567-e89b-12d3-a456-426614174000';
@@ -860,5 +865,15 @@ describe('Opportunity Validators', () => {
         moveStageSchema.safeParse({ id: VALID_UUID, targetStage: 'NEGOTIATION' }).success
       ).toBe(true);
     });
+  });
+});
+
+describe('DEFAULT_STAGE_PROBABILITIES (IFC-284 B-08)', () => {
+  it('gives every pipeline stage the same default as the domain', () => {
+    for (const stage of OPPORTUNITY_STAGES) {
+      expect(DEFAULT_STAGE_PROBABILITIES[stage]).toBe(DOMAIN_STAGE_PROBABILITIES[stage]);
+    }
+    expect(DEFAULT_STAGE_PROBABILITIES.NEEDS_ANALYSIS).toBe(40);
+    expect(DEFAULT_STAGE_PROBABILITIES.PROPOSAL).toBe(60);
   });
 });

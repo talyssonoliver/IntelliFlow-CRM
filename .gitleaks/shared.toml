@@ -45,6 +45,38 @@ regex = '''(?i)\b[a-z0-9_]*(?:password|passwd|pwd)["']?\s*(?::|=|=>)\s*(?:\[\s*)
 secretGroup = 1
 keywords = ["password", "passwd", "pwd"]
 
+# GitGuardian's Generic Password also fires with NO assignment operator. Two
+# shapes, described here in words only (quoting them would make this file a
+# finding): (1) a quoted string token whose name ends in password or passwd,
+# followed by a comma and another quoted string, as in a function call's
+# argument list, an array of environment variable names, or a file path
+# paired with a value; (2) a method called on a variable whose name contains
+# password or passwd, with a string literal argument (also through optional
+# chaining or a non-null assertion). Three PRs flagged in three days
+# (taly_planner #690, leangency-portal #618 twice), 12/11/2026. The rules
+# above all require :, = or =>.
+# The secret group is the password-named token itself (always 6+ characters),
+# so gitleaks never drops a finding because the paired string is short.
+# `pwd` is left out on purpose: it is the shell's print-working-directory and
+# would fire on every script that pairs it with a path.
+[[rules]]
+id = "password-call-pair"
+description = "Quoted password-named token followed by another quoted string (no assignment)"
+regex = '''(?i)["'`]([^"'`\s]{0,64}pass(?:word|wd))["'`]\s*,\s*["'`][^"'`]{1,128}["'`]'''
+secretGroup = 1
+keywords = ["password", "passwd"]
+
+[[rules.allowlists]]
+description = "This rule file's own keywords lists name the two words side by side."
+paths = ['''^\.gitleaks/shared\.toml$''']
+
+[[rules]]
+id = "password-method-literal"
+description = "Method on a password-named value called with a string literal"
+regex = '''(?i)\b([a-z0-9_]*pass(?:word|wd))\b\s*[?!]?\.\s*\w+\(\s*["'`][^"'`]{0,128}["'`]'''
+secretGroup = 1
+keywords = ["password", "passwd"]
+
 # Unquoted YAML: docker compose and workflow env blocks write
 # `POSTGRES_PASSWORD: value` with no quotes, which password-literal misses
 # and GitGuardian flags (Generic Password, 2026-07-24). Values starting with
@@ -163,7 +195,7 @@ path = '''\.(?:[cm]?[jt]sx?|json|ya?ml|env[a-z.]*|py|go|rb|php|toml|ini|properti
 
 [[rules.allowlists]]
 description = "The kit's own rule file spells out the identifiers it looks for"
-paths = ['''(^|/)\.gitleaks/shared\.toml$''']
+paths = ['''^\.gitleaks/shared\.toml$''']
 
 # Placeholders that are not credential-shaped. Narrow on purpose: the value
 # must be ONLY a placeholder, not merely contain one.

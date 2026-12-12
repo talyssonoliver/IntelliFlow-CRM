@@ -6,7 +6,8 @@
  * `dispatchUserMail`. It replaces the module-level outbound service that fell
  * back to the mock provider and recorded SENT for mail that never left.
  *
- * Order: resolve the sending mailbox (own, else the admin-enabled company
+ * Order: refuse dispatch options that are not on the allow-list (RUL-018 mail
+ * never uses a user mailbox) → resolve the sending mailbox (own, else the admin-enabled company
  * mailbox; a broken own mailbox refuses) → drop suppressed recipients (all
  * suppressed sends nothing) → for MARKETING mail, drop recipients who objected to
  * direct marketing (IFC-315; audited); mail that names no purpose is refused when
@@ -17,6 +18,7 @@
  * released on every failure after it was reserved. No fallback to another
  * mailbox or provider, ever.
  */
+import { TRPCError } from '@trpc/server';
 import { MailboxTransportError, buildMime, type MimeAttachment } from '@intelliflow/adapters';
 import type { EmailAttachmentStoragePort } from '@intelliflow/application';
 import {
@@ -57,9 +59,52 @@ export interface DispatchDeps {
   now?: () => Date;
 }
 
+/**
+ * Allow-lists for the dispatch options. A user mailbox gives no delivery receipt, so
+ * RUL-018 client messages must never leave through one. Anything not listed here is
+ * refused, a `rul018` tag in any spelling included. A new caller field is added here.
+ */
+const DISPATCH_OPTION_KEYS: ReadonlySet<string> = new Set(['metadata']);
+const DISPATCH_METADATA_KEYS = [
+  'replyDraftId',
+  'replyDraftAttempt',
+  'source',
+  'isForward',
+  'originalEmailId',
+] as const;
+const ALLOWED_METADATA_KEYS: ReadonlySet<string> = new Set(DISPATCH_METADATA_KEYS);
+
 export interface DispatchOptions {
   /** Extra metadata merged into the EmailRecord (e.g. forward provenance). */
+  metadata?: Partial<Record<(typeof DISPATCH_METADATA_KEYS)[number], unknown>>;
+}
+
+/** What is written on the record: the caller's metadata plus what dispatch adds. */
+interface RecordOptions {
   metadata?: Record<string, unknown>;
+}
+
+const isObject = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Every key, inherited ones included, is on the list. */
+function onlyListedKeys(value: unknown, allowed: ReadonlySet<string>): boolean {
+  if (!isObject(value)) return false;
+  for (const key in value) if (!allowed.has(key)) return false;
+  return true;
+}
+
+/** Refuses (RUL-018 V8) before anything is read, reserved, recorded or sent. */
+function assertListedOptions(options: DispatchOptions): void {
+  const listed =
+    onlyListedKeys(options, DISPATCH_OPTION_KEYS) &&
+    (options.metadata === undefined || onlyListedKeys(options.metadata, ALLOWED_METADATA_KEYS));
+  if (listed) return;
+  throw new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message:
+      'channel_not_allowed: a user mailbox does not send mail with these dispatch options (RUL-018 mail included).',
+  });
 }
 
 const sendError = emailSendError;
@@ -120,7 +165,7 @@ async function loadAttachmentParts(
 function recordMetadata(
   input: SendUserEmailInput,
   skipped: string[],
-  options: DispatchOptions
+  options: RecordOptions
 ): Record<string, unknown> {
   return {
     isHtml: true,
@@ -204,7 +249,7 @@ function refusalFields(refused: { rejected: string[]; temporary: string[] }) {
 function rejectedMetadata(
   input: SendUserEmailInput,
   skipped: string[],
-  options: DispatchOptions,
+  options: RecordOptions,
   refused: { rejected: string[]; temporary: string[] }
 ): { metadata?: Record<string, unknown> } {
   if (refused.rejected.length === 0) return {};
@@ -345,7 +390,7 @@ async function resolveRecipients(
 }
 
 /** The record metadata also lists recipients left out for a marketing objection, when any. */
-function withObjectedRecipients(options: DispatchOptions, objected: string[]): DispatchOptions {
+function withObjectedRecipients(options: DispatchOptions, objected: string[]): RecordOptions {
   if (objected.length === 0) return options;
   return { ...options, metadata: { ...options.metadata, objectedRecipients: objected } };
 }
@@ -361,6 +406,7 @@ export async function dispatchUserMail(
   deps: DispatchDeps,
   dispatchOptions: DispatchOptions = {}
 ): Promise<SendUserEmailResultDto> {
+  assertListedOptions(dispatchOptions);
   const now = deps.now ?? (() => new Date());
   const db = ctx.prismaWithTenant;
   const { tenantId, userId } = ctx.tenant;

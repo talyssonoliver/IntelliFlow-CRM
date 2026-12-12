@@ -381,6 +381,7 @@ describe('the review gate files are always risky', () => {
     'scripts/lib/codex-fingerprint.mjs',
     'scripts/lib/review-commands.mjs',
     'scripts/lib/review-rounds.mjs',
+    'scripts/lib/review-assign.mjs',
     'scripts/pre-ship.mjs',
     'scripts/lib/preship-gate.mjs',
     'tools/audit/codex-review-waivers.yaml',

@@ -25,6 +25,7 @@ import {
   parseModelCatalog,
 } from './review-tier.mjs';
 import { deferredMessage, makeReviewer } from './review-policy.mjs';
+import { assignReviewer } from './review-assign.mjs';
 import {
   deltaAgainst,
   loadBranch,
@@ -426,6 +427,28 @@ export function createGate(d) {
       `[codex-review] reviewer : codex ${chosen.model ?? '(config model)'} / effort ${chosen.effort}` +
         `${sizing.risky ? '; Claude only if Codex cannot review (risky diff)' : '; no Claude for this diff'}\n`
     );
+
+    // The reviewer is named before the review starts (release binding): the same session as the
+    // builder is refused, and the assignment is on the head's record when the review is made.
+    const assigned = assignReviewer({
+      spawn: d.spawn,
+      fs,
+      homedir: d.homedir,
+      env,
+      head: ctx.head,
+      branch: ctx.branch,
+    });
+    out(assigned.line);
+    // An artifact of an earlier run (another head or reviewer) must not be read as this run's identities.
+    fs.rmSync(path.join(outDir, 'release-assignment.json'), { force: true });
+    // The identities to pass to `release-record.mjs review --builder ... --reviewer ...` once the review is made.
+    if (assigned.reviewer) {
+      fs.writeFileSync(
+        path.join(outDir, 'release-assignment.json'),
+        JSON.stringify({ head: ctx.head, builder: assigned.builder, reviewer: assigned.reviewer }, null, 2)
+      );
+    }
+    if (assigned.refused) stopGate(assigned.line.trim(), scopedFiles, []);
 
     d.writeSchema();
     const log = { out, err };
