@@ -30,6 +30,7 @@ import {
 } from './google-calendar-links';
 import { pullChanges, type PullResult } from './google-calendar-pull';
 import { pushChanges, type PushResult } from './google-calendar-push';
+import { readClaimedMailbox } from '../email/mailbox-undecryptable';
 
 /**
  * A mailbox is due this long after its last round began. The shared tick runs every minute, so a round
@@ -182,9 +183,8 @@ async function syncMailbox(
   now: Date,
   report: CalendarSyncReport
 ): Promise<void> {
-  const mailbox: SyncMailbox | null = await deps.prisma.emailMailbox.findFirst({
-    where: { id: claim.id },
-  });
+  // #1627: a token that cannot be decrypted throws on this read; only this mailbox is marked.
+  const mailbox = await readClaimedMailbox<SyncMailbox>(deps.prisma, claim, 'calendarLockedUntil');
   if (!mailbox) return;
   const nextRound = new Date(now.getTime() + CALENDAR_SYNC_INTERVAL_MS);
   // The row can change between the claim and this read: check again what the claim looked for.

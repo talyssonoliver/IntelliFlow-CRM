@@ -34,6 +34,7 @@ import {
 import { learnThread, logOnLead, threadOf } from './mail-sync-links';
 import { alreadyLogged, anyoneRestricted, contentOf, counterparty } from './mail-sync-match';
 import { attachmentRows, richOf, type RichMail } from './mail-sync-rich';
+import { readClaimedMailbox } from './mailbox-undecryptable';
 import { assertIdentitiesAllowed } from './mailbox-connect-policy';
 import { runLookback, type LookbackState } from './mail-sync-lookback';
 import { messageIdHeader, recordData } from './mail-sync-record';
@@ -385,9 +386,8 @@ async function syncMailbox(
   now: Date,
   report: InboxSyncReport
 ): Promise<void> {
-  const mailbox: SyncMailbox | null = await deps.prisma.emailMailbox.findFirst({
-    where: { id: claim.id },
-  });
+  // #1627: a token that cannot be decrypted throws on this read; only this mailbox is marked.
+  const mailbox = await readClaimedMailbox<SyncMailbox>(deps.prisma, claim, 'syncLockedUntil');
   if (!mailbox) return;
   const reader = readersOf(deps)[mailbox.kind];
   // Not readable (no reader, or the read permission was not granted): checked again daily.

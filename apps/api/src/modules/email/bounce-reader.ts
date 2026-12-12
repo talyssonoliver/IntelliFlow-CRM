@@ -32,6 +32,7 @@ import type { SmtpAccountRow, SmtpEndpointRow } from '@intelliflow/validators';
 import { canReadBounces, settingsValues, type EmailSettingsValues } from './email-dto';
 import { prismaErrorCode } from './email-access';
 import { getOAuthAccessToken, type MailboxTransports } from './mailbox-transport';
+import { readClaimedMailbox } from './mailbox-undecryptable';
 
 const DAY_MS = 86_400_000;
 const SCAN_INTERVAL_MS = 10 * 60_000;
@@ -705,7 +706,8 @@ async function scanMailbox(
   report: BounceScanReport
 ): Promise<void> {
   const { id } = claim;
-  const mailbox: ScanMailbox | null = await deps.prisma.emailMailbox.findFirst({ where: { id } });
+  // #1627: a token that cannot be decrypted throws on this read; only this mailbox is marked.
+  const mailbox = await readClaimedMailbox<ScanMailbox>(deps.prisma, claim, 'lockedUntil');
   if (!mailbox) return;
   if (!canReadBounces(mailbox)) {
     await releaseMailbox(deps, claim, { nextScanAt: new Date(now.getTime() + SCAN_INTERVAL_MS) });
