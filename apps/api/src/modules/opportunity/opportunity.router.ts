@@ -682,6 +682,7 @@ export const opportunityRouter = createTRPCRouter({
           tenantId: typedCtx.tenant.tenantId,
           name: normalizedName,
           accountId: input.accountId,
+          archivedAt: null,
           NOT: { id: result.value.id.value },
         },
       });

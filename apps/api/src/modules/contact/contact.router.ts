@@ -16,7 +16,7 @@ import { context as otelContext, propagation } from '@opentelemetry/api';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 // IFC-312 audit fix F7: type the listReplyDrafts .map() result instead of `any`.
-import { tenantUserWhere, type ContactReplyDraft } from '@intelliflow/db';
+import { tenantUserWhere, ACTIVE_OPPORTUNITY, type ContactReplyDraft } from '@intelliflow/db';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import {
   assertCanDeleteContact,
@@ -816,6 +816,7 @@ export const contactRouter = createTRPCRouter({
         aiInsight: true,
         // Contact 360: Deals/Opportunities
         opportunities: {
+          where: ACTIVE_OPPORTUNITY,
           orderBy: { createdAt: 'desc' },
           include: {
             account: {
@@ -1082,7 +1083,7 @@ export const contactRouter = createTRPCRouter({
           },
           _count: {
             select: {
-              opportunities: true,
+              opportunities: { where: ACTIVE_OPPORTUNITY },
               tasks: true,
             },
           },
@@ -2113,7 +2114,10 @@ export const contactRouter = createTRPCRouter({
           department: true,
           status: true,
           lead: { select: { score: true } },
-          opportunities: { select: { value: true, stage: true } },
+          opportunities: {
+            where: ACTIVE_OPPORTUNITY,
+            select: { value: true, stage: true },
+          },
         },
       });
 

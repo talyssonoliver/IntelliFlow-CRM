@@ -11,7 +11,7 @@
 
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { tenantUserWhere, type Account } from '@intelliflow/db';
+import { tenantUserWhere, ACTIVE_OPPORTUNITY, type Account } from '@intelliflow/db';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import {
   createAccountSchema,
@@ -692,7 +692,10 @@ export const accountRouter = createTRPCRouter({
       where: { id: input.id, tenantId: typedCtx.tenant.tenantId },
       select: {
         _count: {
-          select: { contacts: true, opportunities: true },
+          select: {
+            contacts: true,
+            opportunities: { where: ACTIVE_OPPORTUNITY },
+          },
         },
         owner: {
           select: { id: true, name: true, email: true },
@@ -812,7 +815,7 @@ export const accountRouter = createTRPCRouter({
             _count: {
               select: {
                 contacts: true,
-                opportunities: true,
+                opportunities: { where: ACTIVE_OPPORTUNITY },
               },
             },
           },
@@ -1017,7 +1020,7 @@ export const accountRouter = createTRPCRouter({
         where: {
           ...scopedWhere,
           opportunities: {
-            some: {},
+            some: ACTIVE_OPPORTUNITY,
           },
         },
       }),

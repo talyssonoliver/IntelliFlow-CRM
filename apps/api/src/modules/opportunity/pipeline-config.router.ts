@@ -12,6 +12,7 @@
  * Target: <100ms save operations
  */
 
+import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import {
@@ -274,6 +275,7 @@ export const pipelineConfigRouter = createTRPCRouter({
     // Get deal counts per stage
     const stageStats = await typedCtx.prismaWithTenant.opportunity.groupBy({
       by: ['stage'],
+      where: ACTIVE_OPPORTUNITY,
       _count: true,
       _sum: { value: true },
     });

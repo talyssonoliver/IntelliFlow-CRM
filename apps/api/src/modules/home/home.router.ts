@@ -13,6 +13,7 @@
  * KPIs: All endpoints <200ms; test coverage >=90%
  */
 
+import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import { context as otelContext, propagation } from '@opentelemetry/api';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, tenantProcedure, adminTenantProcedure } from '../../trpc';
@@ -531,6 +532,7 @@ async function runHeuristicQueries(
     return Promise.all([
       prisma.opportunity.findMany({
         where: {
+          ...ACTIVE_OPPORTUNITY,
           tenantId,
           ...(ownerFilter ? { ownerId: ownerFilter } : {}),
           stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
@@ -565,7 +567,7 @@ async function runHeuristicQueries(
           ...(ownerFilter ? { ownerId: ownerFilter } : {}),
           OR: [{ lastContactedAt: { lt: staleCutoff } }, { lastContactedAt: null }],
           opportunities: {
-            some: { stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+            some: { ...ACTIVE_OPPORTUNITY, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
           },
         },
         take: opts.contactTake,
@@ -988,10 +990,20 @@ async function buildPipelineSummaryInsight(
 ): Promise<InsightResponseItem | null> {
   const [activeDealCount, activePipelineValue] = await Promise.all([
     prisma.opportunity.count({
-      where: { tenantId, ownerId: userId, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+      where: {
+        ...ACTIVE_OPPORTUNITY,
+        tenantId,
+        ownerId: userId,
+        stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+      },
     }),
     prisma.opportunity.aggregate({
-      where: { tenantId, ownerId: userId, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+      where: {
+        ...ACTIVE_OPPORTUNITY,
+        tenantId,
+        ownerId: userId,
+        stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+      },
       _sum: { value: true },
     }),
   ]);
@@ -1063,10 +1075,17 @@ async function buildDealTrendInsight(
 ): Promise<InsightResponseItem | null> {
   const [closedThisWeek, closedLastWeek] = await Promise.all([
     prisma.opportunity.count({
-      where: { tenantId, ownerId: userId, stage: 'CLOSED_WON', closedAt: { gte: weekAgo } },
+      where: {
+        ...ACTIVE_OPPORTUNITY,
+        tenantId,
+        ownerId: userId,
+        stage: 'CLOSED_WON',
+        closedAt: { gte: weekAgo },
+      },
     }),
     prisma.opportunity.count({
       where: {
+        ...ACTIVE_OPPORTUNITY,
         tenantId,
         ownerId: userId,
         stage: 'CLOSED_WON',
@@ -1121,7 +1140,12 @@ async function buildChecksSummary(
   const owner = checks.ownerId ? { ownerId: checks.ownerId } : {};
   const [deals, leads, tasks, contacts] = await Promise.all([
     prisma.opportunity.count({
-      where: { tenantId, ...owner, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+      where: {
+        ...ACTIVE_OPPORTUNITY,
+        tenantId,
+        ...owner,
+        stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+      },
     }),
     prisma.lead.count({ where: { tenantId, ...owner, status: { notIn: ['CONVERTED', 'LOST'] } } }),
     prisma.task.count({
@@ -1131,7 +1155,9 @@ async function buildChecksSummary(
       where: {
         tenantId,
         ...owner,
-        opportunities: { some: { stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } } },
+        opportunities: {
+          some: { ...ACTIVE_OPPORTUNITY, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+        },
       },
     }),
   ]);
@@ -1299,7 +1325,7 @@ async function resolveStaleContactHeuristicInsight(
       id: contactId,
       tenantId,
       opportunities: {
-        some: { stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+        some: { ...ACTIVE_OPPORTUNITY, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
       },
     },
     select: {
@@ -1541,6 +1567,7 @@ export const homeRouter = createTRPCRouter({
         // Deals closed this week
         ctx.prismaWithTenant.opportunity.count({
           where: {
+            ...ACTIVE_OPPORTUNITY,
             tenantId,
             ownerId: userId,
             stage: 'CLOSED_WON',
@@ -1550,6 +1577,7 @@ export const homeRouter = createTRPCRouter({
         // Deals closed last week (for comparison)
         ctx.prismaWithTenant.opportunity.count({
           where: {
+            ...ACTIVE_OPPORTUNITY,
             tenantId,
             ownerId: userId,
             stage: 'CLOSED_WON',
@@ -1559,6 +1587,7 @@ export const homeRouter = createTRPCRouter({
         // Deals closed this month
         ctx.prismaWithTenant.opportunity.count({
           where: {
+            ...ACTIVE_OPPORTUNITY,
             tenantId,
             ownerId: userId,
             stage: 'CLOSED_WON',
@@ -1568,6 +1597,7 @@ export const homeRouter = createTRPCRouter({
         // Deals closed last month (for comparison)
         ctx.prismaWithTenant.opportunity.count({
           where: {
+            ...ACTIVE_OPPORTUNITY,
             tenantId,
             ownerId: userId,
             stage: 'CLOSED_WON',
@@ -1843,6 +1873,7 @@ export const homeRouter = createTRPCRouter({
       case 'revenue': {
         const todayRevenue = await ctx.prismaWithTenant.opportunity.aggregate({
           where: {
+            ...ACTIVE_OPPORTUNITY,
             tenantId,
             ownerId: userId,
             stage: 'CLOSED_WON',

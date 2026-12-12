@@ -633,3 +633,16 @@ describe('Search Agent Tools', () => {
     });
   });
 });
+
+describe('searchOpportunitiesTool: archived deals (PG-074)', () => {
+  it('never offers archived deals to the agent', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const context = createMockContext({ prisma: { opportunity: { findMany } } as any });
+
+    await searchOpportunitiesTool.execute({ query: 'acme', limit: 10, offset: 0 }, context);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ archivedAt: null }) })
+    );
+  });
+});
