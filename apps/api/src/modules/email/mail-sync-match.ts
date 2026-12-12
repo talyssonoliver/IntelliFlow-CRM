@@ -25,15 +25,44 @@ export interface MatchMailbox {
 }
 
 /**
- * `ada+invoices@client.example` is `ada@client.example` for the many providers that ignore a `+tag`
- * (Gmail, Google Workspace, Microsoft 365, Zoho, Fastmail ...): the person who writes from a tagged
- * address is the one the CRM knows by the plain one. Null when the address has no tag.
+ * The address without its `+tag` (`ada+invoices@x` -> `ada@x`). Null when the address has no tag.
+ * Syntax only: whether the two are the same person depends on the domain (see plusAliasOf).
  */
 export function withoutPlusTag(email: string): string | null {
   const at = email.lastIndexOf('@');
   const plus = email.indexOf('+');
   if (at < 1 || plus < 1 || plus > at) return null;
   return `${email.slice(0, plus)}${email.slice(at)}`;
+}
+
+/**
+ * Public mail providers whose own documentation says mail to `name+tag@` is delivered to the
+ * `name@` mailbox, so a tagged sender there is the same person. A company's own domain is not on
+ * the list: its admin may have made `ada+sales@` a different mailbox from `ada@`, and linking one
+ * to the other would put private mail on the wrong person's record.
+ */
+export const PLUS_ALIAS_DOMAINS: ReadonlySet<string> = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'fastmail.com',
+  'proton.me',
+  'protonmail.com',
+  'zohomail.com',
+]);
+
+/** The untagged address when the domain guarantees it is the same mailbox; otherwise null. */
+export function plusAliasOf(email: string): string | null {
+  const plain = withoutPlusTag(email);
+  if (!plain) return null;
+  const domain = plain.slice(plain.lastIndexOf('@') + 1).toLowerCase();
+  return PLUS_ALIAS_DOMAINS.has(domain) ? plain : null;
 }
 
 /**
@@ -48,8 +77,9 @@ async function matchSender(
   email: string,
   ownerId?: string | null
 ): Promise<{ contactId: string | null; leadId: string | null } | null> {
-  // The address as written first, then without its +tag: an exact match is never overruled.
-  for (const address of [email, withoutPlusTag(email)]) {
+  // The address as written first, then without its +tag where the provider guarantees that is the
+  // same mailbox: an exact match is never overruled.
+  for (const address of [email, plusAliasOf(email)]) {
     if (!address) continue;
     const where = {
       tenantId,
@@ -94,7 +124,9 @@ export async function anyoneRestricted(
   const people = new Set([message.fromAddress, ...message.to, ...message.cc]);
   for (const email of people) {
     if (!email || email === own) continue;
-    // A restriction on ada@x also covers ada+tag@x, which counterparty() treats as the same person.
+    // A restriction on ada@x also holds back mail from ada+tag@x on every domain, not only the
+    // PLUS_ALIAS_DOMAINS that counterparty() links: holding back mail that might be hers is the
+    // privacy-safe direction (nothing is stored), while linking it could expose it.
     for (const address of [email, withoutPlusTag(email)]) {
       if (address && (await deps.isRestricted(mailbox.tenantId, address))) return true;
     }

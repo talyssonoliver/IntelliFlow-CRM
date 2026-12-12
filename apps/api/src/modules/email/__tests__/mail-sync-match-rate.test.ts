@@ -20,7 +20,7 @@ vi.mock('../mailbox-transport', () => ({
 
 import { runInboxSync } from '../outlook-inbox-sync';
 import { matchStatsOf, mergeMatchStats, type MatchStats } from '../mail-sync-report';
-import { anyoneRestricted, counterparty, withoutPlusTag } from '../mail-sync-match';
+import { anyoneRestricted, counterparty, plusAliasOf, withoutPlusTag } from '../mail-sync-match';
 import type { SyncedMessage } from '../mail-sync-reader';
 import { TENANT, mail, round, setup } from './inbox-sync-harness';
 
@@ -59,7 +59,11 @@ function buildCorpus() {
   for (let n = 0; n < 60; n++) {
     contacts.push({
       id: `contact-${n}`,
-      email: `${person(n).slug}@client${n % 12}.example.invalid`,
+      // Contacts 40-51 write from a public provider where +tags reach the same mailbox.
+      email:
+        n >= 40 && n < 52
+          ? `${person(n).slug}@gmail.com`
+          : `${person(n).slug}@client${n % 12}.example.invalid`,
       ownerId: OWNER,
     });
   }
@@ -119,7 +123,7 @@ function buildCorpus() {
     .forEach((l, n) =>
       add('known-lead-mixed-case', l.email.toUpperCase(), l.id, person(120 + n).name)
     );
-  // Plus-addressing: ada+invoices@client.example is Ada.
+  // Plus-addressing on a public provider that delivers name+tag@ to name@: still the same person.
   contacts
     .slice(40, 52)
     .forEach((c, n) =>
@@ -358,6 +362,53 @@ describe('plus-tagged senders', () => {
     );
     expect(found?.contactId).toBe('exact');
     expect(findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['ada+invoices@gmail.com', 'ada@gmail.com'],
+    ['Ada+x@Outlook.com', 'Ada@Outlook.com'],
+    ['ada+invoices@client.example.invalid', null],
+    ['ada@gmail.com', null],
+  ])(
+    'treats %s as the same mailbox as %s only on a public plus-alias provider',
+    (address, plain) => {
+      expect(plusAliasOf(address)).toBe(plain);
+    }
+  );
+
+  it('does not link a tagged sender on a company domain to the untagged contact', async () => {
+    const findFirst = vi.fn(async ({ where }: any) =>
+      where.email.equals === 'ada@client.example.invalid' ? { id: 'ada' } : null
+    );
+    const deps = {
+      prisma: { contact: { findFirst }, lead: { findFirst: vi.fn(async () => null) } },
+      isRestricted: vi.fn(async () => false),
+    };
+    const found = await counterparty(
+      deps,
+      mailbox,
+      mail({ fromAddress: 'ada+sales@client.example.invalid' }),
+      'inbox'
+    );
+    expect(found).toBeNull();
+    expect(findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('links a tagged sender on a public plus-alias provider to the untagged contact', async () => {
+    const findFirst = vi.fn(async ({ where }: any) =>
+      where.email.equals === 'ada@gmail.com' ? { id: 'ada' } : null
+    );
+    const deps = {
+      prisma: { contact: { findFirst }, lead: { findFirst: vi.fn(async () => null) } },
+      isRestricted: vi.fn(async () => false),
+    };
+    const found = await counterparty(
+      deps,
+      mailbox,
+      mail({ fromAddress: 'ada+jobs@gmail.com' }),
+      'inbox'
+    );
+    expect(found?.contactId).toBe('ada');
   });
 
   it('holds back mail from a tagged address of a person with a processing restriction', async () => {
