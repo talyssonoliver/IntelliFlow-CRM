@@ -16,6 +16,14 @@ import { formatMoney, formatMoneyCompact } from '@/lib/format/money';
 import { useTenantCurrency } from '@/lib/format/useTenantCurrency';
 import { buildRevenueProjection } from '@/lib/deals/forecast-projection';
 import { formatCloseDate } from '@/lib/deals/close-date';
+import {
+  ACCURACY_PENDING_MESSAGE,
+  describeBias,
+  describeLeadTime,
+  type ForecastLeadTime,
+} from '@/lib/deals/accuracy-tracker';
+import { ForecastAdjustments } from '@/components/deals/forecast/ForecastAdjustments';
+import { ForecastAccuracyCard } from '@/components/deals/forecast/ForecastAccuracyCard';
 
 const ForecastRevenueChart = dynamic(() => import('@/components/deals/ForecastRevenueChart'), {
   ssr: false,
@@ -118,45 +126,59 @@ function getProbabilityColor(probability: number): string {
  * shared KpiCard; the "+12% / +5% vs last month" lines were fixed numbers in the code, so they are
  * gone rather than replaced with a guess.
  */
+function accuracyFooter(
+  accuracy: { target: number; leadTime: ForecastLeadTime; periods: number },
+  bias: string | null
+): string {
+  const parts = [`Target: at least ${accuracy.target}%`];
+  if (bias) parts.push(bias);
+  const months = accuracy.periods === 1 ? 'month' : 'months';
+  parts.push(`${describeLeadTime(accuracy.leadTime)}, ${accuracy.periods} ${months}`);
+  return parts.join(' · ');
+}
+
 function ForecastKpis({
   accuracy,
-  target,
-  isAtRisk,
-  hasHistory,
   pipelineValue,
   weightedValue,
   openDeals,
 }: Readonly<{
-  accuracy: number;
-  target: number;
-  isAtRisk: boolean;
-  hasHistory: boolean;
+  /** null = no closed month has stored forecasts yet: the KPI says so instead of a number. */
+  accuracy: {
+    accuracy: number;
+    target: number;
+    isAtRisk: boolean;
+    leadTime: ForecastLeadTime;
+    periods: number;
+    biasPct: number | null;
+  } | null;
   pipelineValue: number;
   weightedValue: number;
   openDeals: number;
 }>) {
   const { formatFullCurrency } = useForecastMoney();
+  const bias = accuracy ? describeBias(accuracy.biasPct) : null;
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
       <KpiCard
         framed
         label="Forecast accuracy"
         icon="gps_fixed"
-        value={hasHistory ? `${accuracy}%` : 'No history yet'}
+        value={accuracy ? `${Math.round(accuracy.accuracy)}%` : 'Not yet tracked'}
         badge={
-          hasHistory ? (
+          accuracy ? (
             <span
               className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                isAtRisk ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'
+                accuracy.isAtRisk ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'
               }`}
             >
-              {isAtRisk ? 'At risk' : 'On target'}
+              {accuracy.isAtRisk ? 'At risk' : 'On target'}
             </span>
           ) : undefined
         }
         footer={
           <p className="text-xs text-muted-foreground">
-            {hasHistory ? `Target: at least ${target}%` : 'Needs deals won in at least two months'}
+            {accuracy ? accuracyFooter(accuracy, bias) : ACCURACY_PENDING_MESSAGE}
           </p>
         }
       />
@@ -545,7 +567,7 @@ export default function DealForecastPage() {
   const router = useRouter();
 
   // Require authentication - redirects to login if not authenticated
-  const { isLoading: authLoading, isAuthenticated } = useRequireAuth();
+  const { isLoading: authLoading, isAuthenticated, user } = useRequireAuth();
 
   // Fetch real forecast data from API
   const {
@@ -573,16 +595,6 @@ export default function DealForecastPage() {
     const quarter = Math.floor(now.getMonth() / 3) + 1;
     return `Q${quarter} ${now.getFullYear()}`;
   }, []);
-
-  // Derive data from API response or use defaults
-  const forecastAccuracy = useMemo(() => {
-    if (!forecastData) return { accuracy: 0, target: 85, isAtRisk: true };
-    return {
-      accuracy: Math.round(forecastData.forecastAccuracy.accuracy),
-      target: forecastData.forecastAccuracy.target,
-      isAtRisk: forecastData.forecastAccuracy.isAtRisk,
-    };
-  }, [forecastData]);
 
   const totalPipelineValue = forecastData?.totalPipelineValue ?? 0;
   const weightedForecast = Number(forecastData?.weightedValue) || 0;
@@ -615,9 +627,10 @@ export default function DealForecastPage() {
     [forecastData]
   );
 
-  // Accuracy needs won revenue in two or more months; below that the API's 0% is "no data".
-  const hasAccuracyHistory =
-    (forecastData?.monthlyRevenue ?? []).filter((m) => (m.actual ?? 0) > 0).length >= 2;
+  // Tracked accuracy (stored forecasts vs what was won): null until a month has closed with them.
+  const trackedAccuracy = forecastData?.forecastAccuracy ?? null;
+  const periodForecasts = forecastData?.periodForecasts ?? [];
+  const canAdjustForecast = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
   // Show loading state
   if (isLoading || authLoading) {
@@ -711,10 +724,7 @@ export default function DealForecastPage() {
         />
 
         <ForecastKpis
-          accuracy={forecastAccuracy.accuracy}
-          target={forecastAccuracy.target}
-          isAtRisk={forecastAccuracy.isAtRisk}
-          hasHistory={hasAccuracyHistory}
+          accuracy={trackedAccuracy}
           pipelineValue={totalPipelineValue}
           weightedValue={weightedForecast}
           openDeals={openDeals}
@@ -729,6 +739,17 @@ export default function DealForecastPage() {
             <PipelineByStageCard stages={stageBreakdown} />
           </div>
         </div>
+
+        <ForecastAdjustments
+          periods={periodForecasts}
+          canAdjust={canAdjustForecast}
+          formatMoney={(value) => formatMoney(value, tenantCurrency)}
+        />
+
+        <ForecastAccuracyCard
+          accuracy={trackedAccuracy}
+          formatMoney={(value) => formatMoney(value, tenantCurrency)}
+        />
 
         {deals.length > 0 && <OpportunitiesAtRiskTable deals={deals} />}
       </div>

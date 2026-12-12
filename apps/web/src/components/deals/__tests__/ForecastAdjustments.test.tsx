@@ -1,0 +1,172 @@
+/**
+ * @vitest-environment jsdom
+ * ForecastAdjustments (PG-079): system forecast next to the manual adjustment, and the form
+ * managers use to record one.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as React from 'react';
+import { render, screen, fireEvent } from '@testing-library/react';
+
+const mutate = vi.fn();
+const invalidate = vi.fn().mockResolvedValue(undefined);
+let mutationOptions: {
+  onSuccess?: () => Promise<void>;
+  onError?: (e: { message: string }) => void;
+} = {};
+let isPending = false;
+
+vi.mock('@/lib/trpc', () => ({
+  trpc: {
+    useUtils: () => ({ opportunity: { forecast: { invalidate } } }),
+    opportunity: {
+      recordForecastAdjustment: {
+        useMutation: (options: typeof mutationOptions) => {
+          mutationOptions = options;
+          return { mutate, isPending };
+        },
+      },
+    },
+  },
+}));
+
+const toast = vi.fn();
+vi.mock('@intelliflow/ui', () => ({
+  Card: ({ children, ...props }: Readonly<{ children: React.ReactNode }>) => (
+    <div {...props}>{children}</div>
+  ),
+  Button: ({
+    children,
+    ...props
+  }: Readonly<{ children: React.ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>>) => (
+    <button {...props}>{children}</button>
+  ),
+  toast: (...args: unknown[]) => toast(...args),
+}));
+
+import { ForecastAdjustments, type PeriodForecastRow } from '../forecast/ForecastAdjustments';
+
+const money = (n: number) => `£${n.toLocaleString('en-GB')}`;
+
+const periods: PeriodForecastRow[] = [
+  {
+    period: '2026-12',
+    systemForecast: 40000,
+    committed: 25000,
+    openDeals: 3,
+    adjustment: {
+      adjustedValue: 52000,
+      reason: 'Renewal signed early',
+      createdAt: '2026-12-10T09:00:00.000Z',
+    },
+  },
+  { period: '2027-01', systemForecast: 10000, committed: 0, openDeals: 1, adjustment: null },
+];
+
+describe('ForecastAdjustments', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isPending = false;
+  });
+
+  it('renders nothing without months', () => {
+    const { container } = render(
+      <ForecastAdjustments periods={[]} canAdjust={false} formatMoney={money} />
+    );
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('shows the system forecast next to the adjustment and its reason', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={false} formatMoney={money} />);
+
+    const december = screen.getByRole('row', { name: /Dec 2026/ });
+    expect(december).toHaveTextContent('£40,000');
+    expect(december).toHaveTextContent('£52,000');
+    expect(december).toHaveTextContent('Renewal signed early');
+    expect(december).toHaveTextContent('Recorded 10 Dec 2026');
+    expect(december).toHaveTextContent('3 open deals');
+  });
+
+  it('says there is no adjustment for a month without one', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={false} formatMoney={money} />);
+    const january = screen.getByRole('row', { name: /Jan 2027/ });
+    expect(january).toHaveTextContent('No adjustment');
+    expect(january).toHaveTextContent('1 open deal');
+  });
+
+  it('hides the form from people who cannot adjust', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={false} formatMoney={money} />);
+    expect(screen.queryByRole('form', { name: 'Adjust forecast' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Managers and admins can adjust/)).toBeInTheDocument();
+  });
+
+  it('records an adjustment for the chosen month', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />);
+
+    fireEvent.change(screen.getByLabelText('Month'), { target: { value: '2027-01' } });
+    fireEvent.change(screen.getByLabelText('Adjusted forecast'), { target: { value: '15000' } });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: '  Pilot extended  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record adjustment' }));
+
+    expect(mutate).toHaveBeenCalledWith({
+      period: '2027-01',
+      adjustedValue: 15000,
+      reason: 'Pilot extended',
+    });
+  });
+
+  it('asks for a value before sending', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />);
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'because' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record adjustment' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/enter the forecast you believe/i);
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a negative value', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />);
+    fireEvent.change(screen.getByLabelText('Adjusted forecast'), { target: { value: '-5' } });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'because' } });
+    // The browser's own min=0 check would also stop a click; submit directly to reach ours.
+    fireEvent.submit(screen.getByRole('form', { name: 'Adjust forecast' }));
+
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it('asks for a reason before sending', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />);
+    fireEvent.change(screen.getByLabelText('Adjusted forecast'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record adjustment' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/say why/i);
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it('shows the server error, for example a refused permission', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />);
+    React.act(() => mutationOptions.onError?.({ message: 'Insufficient permissions' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Insufficient permissions');
+  });
+
+  it('clears the form, says so and refreshes the forecast after a save', async () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />);
+    fireEvent.change(screen.getByLabelText('Adjusted forecast'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'because' } });
+
+    await React.act(async () => {
+      await mutationOptions.onSuccess?.();
+    });
+
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Adjustment recorded' }));
+    expect(invalidate).toHaveBeenCalled();
+    expect(screen.getByLabelText('Adjusted forecast')).toHaveValue(null);
+    expect(screen.getByLabelText('Reason')).toHaveValue('');
+  });
+
+  it('disables the button while saving', () => {
+    isPending = true;
+    render(<ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />);
+    expect(screen.getByRole('button', { name: 'Record adjustment' })).toBeDisabled();
+  });
+});
