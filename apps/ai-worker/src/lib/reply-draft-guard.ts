@@ -19,7 +19,8 @@ const PLACEHOLDER = /\[[A-Z][^[\]\n]{0,40}\]/;
 const AMOUNT = /[£$€]\s?\d[\d,.]*|\b\d[\d,.]*\s?(?:gbp|usd|eur|pounds?|dollars?|euros?)\b/gi;
 const PLAN =
   /\b(?:tiers?|discounts?|billing|subscriptions?|free trials?|pricing plans?|(?:smaller|bigger|cheaper|monthly|annual|basic|pro|premium|enterprise|starter)\s+plans?)\b/gi;
-const WEEKDAY = '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?';
+const WEEKDAY =
+  '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thu(?:rs?)?|fri)s?';
 const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
 const TIME = String.raw`\d{1,2}(?::\d{2})?\s?(?:am|pm)\b`;
 /** A time after a weekday: "4pm", "4:00 pm", "16:00", or a bare hour after at/after/before/from. */
@@ -103,6 +104,8 @@ function timeCandidates(
 interface SlotGroup {
   days: Set<string>;
   times: Set<number>;
+  /** True when the group started with a time written before it ("4pm on Monday"). */
+  led: boolean;
 }
 
 const DAY_OR_TIME = new RegExp(`\\b(${WEEKDAY})\\b|${TIME_TOKEN.source}`, 'gi');
@@ -110,7 +113,7 @@ const TIME_THEN_DAY = new RegExp(`^\\s*(?:on|for)\\s+(?:next\\s+|this\\s+)?${WEE
 const DAY_JOINER = /^[\s,/&]*(?:(?:or|and)[\s,]*)?$/i;
 
 function dayName(day: string): string {
-  return day.toLowerCase().replace(/s$/, '');
+  return day.toLowerCase().slice(0, 3);
 }
 
 /** Where a sentence's scan stands: the weekday group in progress and times seen before any. */
@@ -121,15 +124,17 @@ interface SentenceScan {
   pending: number[];
 }
 
-/** A weekday joins the group in progress (while it has no time yet) when only "or", "and" or a comma lies between them. */
+/** A weekday joins the group in progress when only "or", "and", "/" or a comma lies between them. */
 function addDay(scan: SentenceScan, sentence: string, m: RegExpMatchArray): void {
   const start = m.index ?? 0;
   const joined =
-    scan.current !== undefined &&
-    scan.current.times.size === 0 &&
-    DAY_JOINER.test(sentence.slice(scan.lastDayEnd, start));
+    scan.current !== undefined && DAY_JOINER.test(sentence.slice(scan.lastDayEnd, start));
   if (!joined) {
-    scan.current = { days: new Set(), times: new Set(scan.pending) };
+    scan.current = {
+      days: new Set(),
+      times: new Set(scan.pending),
+      led: scan.pending.length > 0,
+    };
     scan.groups.push(scan.current);
     scan.pending = [];
   }
@@ -143,8 +148,20 @@ function addTime(scan: SentenceScan, sentence: string, m: RegExpMatchArray): voi
   const group = scan.current;
   const after = sentence.slice((m.index ?? 0) + m[0].length);
   // "9am on Tuesday": the time names the weekday that follows it, not the group before it.
-  if (group && !TIME_THEN_DAY.test(after)) minutes.forEach((minute) => group.times.add(minute));
-  else scan.pending.push(...minutes);
+  if (!group || TIME_THEN_DAY.test(after)) {
+    scan.pending.push(...minutes);
+    return;
+  }
+  // "4pm on Monday or Tuesday at 9am": a time after a group that began with its own leading time
+  // belongs to the last weekday only; the earlier ones keep the leading time.
+  const last = group.led && group.days.size > 1 ? [...group.days].pop() : undefined;
+  if (last === undefined) {
+    minutes.forEach((minute) => group.times.add(minute));
+    return;
+  }
+  group.days.delete(last);
+  scan.current = { days: new Set([last]), times: new Set(minutes), led: false };
+  scan.groups.push(scan.current);
 }
 
 /**

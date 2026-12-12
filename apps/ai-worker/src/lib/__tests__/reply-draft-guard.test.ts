@@ -268,4 +268,77 @@ describe('reply-draft guard (register #67-69)', () => {
       expect(flagged('We can do Tuesday at 9am.', thread)).toBe(false);
     });
   });
+
+  describe('shared and leading times (issue #1633)', () => {
+    const flagged = (draft: string, thread: string) =>
+      guardFlags(draft, { thread }).includes('availability');
+
+    it('a leading time shared by a weekday list covers each weekday', () => {
+      const thread = 'Could you do 4pm on Monday or Tuesday?';
+      expect(flagged('We can do Tuesday at 4pm.', thread)).toBe(false);
+      expect(flagged('We can do Monday at 4pm.', thread)).toBe(false);
+      expect(flagged('We can do Tuesday at 5pm.', thread)).toBe(true);
+    });
+
+    it('"4pm on Monday or Tuesday at 9am" stays two slots', () => {
+      const thread = '4pm on Monday or Tuesday at 9am';
+      expect(flagged('We can do Tuesday at 4pm.', thread)).toBe(true);
+      expect(flagged('We can do Tuesday at 9am.', thread)).toBe(false);
+      expect(flagged('We can do Monday at 4pm.', thread)).toBe(false);
+    });
+
+    // [phrasing, [draft slot, flagged?][]]
+    const table: Array<[string, Array<[string, boolean]>]> = [
+      [
+        'Mon or Tue at 4pm',
+        [
+          ['Tuesday at 4pm', false],
+          ['Tuesday at 4am', true],
+        ],
+      ],
+      [
+        'Monday or Tuesday at 4pm',
+        [
+          ['Tuesday at 4pm', false],
+          ['Tuesday at 4am', true],
+        ],
+      ],
+      ['4pm Mon/Tue', [['Tuesday at 4pm', false]]],
+      ['4pm Monday/Tuesday', [['Tuesday at 4pm', false]]],
+      [
+        'at 9 on Monday or 10 on Tuesday',
+        [
+          ['Monday at 9am', false],
+          ['Tuesday at 10am', false],
+          ['Tuesday at 9am', true],
+          ['Monday at 10am', true],
+        ],
+      ],
+      ['Monday, Tuesday or Wednesday after 4', [['Wednesday at 4pm', false]]],
+      [
+        'Tuesday 9am or Thursday 2pm',
+        [
+          ['Thursday at 2pm', false],
+          ['Tuesday at 2pm', true],
+        ],
+      ],
+      [
+        '9am-11am on Friday',
+        [
+          ['Friday at 9am', false],
+          ['Friday at 3pm', true],
+        ],
+      ],
+      ['Could you do Tuesday?\n\nAnd 4pm works for me', [['Tuesday at 4pm', true]]],
+    ];
+    it.each(table)('shared-time phrasing: %j', (thread, slots) => {
+      for (const [slot, expectFlag] of slots) {
+        expect([thread, slot, flagged(`We can do ${slot}.`, thread)]).toEqual([
+          thread,
+          slot,
+          expectFlag,
+        ]);
+      }
+    });
+  });
 });
