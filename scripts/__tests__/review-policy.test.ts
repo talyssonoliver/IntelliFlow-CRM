@@ -404,3 +404,45 @@ describe('the recorded model and effort are the ones Codex ran, not the ones ask
     expect(runClaude).not.toHaveBeenCalled();
   });
 });
+
+describe('review findings of 13/12 on the gate itself', () => {
+  const failed = (stderr: string) => ({ raw: '', status: 1, stderr, stdout: '' });
+
+  it('records the model a reroute moved the turn to, and no effort for it', () => {
+    const moved = header('gpt-6.2-sol', 'high') + '\nmodel rerouted: gpt-6.2-sol -> gpt-6-luna\n';
+    expect(parseCodexHeader(moved)).toEqual({ model: 'gpt-6-luna', effort: null });
+    // the echoed diff cannot fake one: its lines carry a diff prefix
+    const echoed = header('gpt-6.2-sol', 'high') + '\n+model rerouted: gpt-6.2-sol -> x\n';
+    expect(parseCodexHeader(echoed)).toEqual({ model: 'gpt-6.2-sol', effort: 'high' });
+  });
+
+  it('retries on the pinned effort when only the effort of the fallback model was wrong', () => {
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce(
+        failed("ERROR: Unsupported value: 'none' is not supported with the model.")
+      )
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const plan = { tier: 'light', risky: false, model: PINNED.model, effort: 'none', why: 'small' };
+    const { review } = setup({ runCodex, plan });
+    expect(review('P')).toMatchObject({ reviewer: 'codex', ...PINNED });
+    expect(runCodex).toHaveBeenLastCalledWith('P', PINNED);
+  });
+
+  it('does not escalate back to a rejected model on a later chunk', () => {
+    const gone =
+      "ERROR: The 'strong-m' model is not supported when using Codex with a ChatGPT account.";
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce(failed('boom'))
+      .mockReturnValueOnce(failed(gone))
+      .mockImplementationOnce((_p: string, o: never) => ran(o))
+      .mockReturnValueOnce(failed('boom'))
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const { review } = setup({ runCodex });
+    review('chunk 1');
+    review('chunk 2');
+    const asked = runCodex.mock.calls.map(([, o]) => (o as { model: string }).model);
+    expect(asked.filter((m) => m === 'strong-m')).toHaveLength(1);
+  });
+});

@@ -39,7 +39,9 @@ export function codexErrorText(output) {
 /**
  * The model and reasoning effort Codex says it ran, from the header it prints on stderr between the
  * first two "--------" lines. The echoed prompt comes after it, so a diff cannot fake either. Null
- * when there is no header: the requested values are never recorded as used.
+ * when there is no header: the requested values are never recorded as used. A "model rerouted" line
+ * later in stderr moves the model and leaves the effort unknown: Codex does not say what it ran at.
+ * Such a line must name the model in use, so a diff line (prefixed +, - or space) cannot pass.
  */
 export function parseCodexHeader(stderr) {
   const lines = String(stderr || '')
@@ -50,7 +52,16 @@ export function parseCodexHeader(stderr) {
   const header = close < 0 ? [] : lines.slice(open + 1, close);
   const value = (key) =>
     header.find((line) => line.startsWith(`${key}: `))?.slice(key.length + 2) ?? null;
-  return { model: value('model'), effort: value('reasoning effort') };
+  let model = value('model');
+  let effort = value('reasoning effort');
+  for (const line of close < 0 ? [] : lines.slice(close + 1)) {
+    const [, from, to] = /^model rerouted: (\S+) -> (\S+)$/.exec(line) ?? [];
+    if (to && from === model) {
+      model = to;
+      effort = null;
+    }
+  }
+  return { model, effort };
 }
 
 /**
@@ -211,7 +222,9 @@ export function makeReviewer({
       let a = tryCodex(prompt, opts, plan.why);
       if (a.parsed) return codexSuccess(a, attempts);
       let failText = recordFailure(a, opts, attempts);
-      if (plan.tier === 'light' && !isCapped(failText) && !isModelUnavailable(failText)) {
+      // Not after a fallback: the strong model was already rejected earlier in this run.
+      const canEscalate = plan.tier === 'light' && !state.fallbackOpts;
+      if (canEscalate && !isCapped(failText) && !isModelUnavailable(failText)) {
         // A light model that errors (not a cap) may be unknown to this CLI: one escalation to the strong model.
         opts = { model: models.strong.model, effort: models.strong.effort };
         log.err(
@@ -223,7 +236,9 @@ export function makeReviewer({
       }
       // The model is not on the plan: ONE retry on the pinned fallback, model and effort both
       // explicit. Never the codex config, whose effort may be low.
-      if (opts.model !== FALLBACK_MODEL.model && isModelUnavailable(failText)) {
+      const onFallback =
+        opts.model === FALLBACK_MODEL.model && opts.effort === FALLBACK_MODEL.effort;
+      if (!onFallback && isModelUnavailable(failText)) {
         state.modelFallback = {
           from: { model: opts.model, effort: opts.effort },
           reason: `${opts.model}/${opts.effort} is not available on the plan (codex exit ${a.r.status ?? -1}); retried with ${FALLBACK_MODEL.model}/${FALLBACK_MODEL.effort}`,

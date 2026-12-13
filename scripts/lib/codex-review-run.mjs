@@ -600,7 +600,9 @@ export function createGate(d) {
       stopGate(result.message, scopedFiles, result.findings);
     }
 
-    const ran = used.model ? ` (${used.model} / ${used.effort})` : '';
+    // Only the new hunks' runs: the re-check's model did not review them.
+    const own = summarizeRuns(result.runs ?? []);
+    const ran = own.model ? ` (${own.model} / ${own.effort ?? 'effort not reported'})` : '';
     out(`[codex-review] reviewer : ${result.reviewerUsed}${ran}\n`);
     finish({
       scopedFiles,

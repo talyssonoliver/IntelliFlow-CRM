@@ -571,6 +571,24 @@ describe('createGate: a carried finding is re-checked until codex says it is res
     expect(again.codex).not.toHaveBeenCalled();
   });
 
+  it('the reviewer line names only the models that reviewed the new hunks', () => {
+    const { dir } = raised(anchor);
+    const header = ['--------', 'model: recheck-m', 'reasoning effort: high', '--------'];
+    const codex = vi.fn((input: string) =>
+      isRecheck(input)
+        ? { ...ok(verdicts(resolved)), stderr: header.join(String.fromCharCode(10)) }
+        : { status: 1, stdout: '', stderr: 'network error' }
+    );
+    const g = gate(dir, { runCodexReviewer: codex });
+    g.run();
+    const line = g
+      .out()
+      .split(String.fromCharCode(10))
+      .find((l) => l.includes('reviewer :'));
+    expect(line).toContain('claude');
+    expect(line).not.toContain('recheck-m');
+  });
+
   it('counts the rounds as before', () => {
     const { dir } = raised(anchor);
     const still = () => answering(() => ok(verdicts({ ...resolved, status: 'still_present' })));
