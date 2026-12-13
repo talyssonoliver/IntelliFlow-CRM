@@ -84,7 +84,9 @@ function CalendarSyncSection({
   pending: boolean;
   onConnect: () => void;
 }>) {
-  if (mailbox.calendarSync === 'NEEDS_RECONNECT' && !readBlocked(mailbox)) {
+  // Only the admin-trust card stands in for this one. Personal Gmail has no such card, so it keeps
+  // the reconnect even though its replies cannot be read.
+  if (mailbox.calendarSync === 'NEEDS_RECONNECT' && mailbox.replySync !== 'NEEDS_ADMIN_TRUST') {
     return (
       <GoogleCalendarAccess
         reconnect

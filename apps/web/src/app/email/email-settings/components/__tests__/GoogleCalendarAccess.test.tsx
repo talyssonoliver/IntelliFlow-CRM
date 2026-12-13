@@ -153,6 +153,14 @@ describe('a Google mailbox whose calendar sync Google has stopped (MVP-013)', ()
     expect(api.oauthStart.mutateAsync).toHaveBeenCalledWith({ provider: 'GMAIL', scope: 'USER' });
   });
 
+  it('keeps the reconnect for personal Gmail, which has no admin-trust card to cover it', async () => {
+    renderCard({ mailbox: { ...stopped(), replySync: 'UNAVAILABLE_PERSONAL' } });
+    expect(screen.getByTestId('personal-gmail-notice')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect Google Calendar' }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(api.oauthStart.mutateAsync).toHaveBeenCalledWith({ provider: 'GMAIL', scope: 'USER' });
+  });
+
   it('gives way to the admin-trust card, and is not shown on a broken mailbox', () => {
     renderCard({ mailbox: { ...stopped(), replySync: 'NEEDS_ADMIN_TRUST' } });
     expect(screen.queryByTestId('google-calendar-reconnect')).not.toBeInTheDocument();
