@@ -344,6 +344,27 @@ describe('trackForecastAccuracy: wins already booked at capture', () => {
     expect(report.first.rows[0].adjusted).toEqual({ value: 14000, errorValue: 0, errorPct: 0 });
   });
 
+  it('does not double count pipeline won between the adjustment and the snapshot', () => {
+    // 10,000 adjusted on 5 Oct for the open pipeline, that pipeline is won on 10 Oct, and the
+    // snapshot is taken on 20 Oct. The adjustment was right: adjusted must be 10,000, 0% out.
+    const report = trackForecastAccuracy({
+      snapshots: [snap('2026-10-01', '2026-10-20', 0)],
+      adjustments: [
+        {
+          period: d('2026-10-01'),
+          createdAt: new Date('2026-10-05T09:00:00.000Z'),
+          adjustedValue: 10000,
+        },
+      ],
+      closedWon: [closed('2026-10-10T10:00:00.000Z', 10000)],
+      now: NOW,
+    });
+    const row = report.first.rows[0];
+    expect(row.adjusted).toEqual({ value: 10000, errorValue: 0, errorPct: 0 });
+    expect(row.forecast).toBe(10000);
+    expect(row.alreadyWon).toBe(10000);
+  });
+
   it('treats a win with no close time as won after the capture (nothing is booked early)', () => {
     const report = trackForecastAccuracy({
       snapshots: [snap('2026-10-01', '2026-09-05', 1200)],

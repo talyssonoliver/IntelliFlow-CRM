@@ -290,6 +290,24 @@ function summarise(pairs: ReadonlyArray<{ forecast: number; actual: number }>): 
   };
 }
 
+/**
+ * An adjustment is a whole-month figure written at its own time, so it takes the wins booked
+ * before it was made, not before the snapshot (that would count later wins twice).
+ */
+function adjustedComparison(
+  adjustment: ForecastAdjustmentInput | null,
+  wins: readonly ClosedWonInput[],
+  actual: number
+): AdjustedComparison | null {
+  if (!adjustment) return null;
+  const value = roundTo(adjustment.adjustedValue + wonBefore(wins, adjustment.createdAt), 2);
+  return {
+    value,
+    errorValue: roundTo(value - actual, 2),
+    errorPct: errorPctOf(value - actual, actual),
+  };
+}
+
 function buildLeadTimeReport(
   leadTime: ForecastLeadTime,
   input: TrackAccuracyInput,
@@ -331,7 +349,7 @@ function buildLeadTimeReport(
     const forecast = roundTo(snapshot.forecastValue + alreadyWon, 2);
     const errorValue = roundTo(forecast - actual, 2);
     const adjustment = standingAdjustment(input.adjustments, snapshot);
-    const adjustedTotal = adjustment ? roundTo(adjustment.adjustedValue + alreadyWon, 2) : 0;
+    const adjusted = adjustedComparison(adjustment, closedWonByPeriod.get(periodKey) ?? [], actual);
     rows.push({
       period: periodKey,
       leadTime,
@@ -342,13 +360,7 @@ function buildLeadTimeReport(
       actual,
       errorValue,
       errorPct: errorPctOf(errorValue, actual),
-      adjusted: adjustment
-        ? {
-            value: adjustedTotal,
-            errorValue: roundTo(adjustedTotal - actual, 2),
-            errorPct: errorPctOf(adjustedTotal - actual, actual),
-          }
-        : null,
+      adjusted,
     });
   }
 
