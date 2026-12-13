@@ -249,6 +249,95 @@ Hello World`;
     });
   });
 
+  describe('listEmails by lead or contact (PG-084)', () => {
+    const whereOfLastFind = () =>
+      (prismaMock.emailRecord.findMany as any).mock.calls.at(-1)[0].where;
+
+    it('lists only the mail logged to a lead of the caller tenant', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+      await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
+
+      // The lead is looked up inside the tenant before any mail is read.
+      expect((prismaMock.lead.findFirst as any).mock.calls.at(-1)[0].where).toMatchObject({
+        id: 'lead-1',
+        tenantId: TEST_UUIDS.tenant,
+      });
+      const where = whereOfLastFind();
+      expect(where.tenantId).toBe(TEST_UUIDS.tenant);
+      expect(where.AND).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
+    });
+
+    it('returns nothing, and reads no mail, for a lead outside the tenant', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockClear();
+
+      const result = await protectedCaller.listEmails({
+        leadId: 'lead-other',
+        limit: 20,
+        offset: 0,
+      });
+
+      expect(result).toEqual({ emails: [], total: 0, hasMore: false });
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps a thread filter next to the lead filter', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+      await protectedCaller.listEmails({ leadId: 'lead-1', threadId: 't-1', limit: 20, offset: 0 });
+
+      const where = whereOfLastFind();
+      expect(where.metadata).toEqual({ path: ['threadId'], equals: 't-1' });
+      expect(where.AND).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
+    });
+
+    it('hands on the timeline entry a logged mail is linked to', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      const record = (id: string, metadata: unknown) => ({
+        id,
+        subject: 's',
+        body: 'b',
+        fromEmail: 'a@example.invalid',
+        toEmail: 'b@example.invalid',
+        status: 'SENT',
+        createdAt: new Date('2026-12-01T09:00:00Z'),
+        sentAt: new Date('2026-12-01T09:00:00Z'),
+        attachments: [],
+        metadata,
+      });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+        record('with', { leadId: 'lead-1', leadActivityId: 'act-9' }),
+        record('without', { leadId: 'lead-1' }),
+      ]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(2);
+
+      const { emails } = await protectedCaller.listEmails({
+        leadId: 'lead-1',
+        limit: 20,
+        offset: 0,
+      });
+
+      expect(emails.map((e) => e.leadActivityId)).toEqual(['act-9', undefined]);
+    });
+
+    it('lists a contact mail through contactId, still inside the tenant', async () => {
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+      await protectedCaller.listEmails({ contactId: 'contact-1', limit: 20, offset: 0 });
+
+      expect(whereOfLastFind()).toMatchObject({
+        tenantId: TEST_UUIDS.tenant,
+        contactId: 'contact-1',
+      });
+    });
+  });
+
   describe('processEmail', () => {
     const mockExistingEmail = {
       id: 'test-email-123',

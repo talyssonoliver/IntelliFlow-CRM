@@ -100,6 +100,8 @@ const ListEmailsInputSchema = z.object({
   caseId: z.string().optional(),
   threadId: z.string().optional(),
   contactId: z.string().optional(),
+  /** PG-084: only the mail logged to this lead (email_records.metadata.leadId; no column). */
+  leadId: z.string().min(1).max(64).optional(),
   limit: z.number().int().min(1).max(100).default(20),
   offset: z.number().int().min(0).default(0),
 });
@@ -137,6 +139,8 @@ export interface ParsedEmailResponse {
     onDemand: boolean;
   }>;
   threadId?: string;
+  /** PG-084: the lead timeline entry this mail was logged as (Log to contact, sync, Compose). */
+  leadActivityId?: string;
   isReply: boolean;
   isForward: boolean;
   isDraft: boolean;
@@ -186,6 +190,8 @@ export function mapEmailRecord(record: any): ParsedEmailResponse {
       onDemand: Boolean(a.providerAttachmentId),
     })),
     threadId: metadata.threadId,
+    leadActivityId:
+      typeof metadata.leadActivityId === 'string' ? metadata.leadActivityId : undefined,
     isReply: !!metadata.isReply,
     isForward: !!metadata.isForward,
     isDraft: !!metadata.isDraft,
@@ -447,6 +453,21 @@ export const inboundEmailRouter = createTRPCRouter({
       if (input.caseId) where.dealId = input.caseId;
       if (input.contactId) where.contactId = input.contactId;
       if (input.threadId) where.metadata = { path: ['threadId'], equals: input.threadId };
+
+      // PG-084: a lead has no email_records column; mail is linked to it by metadata.leadId (what
+      // "Log to contact" and the sent-reply link write). The lead must be the caller's tenant's, so
+      // another tenant's lead id reads nothing. Kept in AND so it never replaces a thread filter.
+      if (input.leadId) {
+        const lead = await (ctx as any).prisma.lead.findFirst({
+          where: { id: input.leadId, tenantId },
+          select: { id: true },
+        });
+        if (!lead) return { emails: [], total: 0, hasMore: false };
+        where.AND = [
+          ...(where.AND ?? []),
+          { metadata: { path: ['leadId'], equals: input.leadId } },
+        ];
+      }
 
       // Register #64: the rows AND the total only count mail this user may read. The logged-mail
       // id list this adds is capped (LOGGED_PERSONAL_MAIL_ID_CAP, newest first, fails closed).

@@ -11,6 +11,7 @@
 import type { SendUserEmailInput, SendUserEmailResultDto } from '@intelliflow/validators';
 import type { EmailRouterCtx, EmailRuntimeDeps } from '../email/email-access';
 import { dispatchUserMail } from '../email/mailbox-sender';
+import { linkSentToEntity } from '../email/entity-email-link';
 import { linkSentReply, loadDraft, type DraftRow } from './reply-draft.router';
 
 /** The AI draft a Compose draft of this user came from, if it came from one. */
@@ -44,10 +45,12 @@ export async function sendComposedEmail(
   input: SendUserEmailInput,
   deps: EmailRuntimeDeps
 ): Promise<SendUserEmailResultDto> {
-  const { draftId, ...message } = input;
+  // PG-084: leadId/contactId say whose page Compose was opened from; they are not part of the mail.
+  const { draftId, leadId, contactId, ...message } = input;
   // Read before the send: Compose removes its draft once the send went out.
   const replyDraftId = draftId ? await replyDraftIdOf(c, draftId).catch(() => null) : null;
   const result = await dispatchUserMail(c as never, message, deps);
+  await linkSentToEntity(c, { leadId, contactId }, message, result);
   if (result.status !== 'SENT' || !replyDraftId) return result;
   try {
     const draft = await loadDraft(c, replyDraftId);
