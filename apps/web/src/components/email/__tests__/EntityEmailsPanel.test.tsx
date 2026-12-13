@@ -5,7 +5,7 @@
  * states. No record means no row: nothing is made up.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
 const { query, invalidate, fetchPage, listEmails } = vi.hoisted(() => ({
@@ -266,8 +266,12 @@ describe('EntityEmailsPanel (PG-084)', () => {
     it('keeps going from the new offset while there is more', async () => {
       query.current = page(['a'], true, 1);
       fetchPage
-        .mockResolvedValueOnce({ emails: [mail({ id: 'b' })], hasMore: true, nextOffset: 2 })
-        .mockResolvedValueOnce({ emails: [mail({ id: 'c' })], hasMore: false });
+        .mockResolvedValueOnce({
+          emails: [mail({ id: 'b', subject: 'Mail b' })],
+          hasMore: true,
+          nextOffset: 2,
+        })
+        .mockResolvedValueOnce({ emails: [mail({ id: 'c', subject: 'Mail c' })], hasMore: false });
       renderPanel();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Show older emails' }));
@@ -278,6 +282,114 @@ describe('EntityEmailsPanel (PG-084)', () => {
         limit: 50,
         offset: 2,
       });
+    });
+
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    it('drops a page that was requested before the first page refreshed, and pages on from the refreshed first page', async () => {
+      query.current = page(['a'], true, 1);
+      fetchPage.mockResolvedValueOnce({
+        emails: [mail({ id: 'b', subject: 'Mail b' })],
+        hasMore: true,
+        nextOffset: 2,
+      });
+      const stale = deferred<{ emails: unknown[]; hasMore: boolean; nextOffset: number }>();
+      fetchPage.mockReturnValueOnce(stale.promise);
+      const view = renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      expect(await screen.findByText('Mail b')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
+      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 2 }));
+
+      // The first page refreshes (a new mail arrived) while page 3 is still in flight.
+      query.current = { ...page(['a2', 'a'], true, 2), dataUpdatedAt: 2 };
+      view.rerender(
+        <EntityEmailsPanel
+          entity={{ leadId: 'lead-1' }}
+          name="Ada Lovelace"
+          address={ADA}
+          timezone="Europe/London"
+        />
+      );
+      expect(screen.queryByText('Mail b')).not.toBeInTheDocument();
+      stale.resolve({
+        emails: [mail({ id: 'c', subject: 'Mail c' })],
+        hasMore: false,
+        nextOffset: 3,
+      });
+      await act(async () => {
+        await stale.promise;
+      });
+      expect(screen.queryByText('Mail c')).not.toBeInTheDocument();
+
+      // The offset stays that of the refreshed first page, and the button works again.
+      fetchPage.mockResolvedValueOnce({
+        emails: [mail({ id: 'z', subject: 'Mail z' })],
+        hasMore: false,
+        nextOffset: 3,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      expect(await screen.findByText('Mail z')).toBeInTheDocument();
+      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 2 }));
+    });
+
+    it('drops a page that arrives after switching to another lead or contact', async () => {
+      query.current = page(['a'], true, 1);
+      const stale = deferred<{ emails: unknown[]; hasMore: boolean; nextOffset: number }>();
+      fetchPage.mockReturnValueOnce(stale.promise);
+      const view = renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+
+      query.current = {
+        ...page(['x'], true, 1),
+        data: { emails: [mail({ id: 'x', subject: 'Mail x' })], hasMore: true, nextOffset: 1 },
+      };
+      view.rerender(
+        <EntityEmailsPanel
+          entity={{ contactId: 'contact-9' }}
+          name="Grace"
+          address={ADA}
+          timezone="Europe/London"
+        />
+      );
+      stale.resolve({
+        emails: [mail({ id: 'c', subject: 'Mail c' })],
+        hasMore: false,
+        nextOffset: 2,
+      });
+      await act(async () => {
+        await stale.promise;
+      });
+      expect(screen.queryByText('Mail c')).not.toBeInTheDocument();
+      expect(screen.getByText('Mail x')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Show older emails' })).toBeEnabled();
+    });
+
+    it('does not load the same page twice on two quick clicks', async () => {
+      query.current = page(['a'], true, 1);
+      const pending = deferred<{ emails: unknown[]; hasMore: boolean; nextOffset: number }>();
+      fetchPage.mockReturnValueOnce(pending.promise);
+      renderPanel();
+      const button = screen.getByRole('button', { name: 'Show older emails' });
+      act(() => {
+        button.click();
+        button.click();
+      });
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+      pending.resolve({
+        emails: [mail({ id: 'b', subject: 'Mail b' })],
+        hasMore: false,
+        nextOffset: 2,
+      });
+      expect(await screen.findByText('Mail b')).toBeInTheDocument();
     });
 
     it('says when older mail could not be loaded, keeps what is shown and lets the user retry', async () => {

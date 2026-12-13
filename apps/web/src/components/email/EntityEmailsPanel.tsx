@@ -8,7 +8,7 @@
  * With no records the page says so (the shared empty state); nothing is made up, and a failed
  * load is an error with a retry, never an empty list.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Card, EmptyState } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { formatRelativeTime } from '@/lib/leads/lead-format';
@@ -69,14 +69,30 @@ export function EntityEmailsPanel({
   } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
+  // Every request for older mail is tied to the entity and to a first-page generation. The
+  // generation goes up on each reset (a refreshed first page) and on each entity change; a
+  // response whose entity or generation is no longer current is thrown away, so it cannot append
+  // rows past ones it never saw or move the offset. `inFlight` stops a second click loading the
+  // same page twice before the button has re-rendered as disabled.
+  const entityKey =
+    entity.leadId === undefined ? `contact:${entity.contactId}` : `lead:${entity.leadId}`;
+  const scope = useRef({ key: entityKey, generation: 0 });
+  const inFlight = useRef(false);
   useEffect(() => {
+    scope.current = { key: entityKey, generation: scope.current.generation + 1 };
+    inFlight.current = false;
     setMore(null);
     setMoreFailed(false);
-  }, [query.dataUpdatedAt]);
+    setLoadingMore(false);
+  }, [query.dataUpdatedAt, entityKey]);
   const first = query.data;
   const hasMore = more ? more.hasMore : (first?.hasMore ?? false);
   const nextOffset = more ? more.nextOffset : (first?.nextOffset ?? PAGE_SIZE);
   const loadMore = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const { key, generation } = scope.current;
+    const isCurrent = () => scope.current.key === key && scope.current.generation === generation;
     setLoadingMore(true);
     setMoreFailed(false);
     try {
@@ -86,15 +102,19 @@ export function EntityEmailsPanel({
         limit: PAGE_SIZE,
         offset: nextOffset,
       });
+      if (!isCurrent()) return;
       setMore((prev) => ({
         emails: [...(prev?.emails ?? []), ...(page.emails as EntityEmail[])],
         nextOffset: page.nextOffset ?? nextOffset + PAGE_SIZE,
         hasMore: page.hasMore,
       }));
     } catch {
-      setMoreFailed(true);
+      if (isCurrent()) setMoreFailed(true);
     } finally {
-      setLoadingMore(false);
+      if (isCurrent()) {
+        inFlight.current = false;
+        setLoadingMore(false);
+      }
     }
   };
   const rows = useMemo(() => {
