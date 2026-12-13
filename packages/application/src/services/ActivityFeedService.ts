@@ -15,6 +15,10 @@
 import type { ActivityFeedRepositoryPort } from '../ports/repositories/ActivityFeedRepositoryPort';
 import type { CachePort } from '../ports/external/CachePort';
 import type {
+  ActivityFeedOperation,
+  ActivityFeedTelemetryPort,
+} from '../ports/external/ActivityFeedTelemetryPort';
+import type {
   ActivityFeedPage,
   ActivityFeedCursor,
   ActivityFeedFilters,
@@ -36,8 +40,23 @@ const STATS_CACHE_TTL_SECONDS = 60;
 export class ActivityFeedService {
   constructor(
     private readonly feedRepository: ActivityFeedRepositoryPort,
-    private readonly cache: CachePort
+    private readonly cache: CachePort,
+    /** IFC-204: reports cache hit, miss or bypass for each call. Optional. */
+    private readonly telemetry?: ActivityFeedTelemetryPort
   ) {}
+
+  /** Report how a call used the cache. Telemetry never changes or fails a feed response. */
+  private recordCache(
+    tenantId: string,
+    operation: ActivityFeedOperation,
+    cache: 'hit' | 'miss' | 'bypass'
+  ): void {
+    try {
+      this.telemetry?.record({ event: 'activity_feed.cache', tenantId, operation, cache });
+    } catch {
+      // A broken sink must not change the feed.
+    }
+  }
 
   /**
    * Get a paginated unified activity feed for a tenant.
@@ -71,7 +90,13 @@ export class ActivityFeedService {
 
     if (isFirstPageNoFilters) {
       const cached = await this.cache.get<ActivityFeedPage>(cacheKey);
-      if (cached) return cached;
+      if (cached) {
+        this.recordCache(tenantId, 'unified', 'hit');
+        return cached;
+      }
+      this.recordCache(tenantId, 'unified', 'miss');
+    } else {
+      this.recordCache(tenantId, 'unified', 'bypass');
     }
 
     // Fetch limit+1 to detect hasMore
@@ -129,6 +154,7 @@ export class ActivityFeedService {
     viewer?: ActivityFeedViewer
   ): Promise<ActivityFeedPage> {
     const cursor = cursorStr ? decodeCursor(cursorStr) : null;
+    this.recordCache(tenantId, 'entity', 'bypass');
 
     const items = await this.feedRepository.getEntityFeed(
       tenantId,
@@ -198,6 +224,7 @@ export class ActivityFeedService {
         windowEnd: Date;
       } & ActivityFeedStats
     >(cacheKey);
+    this.recordCache(tenantId, 'stats', cached ? 'hit' : 'miss');
     if (cached) return cached;
 
     const stats = await this.feedRepository.getStats(
@@ -236,6 +263,7 @@ export class ActivityFeedService {
     }
   ): Promise<ActivityFeedPage> {
     const cursor = cursorStr ? decodeCursor(cursorStr) : null;
+    this.recordCache(tenantId, 'search', 'bypass');
 
     const items = await this.feedRepository.searchFeed(tenantId, query, limit + 1, cursor, filters);
 

@@ -16,7 +16,11 @@ import {
   loggedPersonalMailIds,
   type MailViewer,
 } from '@intelliflow/db';
-import type { ActivityFeedRepositoryPort } from '@intelliflow/application';
+import type {
+  ActivityFeedOperation,
+  ActivityFeedRepositoryPort,
+  ActivityFeedTelemetryPort,
+} from '@intelliflow/application';
 import type {
   UnifiedActivityItem,
   ActivityFeedCursor,
@@ -58,7 +62,93 @@ export function leadEntityLabel(lead: {
 }
 
 export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort {
-  constructor(private readonly prisma: PrismaClient) {}
+  /**
+   * @param telemetry IFC-204: receives one measurement per source query and one per call.
+   *   Optional: without it the repository measures nothing and behaves as before.
+   */
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly telemetry?: ActivityFeedTelemetryPort
+  ) {}
+
+  /** Report one event. Telemetry can never fail or slow a feed response, so a throw is dropped. */
+  private emit(event: Parameters<ActivityFeedTelemetryPort['record']>[0]): void {
+    try {
+      this.telemetry?.record(event);
+    } catch {
+      // A broken sink must not change the feed.
+    }
+  }
+
+  /** Time one source query (performance.now) and report it, also when it fails. */
+  private async timeSource<T>(
+    operation: ActivityFeedOperation,
+    tenantId: string,
+    source: string,
+    run: () => Promise<T>,
+    rowsOf: (result: T) => number
+  ): Promise<T> {
+    const startedAt = performance.now();
+    try {
+      const result = await run();
+      this.emit({
+        event: 'activity_feed.source_query',
+        tenantId,
+        operation,
+        source,
+        durationMs: performance.now() - startedAt,
+        rowCount: rowsOf(result),
+        ok: true,
+      });
+      return result;
+    } catch (error) {
+      this.emit({
+        event: 'activity_feed.source_query',
+        tenantId,
+        operation,
+        source,
+        durationMs: performance.now() - startedAt,
+        rowCount: 0,
+        ok: false,
+      });
+      throw error;
+    }
+  }
+
+  /** Time a whole repository call: every source query it fans out to, end to end. */
+  private async timeCall<T>(
+    operation: ActivityFeedOperation,
+    tenantId: string,
+    sourceCount: number,
+    run: () => Promise<T>,
+    itemsOf: (result: T) => number
+  ): Promise<T> {
+    const startedAt = performance.now();
+    try {
+      const result = await run();
+      this.emit({
+        event: 'activity_feed.query',
+        tenantId,
+        operation,
+        durationMs: performance.now() - startedAt,
+        sourceCount,
+        itemCount: itemsOf(result),
+        ok: true,
+      });
+      return result;
+    } catch (error) {
+      this.emit({
+        event: 'activity_feed.query',
+        tenantId,
+        operation,
+        durationMs: performance.now() - startedAt,
+        sourceCount,
+        itemCount: 0,
+        ok: false,
+      });
+      throw error;
+    }
+  }
 
   async getUnifiedFeed(
     tenantId: string,
@@ -87,22 +177,36 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
     // Build cursor condition for each query
     const cursorCondition = cursor ? { timestamp: cursor.timestamp, id: cursor.id } : null;
 
-    // Execute all source queries in parallel
-    const queries = filteredSources.map((source) =>
-      this.querySource(source, tenantId, limit, cursorCondition, filters)
+    // Execute all source queries in parallel, each one timed (IFC-204)
+    return this.timeCall(
+      'unified',
+      tenantId,
+      filteredSources.length,
+      async () => {
+        const queries = filteredSources.map((source) =>
+          this.timeSource(
+            'unified',
+            tenantId,
+            source,
+            () => this.querySource(source, tenantId, limit, cursorCondition, filters),
+            (rows) => rows.length
+          )
+        );
+
+        const results = await Promise.all(queries);
+
+        // Merge sort all results by timestamp DESC
+        const merged = results.flat();
+        merged.sort((a, b) => {
+          const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
+          if (timeDiff !== 0) return timeDiff;
+          return b.id.localeCompare(a.id); // Deterministic tie-breaking
+        });
+
+        return merged.slice(0, limit);
+      },
+      (items) => items.length
     );
-
-    const results = await Promise.all(queries);
-
-    // Merge sort all results by timestamp DESC
-    const merged = results.flat();
-    merged.sort((a, b) => {
-      const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
-      if (timeDiff !== 0) return timeDiff;
-      return b.id.localeCompare(a.id); // Deterministic tie-breaking
-    });
-
-    return merged.slice(0, limit);
   }
 
   async getEntityFeed(
@@ -124,19 +228,33 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
     // Determine which sources to query based on entity type
     const sources = this.getSourcesForEntityType(entityType);
 
-    const queries = sources.map((source) =>
-      this.querySource(source, tenantId, limit, cursorCondition, filters)
+    return this.timeCall(
+      'entity',
+      tenantId,
+      sources.length,
+      async () => {
+        const queries = sources.map((source) =>
+          this.timeSource(
+            'entity',
+            tenantId,
+            source,
+            () => this.querySource(source, tenantId, limit, cursorCondition, filters),
+            (rows) => rows.length
+          )
+        );
+
+        const results = await Promise.all(queries);
+        const merged = results.flat();
+        merged.sort((a, b) => {
+          const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
+          if (timeDiff !== 0) return timeDiff;
+          return b.id.localeCompare(a.id);
+        });
+
+        return merged.slice(0, limit);
+      },
+      (items) => items.length
     );
-
-    const results = await Promise.all(queries);
-    const merged = results.flat();
-    merged.sort((a, b) => {
-      const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
-      if (timeDiff !== 0) return timeDiff;
-      return b.id.localeCompare(a.id);
-    });
-
-    return merged.slice(0, limit);
   }
 
   // ---------------------------------------------------------------------------
@@ -169,22 +287,37 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
 
     const cursorCondition = cursor ? { timestamp: cursor.timestamp, id: cursor.id } : null;
 
-    // Execute all source search queries in parallel
-    const queries = filteredSources.map((source) =>
-      this.searchSource(source, tenantId, query, limit, cursorCondition, filters)
+    // Execute all source search queries in parallel, each one timed (IFC-204).
+    // The search text is never part of a measurement.
+    return this.timeCall(
+      'search',
+      tenantId,
+      filteredSources.length,
+      async () => {
+        const queries = filteredSources.map((source) =>
+          this.timeSource(
+            'search',
+            tenantId,
+            source,
+            () => this.searchSource(source, tenantId, query, limit, cursorCondition, filters),
+            (rows) => rows.length
+          )
+        );
+
+        const results = await Promise.all(queries);
+
+        // Merge sort all results by timestamp DESC
+        const merged = results.flat();
+        merged.sort((a, b) => {
+          const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
+          if (timeDiff !== 0) return timeDiff;
+          return b.id.localeCompare(a.id);
+        });
+
+        return merged.slice(0, limit);
+      },
+      (items) => items.length
     );
-
-    const results = await Promise.all(queries);
-
-    // Merge sort all results by timestamp DESC
-    const merged = results.flat();
-    merged.sort((a, b) => {
-      const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
-      if (timeDiff !== 0) return timeDiff;
-      return b.id.localeCompare(a.id);
-    });
-
-    return merged.slice(0, limit);
   }
 
   /** Build ILIKE search conditions for a set of fields. */
@@ -1008,40 +1141,52 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
     const typeCountMap: Record<string, number> = {};
 
     const queries: Promise<void>[] = [];
+    const timeStats = (source: string, run: () => Promise<void>) =>
+      this.timeSource('stats', tenantId, source, run, () => 0);
 
     // OPTIMIZATION: Replace 4 separate groupBy queries with one UNION ALL $queryRaw.
     // Each arm of the UNION emits (source, type, count) rows so the result can be
     // processed identically to the old per-table rows, keeping the return shape intact.
     if (groupedSources.length > 0) {
       queries.push(
-        this.buildUnionGroupByStatsQuery(
-          groupedSources,
-          tenantId,
-          windowStart,
-          windowEnd,
-          typeMaps,
-          sourceCountMap,
-          typeCountMap,
-          filters.viewer
+        timeStats('GROUPED', () =>
+          this.buildUnionGroupByStatsQuery(
+            groupedSources,
+            tenantId,
+            windowStart,
+            windowEnd,
+            typeMaps,
+            sourceCountMap,
+            typeCountMap,
+            filters.viewer
+          )
         )
       );
     }
 
     for (const source of singleSources) {
       queries.push(
-        this.buildSingleTypeStatsQuery(
-          source,
-          tenantId,
-          windowStart,
-          windowEnd,
-          sourceCountMap,
-          typeCountMap,
-          filters.viewer
+        timeStats(source, () =>
+          this.buildSingleTypeStatsQuery(
+            source,
+            tenantId,
+            windowStart,
+            windowEnd,
+            sourceCountMap,
+            typeCountMap,
+            filters.viewer
+          )
         )
       );
     }
 
-    await Promise.all(queries);
+    await this.timeCall(
+      'stats',
+      tenantId,
+      queries.length,
+      () => Promise.all(queries),
+      () => 0
+    );
 
     // Build bySource
     const bySource = Object.entries(sourceCountMap)
