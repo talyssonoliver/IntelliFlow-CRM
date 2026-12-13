@@ -62,6 +62,7 @@ vi.mock('@intelliflow/adapters', () => {
     OAuthMailboxClient: named('oauthMailboxClient'),
     PrismaAnalyticsRepository: named('analyticsRepository'),
     PrismaDsarRepository: named('dsarRepository'),
+    PrismaDsarTransferRepository: named('dsarTransferRepository'),
     PrismaProcessingRestrictionRepository: named('processingRestrictionRepository'),
     PrismaSubjectDataRepository: named('subjectDataRepository'),
     PrismaStoredObjectRepository: named('storedObjectRepository'),
@@ -162,6 +163,7 @@ vi.mock('@intelliflow/application', () => {
   return {
     LeadService: named('leadService'),
     DataSubjectRequestService: named('dataSubjectRequestService'),
+    DsarTransferService: named('dsarTransferService'),
     ErasedFilesCleanupService: named('erasedFilesCleanupService'),
     QuotaService: named('quotaService'),
     ContactService: named('contactService'),
