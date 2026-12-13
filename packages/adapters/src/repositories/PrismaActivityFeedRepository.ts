@@ -138,6 +138,45 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
     }));
   }
 
+  /**
+   * Query every source in parallel, timing each one and the whole call (IFC-204), then
+   * merge the rows newest first (id breaks ties, so paging is deterministic) and keep `limit`.
+   */
+  private fanOut(
+    operation: ActivityFeedOperation,
+    tenantId: string,
+    limit: number,
+    sources: ActivityFeedSource[],
+    query: (source: ActivityFeedSource) => Promise<UnifiedActivityItem[]>
+  ): Promise<UnifiedActivityItem[]> {
+    return this.timeCall(
+      operation,
+      tenantId,
+      sources.length,
+      async () => {
+        const results = await Promise.all(
+          sources.map((source) =>
+            this.timeSource(
+              operation,
+              tenantId,
+              source,
+              () => query(source),
+              (rows) => rows.length
+            )
+          )
+        );
+        const merged = results.flat();
+        merged.sort((a, b) => {
+          const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
+          if (timeDiff !== 0) return timeDiff;
+          return b.id.localeCompare(a.id);
+        });
+        return merged.slice(0, limit);
+      },
+      (items) => items.length
+    );
+  }
+
   async getUnifiedFeed(
     tenantId: string,
     limit: number,
@@ -165,35 +204,9 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
     // Build cursor condition for each query
     const cursorCondition = cursor ? { timestamp: cursor.timestamp, id: cursor.id } : null;
 
-    // Execute all source queries in parallel, each one timed (IFC-204)
-    return this.timeCall(
-      'unified',
-      tenantId,
-      filteredSources.length,
-      async () => {
-        const queries = filteredSources.map((source) =>
-          this.timeSource(
-            'unified',
-            tenantId,
-            source,
-            () => this.querySource(source, tenantId, limit, cursorCondition, filters),
-            (rows) => rows.length
-          )
-        );
-
-        const results = await Promise.all(queries);
-
-        // Merge sort all results by timestamp DESC
-        const merged = results.flat();
-        merged.sort((a, b) => {
-          const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
-          if (timeDiff !== 0) return timeDiff;
-          return b.id.localeCompare(a.id); // Deterministic tie-breaking
-        });
-
-        return merged.slice(0, limit);
-      },
-      (items) => items.length
+    // Each source query is timed (IFC-204)
+    return this.fanOut('unified', tenantId, limit, filteredSources, (source) =>
+      this.querySource(source, tenantId, limit, cursorCondition, filters)
     );
   }
 
@@ -216,32 +229,8 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
     // Determine which sources to query based on entity type
     const sources = this.getSourcesForEntityType(entityType);
 
-    return this.timeCall(
-      'entity',
-      tenantId,
-      sources.length,
-      async () => {
-        const queries = sources.map((source) =>
-          this.timeSource(
-            'entity',
-            tenantId,
-            source,
-            () => this.querySource(source, tenantId, limit, cursorCondition, filters),
-            (rows) => rows.length
-          )
-        );
-
-        const results = await Promise.all(queries);
-        const merged = results.flat();
-        merged.sort((a, b) => {
-          const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
-          if (timeDiff !== 0) return timeDiff;
-          return b.id.localeCompare(a.id);
-        });
-
-        return merged.slice(0, limit);
-      },
-      (items) => items.length
+    return this.fanOut('entity', tenantId, limit, sources, (source) =>
+      this.querySource(source, tenantId, limit, cursorCondition, filters)
     );
   }
 
@@ -275,36 +264,9 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
 
     const cursorCondition = cursor ? { timestamp: cursor.timestamp, id: cursor.id } : null;
 
-    // Execute all source search queries in parallel, each one timed (IFC-204).
-    // The search text is never part of a measurement.
-    return this.timeCall(
-      'search',
-      tenantId,
-      filteredSources.length,
-      async () => {
-        const queries = filteredSources.map((source) =>
-          this.timeSource(
-            'search',
-            tenantId,
-            source,
-            () => this.searchSource(source, tenantId, query, limit, cursorCondition, filters),
-            (rows) => rows.length
-          )
-        );
-
-        const results = await Promise.all(queries);
-
-        // Merge sort all results by timestamp DESC
-        const merged = results.flat();
-        merged.sort((a, b) => {
-          const timeDiff = b.timestamp.getTime() - a.timestamp.getTime();
-          if (timeDiff !== 0) return timeDiff;
-          return b.id.localeCompare(a.id);
-        });
-
-        return merged.slice(0, limit);
-      },
-      (items) => items.length
+    // Each source query is timed (IFC-204); the search text is never part of a measurement.
+    return this.fanOut('search', tenantId, limit, filteredSources, (source) =>
+      this.searchSource(source, tenantId, query, limit, cursorCondition, filters)
     );
   }
 
