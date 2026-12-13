@@ -19,6 +19,7 @@ import {
 import type {
   ActivityFeedOperation,
   ActivityFeedRepositoryPort,
+  ActivityFeedTelemetryEvent,
   ActivityFeedTelemetryPort,
 } from '@intelliflow/application';
 import type {
@@ -80,74 +81,61 @@ export class PrismaActivityFeedRepository implements ActivityFeedRepositoryPort 
     }
   }
 
-  /** Time one source query (performance.now) and report it, also when it fails. */
-  private async timeSource<T>(
+  /**
+   * Run one query, measure it with performance.now and report it, also when it fails.
+   * `describe` turns (duration, result or undefined on failure) into the event to report.
+   */
+  private async timed<T>(
+    run: () => Promise<T>,
+    describe: (durationMs: number, result: T | undefined, ok: boolean) => ActivityFeedTelemetryEvent
+  ): Promise<T> {
+    const startedAt = performance.now();
+    try {
+      const result = await run();
+      this.emit(describe(performance.now() - startedAt, result, true));
+      return result;
+    } catch (error) {
+      this.emit(describe(performance.now() - startedAt, undefined, false));
+      throw error;
+    }
+  }
+
+  /** Time one source query and report it. */
+  private timeSource<T>(
     operation: ActivityFeedOperation,
     tenantId: string,
     source: string,
     run: () => Promise<T>,
     rowsOf: (result: T) => number
   ): Promise<T> {
-    const startedAt = performance.now();
-    try {
-      const result = await run();
-      this.emit({
-        event: 'activity_feed.source_query',
-        tenantId,
-        operation,
-        source,
-        durationMs: performance.now() - startedAt,
-        rowCount: rowsOf(result),
-        ok: true,
-      });
-      return result;
-    } catch (error) {
-      this.emit({
-        event: 'activity_feed.source_query',
-        tenantId,
-        operation,
-        source,
-        durationMs: performance.now() - startedAt,
-        rowCount: 0,
-        ok: false,
-      });
-      throw error;
-    }
+    return this.timed(run, (durationMs, result, ok) => ({
+      event: 'activity_feed.source_query',
+      tenantId,
+      operation,
+      source,
+      durationMs,
+      rowCount: ok ? rowsOf(result as T) : 0,
+      ok,
+    }));
   }
 
   /** Time a whole repository call: every source query it fans out to, end to end. */
-  private async timeCall<T>(
+  private timeCall<T>(
     operation: ActivityFeedOperation,
     tenantId: string,
     sourceCount: number,
     run: () => Promise<T>,
     itemsOf: (result: T) => number
   ): Promise<T> {
-    const startedAt = performance.now();
-    try {
-      const result = await run();
-      this.emit({
-        event: 'activity_feed.query',
-        tenantId,
-        operation,
-        durationMs: performance.now() - startedAt,
-        sourceCount,
-        itemCount: itemsOf(result),
-        ok: true,
-      });
-      return result;
-    } catch (error) {
-      this.emit({
-        event: 'activity_feed.query',
-        tenantId,
-        operation,
-        durationMs: performance.now() - startedAt,
-        sourceCount,
-        itemCount: 0,
-        ok: false,
-      });
-      throw error;
-    }
+    return this.timed(run, (durationMs, result, ok) => ({
+      event: 'activity_feed.query',
+      tenantId,
+      operation,
+      durationMs,
+      sourceCount,
+      itemCount: ok ? itemsOf(result as T) : 0,
+      ok,
+    }));
   }
 
   async getUnifiedFeed(
