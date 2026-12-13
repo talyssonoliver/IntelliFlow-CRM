@@ -10,7 +10,12 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@/lib/trpc', () => ({
-  trpc: { helpArticle: { getCategoryCounts: { useQuery: mockCounts } } },
+  trpc: {
+    helpArticle: {
+      getCategoryCounts: { useQuery: mockCounts },
+      recordSearchNoResult: { useMutation: () => ({ mutate: vi.fn() }) },
+    },
+  },
 }));
 
 vi.mock('@/components/shared', () => ({

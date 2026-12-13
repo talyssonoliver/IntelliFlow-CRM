@@ -30,9 +30,12 @@ const mockRelatedQuery: QueryState = {
   refetch: vi.fn(),
 };
 
+const mockRecordView = vi.fn();
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     helpArticle: {
+      recordView: { useMutation: () => ({ mutate: mockRecordView }) },
       getBySlug: { useQuery: () => mockArticleQuery },
       getByCategory: { useQuery: () => mockCategoryQuery },
       getRelated: { useQuery: () => mockRelatedQuery },
@@ -88,6 +91,7 @@ import { useParams } from 'next/navigation';
 const DB_ARTICLE = {
   id: 'gs-001',
   slug: 'quick-start-guide',
+  status: 'PUBLISHED',
   title: 'Quick Start Guide',
   categoryId: 'getting-started',
   excerpt: 'Get up and running.',
@@ -111,6 +115,39 @@ beforeEach(async () => {
 });
 
 describe('ArticlePage — article detail mode', () => {
+  describe('view collection (IFC-304)', () => {
+    it('records one view of the article once it has loaded', () => {
+      mockArticleQuery.data = DB_ARTICLE;
+      const { rerender } = render(<ArticlePage />);
+      rerender(<ArticlePage />);
+      expect(mockRecordView).toHaveBeenCalledTimes(1);
+      expect(mockRecordView.mock.calls[0][0]).toMatchObject({ articleId: 'gs-001' });
+    });
+
+    it('records nothing while the article is loading or failed to load', () => {
+      mockArticleQuery.isLoading = true;
+      const { unmount } = render(<ArticlePage />);
+      unmount();
+      mockArticleQuery.isLoading = false;
+      mockArticleQuery.error = { data: { code: 'UNAUTHORIZED' } };
+      render(<ArticlePage />);
+      expect(mockRecordView).not.toHaveBeenCalled();
+    });
+
+    it('does not count an admin previewing a draft', () => {
+      mockArticleQuery.data = { ...DB_ARTICLE, status: 'DRAFT' };
+      render(<ArticlePage />);
+      expect(mockRecordView).not.toHaveBeenCalled();
+    });
+
+    it('does not record a view on the category listing', () => {
+      vi.mocked(useParams).mockReturnValue({ article: 'getting-started' });
+      mockCategoryQuery.data = [];
+      render(<ArticlePage />);
+      expect(mockRecordView).not.toHaveBeenCalled();
+    });
+  });
+
   it('shows a loading status while the article query is pending (no notFound)', () => {
     mockArticleQuery.isLoading = true;
     render(<ArticlePage />);

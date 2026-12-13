@@ -7,6 +7,7 @@ import { HelpCategories } from '@/components/support';
 import { searchHelpContent, DEFAULT_SEARCH_FILTERS } from '@/components/support/search-algorithm';
 import type { SortMode } from '@/components/support/search-algorithm';
 import { DEFAULT_HELP_CATEGORIES } from '@/lib/support/help-categories';
+import { useRecordNoResultSearch } from '@/lib/support/use-help-analytics';
 import { trpc } from '@/lib/trpc';
 
 // ---------------------------------------------------------------------------
@@ -82,6 +83,13 @@ function HelpCenterContent() {
   const results = useMemo(
     () => searchHelpContent(query, categories, filters),
     [query, categories, filters]
+  );
+
+  // Report a settled search that found nothing. A category or popularity filter can empty
+  // the list for a term that exists elsewhere, so then the count is left out.
+  useRecordNoResultSearch(
+    query,
+    categoryFilter === '' && !popularOnly ? results.length : undefined
   );
 
   const updateParams = useCallback(

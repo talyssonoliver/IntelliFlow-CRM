@@ -34,6 +34,7 @@ const mockSubmitFeedback = vi.fn();
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     helpArticle: {
+      recordView: { useMutation: () => ({ mutate: vi.fn() }) },
       getBySlug: { useQuery: () => mockArticleQuery },
       getByCategory: { useQuery: () => mockCategoryQuery },
       getRelated: { useQuery: () => mockRelatedQuery },
