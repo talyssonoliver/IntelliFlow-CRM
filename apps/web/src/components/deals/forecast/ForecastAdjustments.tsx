@@ -42,16 +42,40 @@ function formatRecorded(iso: string): string {
   }).format(new Date(iso));
 }
 
+function formatClosedMonth(period: string): string {
+  const [year, month] = period.split('-').map(Number);
+  if (!year || !month) return period;
+  return new Intl.DateTimeFormat('en-GB', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(year, month - 1, 1)));
+}
+
 function AdjustmentForm({ periods }: Readonly<{ periods: readonly PeriodForecastRow[] }>) {
   const ids = { period: useId(), value: useId(), reason: useId(), error: useId() };
   const utils = trpc.useUtils();
   const [chosen, setChosen] = useState(periods[0]?.period ?? '');
-  // The page can stay open across a month rollover: the offered months then move on, so a choice
-  // that is no longer offered falls back to the first open month. The server refuses a closed one.
-  const period = periods.some((p) => p.period === chosen) ? chosen : (periods[0]?.period ?? '');
-  const [value, setValue] = useState('');
-  const [reason, setReason] = useState('');
+  const [typedValue, setValue] = useState('');
+  const [typedReason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // The page can stay open across a month rollover: the offered months then move on. A chosen
+  // month that is no longer offered is closed, and the draft typed for it must not move to another
+  // month. It is derived, not reset in an effect: while the choice is closed the form reads as
+  // empty, and picking a month (below) drops the stale text for good.
+  const closed = chosen !== '' && !periods.some((p) => p.period === chosen);
+  const period = closed ? '' : chosen;
+  const value = closed ? '' : typedValue;
+  const reason = closed ? '' : typedReason;
+
+  function pickPeriod(next: string) {
+    if (closed) {
+      setValue('');
+      setReason('');
+      setError(null);
+    }
+    setChosen(next);
+  }
 
   const mutation = trpc.opportunity.recordForecastAdjustment.useMutation({
     onSuccess: async () => {
@@ -69,6 +93,10 @@ function AdjustmentForm({ periods }: Readonly<{ periods: readonly PeriodForecast
 
   function submit(event: React.SyntheticEvent) {
     event.preventDefault();
+    if (period === '') {
+      setError('Pick a month before recording the adjustment');
+      return;
+    }
     const adjustedValue = Number(value);
     if (value.trim() === '' || !Number.isFinite(adjustedValue) || adjustedValue < 0) {
       setError('Enter the forecast you believe, as a number of 0 or more');
@@ -91,9 +119,14 @@ function AdjustmentForm({ periods }: Readonly<{ periods: readonly PeriodForecast
         <select
           id={ids.period}
           value={period}
-          onChange={(e) => setChosen(e.target.value)}
+          onChange={(e) => pickPeriod(e.target.value)}
           className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
         >
+          {closed && (
+            <option value="" disabled>
+              Pick a month
+            </option>
+          )}
           {periods.map((p) => (
             <option key={p.period} value={p.period}>
               {formatForecastMonth(p.period)}
@@ -101,6 +134,11 @@ function AdjustmentForm({ periods }: Readonly<{ periods: readonly PeriodForecast
           ))}
         </select>
       </div>
+      {closed && (
+        <output className="block text-sm text-muted-foreground sm:col-span-2">
+          {formatClosedMonth(chosen)} has closed. Pick a month and enter the adjustment again.
+        </output>
+      )}
       <div>
         <label htmlFor={ids.value} className="mb-1 block text-sm font-medium">
           Adjusted forecast

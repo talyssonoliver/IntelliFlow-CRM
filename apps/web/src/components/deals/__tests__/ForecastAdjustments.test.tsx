@@ -170,26 +170,76 @@ describe('ForecastAdjustments', () => {
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toBeDisabled();
   });
 
-  it('moves the selected month to the first open month when the page outlives a month rollover', () => {
-    const { rerender } = render(
-      <ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />
-    );
-    expect(screen.getByLabelText('Month')).toHaveValue('2026-12');
-
+  describe('month rollover while the form is open', () => {
     const rolled: PeriodForecastRow[] = [
       { period: '2027-01', systemForecast: 10000, committed: 0, openDeals: 1, adjustment: null },
       { period: '2027-02', systemForecast: 0, committed: 0, openDeals: 0, adjustment: null },
     ];
-    rerender(<ForecastAdjustments periods={rolled} canAdjust={true} formatMoney={money} />);
 
-    expect(screen.getByLabelText('Month')).toHaveValue('2027-01');
+    function rolloverWithDraft() {
+      const view = render(
+        <ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />
+      );
+      fireEvent.change(screen.getByLabelText('Adjusted forecast'), { target: { value: '900' } });
+      fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'december draft' } });
+      view.rerender(<ForecastAdjustments periods={rolled} canAdjust={true} formatMoney={money} />);
+      return view;
+    }
+
+    it('clears the draft and says the month has closed', () => {
+      rolloverWithDraft();
+
+      expect(screen.getByLabelText('Adjusted forecast')).toHaveValue(null);
+      expect(screen.getByLabelText('Reason')).toHaveValue('');
+      expect(screen.getByLabelText('Month')).toHaveValue('');
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'December 2026 has closed. Pick a month and enter the adjustment again.'
+      );
+    });
+
+    it('cannot send the old draft after the rollover', () => {
+      rolloverWithDraft();
+
+      fireEvent.submit(screen.getByRole('form', { name: 'Adjust forecast' }));
+      expect(mutate).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(/pick a month/i);
+    });
+
+    it('does not bring the old draft back once a month is picked', () => {
+      rolloverWithDraft();
+
+      fireEvent.change(screen.getByLabelText('Month'), { target: { value: '2027-01' } });
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Adjusted forecast')).toHaveValue(null);
+      expect(screen.getByLabelText('Reason')).toHaveValue('');
+
+      fireEvent.change(screen.getByLabelText('Adjusted forecast'), { target: { value: '700' } });
+      fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'new month' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Record adjustment' }));
+      expect(mutate).toHaveBeenCalledWith({
+        period: '2027-01',
+        adjustedValue: 700,
+        reason: 'new month',
+      });
+    });
+  });
+
+  it('keeps typing, the draft and the month untouched when there is no rollover', () => {
+    const { rerender } = render(
+      <ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />
+    );
     fireEvent.change(screen.getByLabelText('Adjusted forecast'), { target: { value: '900' } });
-    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'new month' } });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'still december' } });
+    rerender(<ForecastAdjustments periods={[...periods]} canAdjust={true} formatMoney={money} />);
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Adjusted forecast')).toHaveValue(900);
+    expect(screen.getByLabelText('Reason')).toHaveValue('still december');
     fireEvent.click(screen.getByRole('button', { name: 'Record adjustment' }));
     expect(mutate).toHaveBeenCalledWith({
-      period: '2027-01',
+      period: '2026-12',
       adjustedValue: 900,
-      reason: 'new month',
+      reason: 'still december',
     });
   });
 
