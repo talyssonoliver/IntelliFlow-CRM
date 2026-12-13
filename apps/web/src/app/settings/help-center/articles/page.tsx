@@ -3,6 +3,7 @@ import { getAccessToken, createCallerFromToken } from '@/lib/trpc-server';
 import { serializeForClient } from '@/lib/shared/serialize-for-client';
 import { fetchHelpArticlesFirstPage } from '@/lib/cached-queries/help-article-queries';
 import { ArticleAdminList, ForbiddenSurface } from '@/components/support/article-admin-list';
+import { ArticleAnalytics } from '@/components/support/article-analytics';
 import type { Role } from '@/components/support/article-admin-columns';
 
 export const metadata: Metadata = {
@@ -38,5 +39,15 @@ export default async function HelpArticleAdminListPage() {
     // Non-fatal — client island re-queries on mount.
   }
 
-  return <ArticleAdminList initialData={initialData} role={role as Role} />;
+  return (
+    <>
+      <ArticleAdminList initialData={initialData} role={role as Role} />
+      <section aria-labelledby="help-analytics-heading" className="mt-8 px-6 pb-8">
+        <h2 id="help-analytics-heading" className="mb-4 text-lg font-semibold text-foreground">
+          Article analytics
+        </h2>
+        <ArticleAnalytics />
+      </section>
+    </>
+  );
 }
