@@ -4,7 +4,7 @@
 
 import * as React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { toast } from '@intelliflow/ui';
 
 const lane = vi.hoisted(() => ({
@@ -346,6 +346,34 @@ vi.mock('@/components/shared/more-actions-button', () => ({
 // PG-203 DSAR / MVP-012: these panels have their own tests and read routers not stubbed here.
 vi.mock('@/components/privacy/RestrictionBanner', () => ({ RestrictionBanner: () => null }));
 vi.mock('@/components/contacts/ReplyDraftsPanel', () => ({ ReplyDraftsPanel: () => null })); // MVP-012
+// PG-084: the email list reads email.listEmails and has its own tests; the page only gives it the
+// lead (id, name, address) and a way to open a mail's timeline entry.
+vi.mock('@/components/email/EntityEmailsPanel', () => ({
+  EntityEmailsPanel: ({
+    entity,
+    name,
+    address,
+    onOpenActivity,
+  }: Readonly<{
+    entity: { leadId?: string };
+    name: string;
+    address?: string | null;
+    onOpenActivity?: (id: string) => void;
+  }>) => (
+    <div data-testid="lead-emails-panel">
+      <span data-testid="panel-lead">{entity.leadId}</span>
+      <span data-testid="panel-name">{name}</span>
+      <span data-testid="panel-address">{address ?? ''}</span>
+      <button
+        type="button"
+        aria-label='Open "Your proposal" in the activity timeline'
+        onClick={() => onOpenActivity?.('act-email-1')}
+      >
+        open
+      </button>
+    </div>
+  ),
+}));
 
 vi.mock('@/components/home/PinButton', () => ({
   PinButton: () => <button type="button">Pin</button>,
@@ -709,20 +737,18 @@ describe('LeadDetailPage - Tab Navigation (IFC-247)', () => {
     expect(screen.getAllByText('Related Tasks').length).toBeGreaterThanOrEqual(1);
   });
 
-  it('AC-12: clicking Emails tab shows email empty-state', () => {
+  it("AC-12: clicking Emails tab shows the lead's email list (PG-084: the email records)", () => {
     render(<Lead360Page />);
     fireEvent.click(screen.getByRole('button', { name: /^Emails/i }));
-    expect(screen.getByTestId('empty-state-emails')).toBeInTheDocument();
+    expect(screen.getByTestId('lead-emails-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('panel-lead')).toHaveTextContent('lead-1');
   });
 
-  it('the empty Emails tab composes to the lead, never to a blank recipient', () => {
+  it('the Emails tab composes to the lead, never to a blank recipient', () => {
     render(<Lead360Page />);
     fireEvent.click(screen.getByRole('button', { name: /^Emails/i }));
-    const empty = screen.getByTestId('empty-state-emails');
-    expect(within(empty).getByRole('link', { name: 'Compose email' })).toHaveAttribute(
-      'href',
-      '/email/compose?to=john%40example.com'
-    );
+    expect(screen.getByTestId('panel-address')).toHaveTextContent('john@example.com');
+    expect(screen.getByTestId('panel-name')).toHaveTextContent('John Doe');
   });
 });
 
@@ -1849,15 +1875,6 @@ describe('LeadDetailPage - dead controls (#1277)', () => {
       target: { value: 'cmw5j72u' },
     });
     expect(screen.queryByText('Offer sent by email.')).toBeNull();
-  });
-
-  it('Compose opens the email composer addressed to the lead', () => {
-    render(<Lead360Page />);
-    fireEvent.click(screen.getByRole('button', { name: /^Emails/i }));
-    expect(screen.getByRole('link', { name: 'Compose' })).toHaveAttribute(
-      'href',
-      '/email/compose?to=john%40example.com'
-    );
   });
 
   describe('activity feed (MVP-005)', () => {

@@ -167,6 +167,7 @@ const CONTACT_VALID_TABS: TabId[] = [
   'deals',
   'tickets',
   'documents',
+  'emails',
   'notes',
   'ai-insights',
 ];
@@ -475,6 +476,7 @@ export default function Contact360Page() {
       { id: 'deals', label: 'Deals', count: deals.length },
       { id: 'tickets', label: 'Tickets', count: rawApiContact?.ticketCount ?? 0 },
       { id: 'documents', label: 'Documents', count: rawApiContact?.documentCount ?? 0 },
+      { id: 'emails', label: 'Emails' },
       { id: 'notes', label: 'Notes', count: notes.length },
       { id: 'ai-insights', label: 'AI Insights' },
     ],
@@ -1378,6 +1380,8 @@ export default function Contact360Page() {
             contact={rawApiContact}
             timezone={timezone}
             contactId={contactId}
+            contactName={`${contact.firstName} ${contact.lastName}`.trim()}
+            contactEmail={contact.email}
           />
 
           {/* Notes Tab */}

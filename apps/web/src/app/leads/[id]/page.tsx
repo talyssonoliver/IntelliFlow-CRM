@@ -2275,7 +2275,7 @@ export default function Lead360Page() {
   // Transform tasks from API
   const tasks = useMemo(() => transformLeadTasks(apiLead?.tasks), [apiLead?.tasks]);
 
-  // Derive emails from email activities
+  // The tab's count: the lead's email activities (the list itself reads the email records).
   const emails = useMemo(() => leadEmailRows(activities), [activities]);
 
   const apiInsight = scoredLeadInsight(apiLead?.scoringStatus, apiLead?.aiInsights);
@@ -2745,7 +2745,7 @@ export default function Lead360Page() {
           {activeTab === 'emails' && (
             <LeadEmailsTab
               leadId={leadId}
-              emails={emails}
+              leadName={`${lead?.firstName ?? ''} ${lead?.lastName ?? ''}`.trim() || 'this lead'}
               timezone={timezone}
               leadEmail={lead?.email}
               onOpenActivity={openActivityInTimeline}
