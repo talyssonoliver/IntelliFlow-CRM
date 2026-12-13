@@ -60,7 +60,7 @@ export function claudeReviewArgs(model) {
   return [CLAUDE_REVIEW_ARGS[0], '--model', model, ...CLAUDE_REVIEW_ARGS.slice(1)];
 }
 
-/** spawnSync options for a reviewer: the prompt on stdin, a 5-minute wall clock. */
+/** spawnSync options for a reviewer: the prompt on stdin, a 10-minute wall clock. */
 export function reviewerSpawnOptions(input, cwd, platform = process.platform, env = process.env) {
   return {
     encoding: 'utf8',
@@ -70,7 +70,7 @@ export function reviewerSpawnOptions(input, cwd, platform = process.platform, en
     cwd,
     shell: platform === 'win32',
     maxBuffer: 32 * 1024 * 1024,
-    timeout: 5 * 60 * 1000,
+    timeout: 10 * 60 * 1000,
   };
 }
 

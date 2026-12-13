@@ -76,7 +76,7 @@ describe('reviewer command lines', () => {
 });
 
 describe('starting the reviewers', () => {
-  it('gives each reviewer the prompt on stdin, the repo as cwd and a 5-minute limit', () => {
+  it('gives each reviewer the prompt on stdin, the repo as cwd and a 10-minute limit', () => {
     const options = reviewerSpawnOptions('PROMPT', '/repo', 'linux', { A: '1' });
     expect(options).toMatchObject({
       encoding: 'utf8',
@@ -84,7 +84,7 @@ describe('starting the reviewers', () => {
       cwd: '/repo',
       shell: false,
       env: { A: '1' },
-      timeout: 5 * 60 * 1000,
+      timeout: 10 * 60 * 1000,
     });
     expect(reviewerSpawnOptions('P', '/repo', 'win32').shell).toBe(true);
     expect(reviewerSpawnOptions('P', '/repo').env).toEqual({ ...process.env });
