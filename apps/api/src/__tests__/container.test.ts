@@ -672,6 +672,40 @@ describe('Container', () => {
       const service = container.get<{ name: string }>('leadService');
       expect(service).toBeDefined();
     });
+
+    // A router that asks for a service by a name the container does not have fails on every
+    // request, and a unit test with a hand-made container mock never notices (document upload
+    // asked for 'IngestionOrchestrator' and 'CaseDocumentRepository', neither of which exists).
+    it('resolves every service name a router asks for by string', async () => {
+      const { readdirSync, readFileSync, statSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const root = join(__dirname, '..');
+      const names = new Map<string, string>();
+      const walk = (dir: string): void => {
+        for (const entry of readdirSync(dir)) {
+          const path = join(dir, entry);
+          if (entry === '__tests__' || entry === 'node_modules') continue;
+          if (statSync(path).isDirectory()) walk(path);
+          else if (/\.ts$/.test(entry) && !/\.test\.ts$/.test(entry)) {
+            const source = readFileSync(path, 'utf8');
+            for (const m of source.matchAll(/container!?\??\.get(?:<[^>]*>)?\(\s*'([A-Za-z]+)'/g)) {
+              names.set(m[1]!, path);
+            }
+          }
+        }
+      };
+      walk(root);
+      expect(names.size).toBeGreaterThan(0);
+      const missing = [...names].filter(([name]) => {
+        try {
+          container.get(name);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      expect(missing).toEqual([]);
+    });
   });
 
   describe('getApiPrisma()', () => {
