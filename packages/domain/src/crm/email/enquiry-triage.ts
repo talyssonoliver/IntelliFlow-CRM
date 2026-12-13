@@ -146,22 +146,24 @@ function compactPostcode(text: string): string {
 }
 
 /**
- * A phone number as national digits: the international prefix (+ or 00) and country code 44 are
- * dropped, then the trunk 0, also when it is written in brackets after the code. So
- * "+44 (0)20 7946 0000", "+44 20 7946 0000", "0044 20 7946 0000" and "020 7946 0000" all give
- * "2079460000".
+ * A phone number as a comparable key. The international prefix (+ or 00) is part of the number:
+ * a UK number (country code 44, or written nationally with a trunk 0) keys on its national digits
+ * after the trunk 0, so "+44 (0)20 7946 0000", "+44 20 7946 0000", "0044 20 7946 0000" and
+ * "020 7946 0000" all give "U2079460000". A number with any other explicit country code keeps that
+ * code ("+1 207 946 0000" gives "F12079460000"), so it never equals a UK number.
  */
-function nationalDigits(text: string): string {
+function phoneKey(text: string): string {
   let digits = digitsOf(text);
   let international = text.trim().startsWith('+');
   if (digits.startsWith('00')) {
     digits = digits.slice(2);
     international = true;
   }
+  if (international && !digits.startsWith('44')) return `F${digits}`;
   // 44 without a plus is a country code only on a number long enough to carry it (447700900123).
   if ((international || digits.length >= 12) && digits.startsWith('44')) digits = digits.slice(2);
   if (digits.startsWith('0')) digits = digits.slice(1);
-  return digits;
+  return `U${digits}`;
 }
 
 const PHONE_CHARS = new Set([' ', '.', '-', '(', ')', '+']);
@@ -180,6 +182,7 @@ function phoneSpans(text: string): string[] {
     current = '';
   };
   for (const ch of text) {
+    if (ch === '+' && current !== '') flush();
     if (isDigit(ch) || (current !== '' && PHONE_CHARS.has(ch)) || (ch === '+' && current === '')) {
       current += ch;
     } else {
@@ -197,14 +200,21 @@ function asciiPunctuation(text: string): string {
     .replaceAll(/[\u2010-\u2015\u2212]/g, '-');
 }
 
-/** Whether any run of whole digit groups of the span has the wanted national digits. */
+/**
+ * Whether any run of whole digit groups of the span has the wanted phone key. A group that carries
+ * an international prefix (a leading + or 00) is followed by its country code and number, so no
+ * run may start after it and read the rest as a national number ("+1 207 946 0000" is not
+ * "207 946 0000").
+ */
 function spanHoldsPhone(span: string, wanted: string): boolean {
   const groups = span.match(/\d+/g) ?? [];
   const plus = span.startsWith('+') ? '+' : '';
-  for (let from = 0; from < groups.length; from += 1) {
+  const prefixed = groups.findIndex((g, i) => (i === 0 && plus === '+') || g.startsWith('00'));
+  const lastStart = prefixed === -1 ? groups.length - 1 : prefixed;
+  for (let from = 0; from <= lastStart; from += 1) {
     for (let to = from; to < groups.length; to += 1) {
       const prefix = from === 0 ? plus : '';
-      if (nationalDigits(prefix + groups.slice(from, to + 1).join('')) === wanted) return true;
+      if (phoneKey(prefix + groups.slice(from, to + 1).join('')) === wanted) return true;
     }
   }
   return false;
@@ -212,11 +222,11 @@ function spanHoldsPhone(span: string, wanted: string): boolean {
 
 /**
  * The phone is in the email when a run of whole digit groups of one phone-shaped span has the same
- * national digits ("Flat 12. 07700 900123" holds the number after the flat number).
+ * key ("Flat 12. 07700 900123" holds the number after the flat number).
  */
 function phoneInText(phone: string, text: string): boolean {
-  const wanted = nationalDigits(phone);
-  if (wanted.length < 7) return false;
+  const wanted = phoneKey(phone);
+  if (wanted.length < 8) return false;
   return phoneSpans(asciiPunctuation(text)).some((span) => spanHoldsPhone(span, wanted));
 }
 

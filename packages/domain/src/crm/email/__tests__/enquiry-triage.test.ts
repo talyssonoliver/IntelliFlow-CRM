@@ -286,6 +286,45 @@ describe('verifyExtraction', () => {
     }
   });
 
+  it('keeps an explicit country code: +1 207 946 0000 is not the UK number 020 7946 0000', () => {
+    const out = verifyExtraction(
+      { ...raw, phone: { value: '020 7946 0000', quote: '+1 207 946 0000' } },
+      'Ring +1 207 946 0000'
+    );
+    expect(out.phone).toBeNull();
+  });
+
+  it.each(['+1 207 946 0000', '+33 20 7946 0000', '0033 20 7946 0000', '+1 0 207 946 0000'])(
+    'does not let a foreign number (%s) verify a UK value',
+    (written) => {
+      for (const stated of ['020 7946 0000', '+44 20 7946 0000', '2079460000']) {
+        expect(
+          verifyExtraction(
+            { ...raw, phone: { value: stated, quote: written } },
+            `Ring ${written} please`
+          ).phone
+        ).toBeNull();
+      }
+    }
+  );
+
+  it('still verifies +44 and 0044 spans for a UK value, and a foreign value for its own number', () => {
+    for (const written of ['+44 20 7946 0000', '0044 20 7946 0000', '+44 (0) 20 7946 0000']) {
+      expect(
+        verifyExtraction(
+          { ...raw, phone: { value: '020 7946 0000', quote: written } },
+          `Ring ${written}`
+        ).phone
+      ).toBe('020 7946 0000');
+    }
+    expect(
+      verifyExtraction(
+        { ...raw, phone: { value: '+1 207 946 0000', quote: '+1 207 946 0000' } },
+        'Ring +1 207 946 0000'
+      ).phone
+    ).toBe('+1 207 946 0000');
+  });
+
   it('does not join the digits of unrelated numbers into a phone number', () => {
     const out = verifyExtraction(
       { ...raw, phone: { value: '07700 900123', quote: 'Order 07700' } },
