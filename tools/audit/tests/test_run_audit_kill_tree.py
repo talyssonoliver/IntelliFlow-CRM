@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import run_audit
 
 PARENT = 1016
@@ -30,3 +32,19 @@ def test_reused_parent_pid_is_not_killed(monkeypatch):
 
 def test_unreadable_process_list_stops_only_the_pid(monkeypatch):
     assert _killed(monkeypatch, {}) == [PARENT]
+
+
+def test_process_list_is_parsed_and_junk_lines_are_ignored(monkeypatch):
+    out = "0 0 1\n1016 4 500\nnot a row\n2000 1016 600\n\n"
+    monkeypatch.setattr(
+        run_audit.subprocess, "run", lambda *_, **__: SimpleNamespace(stdout=out)
+    )
+    assert run_audit._windows_processes() == {1016: (4, 500), 2000: (1016, 600)}
+
+
+def test_process_list_is_empty_when_powershell_fails(monkeypatch):
+    def boom(*_, **__):
+        raise OSError("no powershell")
+
+    monkeypatch.setattr(run_audit.subprocess, "run", boom)
+    assert run_audit._windows_processes() == {}
