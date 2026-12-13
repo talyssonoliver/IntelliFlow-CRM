@@ -34,6 +34,7 @@ import {
 } from './google-calendar-links';
 import { pullChanges, type PullResult } from './google-calendar-pull';
 import { pushChanges, type PushResult } from './google-calendar-push';
+import { isDecryptFailure } from '../email/mailbox-undecryptable';
 
 /**
  * A mailbox is due this long after its last round began. The shared tick runs every minute, so a round
@@ -209,6 +210,32 @@ function roundContext(
   };
 }
 
+/**
+ * The credential, read with a top-level query. #1627: a token that cannot be decrypted costs only this
+ * connection its round, never the tick; nothing is marked, since a wrong key would otherwise disconnect
+ * every customer.
+ */
+async function readCredential(
+  deps: CalendarSyncDeps,
+  claim: Claim,
+  row: SyncConnectionRow,
+  nextRound: Date
+): Promise<SyncCredential | null> {
+  try {
+    return await deps.prisma.providerConnection.findFirst({
+      where: { id: row.connectionId, tenantId: row.tenantId },
+    });
+  } catch (error) {
+    if (!isDecryptFailure(error)) throw error;
+    console.error('[calendar-sync] connection token cannot be decrypted: round skipped', {
+      connectionId: row.id,
+      cause: (error as Error).name,
+    });
+    await release(deps, claim, row.connection, { nextSyncAt: nextRound });
+    return null;
+  }
+}
+
 async function syncConnection(
   deps: CalendarSyncDeps,
   claim: Claim,
@@ -220,13 +247,11 @@ async function syncConnection(
     include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
   });
   if (!row) return;
+  const nextRound = new Date(now.getTime() + CALENDAR_SYNC_INTERVAL_MS);
   // The token is read with a top-level query: the field encryption extension decrypts only those, so
   // the row's own `connection` include would hand Google the ciphertext.
-  const credential: SyncCredential | null = await deps.prisma.providerConnection.findFirst({
-    where: { id: row.connectionId, tenantId: row.tenantId },
-  });
+  const credential = await readCredential(deps, claim, row, nextRound);
   if (!credential) return;
-  const nextRound = new Date(now.getTime() + CALENDAR_SYNC_INTERVAL_MS);
   // The row can change between the claim and this read: check again what the claim looked for.
   if (
     row.status !== 'ACTIVE' ||

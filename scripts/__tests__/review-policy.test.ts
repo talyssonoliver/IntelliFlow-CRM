@@ -132,6 +132,22 @@ describe('makeReviewer', () => {
     expect(runClaude).not.toHaveBeenCalled();
   });
 
+  it('reads the error Codex printed, not the echoed prompt, so a diff about rate limits is no cap', () => {
+    const stderr = [
+      'user',
+      '+      const wait = error instanceof CalendarRateLimitError ? 1000 : 0;',
+      'ERROR: {"status":400,"error":{"code":"model_not_found"}}',
+    ].join('\n');
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce({ raw: '', status: 1, stderr, stdout: '' })
+      .mockReturnValueOnce({ raw: GOOD, status: 0, stderr: '', stdout: '' });
+    const { review } = setup({ runCodex });
+    const r = review('P');
+    expect(runCodex).toHaveBeenNthCalledWith(2, 'P', { model: null, effort: null });
+    expect(r).toMatchObject({ reviewer: 'codex', model: null });
+  });
+
   it('does not escalate a strong tier failure to another strong run', () => {
     const runCodex = vi.fn(() => ({ raw: 'boom', status: 1, stderr: 'boom', stdout: '' }));
     const { review } = setup({

@@ -30,18 +30,26 @@ export function hasRequiredScopes(provider: OAuthMailboxProvider, granted: strin
 /**
  * The provider's consent URL, or null when it is not configured on this server. Google is asked
  * for send and read (MVP-011); `sendOnly` asks for sending only, after the user's Workspace domain
- * refused the read permission (its admin does not trust Aurora yet).
+ * refused the read permission (its admin does not trust Aurora yet); `readCheck` asks only for the
+ * read permissions on top of what was granted, to re-test after the admin trusted Aurora.
  */
 export function connectStartUrl(
   transports: MailboxTransports,
   provider: OAuthMailboxProvider,
-  args: { state: string; codeChallenge: string; sendOnly?: boolean; calendarOnly?: boolean }
+  args: {
+    state: string;
+    codeChallenge: string;
+    sendOnly?: boolean;
+    readCheck?: boolean;
+    calendarOnly?: boolean;
+  }
 ): string | null {
-  const { sendOnly, calendarOnly, ...pkce } = args;
+  const { sendOnly, readCheck, calendarOnly, ...pkce } = args;
   if (provider === 'ZOHO') return transports.zoho?.authorizationUrl(pkce) ?? null;
-  let consent: typeof args = pkce;
+  let consent: typeof pkce & { sendOnly?: true; readCheck?: true; calendarOnly?: true } = pkce;
   if (provider === 'GMAIL' && calendarOnly) consent = { ...pkce, calendarOnly: true };
   else if (provider === 'GMAIL' && sendOnly) consent = { ...pkce, sendOnly: true };
+  else if (provider === 'GMAIL' && readCheck) consent = { ...pkce, readCheck: true };
   return transports.oauth(provider)?.authorizationUrl(consent) ?? null;
 }
 

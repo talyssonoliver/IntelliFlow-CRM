@@ -170,6 +170,57 @@ describeDb('calendar credential tokens through the field encryption extension', 
     expect(sent.startsWith('v1:')).toBe(false);
   });
 
+  it('a connection whose token cannot be decrypted costs only itself its round (#1627)', async () => {
+    const good = await addUser('undec-good', `sub-ug-${run}`, `ug-${run}@example.invalid`);
+    const bad = await addUser('undec-bad', `sub-ub-${run}`, `ub-${run}@example.invalid`);
+    // Sealed with another key, as after a key change or a restored row.
+    await plain.providerConnection.update({
+      where: { id: bad.credentialId },
+      data: { refreshToken: encryptField(tokenOf('undec-bad'), randomBytes(32)) },
+    });
+    const google = googleClient();
+    const claim = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.reduce(
+        (acc, part, i) => acc + part + (i < values.length ? `$${i + 1}` : ''),
+        ''
+      );
+      if (!text.includes('calendar_connections')) return encrypted.$queryRaw(strings, ...values);
+      const narrowed = text.replace(
+        'ORDER BY cc."nextSyncAt"',
+        `AND cc.id = ANY($${values.length + 1}::text[]) ORDER BY cc."nextSyncAt"`
+      );
+      if (narrowed === text) throw new Error('the claim query changed: narrow it again here');
+      return plain.$queryRawUnsafe(narrowed, ...values, [bad.calendarId, good.calendarId]);
+    };
+    const prisma = new Proxy(encrypted, {
+      get(target, prop) {
+        if (prop === '$queryRaw') return claim;
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const report = await runCalendarSync({
+      prisma,
+      transports: transportsOf(google) as never,
+      now: () => new Date(),
+      gatewayFor: () => new FakeGoogle(),
+    });
+
+    expect(report.mailboxesSynced).toBe(1);
+    expect(google.refresh).toHaveBeenCalledTimes(1);
+    expect((google.refresh.mock.calls[0] as unknown[])[0]).toBe(good.token);
+    // The bad connection is released, not marked: its lease is gone and its status is untouched.
+    const row = await plain.calendarConnection.findUniqueOrThrow({ where: { id: bad.calendarId } });
+    expect(row.lockedUntil).toBeNull();
+    expect(row.status).toBe('ACTIVE');
+    const logged = JSON.stringify(errors.mock.calls);
+    expect(logged).toContain(bad.calendarId);
+    expect(logged).not.toContain(bad.token);
+    expect(logged).not.toMatch(/v1:/);
+  });
+
   it('disconnect revokes the plain token', async () => {
     const mine = await addUser('disc', `sub-disc-${run}`, `disc-${run}@example.invalid`);
     const google = googleClient();

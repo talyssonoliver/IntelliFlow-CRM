@@ -79,6 +79,11 @@ export const oauthStartInputSchema = z
     scope: mailboxScopeSchema,
     /** MVP-011, Google: ask for sending only (the Workspace domain does not trust Aurora yet). */
     sendOnly: z.boolean().optional(),
+    /**
+     * MVP-011, Google: ask only for the read (and calendar) permissions, keeping what was granted
+     * before, to find out whether the domain's admin has trusted Aurora since.
+     */
+    readCheck: z.boolean().optional(),
     /** The user confirmed a personal (consumer-domain) mailbox when asked. */
     acceptPersonal: z.boolean().optional(),
   })
@@ -123,9 +128,10 @@ export interface MailboxDto extends SmtpEndpointDto, SmtpAccountDto {
   /**
    * MVP-001: replies logged (ON), the connection needs the read permission (NEEDS_RECONNECT), or
    * n/a. MVP-011: NEEDS_ADMIN_TRUST, a Google mailbox sending only until its Workspace admin trusts
-   * Aurora.
+   * Aurora; UNAVAILABLE_PERSONAL, a personal @gmail.com mailbox, which sends but whose replies Aurora
+   * does not read yet (there is no admin to ask).
    */
-  replySync?: 'ON' | 'NEEDS_RECONNECT' | 'NEEDS_ADMIN_TRUST' | null;
+  replySync?: 'ON' | 'NEEDS_RECONNECT' | 'NEEDS_ADMIN_TRUST' | 'UNAVAILABLE_PERSONAL' | null;
   updatedAt: string;
 }
 

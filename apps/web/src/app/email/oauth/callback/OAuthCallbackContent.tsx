@@ -13,7 +13,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
 import { trpc } from '@/lib/trpc';
-import { oauthProviderKey, oauthSendOnlyKey } from '../oauth-session';
+import { oauthProviderKey, oauthReadCheckKey, oauthSendOnlyKey } from '../oauth-session';
 import { PERSONAL_MAILBOX_NOTICE, parsePersonalRefusal } from '../personal-mailbox';
 
 const SETTINGS_PATH = '/email/email-settings';
@@ -32,6 +32,44 @@ function isProvider(value: string | null): value is Provider {
 function headingFor(personal: boolean, failure: string | null): string {
   if (personal) return 'Confirm your mailbox';
   return failure ? 'Mailbox not connected' : 'Connecting your mailbox';
+}
+
+type CalendarComplete = {
+  mutateAsync: (input: { provider: 'GOOGLE'; code: string; state: string }) => Promise<unknown>;
+};
+
+/** INT-02: the calendar's own sign-in returns here; it ends on Calendar settings, never on Email Settings. */
+function finishCalendarSignIn(
+  result: { code: string | null; state: string; denied: boolean },
+  router: { replace: (url: string) => void },
+  completeCalendar: CalendarComplete
+): void {
+  const { code, state, denied } = result;
+  if (denied || !code) {
+    router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=denied`);
+    return;
+  }
+  completeCalendar
+    .mutateAsync({ provider: 'GOOGLE', code, state })
+    .then(() => router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=connected`))
+    .catch((error: unknown) => {
+      const refused = /MAILBOX_NOT_ALLOWED/.test(String((error as Error)?.message));
+      router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=${refused ? 'not-allowed' : 'failed'}`);
+    });
+}
+
+/** The sign-in was refused: forget what it stored, and name the error Email Settings explains. */
+function refusedSignInError(state: string | null): string {
+  // MVP-011: Google refuses reading for a Workspace domain that does not trust Aurora yet.
+  const google = state && sessionStorage.getItem(oauthProviderKey(state)) === 'GMAIL';
+  const readCheck = state && sessionStorage.getItem(oauthReadCheckKey(state)) === '1';
+  if (state) {
+    sessionStorage.removeItem(oauthReadCheckKey(state));
+    sessionStorage.removeItem(oauthSendOnlyKey(state));
+    sessionStorage.removeItem(oauthProviderKey(state));
+  }
+  if (!google) return 'denied';
+  return readCheck ? 'google-still-blocked' : 'google-denied';
 }
 
 export default function OAuthCallbackContent() {
@@ -57,27 +95,16 @@ export default function OAuthCallbackContent() {
 
     const code = params.get('code');
     const state = params.get('state');
-    const forCalendar = Boolean(state?.startsWith(CALENDAR_STATE_PREFIX));
-    if (forCalendar && state) {
-      if (params.get('error') || !code) {
-        router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=denied`);
-        return;
-      }
-      completeCalendar
-        .mutateAsync({ provider: 'GOOGLE', code, state })
-        .then(() => router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=connected`))
-        .catch((error: unknown) => {
-          const refused = /MAILBOX_NOT_ALLOWED/.test(String((error as Error)?.message));
-          router.replace(
-            `${CALENDAR_SETTINGS_PATH}?calendar=${refused ? 'not-allowed' : 'failed'}`
-          );
-        });
+    if (state?.startsWith(CALENDAR_STATE_PREFIX)) {
+      finishCalendarSignIn(
+        { code, state, denied: Boolean(params.get('error')) },
+        router,
+        completeCalendar
+      );
       return;
     }
     if (params.get('error')) {
-      // MVP-011: Google refuses reading for a Workspace domain that does not trust Aurora yet.
-      const google = state && sessionStorage.getItem(oauthProviderKey(state)) === 'GMAIL';
-      router.replace(`${SETTINGS_PATH}?error=${google ? 'google-denied' : 'denied'}`);
+      router.replace(`${SETTINGS_PATH}?error=${refusedSignInError(state)}`);
       return;
     }
     if (!code || !state) {
@@ -96,6 +123,7 @@ export default function OAuthCallbackContent() {
       .then(() => {
         sessionStorage.removeItem(oauthProviderKey(state));
         sessionStorage.removeItem(oauthSendOnlyKey(state));
+        sessionStorage.removeItem(oauthReadCheckKey(state));
         router.replace(`${SETTINGS_PATH}?connected=${RETURN_NAME[provider]}`);
       })
       .catch((error: unknown) => {
@@ -103,6 +131,7 @@ export default function OAuthCallbackContent() {
         const sendOnly = sessionStorage.getItem(oauthSendOnlyKey(state)) === '1';
         sessionStorage.removeItem(oauthProviderKey(state));
         sessionStorage.removeItem(oauthSendOnlyKey(state));
+        sessionStorage.removeItem(oauthReadCheckKey(state));
         const refusal = parsePersonalRefusal((error as { message?: unknown } | null)?.message);
         if (refusal) {
           setPersonal({ provider, scope: refusal.scope, sendOnly });
