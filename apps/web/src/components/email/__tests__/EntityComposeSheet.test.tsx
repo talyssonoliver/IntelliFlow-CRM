@@ -5,7 +5,7 @@
  * and focus back on the button that opened it.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 
 vi.mock('@/components/email/EmailCompose', () => ({
@@ -87,5 +87,19 @@ describe('EntityComposeSheet (PG-084)', () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: 'Compose' }));
     expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+  });
+  it.each([
+    ['Discard', (): void => void fireEvent.click(screen.getByRole('button', { name: 'Discard' }))],
+    ['Escape', (): void => void fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })],
+    ['a send', (): void => void fireEvent.click(screen.getByRole('button', { name: 'Sent' }))],
+  ])('hands focus back to the button that opened it when it closes on %s', async (_how, close) => {
+    render(<Harness />);
+    const opener = screen.getByRole('button', { name: 'Compose' });
+    opener.focus();
+    fireEvent.click(opener);
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+    close();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 });

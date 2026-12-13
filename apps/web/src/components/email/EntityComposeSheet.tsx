@@ -4,8 +4,11 @@
  * PG-084: the Compose sheet of a lead's or contact's page. One component for both, so they open
  * the same EmailCompose the same way: the recipient filled in, the person it is about passed on
  * (the sent mail is linked to them), a name and a description for assistive technology, and
- * focus kept inside the sheet and handed back to the button that opened it (Radix dialog).
+ * focus kept inside the sheet (Radix dialog) and handed back to the button that opened it. Radix
+ * only restores focus to a Dialog.Trigger, and this sheet is opened by the page's own buttons, so
+ * the opener is remembered here and focused when the sheet has closed.
  */
+import { useLayoutEffect, useRef } from 'react';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@intelliflow/ui';
 import { EmailCompose } from '@/components/email/EmailCompose';
 
@@ -30,9 +33,21 @@ export function EntityComposeSheet({
   link,
   onSent,
 }: Readonly<EntityComposeSheetProps>) {
+  // Taken in a layout effect: it runs before the dialog's own focus scope moves focus inside.
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open) opener.current = document.activeElement as HTMLElement | null;
+  }, [open]);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full sm:max-w-xl overflow-y-auto">
+      <SheetContent
+        className="w-full sm:max-w-xl overflow-y-auto"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const target = opener.current;
+          if (target?.isConnected && target !== document.body) target.focus();
+        }}
+      >
         <SheetHeader>
           <SheetTitle>Email {name}</SheetTitle>
           <SheetDescription>
