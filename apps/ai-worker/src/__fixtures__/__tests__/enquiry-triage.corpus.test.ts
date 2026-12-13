@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { TRIAGE_CLASSES, prefilterMail } from '@intelliflow/domain';
+import {
+  TRIAGE_CLASSES,
+  EXTRACTION_FIELDS,
+  prefilterMail,
+  verifyExtraction,
+  type RawExtraction,
+} from '@intelliflow/domain';
+import { valueMatches } from '../../eval/enquiry-triage.scoring';
 import { ENQUIRY_TRIAGE_CORPUS } from '../enquiry-triage.corpus';
 
 describe('enquiry triage corpus', () => {
@@ -33,6 +40,20 @@ describe('enquiry triage corpus', () => {
       return out;
     });
     expect(missing).toEqual([]);
+  });
+
+  // An expected work answer is the email's own words, so a correct extraction is never marked
+  // wrong: the production verifier must keep it, and the scorer must accept it.
+  it('states every expected work in the mail itself, in words the verifier keeps', () => {
+    const rejected = ENQUIRY_TRIAGE_CORPUS.flatMap((m) => {
+      const work = m.expected.details?.work;
+      if (!work) return [];
+      const raw = Object.fromEntries(EXTRACTION_FIELDS.map((f) => [f, null])) as RawExtraction;
+      raw.work = { value: work, quote: work };
+      const kept = verifyExtraction(raw, `${m.subject}\n${m.body}`).work;
+      return kept && valueMatches(kept, work) ? [] : [m.id];
+    });
+    expect(rejected).toEqual([]);
   });
 
   it('covers several languages', () => {
