@@ -159,50 +159,77 @@ export function ForecastAdjustments({
       </p>
 
       <div className="mt-4 overflow-x-auto">
-        <table className="w-full min-w-[32rem] text-left text-sm">
+        <table className="w-full text-left text-sm max-sm:block sm:min-w-[32rem]" role="table">
           <caption className="sr-only">System forecast and manual adjustment by month</caption>
-          <thead>
-            <tr className="border-b text-xs uppercase text-muted-foreground">
-              <th scope="col" className="py-2 pr-4 font-medium">
+          <thead className="max-sm:sr-only">
+            <tr className="border-b text-xs uppercase text-muted-foreground" role="row">
+              <th scope="col" role="columnheader" className="py-2 pr-4 font-medium">
                 Month
               </th>
-              <th scope="col" className="py-2 pr-4 font-medium">
+              <th scope="col" role="columnheader" className="py-2 pr-4 font-medium">
                 System forecast
               </th>
-              <th scope="col" className="py-2 pr-4 font-medium">
+              <th scope="col" role="columnheader" className="py-2 pr-4 font-medium">
                 Adjusted
               </th>
-              <th scope="col" className="py-2 font-medium">
+              <th scope="col" role="columnheader" className="py-2 font-medium">
                 Reason
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="max-sm:block">
             {periods.map((p) => (
-              <tr key={p.period} className="border-b last:border-0 align-top">
-                <th scope="row" className="py-3 pr-4 font-medium">
+              <tr
+                key={p.period}
+                className="border-b last:border-0 align-top max-sm:block max-sm:py-2"
+                role="row"
+              >
+                <th
+                  scope="row"
+                  role="rowheader"
+                  data-label="Month"
+                  className="py-3 pr-4 font-medium max-sm:block max-sm:py-1 max-sm:text-base"
+                >
                   {formatForecastMonth(p.period)}
                 </th>
-                <td className="py-3 pr-4">
-                  {formatMoney(p.systemForecast)}
-                  <span className="block text-xs text-muted-foreground">
-                    {p.openDeals} open {p.openDeals === 1 ? 'deal' : 'deals'}
-                  </span>
+                <td
+                  role="cell"
+                  data-label="System forecast"
+                  className="py-3 pr-4 max-sm:grid max-sm:grid-cols-[7rem_1fr] max-sm:gap-x-3 max-sm:py-1 max-sm:pr-0 before:content-[attr(data-label)] before:text-xs before:uppercase before:text-muted-foreground sm:before:hidden"
+                >
+                  <div>
+                    {formatMoney(p.systemForecast)}
+                    <span className="block text-xs text-muted-foreground">
+                      {p.openDeals} open {p.openDeals === 1 ? 'deal' : 'deals'}
+                    </span>
+                  </div>
                 </td>
-                <td className="py-3 pr-4">
-                  {p.adjustment ? formatMoney(p.adjustment.adjustedValue) : 'No adjustment'}
+                <td
+                  role="cell"
+                  data-label="Adjusted"
+                  className="py-3 pr-4 max-sm:grid max-sm:grid-cols-[7rem_1fr] max-sm:gap-x-3 max-sm:py-1 max-sm:pr-0 before:content-[attr(data-label)] before:text-xs before:uppercase before:text-muted-foreground sm:before:hidden"
+                >
+                  <div>
+                    {p.adjustment ? formatMoney(p.adjustment.adjustedValue) : 'No adjustment'}
+                  </div>
                 </td>
-                <td className="py-3 text-muted-foreground">
-                  {p.adjustment ? (
-                    <>
-                      {p.adjustment.reason}
-                      <span className="block text-xs">
-                        Recorded {formatRecorded(p.adjustment.createdAt)}
-                      </span>
-                    </>
-                  ) : (
-                    '—'
-                  )}
+                <td
+                  role="cell"
+                  data-label="Reason"
+                  className="py-3 text-muted-foreground max-sm:grid max-sm:grid-cols-[7rem_1fr] max-sm:gap-x-3 max-sm:py-1 max-sm:pr-0 before:content-[attr(data-label)] before:text-xs before:uppercase before:text-muted-foreground sm:before:hidden"
+                >
+                  <div>
+                    {p.adjustment ? (
+                      <>
+                        {p.adjustment.reason}
+                        <span className="block text-xs">
+                          Recorded {formatRecorded(p.adjustment.createdAt)}
+                        </span>
+                      </>
+                    ) : (
+                      '—'
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}

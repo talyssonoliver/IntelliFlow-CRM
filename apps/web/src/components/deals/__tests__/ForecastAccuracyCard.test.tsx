@@ -126,4 +126,16 @@ describe('ForecastAccuracyCard', () => {
     );
     expect(screen.getByRole('row', { name: /Sep/ })).toHaveTextContent('—');
   });
+
+  it('labels every cell so the phone layout can stack a month without losing a column', () => {
+    render(
+      <ForecastAccuracyCard
+        accuracy={{ leadTime: 'thirtyDays', biasPct: 0, rows }}
+        formatMoney={money}
+      />
+    );
+    const november = screen.getByRole('row', { name: /Nov 2026/ });
+    const labels = Array.from(november.children).map((cell) => cell.getAttribute('data-label'));
+    expect(labels).toEqual(['Month', 'Forecast', 'Adjusted', 'Won', 'Error']);
+  });
 });

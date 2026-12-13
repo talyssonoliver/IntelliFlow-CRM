@@ -169,4 +169,11 @@ describe('ForecastAdjustments', () => {
     render(<ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />);
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toBeDisabled();
   });
+
+  it('labels every cell so the phone layout can stack a month without losing a column', () => {
+    render(<ForecastAdjustments periods={periods} canAdjust={false} formatMoney={money} />);
+    const row = screen.getAllByRole('row').find((r) => /Dec 2026/.test(r.textContent ?? ''));
+    const labels = Array.from(row?.children ?? []).map((cell) => cell.getAttribute('data-label'));
+    expect(labels).toEqual(['Month', 'System forecast', 'Adjusted', 'Reason']);
+  });
 });
