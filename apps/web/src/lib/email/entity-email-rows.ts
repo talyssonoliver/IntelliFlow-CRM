@@ -6,6 +6,16 @@
  */
 import type { EmailBodyAttachment } from '@/components/email/EmailBody';
 
+/**
+ * What a lead's or contact's history leaves out; the server does it before the page is cut, so
+ * archived mail stays and a page, its total and its cursor count the same rows.
+ */
+export const ENTITY_EMAIL_EXCLUDED_FOLDERS: ('drafts' | 'trash' | 'spam')[] = [
+  'drafts',
+  'trash',
+  'spam',
+];
+
 export type EntityEmailDirection = 'inbound' | 'outbound';
 
 /** The part of an `email.listEmails` mail the list reads. */

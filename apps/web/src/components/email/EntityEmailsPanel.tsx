@@ -12,7 +12,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Card, EmptyState } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { formatRelativeTime } from '@/lib/leads/lead-format';
-import { entityEmailRows, type EntityEmail } from '@/lib/email/entity-email-rows';
+import {
+  ENTITY_EMAIL_EXCLUDED_FOLDERS,
+  entityEmailRows,
+  type EntityEmail,
+} from '@/lib/email/entity-email-rows';
 import { EmailBody } from '@/components/email/EmailBody';
 import { EntityComposeSheet } from '@/components/email/EntityComposeSheet';
 
@@ -52,12 +56,12 @@ export function EntityEmailsPanel({
   const [composeOpen, setComposeOpen] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const query = trpc.email.listEmails.useQuery(
-    { ...entity, limit: PAGE_SIZE, offset: 0 },
+    { ...entity, excludeFolders: ENTITY_EMAIL_EXCLUDED_FOLDERS, limit: PAGE_SIZE, offset: 0 },
     { refetchOnMount: 'always' }
   );
 
-  // Older mail is read a page at a time, from where the last page stopped (rows read, which can
-  // be more than rows shown). A refreshed first page replaces what was loaded below it.
+  // Older mail is read a page at a time, from where the last page stopped (the server pages the
+  // rows it returns, drafts, trash and spam already left out). A refreshed first page replaces what was loaded below it.
   const [more, setMore] = useState<{
     emails: EntityEmail[];
     nextOffset: number;
@@ -78,6 +82,7 @@ export function EntityEmailsPanel({
     try {
       const page = await utils.email.listEmails.fetch({
         ...entity,
+        excludeFolders: ENTITY_EMAIL_EXCLUDED_FOLDERS,
         limit: PAGE_SIZE,
         offset: nextOffset,
       });

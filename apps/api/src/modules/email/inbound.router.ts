@@ -91,6 +91,8 @@ const ProcessEmailInputSchema = z.object({
   forwardTo: z.email().optional(),
 });
 
+const EXCLUDABLE_FOLDERS = ['drafts', 'trash', 'spam'] as const;
+
 const ListEmailsInputSchema = z.object({
   folder: z.string().optional(),
   label: z.string().optional(),
@@ -103,6 +105,12 @@ const ListEmailsInputSchema = z.object({
   contactId: z.string().optional(),
   /** PG-084: only the mail logged to this lead (email_records.metadata.leadId; no column). */
   leadId: z.string().min(1).max(64).optional(),
+  /**
+   * PG-084: folders whose mail is left out, by the database, before the page is cut. A lead's or a
+   * contact's history asks for drafts, trash and spam; archived mail stays. `total`, `hasMore` and
+   * `nextOffset` count only the rows that are returned.
+   */
+  excludeFolders: z.array(z.enum(EXCLUDABLE_FOLDERS)).max(EXCLUDABLE_FOLDERS.length).optional(),
   limit: z.number().int().min(1).max(100).default(20),
   offset: z.number().int().min(0).default(0),
 });
@@ -242,6 +250,36 @@ function applyFolderFilter(where: any, folder: string, userId: string): void {
   }
   // 'inbox' needs no DB-level filter; app-layer filtering below
   // excludes archived, trashed, spam, and draft emails
+}
+
+/** The metadata flag each excludable folder is made of. */
+const FOLDER_FLAG: Record<(typeof EXCLUDABLE_FOLDERS)[number], string> = {
+  drafts: 'isDraft',
+  trash: 'isTrashed',
+  spam: 'isSpam',
+};
+
+/**
+ * Leaves the given folders out in the query itself. A flag counts as not set when its key is
+ * missing or false: Prisma's JSON path NOT drops rows whose key is missing (SQL NULL), so this is
+ * said in positive terms (AnyNull matches a missing key and a null metadata column).
+ */
+function applyExcludeFolders(
+  where: any,
+  folders: ReadonlyArray<(typeof EXCLUDABLE_FOLDERS)[number]>
+): void {
+  for (const folder of new Set(folders)) {
+    const flag = FOLDER_FLAG[folder];
+    where.AND = [
+      ...(where.AND ?? []),
+      {
+        OR: [
+          { metadata: { path: [flag], equals: Prisma.AnyNull } },
+          { metadata: { path: [flag], equals: false } },
+        ],
+      },
+    ];
+  }
 }
 
 function applyLabelFilter(where: any, label: string): void {
@@ -425,7 +463,7 @@ export const inboundEmailRouter = createTRPCRouter({
       emails: ParsedEmailResponse[];
       total: number;
       hasMore: boolean;
-      /** PG-084: where the next page of a lead's or contact's mail starts (rows read, not shown). */
+      /** PG-084: where the next page of a lead's or contact's mail starts (set with excludeFolders). */
       nextOffset?: number;
     }> => {
       const tenantId = (ctx as any).tenant.tenantId;
@@ -475,6 +513,10 @@ export const inboundEmailRouter = createTRPCRouter({
         ];
       }
 
+      // PG-084: drafts, trash and spam are left out before the page is cut, so the page, the total,
+      // hasMore and the cursor all count the same rows (a page of only drafts cannot hide older mail).
+      if (input.excludeFolders?.length) applyExcludeFolders(where, input.excludeFolders);
+
       // Register #64: the rows AND the total only count mail this user may read. The logged-mail
       // id list this adds is capped (LOGGED_PERSONAL_MAIL_ID_CAP, newest first, fails closed).
       where.AND = [...(where.AND ?? []), await visibleMail(ctx)];
@@ -490,9 +532,19 @@ export const inboundEmailRouter = createTRPCRouter({
         (ctx as any).prisma.emailRecord.count({ where }),
       ]);
 
+      // PG-084: with excludeFolders the database has already left those out and archived mail stays,
+      // so the page is returned as read and paged by the rows returned.
+      if (input.excludeFolders?.length) {
+        return {
+          emails: emails.map(mapEmailRecord),
+          total,
+          hasMore: input.offset + emails.length < total,
+          nextOffset: input.offset + emails.length,
+        };
+      }
+
       // For inbox: exclude archived, trashed, spam, and draft emails in app layer
       // (Prisma JSON path NOT filters have SQL NULL issues with missing keys)
-      const entityHistory = !input.folder && Boolean(input.leadId || input.contactId);
       const isInbox = !input.folder || input.folder.toLowerCase() === 'inbox';
       const filtered = isInbox
         ? emails.filter((e: any) => {
@@ -500,22 +552,6 @@ export const inboundEmailRouter = createTRPCRouter({
             return !meta.isArchived && !meta.isTrashed && !meta.isSpam && !meta.isDraft;
           })
         : emails;
-
-      // PG-084: the mail of one lead or contact is their history, paged by rows read: archived mail
-      // stays on it (only drafts, trash and spam are left out) and there is always a next page
-      // while rows remain.
-      if (entityHistory) {
-        const shown = emails.filter((e: any) => {
-          const meta = (e.metadata as Record<string, any>) ?? {};
-          return !meta.isTrashed && !meta.isSpam && !meta.isDraft;
-        });
-        return {
-          emails: shown.map(mapEmailRecord),
-          total,
-          hasMore: input.offset + emails.length < total,
-          nextOffset: input.offset + emails.length,
-        };
-      }
 
       return {
         emails: filtered.map(mapEmailRecord),

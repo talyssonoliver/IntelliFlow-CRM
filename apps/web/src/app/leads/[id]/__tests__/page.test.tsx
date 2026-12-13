@@ -133,6 +133,13 @@ vi.mock('@/lib/auth/AuthContext', () => ({
   }),
 }));
 
+// The Emails tab's count comes from the same email.listEmails the list reads (PG-084).
+const mockEmailCount = vi.hoisted(() => ({
+  current: undefined as { total: number } | undefined,
+  input: undefined as unknown,
+  options: undefined as unknown,
+}));
+
 const mockEmailEngagement = vi.hoisted(() => ({
   current: undefined as { sent: number; opened: number } | undefined,
 }));
@@ -213,6 +220,15 @@ vi.mock('@/lib/api', () => ({
             mutate: mockLogActivityMutate,
             isPending: mockLogActivityState.isPending,
           };
+        },
+      },
+    },
+    email: {
+      listEmails: {
+        useQuery: (input: unknown, options: unknown) => {
+          mockEmailCount.input = input;
+          mockEmailCount.options = options;
+          return { data: mockEmailCount.current };
         },
       },
     },
@@ -742,6 +758,33 @@ describe('LeadDetailPage - Tab Navigation (IFC-247)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Emails/i }));
     expect(screen.getByTestId('lead-emails-panel')).toBeInTheDocument();
     expect(screen.getByTestId('panel-lead')).toHaveTextContent('lead-1');
+  });
+
+  describe("the Emails tab's count", () => {
+    afterEach(() => {
+      mockEmailCount.current = undefined;
+    });
+
+    it("is the list's own total, read with the list's filters, not the email activities", () => {
+      mockEmailCount.current = { total: 7 };
+      render(<Lead360Page />);
+      expect(screen.getByRole('button', { name: /^Emails\s*7$/ })).toBeInTheDocument();
+      // One row is enough to read the total; drafts, trash and spam are left out as in the list.
+      expect(mockEmailCount.input).toEqual({
+        leadId: 'lead-1',
+        excludeFolders: ['drafts', 'trash', 'spam'],
+        limit: 1,
+        offset: 0,
+      });
+    });
+
+    it('shows no number while the count is unknown, and none when there is no mail', () => {
+      render(<Lead360Page />);
+      expect(screen.getByRole('button', { name: /^Emails$/ })).toBeInTheDocument();
+      mockEmailCount.current = { total: 0 };
+      render(<Lead360Page />);
+      expect(screen.getAllByRole('button', { name: /^Emails$/ })).toHaveLength(2);
+    });
   });
 
   it('the Emails tab composes to the lead, never to a blank recipient', () => {

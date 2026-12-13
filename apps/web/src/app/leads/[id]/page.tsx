@@ -41,7 +41,7 @@ import { foldRepeats } from '@/lib/leads/fold-repeats';
 import { ActivityCountLine } from '@/components/leads/ActivityCountLine';
 import { ActivityFilterBar } from '@/components/leads/ActivityFilterBar';
 import { LeadEmailsTab } from '@/components/leads/LeadEmailsTab';
-import { leadEmailRows } from '@/lib/leads/lead-emails';
+import { ENTITY_EMAIL_EXCLUDED_FOLDERS } from '@/lib/email/entity-email-rows';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
 import { useTimezoneContext } from '@/providers/TimezoneProvider';
 import { revalidateLeadCaches } from '../actions';
@@ -2069,6 +2069,13 @@ export default function Lead360Page() {
     { enabled: canLoadLead }
   );
 
+  // The Emails tab's count is the list's own total (same records, same filters), not the email
+  // activities. One row is read: only the total is used.
+  const { data: emailCount } = api.email.listEmails.useQuery(
+    { leadId, excludeFolders: ENTITY_EMAIL_EXCLUDED_FOLDERS, limit: 1, offset: 0 },
+    { enabled: canLoadLead }
+  );
+
   // Check for auth errors
   const isAuthError = isLeadAuthError(error);
 
@@ -2275,9 +2282,6 @@ export default function Lead360Page() {
   // Transform tasks from API
   const tasks = useMemo(() => transformLeadTasks(apiLead?.tasks), [apiLead?.tasks]);
 
-  // The tab's count: the lead's email activities (the list itself reads the email records).
-  const emails = useMemo(() => leadEmailRows(activities), [activities]);
-
   const apiInsight = scoredLeadInsight(apiLead?.scoringStatus, apiLead?.aiInsights);
 
   // Transform AI insights from API
@@ -2441,11 +2445,11 @@ export default function Lead360Page() {
       { id: 'activity', label: 'Activity', count: activities.length },
       { id: 'tasks', label: 'Tasks', count: tasks.filter((t) => !t.completed).length },
       { id: 'notes', label: 'Notes', count: notes.length },
-      { id: 'emails', label: 'Emails', count: emails.length },
+      { id: 'emails', label: 'Emails', count: emailCount?.total },
       { id: 'files', label: 'Files', count: files.length },
       { id: 'ai-insights', label: 'AI Insights' },
     ],
-    [activities.length, tasks, notes.length, emails.length, files.length]
+    [activities.length, tasks, notes.length, emailCount?.total, files.length]
   );
 
   // Activity reactions/comments — hooks must be before any early returns

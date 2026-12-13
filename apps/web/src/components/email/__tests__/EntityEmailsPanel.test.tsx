@@ -88,6 +88,8 @@ vi.mock('@/components/email/EmailBody', () => ({
 import { EntityEmailsPanel } from '../EntityEmailsPanel';
 
 const ADA = 'ada@example.invalid';
+// The server leaves drafts, trash and spam out (archived mail stays); the panel only asks.
+const EXCLUDED = ['drafts', 'trash', 'spam'];
 const mail = (over: Record<string, unknown> = {}) => ({
   id: 'e1',
   subject: 'Proposal',
@@ -119,12 +121,12 @@ describe('EntityEmailsPanel (PG-084)', () => {
   it('asks the email records for this lead, and for this contact on a contact page', () => {
     renderPanel();
     expect(listEmails).toHaveBeenLastCalledWith(
-      { leadId: 'lead-1', limit: 50, offset: 0 },
+      { leadId: 'lead-1', excludeFolders: EXCLUDED, limit: 50, offset: 0 },
       expect.anything()
     );
     renderPanel({ entity: { contactId: 'contact-1' } });
     expect(listEmails).toHaveBeenLastCalledWith(
-      { contactId: 'contact-1', limit: 50, offset: 0 },
+      { contactId: 'contact-1', excludeFolders: EXCLUDED, limit: 50, offset: 0 },
       expect.anything()
     );
   });
@@ -235,9 +237,30 @@ describe('EntityEmailsPanel (PG-084)', () => {
       renderPanel();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       expect(await screen.findByText('Mail c')).toBeInTheDocument();
-      expect(fetchPage).toHaveBeenCalledWith({ leadId: 'lead-1', limit: 50, offset: 3 });
+      expect(fetchPage).toHaveBeenCalledWith({
+        leadId: 'lead-1',
+        excludeFolders: EXCLUDED,
+        limit: 50,
+        offset: 3,
+      });
       expect(screen.getAllByText('Mail b')).toHaveLength(1);
       expect(screen.queryByRole('button', { name: 'Show older emails' })).not.toBeInTheDocument();
+    });
+
+    it('shows every row the server returns and pages on from the rows it returned', async () => {
+      // The server cut the page after leaving drafts and spam out: one row, and more behind it.
+      query.current = page(['only'], true, 1);
+      fetchPage.mockResolvedValueOnce({
+        emails: [mail({ id: 'older', subject: 'Mail older' })],
+        hasMore: false,
+        nextOffset: 2,
+      });
+      renderPanel();
+      expect(screen.getAllByTestId('email-row-label')).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      expect(await screen.findByText('Mail older')).toBeInTheDocument();
+      expect(fetchPage).toHaveBeenCalledWith(expect.objectContaining({ offset: 1 }));
+      expect(screen.getAllByTestId('email-row-label')).toHaveLength(2);
     });
 
     it('keeps going from the new offset while there is more', async () => {
@@ -249,7 +272,12 @@ describe('EntityEmailsPanel (PG-084)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Show older emails' }));
       await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
-      expect(fetchPage).toHaveBeenLastCalledWith({ leadId: 'lead-1', limit: 50, offset: 2 });
+      expect(fetchPage).toHaveBeenLastCalledWith({
+        leadId: 'lead-1',
+        excludeFolders: EXCLUDED,
+        limit: 50,
+        offset: 2,
+      });
     });
 
     it('says when older mail could not be loaded, keeps what is shown and lets the user retry', async () => {
