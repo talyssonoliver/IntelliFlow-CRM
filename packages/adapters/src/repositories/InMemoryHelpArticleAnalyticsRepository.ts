@@ -1,0 +1,206 @@
+/**
+ * In-memory implementation of HelpArticleAnalyticsRepository (IFC-304 PR B).
+ *
+ * For tests and local development without a database. It keeps the same daily
+ * buckets, idempotency guard and tenant isolation as the Prisma repository, so
+ * code written against the port behaves the same on either. Feedback rows are
+ * owned by the feedback feature, so tests seed them with `seedFeedback`.
+ */
+
+import { analyticsRetentionCutoff, dedupExpiry, toUtcDay } from '@intelliflow/domain';
+import type {
+  AnalyticsPurgeResult,
+  ArticleFeedbackTotal,
+  ArticleViewTotal,
+  HelpArticleAnalyticsRepository,
+  NoResultSearchTerm,
+  RecordAnalyticsResult,
+  RecordArticleViewInput,
+  RecordSearchNoResultInput,
+} from '@intelliflow/application';
+
+interface ViewBucket {
+  tenantId: string;
+  articleId: string;
+  day: Date;
+  count: number;
+}
+
+interface SearchBucket {
+  tenantId: string;
+  term: string;
+  day: Date;
+  count: number;
+}
+
+export interface SeededFeedback {
+  tenantId: string;
+  articleId: string;
+  helpful: boolean;
+  createdAt: Date;
+}
+
+export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyticsRepository {
+  private readonly views = new Map<string, ViewBucket>();
+  private readonly searches = new Map<string, SearchBucket>();
+  private readonly dedup = new Map<string, Date>();
+  private feedback: SeededFeedback[] = [];
+
+  /** Test helper: add one articleFeedback row. */
+  seedFeedback(row: SeededFeedback): void {
+    this.feedback.push(row);
+  }
+
+  async recordArticleView(input: RecordArticleViewInput): Promise<RecordAnalyticsResult> {
+    const day = toUtcDay(input.occurredAt ?? new Date());
+    return this.recordOnce(input.tenantId, input.idempotencyKey, 'view', () => {
+      const key = `${input.tenantId}|${input.articleId}|${day.toISOString()}`;
+      const bucket = this.views.get(key) ?? {
+        tenantId: input.tenantId,
+        articleId: input.articleId,
+        day,
+        count: 0,
+      };
+      bucket.count += 1;
+      this.views.set(key, bucket);
+    });
+  }
+
+  async recordSearchNoResult(input: RecordSearchNoResultInput): Promise<RecordAnalyticsResult> {
+    if (!input.normalizedTerm) {
+      return { recorded: false, deduped: false };
+    }
+    const day = toUtcDay(input.occurredAt ?? new Date());
+    return this.recordOnce(input.tenantId, input.idempotencyKey, 'search', () => {
+      const key = `${input.tenantId}|${input.normalizedTerm}|${day.toISOString()}`;
+      const bucket = this.searches.get(key) ?? {
+        tenantId: input.tenantId,
+        term: input.normalizedTerm,
+        day,
+        count: 0,
+      };
+      bucket.count += 1;
+      this.searches.set(key, bucket);
+    });
+  }
+
+  async getArticleViewTotal(tenantId: string, articleId: string): Promise<number> {
+    let total = 0;
+    for (const b of this.views.values()) {
+      if (b.tenantId === tenantId && b.articleId === articleId) total += b.count;
+    }
+    return total;
+  }
+
+  async getSearchNoResultTotal(tenantId: string, normalizedTerm: string): Promise<number> {
+    let total = 0;
+    for (const b of this.searches.values()) {
+      if (b.tenantId === tenantId && b.term === normalizedTerm) total += b.count;
+    }
+    return total;
+  }
+
+  async getViewTotalsByArticle(tenantId: string, since: Date): Promise<ArticleViewTotal[]> {
+    const byArticle = new Map<string, number>();
+    for (const b of this.views.values()) {
+      if (b.tenantId === tenantId && b.day >= since) {
+        byArticle.set(b.articleId, (byArticle.get(b.articleId) ?? 0) + b.count);
+      }
+    }
+    return [...byArticle.entries()]
+      .map(([articleId, views]) => ({ articleId, views }))
+      .filter((r) => r.views > 0)
+      .sort((a, b) => b.views - a.views);
+  }
+
+  async getFeedbackTotalsByArticle(tenantId: string, since: Date): Promise<ArticleFeedbackTotal[]> {
+    const byArticle = new Map<string, ArticleFeedbackTotal>();
+    for (const f of this.feedback) {
+      if (f.tenantId !== tenantId || f.createdAt < since) continue;
+      const entry = byArticle.get(f.articleId) ?? { articleId: f.articleId, helpful: 0, total: 0 };
+      entry.total += 1;
+      if (f.helpful) entry.helpful += 1;
+      byArticle.set(f.articleId, entry);
+    }
+    return [...byArticle.values()];
+  }
+
+  async getNoResultSearchTerms(
+    tenantId: string,
+    since: Date,
+    limit: number
+  ): Promise<NoResultSearchTerm[]> {
+    const byTerm = new Map<string, number>();
+    for (const b of this.searches.values()) {
+      if (b.tenantId === tenantId && b.day >= since) {
+        byTerm.set(b.term, (byTerm.get(b.term) ?? 0) + b.count);
+      }
+    }
+    return [...byTerm.entries()]
+      .map(([term, searches]) => ({ term, searches }))
+      .filter((r) => r.searches > 0)
+      .sort((a, b) => b.searches - a.searches || a.term.localeCompare(b.term))
+      .slice(0, limit);
+  }
+
+  async countNoResultSearches(tenantId: string, since: Date): Promise<number> {
+    let total = 0;
+    for (const b of this.searches.values()) {
+      if (b.tenantId === tenantId && b.day >= since) total += b.count;
+    }
+    return total;
+  }
+
+  async purgeExpired(now: Date = new Date()): Promise<AnalyticsPurgeResult> {
+    const cutoff = analyticsRetentionCutoff(now);
+
+    let dedupPurged = 0;
+    for (const [key, expiresAt] of this.dedup) {
+      if (expiresAt < now) {
+        this.dedup.delete(key);
+        dedupPurged += 1;
+      }
+    }
+
+    let viewDailyPurged = 0;
+    for (const [key, b] of this.views) {
+      if (b.day < cutoff) {
+        this.views.delete(key);
+        viewDailyPurged += 1;
+      }
+    }
+
+    let searchNoResultPurged = 0;
+    for (const [key, b] of this.searches) {
+      if (b.day < cutoff) {
+        this.searches.delete(key);
+        searchNoResultPurged += 1;
+      }
+    }
+
+    return {
+      viewDailyPurged,
+      searchNoResultPurged,
+      dedupPurged,
+      totalPurged: viewDailyPurged + searchNoResultPurged + dedupPurged,
+    };
+  }
+
+  /** Run `increment` unless this (tenant, namespaced key) was already seen. */
+  private recordOnce(
+    tenantId: string,
+    idempotencyKey: string | undefined,
+    namespace: 'view' | 'search',
+    increment: () => void
+  ): RecordAnalyticsResult {
+    if (idempotencyKey) {
+      const guard = `${tenantId}|${namespace}:${idempotencyKey}`;
+      if (this.dedup.has(guard)) {
+        return { recorded: false, deduped: true };
+      }
+      this.dedup.set(guard, dedupExpiry(new Date()));
+    }
+    increment();
+    return { recorded: true, deduped: false };
+  }
+}

@@ -15,6 +15,9 @@ import { Prisma, type PrismaClient } from '@intelliflow/db';
 import { analyticsRetentionCutoff, dedupExpiry, toUtcDay } from '@intelliflow/domain';
 import type {
   AnalyticsPurgeResult,
+  ArticleFeedbackTotal,
+  ArticleViewTotal,
+  NoResultSearchTerm,
   HelpArticleAnalyticsRepository,
   RecordAnalyticsResult,
   RecordArticleViewInput,
@@ -135,6 +138,59 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
   async getSearchNoResultTotal(tenantId: string, normalizedTerm: string): Promise<number> {
     const agg = await this.prisma.helpArticleSearchNoResultDaily.aggregate({
       where: { tenantId, normalizedTerm },
+      _sum: { searchCount: true },
+    });
+    return agg._sum.searchCount ?? 0;
+  }
+
+  async getViewTotalsByArticle(tenantId: string, since: Date): Promise<ArticleViewTotal[]> {
+    const groups = await this.prisma.helpArticleViewDaily.groupBy({
+      by: ['articleId'],
+      where: { tenantId, day: { gte: since } },
+      _sum: { viewCount: true },
+    });
+    return groups
+      .map((g) => ({ articleId: g.articleId, views: g._sum.viewCount ?? 0 }))
+      .filter((g) => g.views > 0)
+      .sort((a, b) => b.views - a.views);
+  }
+
+  async getFeedbackTotalsByArticle(tenantId: string, since: Date): Promise<ArticleFeedbackTotal[]> {
+    const groups = await this.prisma.articleFeedback.groupBy({
+      by: ['articleId', 'helpful'],
+      where: { tenantId, createdAt: { gte: since } },
+      _count: { _all: true },
+    });
+    const byArticle = new Map<string, ArticleFeedbackTotal>();
+    for (const g of groups) {
+      const entry = byArticle.get(g.articleId) ?? { articleId: g.articleId, helpful: 0, total: 0 };
+      entry.total += g._count._all;
+      if (g.helpful) entry.helpful += g._count._all;
+      byArticle.set(g.articleId, entry);
+    }
+    return [...byArticle.values()];
+  }
+
+  async getNoResultSearchTerms(
+    tenantId: string,
+    since: Date,
+    limit: number
+  ): Promise<NoResultSearchTerm[]> {
+    const groups = await this.prisma.helpArticleSearchNoResultDaily.groupBy({
+      by: ['normalizedTerm'],
+      where: { tenantId, day: { gte: since } },
+      _sum: { searchCount: true },
+      orderBy: [{ _sum: { searchCount: 'desc' } }, { normalizedTerm: 'asc' }],
+      take: limit,
+    });
+    return groups
+      .map((g) => ({ term: g.normalizedTerm, searches: g._sum.searchCount ?? 0 }))
+      .filter((g) => g.searches > 0);
+  }
+
+  async countNoResultSearches(tenantId: string, since: Date): Promise<number> {
+    const agg = await this.prisma.helpArticleSearchNoResultDaily.aggregate({
+      where: { tenantId, day: { gte: since } },
       _sum: { searchCount: true },
     });
     return agg._sum.searchCount ?? 0;

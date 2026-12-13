@@ -1,7 +1,8 @@
 /**
  * Help Article Analytics Repository Port (IFC-304 PR A)
  *
- * Write-side contract for privacy-preserving help-article analytics.
+ * Contract for privacy-preserving help-article analytics: the write side (PR A)
+ * and the dashboard reads (PR B).
  * Implementation lives in the adapters layer
  * (`PrismaHelpArticleAnalyticsRepository`).
  *
@@ -42,6 +43,25 @@ export interface AnalyticsPurgeResult {
   totalPurged: number;
 }
 
+/** Views of one article summed over a window. */
+export interface ArticleViewTotal {
+  articleId: string;
+  views: number;
+}
+
+/** Feedback on one article, counted over a window. `total` includes the helpful ones. */
+export interface ArticleFeedbackTotal {
+  articleId: string;
+  helpful: number;
+  total: number;
+}
+
+/** A normalized search term that found nothing, summed over a window. */
+export interface NoResultSearchTerm {
+  term: string;
+  searches: number;
+}
+
 export interface HelpArticleAnalyticsRepository {
   /** Atomically (and, with a key, idempotently) record one article view. */
   recordArticleView(input: RecordArticleViewInput): Promise<RecordAnalyticsResult>;
@@ -54,6 +74,31 @@ export interface HelpArticleAnalyticsRepository {
 
   /** Total no-result searches for a normalized term in a tenant. */
   getSearchNoResultTotal(tenantId: string, normalizedTerm: string): Promise<number>;
+
+  /**
+   * Views per article for a tenant from `since` (UTC day, inclusive) on, most
+   * viewed first. Articles with no views in the window are left out.
+   */
+  getViewTotalsByArticle(tenantId: string, since: Date): Promise<ArticleViewTotal[]>;
+
+  /**
+   * Feedback per article for a tenant given from `since` on (articleFeedback
+   * rows). Articles with no feedback in the window are left out.
+   */
+  getFeedbackTotalsByArticle(tenantId: string, since: Date): Promise<ArticleFeedbackTotal[]>;
+
+  /**
+   * The most frequent no-result search terms of a tenant from `since` on, most
+   * frequent first (ties alphabetical), at most `limit` of them.
+   */
+  getNoResultSearchTerms(
+    tenantId: string,
+    since: Date,
+    limit: number
+  ): Promise<NoResultSearchTerm[]>;
+
+  /** Every no-result search of a tenant from `since` on, whatever the term. */
+  countNoResultSearches(tenantId: string, since: Date): Promise<number>;
 
   /**
    * Purge expired dedup rows and out-of-retention aggregates, in batches.

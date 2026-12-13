@@ -24,8 +24,9 @@ export { PrismaAIOutputReviewRepository } from './PrismaAIOutputReviewRepository
 export * from './PrismaChainVersionRepository';
 export * from './PrismaChainVersionAuditRepository';
 
-// Help Article Analytics (IFC-304 PR A)
+// Help Article Analytics (IFC-304)
 export * from './PrismaHelpArticleAnalyticsRepository';
+export * from './InMemoryHelpArticleAnalyticsRepository';
 
 // Activity Feed Repository (IFC-069)
 export * from './PrismaActivityFeedRepository';
