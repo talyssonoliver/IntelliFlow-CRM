@@ -1,0 +1,61 @@
+{
+  "ruthEmailsTab": "Skip to main content dashboard Dashboard group Leads handshake Deals task_alt Tasks smart_toy AI & Agents apps More expand_more search hourglass_empty Trial: 14d left notifications MO Maya Okafor expand_more home Dashboard chevron_right Leads Ruth Bellamy verified Qualify transform Convert to deal edit Edit call Log call push_pin more_vert RB Ruth Bellamy New Lead Cold mail EMAIL ruth.bellamy@customer-a.example.invalid call PHONE location_on LOCATION Add value Est. Value Not scored Lead Score — Open Rate 2 Touchpoints No address on file View Map LEAD OWNER MO Maya Okafor Administrator Overview Activity2 Tasks Notes1 Emails2 Files AI Insights edit_note attach_file format_bold list Ctrl+Enter to submit Log Activity Emails send Compose Replies drafted by Aurora Reply drafted by Aurora Re: Leaking kitchen tap and a boiler service, Ealing W5 Sent from your mailbox. mail Re: Leaking kitchen tap and a boiler service, Ealing W5 Sent 1m ago expand_more open_in_new mail Leaking kitchen tap and a boiler service, Ealing W5 Received 6 days ago expand_more open_in_new auto_awesome Lead IQ warning AI analysis not run yet Lead Score Not scored Not analyzed yet Engagement Not analyzed View Full Ana",
+  "ruthDraftCardStillShown": true,
+  "ruth390": {
+    "scrollWidth": 390,
+    "clientWidth": 390
+  },
+  "ruthActivityText": "Skip to main content Trial: 14d notifications MO expand_more menu home Dashboard chevron_right Leads Ruth Bellamy call Log call more_vert RB Ruth Bellamy New Lead Cold mail EMAIL ruth.bellamy@customer-a.example.invalid call PHONE location_on LOCATION Add value Est. Value Not scored Lead Score — Open Rate 2 Touchpoints No address on file View Map LEAD OWNER MO Maya Okafor Administrator Overview Activity2 Tasks Notes1 Emails2 Files AI Insights edit_note attach_file format_bold list Log Activity timeline Timeline dynamic_feed All Sources search 📋 All 📧 Emails 📞 Calls 📝 Notes 📅 Meetings Showing 2 of 2 activities mail Re: Leaking kitchen tap and a boiler service, Ealing W5 Reply drafted by Aurora • 1m ago expand_more expand_more See previous (1) auto_awesome Lead IQ warning AI analysis not run yet Lead Score Not scored Not analyzed yet Engagement Not analyzed View Full Analysis Tasks add + No tasks yet Stay organized by creating tasks with due dates and assignees. add Create a task or press T calendar_month Upcoming Appointments add MAR No appointments yet Schedule meetings, calls, or follow-ups to keep things on track. Notes add Email enquiry: Leaking kitchen tap and a boiler service, Ealing W5 System • 1h ago",
+  "priyaButtons": [
+    "Send",
+    "Edit",
+    "Dismiss"
+  ],
+  "priyaStillShowsCard": false,
+  "draftStatuses": "Ruth=SENT, Daniel=EDITED, Sam=DRAFT, Priya=DISMISSED, Jörg=DRAFT",
+  "sentRecords": "1",
+  "dashAfter-390": {
+    "count": "4 waiting for a reply",
+    "rows": [
+      "Daniel Osei Reply · waiting 3 days · Re: How much to replace a bathroom radiator? chevron_right",
+      "Sam Whitfield Reply · waiting 1 day · Re: Quick question chevron_right",
+      "Priya Nair Reply · waiting 6 hours · Re: Engineer never turned up today chevron_right",
+      "See leads waiting for a reply"
+    ]
+  },
+  "listAfter-390": {
+    "names": [
+      "Daniel Osei",
+      "Sam Whitfield",
+      "Priya Nair",
+      "Jörg Lindqvist"
+    ],
+    "total": "4",
+    "overflow": {
+      "scrollWidth": 390,
+      "clientWidth": 390
+    }
+  },
+  "dashAfter-desktop": {
+    "count": "4 waiting for a reply",
+    "rows": [
+      "Daniel Osei Reply · waiting 3 days · Re: How much to replace a bathroom radiator? chevron_right",
+      "Sam Whitfield Reply · waiting 1 day · Re: Quick question chevron_right",
+      "Priya Nair Reply · waiting 6 hours · Re: Engineer never turned up today chevron_right",
+      "See leads waiting for a reply"
+    ]
+  },
+  "listAfter-desktop": {
+    "names": [
+      "Daniel Osei",
+      "Sam Whitfield",
+      "Priya Nair",
+      "Jörg Lindqvist"
+    ],
+    "total": "4",
+    "overflow": {
+      "scrollWidth": 1440,
+      "clientWidth": 1440
+    }
+  }
+}

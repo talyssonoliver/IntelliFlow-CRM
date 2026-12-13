@@ -30,6 +30,7 @@ export * from './ChainVersionService';
 
 // Activity Feed Service (IFC-069)
 export * from './ActivityFeedService';
+export * from './ActivityFeedTelemetry';
 
 // Billing Domain Service (IFC-198)
 export * from './BillingDomainService';

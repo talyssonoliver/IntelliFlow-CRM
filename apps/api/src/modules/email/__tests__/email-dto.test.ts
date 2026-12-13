@@ -250,6 +250,37 @@ describe('replySyncState (MVP-001)', () => {
     expect(replySyncState({ kind: 'SMTP', grantedScopes: [] })).toBeNull();
   });
 
+  it('a personal Gmail address has no admin to ask: UNAVAILABLE_PERSONAL, not NEEDS_ADMIN_TRUST', () => {
+    const send = 'https://www.googleapis.com/auth/gmail.send';
+    for (const address of ['sam@gmail.com', 'Sam@GoogleMail.com']) {
+      expect(
+        replySyncState({ kind: 'GMAIL', grantedScopes: [send], accountAddress: address })
+      ).toBe('UNAVAILABLE_PERSONAL');
+    }
+    // The signed-in Google account decides; the send-from address is the fallback.
+    expect(
+      replySyncState({ kind: 'GMAIL', grantedScopes: [send], fromAddress: 'sam@gmail.com' })
+    ).toBe('UNAVAILABLE_PERSONAL');
+    expect(
+      replySyncState({
+        kind: 'GMAIL',
+        grantedScopes: [send],
+        accountAddress: 'owner@studio.example.invalid',
+        fromAddress: 'owner@studio.example.invalid',
+      })
+    ).toBe('NEEDS_ADMIN_TRUST');
+  });
+
+  it('a personal Gmail address that was granted read is simply ON', () => {
+    const scopes = [
+      'https://www.googleapis.com/auth/gmail.send',
+      'https://www.googleapis.com/auth/gmail.readonly',
+    ];
+    expect(
+      replySyncState({ kind: 'GMAIL', grantedScopes: scopes, accountAddress: 'sam@gmail.com' })
+    ).toBe('ON');
+  });
+
   it('a Gmail mailbox is ON with read-only, else waits for its Workspace admin (MVP-011)', () => {
     const send = 'https://www.googleapis.com/auth/gmail.send';
     const read = 'https://www.googleapis.com/auth/gmail.readonly';

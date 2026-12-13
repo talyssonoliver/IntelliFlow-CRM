@@ -127,6 +127,16 @@ describe('saveSmtpMailboxInputSchema', () => {
 });
 
 describe('OAuth inputs', () => {
+  it('accepts readCheck (Check again) as a boolean only', () => {
+    expect(
+      oauthStartInputSchema.parse({ provider: 'GMAIL', scope: 'USER', readCheck: true })
+    ).toMatchObject({ readCheck: true });
+    expect(
+      oauthStartInputSchema.safeParse({ provider: 'GMAIL', scope: 'USER', readCheck: 'yes' })
+        .success
+    ).toBe(false);
+  });
+
   it('accepts GMAIL and MICROSOFT providers for the user scope', () => {
     expect(oauthStartInputSchema.parse({ provider: 'GMAIL', scope: 'USER' })).toEqual({
       provider: 'GMAIL',

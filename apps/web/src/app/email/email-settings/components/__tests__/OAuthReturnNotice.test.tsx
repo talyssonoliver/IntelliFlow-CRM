@@ -35,6 +35,7 @@ describe('OAuthReturnNotice', () => {
     ['error=expired', 'The sign-in took too long. Start again from Connect.'],
     ['error=failed', 'The mailbox could not be connected. Try again, or set it up with SMTP.'],
     ['error=google-denied', 'its admin may need to trust Aurora first'],
+    ['error=google-still-blocked', 'has not trusted Aurora yet. Sending is unchanged'],
   ])('reports %s as an alert', (query, message) => {
     renderWith(query);
     expect(screen.getByRole('alert')).toHaveTextContent(message);
