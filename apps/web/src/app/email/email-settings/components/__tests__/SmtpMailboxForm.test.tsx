@@ -51,11 +51,21 @@ const smtpMailbox = (over: Partial<MailboxDto> = {}): MailboxDto => ({
   ...over,
 });
 
-function renderForm(mailbox: MailboxDto | null = null, scope: 'USER' | 'TENANT' = 'USER') {
+function renderForm(
+  mailbox: MailboxDto | null = null,
+  scope: 'USER' | 'TENANT' = 'USER',
+  extra: Partial<Parameters<typeof SmtpMailboxForm>[0]> = {}
+) {
   const onSaved = vi.fn();
   const onCancel = vi.fn();
   const utils = render(
-    <SmtpMailboxForm scope={scope} mailbox={mailbox} onSaved={onSaved} onCancel={onCancel} />
+    <SmtpMailboxForm
+      scope={scope}
+      mailbox={mailbox}
+      onSaved={onSaved}
+      onCancel={onCancel}
+      {...extra}
+    />
   );
   return { onSaved, onCancel, ...utils };
 }
@@ -160,6 +170,46 @@ describe('SmtpMailboxForm', () => {
     expect(screen.getByText(/This only sends mail/)).toBeInTheDocument();
     expect(screen.getByText(/end of December 2026/)).toBeInTheDocument();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('marks Outlook, Hotmail or Live "Not available yet" only while Microsoft sign-in is off', () => {
+    const { unmount } = renderForm();
+    expect(
+      within(
+        screen.getByRole('radio', { name: /^Outlook, Hotmail or Live/i }).closest('label')!
+      ).getByText('Not available yet')
+    ).toBeInTheDocument();
+    unmount();
+
+    renderForm(null, 'USER', { microsoftAvailable: true, onConnectMicrosoft: vi.fn() });
+    expect(screen.queryByText('Not available yet')).not.toBeInTheDocument();
+  });
+
+  it('offers Connect Microsoft for Outlook, Hotmail or Live once Microsoft is set up', () => {
+    const onConnectMicrosoft = vi.fn();
+    renderForm(null, 'USER', { microsoftAvailable: true, onConnectMicrosoft });
+    choose(/^Outlook, Hotmail or Live/i);
+    expect(screen.queryByText(/isn't available yet/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Microsoft' }));
+    expect(onConnectMicrosoft).toHaveBeenCalledTimes(1);
+  });
+
+  it('points a personal Microsoft address at Connect Microsoft when it is set up', () => {
+    renderForm(null, 'USER', { microsoftAvailable: true, onConnectMicrosoft: vi.fn() });
+    choose(/microsoft 365/i);
+    type('Email address', 'pat@outlook.com');
+    submit();
+    expect(screen.getByText(/Use Connect Microsoft instead\./)).toBeInTheDocument();
+    expect(screen.queryByText(/isn't available yet/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the not-yet wording for that address while Microsoft is off', () => {
+    renderForm();
+    choose(/microsoft 365/i);
+    type('Email address', 'pat@outlook.com');
+    submit();
+    expect(screen.getByText(/sign-in isn't available yet/)).toBeInTheDocument();
   });
 
   it('never asks for a password for Outlook, Hotmail or Live', () => {
