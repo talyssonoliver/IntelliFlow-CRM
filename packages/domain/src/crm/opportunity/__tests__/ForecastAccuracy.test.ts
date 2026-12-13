@@ -286,6 +286,75 @@ describe('trackForecastAccuracy: error and bias', () => {
   });
 });
 
+describe('trackForecastAccuracy: wins already booked at capture', () => {
+  const closed = (iso: string, wonValue: number) => ({
+    period: d('2026-10-01'),
+    wonValue,
+    closedAt: new Date(iso),
+  });
+
+  it('adds revenue already won before the snapshot to the forecast, which counts open deals only', () => {
+    // Tracking starts on 20 Oct: 10,000 is already won, the open pipeline says 5,000 more, and
+    // exactly 5,000 more is won. The forecast was right; it must not score as 10,000 out.
+    const report = trackForecastAccuracy({
+      snapshots: [snap('2026-10-01', '2026-10-20', 5000)],
+      adjustments: [],
+      closedWon: [
+        closed('2026-10-05T10:00:00.000Z', 10000),
+        closed('2026-10-25T10:00:00.000Z', 5000),
+      ],
+      now: NOW,
+    });
+    expect(report.first.rows[0]).toMatchObject({
+      forecast: 15000,
+      alreadyWon: 10000,
+      actual: 15000,
+      errorValue: 0,
+      errorPct: 0,
+    });
+    expect(report.first.summary).toMatchObject({ accuracy: 100, biasPct: 0 });
+  });
+
+  it('counts a win closed after the capture as won after it, not already booked', () => {
+    const report = trackForecastAccuracy({
+      snapshots: [snap('2026-10-01', '2026-10-20', 5000)],
+      adjustments: [],
+      closedWon: [closed('2026-10-20T06:00:01.000Z', 5000)],
+      now: NOW,
+    });
+    expect(report.first.rows[0]).toMatchObject({ forecast: 5000, alreadyWon: 0, errorValue: 0 });
+  });
+
+  it('puts an adjustment on the same footing', () => {
+    const report = trackForecastAccuracy({
+      snapshots: [snap('2026-10-01', '2026-10-20', 5000)],
+      adjustments: [
+        {
+          period: d('2026-10-01'),
+          createdAt: new Date('2026-10-20T05:00:00.000Z'),
+          adjustedValue: 4000,
+        },
+      ],
+      closedWon: [
+        closed('2026-10-05T10:00:00.000Z', 10000),
+        closed('2026-10-25T10:00:00.000Z', 4000),
+      ],
+      now: NOW,
+    });
+    expect(report.first.rows[0].adjusted).toEqual({ value: 14000, errorValue: 0, errorPct: 0 });
+  });
+
+  it('treats a win with no close time as won after the capture (nothing is booked early)', () => {
+    const report = trackForecastAccuracy({
+      snapshots: [snap('2026-10-01', '2026-09-05', 1200)],
+      adjustments: [],
+      closedWon: [{ period: d('2026-10-01'), wonValue: 1000 }],
+      now: NOW,
+    });
+    expect(report.first.rows[0]).toMatchObject({ forecast: 1200, alreadyWon: 0 });
+  });
+});
+
 describe('trackForecastAccuracy: adjusted forecasts', () => {
   const base = {
     snapshots: [snap('2026-10-01', '2026-09-05', 1200)],
@@ -307,7 +376,7 @@ describe('trackForecastAccuracy: adjusted forecasts', () => {
   it('compares the adjustment standing on the snapshot day with what was won', () => {
     const report = trackForecastAccuracy({
       ...base,
-      adjustments: [adj('2026-09-05T09:00:00.000Z', 1050)],
+      adjustments: [adj('2026-09-05T05:00:00.000Z', 1050)],
     });
     expect(report.first.rows[0].adjusted).toEqual({ value: 1050, errorValue: 50, errorPct: 5 });
     expect(report.first.adjustedSummary).toMatchObject({ periods: 1, accuracy: 95, biasPct: 5 });
@@ -321,6 +390,16 @@ describe('trackForecastAccuracy: adjusted forecasts', () => {
       adjustments: [adj('2026-09-01T09:00:00.000Z', 900), adj('2026-09-04T09:00:00.000Z', 1010)],
     });
     expect(report.first.rows[0].adjusted?.value).toBe(1010);
+  });
+
+  it('ignores an adjustment recorded after the snapshot was captured, even on the same day', () => {
+    // The snapshot is captured at 06:00. A 09:00 revision knows more than the snapshot did, so
+    // it must not be scored against it (codex review).
+    const report = trackForecastAccuracy({
+      ...base,
+      adjustments: [adj('2026-09-05T09:00:00.000Z', 1000), adj('2026-09-05T05:59:59.000Z', 1100)],
+    });
+    expect(report.first.rows[0].adjusted?.value).toBe(1100);
   });
 
   it('ignores an adjustment recorded after the snapshot day, so it cannot improve its own score', () => {
@@ -348,7 +427,7 @@ describe('trackForecastAccuracy: adjusted forecasts', () => {
   it('scores only the months that were adjusted in the adjusted summary', () => {
     const report = trackForecastAccuracy({
       snapshots: [snap('2026-09-01', '2026-08-05', 2000), snap('2026-10-01', '2026-09-05', 1200)],
-      adjustments: [adj('2026-09-05T09:00:00.000Z', 1000)],
+      adjustments: [adj('2026-09-05T05:00:00.000Z', 1000)],
       closedWon: [
         { period: d('2026-09-01'), wonValue: 1000 },
         { period: d('2026-10-01'), wonValue: 1000 },

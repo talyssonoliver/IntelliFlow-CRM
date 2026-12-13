@@ -48,6 +48,41 @@ describe('ForecastAccuracyCard', () => {
     expect(screen.getByRole('row', { name: /Nov 2026/ })).toHaveTextContent('-20%');
   });
 
+  it('says when part of a month was already won before the forecast was captured', () => {
+    render(
+      <ForecastAccuracyCard
+        accuracy={{
+          leadTime: 'first',
+          biasPct: 0,
+          rows: [
+            {
+              period: '2026-10-01',
+              forecast: 15000,
+              alreadyWon: 10000,
+              actual: 15000,
+              errorPct: 0,
+              adjusted: null,
+            },
+          ],
+        }}
+        formatMoney={money}
+      />
+    );
+    const october = screen.getByRole('row', { name: /Oct 2026/ });
+    expect(october).toHaveTextContent('£15,000');
+    expect(october).toHaveTextContent('incl. £10,000 already won');
+  });
+
+  it('adds no note when nothing was won before the capture', () => {
+    render(
+      <ForecastAccuracyCard
+        accuracy={{ leadTime: 'first', biasPct: 0, rows }}
+        formatMoney={money}
+      />
+    );
+    expect(screen.queryByText(/already won/)).not.toBeInTheDocument();
+  });
+
   it('names the lead time and which way the forecast leaned', () => {
     render(
       <ForecastAccuracyCard

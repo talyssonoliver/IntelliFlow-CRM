@@ -117,6 +117,12 @@ export interface ForecastAdjustmentInput {
 export interface ClosedWonInput {
   readonly period: Date;
   readonly wonValue: number;
+  /**
+   * When the deal(s) closed. A win closed before a snapshot was captured is revenue the snapshot
+   * (open deals only) could not contain, so it is added to that snapshot's forecast. Absent =
+   * counted as won after the capture.
+   */
+  readonly closedAt?: Date;
 }
 
 export interface AdjustedComparison {
@@ -131,7 +137,10 @@ export interface PeriodAccuracy {
   readonly leadTime: ForecastLeadTime;
   /** YYYY-MM-DD of the snapshot used. */
   readonly snapshotDay: string;
+  /** The snapshot's open pipeline forecast plus `alreadyWon`: a whole-month figure. */
   readonly forecast: number;
+  /** Revenue already won in the month when the snapshot was captured (open deals only are stored). */
+  readonly alreadyWon: number;
   readonly committed: number;
   readonly actual: number;
   readonly errorValue: number;
@@ -225,22 +234,35 @@ function pickSnapshot(
   return eligible.length > 0 ? eligible[eligible.length - 1] : null;
 }
 
-/** The adjustment standing by the end of the snapshot day: the latest one recorded by then. */
+/**
+ * The adjustment standing when the snapshot was captured: the latest one recorded no later than
+ * that instant. A revision made later the same day knows more than the snapshot did, so it must
+ * not be scored against it.
+ */
 function standingAdjustment(
   adjustments: readonly ForecastAdjustmentInput[],
   snapshot: ForecastSnapshotInput
 ): ForecastAdjustmentInput | null {
   const periodDay = forecastDay(snapshot.period);
-  const endOfSnapshotDay = snapshot.snapshotDay.getTime() + DAY_MS;
+  const capturedAt = snapshot.capturedAt.getTime();
   let standing: ForecastAdjustmentInput | null = null;
   for (const adjustment of adjustments) {
     if (forecastDay(adjustment.period) !== periodDay) continue;
-    if (adjustment.createdAt.getTime() >= endOfSnapshotDay) continue;
+    if (adjustment.createdAt.getTime() > capturedAt) continue;
     if (!standing || adjustment.createdAt.getTime() >= standing.createdAt.getTime()) {
       standing = adjustment;
     }
   }
   return standing;
+}
+
+/** Revenue closed strictly before `capturedAt` among the month's wins. */
+function wonBefore(wins: readonly ClosedWonInput[], capturedAt: Date): number {
+  let total = 0;
+  for (const win of wins) {
+    if (win.closedAt && win.closedAt.getTime() < capturedAt.getTime()) total += win.wonValue;
+  }
+  return roundTo(total, 2);
 }
 
 function summarise(pairs: ReadonlyArray<{ forecast: number; actual: number }>): AccuracySummary {
@@ -274,9 +296,11 @@ function buildLeadTimeReport(
   ownerId: string | null
 ): LeadTimeReport {
   const wonByPeriod = new Map<string, number>();
+  const closedWonByPeriod = new Map<string, ClosedWonInput[]>();
   for (const won of input.closedWon) {
     const key = forecastDay(won.period);
     wonByPeriod.set(key, (wonByPeriod.get(key) ?? 0) + won.wonValue);
+    closedWonByPeriod.set(key, [...(closedWonByPeriod.get(key) ?? []), won]);
   }
 
   const snapshotsByPeriod = new Map<string, ForecastSnapshotInput[]>();
@@ -300,22 +324,29 @@ function buildLeadTimeReport(
     if (!snapshot) continue;
 
     const actual = wonByPeriod.get(periodKey) ?? 0;
-    const errorValue = roundTo(snapshot.forecastValue - actual, 2);
+    // A snapshot holds open deals only. Revenue won before it was captured is part of the month's
+    // actual but could never be in the forecast, so it is added to the forecast (and to an
+    // adjustment, which is written on the same open-pipeline footing).
+    const alreadyWon = wonBefore(closedWonByPeriod.get(periodKey) ?? [], snapshot.capturedAt);
+    const forecast = roundTo(snapshot.forecastValue + alreadyWon, 2);
+    const errorValue = roundTo(forecast - actual, 2);
     const adjustment = standingAdjustment(input.adjustments, snapshot);
+    const adjustedTotal = adjustment ? roundTo(adjustment.adjustedValue + alreadyWon, 2) : 0;
     rows.push({
       period: periodKey,
       leadTime,
       snapshotDay: forecastDay(snapshot.snapshotDay),
-      forecast: snapshot.forecastValue,
+      forecast,
+      alreadyWon,
       committed: snapshot.committedValue,
       actual,
       errorValue,
       errorPct: errorPctOf(errorValue, actual),
       adjusted: adjustment
         ? {
-            value: adjustment.adjustedValue,
-            errorValue: roundTo(adjustment.adjustedValue - actual, 2),
-            errorPct: errorPctOf(adjustment.adjustedValue - actual, actual),
+            value: adjustedTotal,
+            errorValue: roundTo(adjustedTotal - actual, 2),
+            errorPct: errorPctOf(adjustedTotal - actual, actual),
           }
         : null,
     });

@@ -124,12 +124,19 @@ export async function loadTrackedAccuracy(
     }),
   ]);
 
-  const wonByPeriod = new Map<string, number>();
-  for (const deal of won ?? []) {
-    if (!deal.closedAt) continue;
-    const key = forecastDay(startOfForecastPeriod(deal.closedAt));
-    wonByPeriod.set(key, (wonByPeriod.get(key) ?? 0) + toNumber(deal.value));
-  }
+  // One entry per won deal, with its close time: the tracker needs it to tell what was already
+  // won when a snapshot was captured.
+  const closedWon = (won ?? []).flatMap((deal) =>
+    deal.closedAt
+      ? [
+          {
+            period: startOfForecastPeriod(deal.closedAt),
+            wonValue: toNumber(deal.value),
+            closedAt: deal.closedAt,
+          },
+        ]
+      : []
+  );
 
   const report = trackForecastAccuracy({
     snapshots: snapshots.map((s) => ({
@@ -145,10 +152,7 @@ export async function loadTrackedAccuracy(
       createdAt: a.createdAt,
       adjustedValue: toNumber(a.adjustedValue),
     })),
-    closedWon: [...wonByPeriod.entries()].map(([day, wonValue]) => ({
-      period: new Date(`${day}T00:00:00.000Z`),
-      wonValue,
-    })),
+    closedWon,
     now,
   });
   return toTrackedAccuracy(report);

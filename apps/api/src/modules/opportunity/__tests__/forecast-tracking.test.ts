@@ -81,7 +81,7 @@ describe('toTrackedAccuracy', () => {
       adjustments: [
         {
           period: d('2026-10-01'),
-          createdAt: new Date('2026-09-05T09:00:00.000Z'),
+          createdAt: new Date('2026-09-05T04:00:00.000Z'),
           adjustedValue: 1000,
         },
       ],
@@ -170,6 +170,21 @@ describe('loadTrackedAccuracy', () => {
     expect(tracked?.rows[0]).toMatchObject({ period: '2026-10-01', forecast: 1200, actual: 1000 });
   });
 
+  it('adds what was already won when the snapshot was captured to the forecast', async () => {
+    // Captured 20 Oct 05:00 with 5,000 of open pipeline; 10,000 closed on the 5th, 5,000 on the 25th.
+    const db = makeDb({
+      snapshots: [snapshot('2026-10-01', '2026-10-20', 5000)],
+      won: [
+        { value: '10000', closedAt: new Date('2026-10-05T10:00:00.000Z') },
+        { value: '5000', closedAt: new Date('2026-10-25T10:00:00.000Z') },
+      ],
+    });
+    const tracked = await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
+
+    expect(tracked?.rows[0]).toMatchObject({ forecast: 15000, alreadyWon: 10000, actual: 15000 });
+    expect(tracked?.accuracy).toBe(100);
+  });
+
   it("asks only for this tenant's won deals inside the closed months", async () => {
     const db = makeDb({ snapshots: [snapshot('2026-10-01', '2026-09-05', 1)] });
     await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
@@ -179,14 +194,14 @@ describe('loadTrackedAccuracy', () => {
     expect(db.forecastAdjustment.findMany.mock.calls[0][0].where.tenantId).toBe('ten-1');
   });
 
-  it('includes an adjustment standing on the snapshot day as the adjusted score', async () => {
+  it('includes the adjustment standing when the snapshot was captured as the adjusted score', async () => {
     const db = makeDb({
       snapshots: [snapshot('2026-10-01', '2026-09-05', 1200)],
       won: [{ value: '1000', closedAt: new Date('2026-10-05T00:00:00.000Z') }],
       adjustments: [
         {
           period: d('2026-10-01'),
-          createdAt: new Date('2026-09-05T08:00:00.000Z'),
+          createdAt: new Date('2026-09-05T04:00:00.000Z'),
           adjustedValue: { toString: () => '1000' },
         },
       ],

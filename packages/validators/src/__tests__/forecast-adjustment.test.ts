@@ -57,12 +57,23 @@ describe('forecast-adjustment validators (PG-079)', () => {
         -1,
         Number.NaN,
         Number.POSITIVE_INFINITY,
-        MAX_FORECAST_ADJUSTMENT_VALUE + 1,
+        MAX_FORECAST_ADJUSTMENT_VALUE + 1000,
       ]) {
         expect(
           recordForecastAdjustmentSchema.safeParse({ ...ok, adjustedValue: bad }).success
         ).toBe(false);
       }
+    });
+
+    it('accepts the last 99 cents of the DECIMAL(15,2) range and refuses the next whole unit', () => {
+      expect(
+        recordForecastAdjustmentSchema.safeParse({ ...ok, adjustedValue: 9_999_999_999_999.99 })
+          .success
+      ).toBe(true);
+      expect(
+        recordForecastAdjustmentSchema.safeParse({ ...ok, adjustedValue: 10_000_000_000_000 })
+          .success
+      ).toBe(false);
     });
   });
 });

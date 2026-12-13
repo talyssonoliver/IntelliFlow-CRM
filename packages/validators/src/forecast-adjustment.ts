@@ -4,7 +4,7 @@
 import { z } from 'zod';
 
 /** Largest value the DECIMAL(15,2) column holds. */
-export const MAX_FORECAST_ADJUSTMENT_VALUE = 9_999_999_999_999;
+export const MAX_FORECAST_ADJUSTMENT_VALUE = 9_999_999_999_999.99;
 export const MAX_FORECAST_ADJUSTMENT_REASON = 500;
 
 /** A forecast month as "YYYY-MM". */

@@ -20,7 +20,10 @@ import {
 
 export interface AccuracyRow {
   readonly period: string;
+  /** Open pipeline at capture plus what was already won that month. */
   readonly forecast: number;
+  /** Revenue already won in the month when the forecast was captured. */
+  readonly alreadyWon?: number;
   readonly actual: number;
   readonly errorPct: number | null;
   readonly adjusted: { readonly value: number; readonly errorPct: number | null } | null;
@@ -82,7 +85,14 @@ export function ForecastAccuracyCard({
                 <th scope="row" className="py-2 pr-4 font-medium">
                   {formatForecastMonth(row.period)}
                 </th>
-                <td className="py-2 pr-4">{formatMoney(row.forecast)}</td>
+                <td className="py-2 pr-4">
+                  {formatMoney(row.forecast)}
+                  {row.alreadyWon ? (
+                    <span className="block text-xs text-muted-foreground">
+                      incl. {formatMoney(row.alreadyWon)} already won
+                    </span>
+                  ) : null}
+                </td>
                 {anyAdjusted && (
                   <td className="py-2 pr-4">
                     {row.adjusted
