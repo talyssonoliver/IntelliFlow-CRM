@@ -228,3 +228,17 @@ describe('Sentry integration (sentry.ts)', () => {
     expect(ok).toBe(false);
   });
 });
+
+describe('survey link tokens (MVP-012)', () => {
+  it('scrubs the token from a public survey query URL, encoded or not', async () => {
+    const { scrubSensitiveUrl } = await import('./sentry.js');
+    const token = 'q'.repeat(43);
+    const encoded = `https://api.example.invalid/trpc/publicSurvey.get?batch=1&input=${encodeURIComponent(
+      JSON.stringify({ 0: { json: { token } } })
+    )}`;
+    expect(scrubSensitiveUrl(encoded)).not.toContain(token);
+    expect(scrubSensitiveUrl(encoded)).toContain('publicSurvey.get');
+    // Other procedures keep their query inputs untouched.
+    expect(scrubSensitiveUrl('/trpc/contact.list?input=abc')).toBe('/trpc/contact.list?input=abc');
+  });
+});

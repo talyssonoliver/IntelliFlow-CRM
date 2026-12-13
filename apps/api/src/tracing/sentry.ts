@@ -140,6 +140,8 @@ function getSentryConfig(): SentryConfig {
 const SENSITIVE_URL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/(\/webhooks\/task-automation\/)[^/?#\s]+/g, '$1***'],
   [/(apikey=)[^&#\s]+/gi, '$1***'],
+  // MVP-012: a public survey query carries the link token in its input parameter.
+  [/(publicSurvey\.[A-Za-z]+\?[^#\s]*?\binput=)[^&#\s]+/g, '$1***'],
 ];
 
 /** Replace secrets in a URL (or a `METHOD /path` string) with `***`. */
