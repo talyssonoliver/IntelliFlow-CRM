@@ -219,6 +219,27 @@ describe('verifyExtraction', () => {
     expect(out.work).toBeNull();
   });
 
+  it('does not take an address word for the start of a longer one ("Mill" is not "Millbank")', () => {
+    const wrong = verifyExtraction(
+      { ...raw, address: { value: '14 Mill Lane', quote: '14 Millbank Lane' } },
+      'Please come to 14 Millbank Lane, Leeds.'
+    );
+    expect(wrong.address).toBeNull();
+    const right = verifyExtraction(
+      { ...raw, address: { value: '14 Mill Lane', quote: '14 Mill Lane' } },
+      'Please come to 14 Mill Lane, Leeds.'
+    );
+    expect(right.address).toBe('14 Mill Lane');
+  });
+
+  it('still lets a work word be cut short, the one place a prefix is allowed', () => {
+    const out = verifyExtraction(
+      { ...raw, work: { value: 'rewire kitchen', quote: 'kitchen rewired' } },
+      'We need the kitchen rewired.'
+    );
+    expect(out.work).toBe('rewire kitchen');
+  });
+
   it('does not assemble an address from words and numbers that sit apart in the quote', () => {
     const quote = 'Flat 14 is cold; our builder Mill said Lane closures start in May';
     const out = verifyExtraction(

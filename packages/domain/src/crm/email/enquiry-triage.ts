@@ -302,11 +302,15 @@ function verifyField(
   // The email's own words for an amount or a date.
   if (SOURCE_WORDING_FIELDS.includes(field)) return sourceWording(emailText, quote);
   // Work and address: the value may be shorter than its quote, but every word of it must be in it
-  // (a word may be cut short, "rewire" for "rewired"; a number must match exactly).
+  // (a work word may be cut short, "rewire" for "rewired"; a number or an address word must match
+  // exactly).
   const quoted = wordsOf(quote);
   const words = wordsOf(value);
+  // The only prefix tolerance: the WORK description, where the model may shorten a word of the
+  // quote ("rewire" for "rewired"). An address word never is: "Mill" is not "Millbank".
+  const cutShort = field === 'work';
   const same = (q: string, w: string) =>
-    q === w || (!/\d/.test(w) && w.length >= 4 && q.startsWith(w));
+    q === w || (cutShort && !/\d/.test(w) && w.length >= 4 && q.startsWith(w));
   if (words.length === 0) return null;
   if (field === 'address') {
     // An address is a run of the quote's own words, in order: never one assembled from words and
