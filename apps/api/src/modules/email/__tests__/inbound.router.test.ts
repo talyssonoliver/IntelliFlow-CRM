@@ -325,6 +325,88 @@ Hello World`;
       expect(emails.map((e) => e.leadActivityId)).toEqual(['act-9', undefined]);
     });
 
+    describe('history of a lead or contact', () => {
+      const record = (id: string, extra: Record<string, unknown> = {}) => ({
+        id,
+        subject: id,
+        body: 'b',
+        fromEmail: 'a@example.invalid',
+        toEmail: 'b@example.invalid',
+        status: 'SENT',
+        userId: 'u1',
+        createdAt: new Date('2026-12-01T09:00:00Z'),
+        sentAt: new Date('2026-12-01T09:00:00Z'),
+        attachments: [],
+        metadata: {},
+        ...extra,
+      });
+
+      it('keeps archived mail and leaves out drafts, trash and spam', async () => {
+        (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+          record('plain'),
+          record('archived', { metadata: { isArchived: true } }),
+          record('draft', { metadata: { isDraft: true } }),
+          record('trashed', { metadata: { isTrashed: true } }),
+          record('spam', { metadata: { isSpam: true } }),
+        ]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(5);
+
+        const result = await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
+
+        expect(result.emails.map((e) => e.id)).toEqual(['plain', 'archived']);
+      });
+
+      it('says whether there is more and where the next page starts, in rows read', async () => {
+        (prismaMock.contact.findFirst as any).mockResolvedValue({ id: 'c-1' });
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+          record('a'),
+          record('b', { metadata: { isDraft: true } }),
+        ]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(7);
+
+        const result = await protectedCaller.listEmails({
+          contactId: 'c-1',
+          limit: 2,
+          offset: 2,
+        });
+
+        // Two rows were read (one a draft, not shown): the next page starts after both.
+        expect(result.emails).toHaveLength(1);
+        expect(result.hasMore).toBe(true);
+        expect(result.nextOffset).toBe(4);
+      });
+
+      it('reports no more on the last page', async () => {
+        (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([record('a')]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(1);
+
+        const result = await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
+
+        expect(result).toMatchObject({ hasMore: false, nextOffset: 1 });
+      });
+
+      it('tells which way each mail went, from the record itself', async () => {
+        (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+          record('out'),
+          record('in', { status: 'DELIVERED', userId: null }),
+          // A delivered mail that names the lead in To is still received when the CRM did not send it.
+          record('synced', { status: 'DELIVERED', userId: 'u1', metadata: { folder: 'inbox' } }),
+        ]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(3);
+
+        const { emails } = await protectedCaller.listEmails({
+          leadId: 'lead-1',
+          limit: 20,
+          offset: 0,
+        });
+
+        expect(emails.map((e) => e.direction)).toEqual(['outbound', 'inbound', 'inbound']);
+      });
+    });
+
     it('lists a contact mail through contactId, still inside the tenant', async () => {
       (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
       (prismaMock.emailRecord.count as any).mockResolvedValue(0);

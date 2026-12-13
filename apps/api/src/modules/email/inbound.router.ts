@@ -43,6 +43,7 @@ import {
 } from './email-access';
 import { sanitizeEmailHtml } from './email-html-sanitizer';
 import { dispatchUserMail } from './mailbox-sender';
+import { directionOf } from './email-direction';
 import { sendComposedEmail } from '../contact/reply-draft-compose';
 const InboundEmailParser = (adapters as any).InboundEmailParser;
 
@@ -141,6 +142,8 @@ export interface ParsedEmailResponse {
   threadId?: string;
   /** PG-084: the lead timeline entry this mail was logged as (Log to contact, sync, Compose). */
   leadActivityId?: string;
+  /** PG-084: which way the mail went, by the rule "Log to contact" uses (never guessed from To). */
+  direction: 'inbound' | 'outbound';
   isReply: boolean;
   isForward: boolean;
   isDraft: boolean;
@@ -192,6 +195,7 @@ export function mapEmailRecord(record: any): ParsedEmailResponse {
     threadId: metadata.threadId,
     leadActivityId:
       typeof metadata.leadActivityId === 'string' ? metadata.leadActivityId : undefined,
+    direction: directionOf(record),
     isReply: !!metadata.isReply,
     isForward: !!metadata.isForward,
     isDraft: !!metadata.isDraft,
@@ -421,6 +425,8 @@ export const inboundEmailRouter = createTRPCRouter({
       emails: ParsedEmailResponse[];
       total: number;
       hasMore: boolean;
+      /** PG-084: where the next page of a lead's or contact's mail starts (rows read, not shown). */
+      nextOffset?: number;
     }> => {
       const tenantId = (ctx as any).tenant.tenantId;
       const where: any = { tenantId };
@@ -486,6 +492,7 @@ export const inboundEmailRouter = createTRPCRouter({
 
       // For inbox: exclude archived, trashed, spam, and draft emails in app layer
       // (Prisma JSON path NOT filters have SQL NULL issues with missing keys)
+      const entityHistory = !input.folder && Boolean(input.leadId || input.contactId);
       const isInbox = !input.folder || input.folder.toLowerCase() === 'inbox';
       const filtered = isInbox
         ? emails.filter((e: any) => {
@@ -493,6 +500,22 @@ export const inboundEmailRouter = createTRPCRouter({
             return !meta.isArchived && !meta.isTrashed && !meta.isSpam && !meta.isDraft;
           })
         : emails;
+
+      // PG-084: the mail of one lead or contact is their history, paged by rows read: archived mail
+      // stays on it (only drafts, trash and spam are left out) and there is always a next page
+      // while rows remain.
+      if (entityHistory) {
+        const shown = emails.filter((e: any) => {
+          const meta = (e.metadata as Record<string, any>) ?? {};
+          return !meta.isTrashed && !meta.isSpam && !meta.isDraft;
+        });
+        return {
+          emails: shown.map(mapEmailRecord),
+          total,
+          hasMore: input.offset + emails.length < total,
+          nextOffset: input.offset + emails.length,
+        };
+      }
 
       return {
         emails: filtered.map(mapEmailRecord),

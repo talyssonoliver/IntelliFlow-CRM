@@ -8,7 +8,7 @@
  * With no records the page says so (the shared empty state); nothing is made up, and a failed
  * load is an error with a retry, never an empty list.
  */
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Card, EmptyState } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { formatRelativeTime } from '@/lib/leads/lead-format';
@@ -55,10 +55,49 @@ export function EntityEmailsPanel({
     { ...entity, limit: PAGE_SIZE, offset: 0 },
     { refetchOnMount: 'always' }
   );
-  const rows = useMemo(
-    () => entityEmailRows((query.data?.emails ?? []) as EntityEmail[], to),
-    [query.data, to]
-  );
+
+  // Older mail is read a page at a time, from where the last page stopped (rows read, which can
+  // be more than rows shown). A refreshed first page replaces what was loaded below it.
+  const [more, setMore] = useState<{
+    emails: EntityEmail[];
+    nextOffset: number;
+    hasMore: boolean;
+  } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
+  useEffect(() => {
+    setMore(null);
+    setMoreFailed(false);
+  }, [query.dataUpdatedAt]);
+  const first = query.data;
+  const hasMore = more ? more.hasMore : (first?.hasMore ?? false);
+  const nextOffset = more ? more.nextOffset : (first?.nextOffset ?? PAGE_SIZE);
+  const loadMore = async () => {
+    setLoadingMore(true);
+    setMoreFailed(false);
+    try {
+      const page = await utils.email.listEmails.fetch({
+        ...entity,
+        limit: PAGE_SIZE,
+        offset: nextOffset,
+      });
+      setMore((prev) => ({
+        emails: [...(prev?.emails ?? []), ...(page.emails as EntityEmail[])],
+        nextOffset: page.nextOffset ?? nextOffset + PAGE_SIZE,
+        hasMore: page.hasMore,
+      }));
+    } catch {
+      setMoreFailed(true);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+  const rows = useMemo(() => {
+    const all = [...(first?.emails ?? []), ...(more?.emails ?? [])] as EntityEmail[];
+    // A mail that arrived while older pages were read moves the pages by one: show it once.
+    const seen = new Set<string>();
+    return entityEmailRows(all.filter((e) => !seen.has(e.id) && seen.add(e.id)));
+  }, [first, more]);
 
   let list: ReactNode;
   if (query.isLoading) {
@@ -150,6 +189,25 @@ export function EntityEmailsPanel({
     ));
   }
 
+  const olderMail = hasMore && (
+    <div className="pt-1 text-center">
+      <button
+        type="button"
+        onClick={loadMore}
+        disabled={loadingMore}
+        aria-busy={loadingMore}
+        className="px-3 py-1.5 text-sm font-medium text-[#2a78f6] hover:bg-[#2a78f6]/10 rounded-lg disabled:opacity-50"
+      >
+        {loadingMore ? 'Loading...' : 'Show older emails'}
+      </button>
+      {moreFailed && (
+        <p role="alert" className="mt-1 text-sm text-slate-600">
+          Could not load older emails. Try again.
+        </p>
+      )}
+    </div>
+  );
+
   return (
     <Card className="p-6 max-sm:p-3">
       <div className="flex items-center justify-between mb-4">
@@ -168,7 +226,10 @@ export function EntityEmailsPanel({
         )}
       </div>
       {children && <div className="mb-4">{children}</div>}
-      <div className="space-y-3">{list}</div>
+      <div className="space-y-3">
+        {list}
+        {rows.length > 0 && olderMail}
+      </div>
       {to && (
         <EntityComposeSheet
           open={composeOpen}

@@ -1,9 +1,8 @@
 /**
  * PG-084: what a lead's or a contact's email list shows, built from the CRM's own email records
- * (`email.listEmails`), not from the activity timeline. A record carries no direction, so it is
- * read from who the mail was between: from the person's address means received; to or cc them
- * means sent; delivered mail that names neither (a synced inbox mail) reads as received, and
- * anything the CRM sent reads as sent.
+ * (`email.listEmails`), not from the activity timeline. Which way a mail went comes from the API
+ * (the rule "Log to contact" uses: who sent it, never whether the person is among the
+ * recipients), so a mail received with the person in To or Cc is not shown as sent.
  */
 import type { EmailBodyAttachment } from '@/components/email/EmailBody';
 
@@ -13,9 +12,7 @@ export type EntityEmailDirection = 'inbound' | 'outbound';
 export interface EntityEmail {
   id: string;
   subject: string;
-  from: { address: string; name?: string };
-  to: Array<{ address: string }>;
-  cc?: Array<{ address: string }>;
+  direction: EntityEmailDirection;
   htmlBody?: string;
   textBody?: string;
   attachments?: EmailBodyAttachment[];
@@ -38,19 +35,6 @@ export interface EntityEmailRow {
   activityId: string | null;
 }
 
-const norm = (address: string): string => address.trim().toLowerCase();
-
-function directionOf(email: EntityEmail, entityAddress: string | null): EntityEmailDirection {
-  if (entityAddress) {
-    if (norm(email.from.address) === entityAddress) return 'inbound';
-    const addressed = [...email.to, ...(email.cc ?? [])].some(
-      (a) => norm(a.address) === entityAddress
-    );
-    if (addressed) return 'outbound';
-  }
-  return email.status === 'DELIVERED' ? 'inbound' : 'outbound';
-}
-
 /** The badge on a row. */
 export function entityEmailLabel(direction: EntityEmailDirection, status: string): string {
   if (direction === 'inbound') return 'Received';
@@ -60,23 +44,16 @@ export function entityEmailLabel(direction: EntityEmailDirection, status: string
   return 'Sent';
 }
 
-export function entityEmailRows(
-  emails: readonly EntityEmail[],
-  entityAddress: string | null | undefined
-): EntityEmailRow[] {
-  const address = entityAddress?.trim() ? norm(entityAddress) : null;
-  return emails.map((email) => {
-    const direction = directionOf(email, address);
-    return {
-      id: email.id,
-      subject: email.subject.trim() || '(No subject)',
-      direction,
-      label: entityEmailLabel(direction, email.status),
-      sentAt: email.receivedAt,
-      htmlBody: email.htmlBody,
-      textBody: email.textBody,
-      attachments: email.attachments ?? [],
-      activityId: email.leadActivityId ?? null,
-    };
-  });
+export function entityEmailRows(emails: readonly EntityEmail[]): EntityEmailRow[] {
+  return emails.map((email) => ({
+    id: email.id,
+    subject: email.subject.trim() || '(No subject)',
+    direction: email.direction,
+    label: entityEmailLabel(email.direction, email.status),
+    sentAt: email.receivedAt,
+    htmlBody: email.htmlBody,
+    textBody: email.textBody,
+    attachments: email.attachments ?? [],
+    activityId: email.leadActivityId ?? null,
+  }));
 }

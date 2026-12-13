@@ -5,18 +5,19 @@
  * states. No record means no row: nothing is made up.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
-const { query, invalidate, listEmails } = vi.hoisted(() => ({
+const { query, invalidate, fetchPage, listEmails } = vi.hoisted(() => ({
   query: { current: {} as Record<string, unknown> },
   invalidate: vi.fn(async () => undefined),
+  fetchPage: vi.fn(),
   listEmails: vi.fn(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ email: { listEmails: { invalidate } } }),
+    useUtils: () => ({ email: { listEmails: { invalidate, fetch: fetchPage } } }),
     email: {
       listEmails: {
         useQuery: (input: unknown, opts: unknown) => {
@@ -90,8 +91,7 @@ const ADA = 'ada@example.invalid';
 const mail = (over: Record<string, unknown> = {}) => ({
   id: 'e1',
   subject: 'Proposal',
-  from: { address: 'me@acme.example.invalid' },
-  to: [{ address: ADA }],
+  direction: 'outbound',
   status: 'SENT',
   receivedAt: '2026-12-01T09:00:00.000Z',
   htmlBody: '<p>Hi</p>',
@@ -133,7 +133,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
     query.current = {
       data: {
         emails: [
-          mail({ id: 'in', subject: 'Re: Proposal', from: { address: ADA }, status: 'DELIVERED' }),
+          mail({ id: 'in', subject: 'Re: Proposal', direction: 'inbound', status: 'DELIVERED' }),
           mail({ id: 'out', status: 'OPENED' }),
         ],
       },
@@ -209,6 +209,58 @@ describe('EntityEmailsPanel (PG-084)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Compose/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Sent' }));
     expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+
+  describe('older mail', () => {
+    const page = (ids: string[], hasMore: boolean, nextOffset: number) => ({
+      data: { emails: ids.map((id) => mail({ id, subject: `Mail ${id}` })), hasMore, nextOffset },
+      isLoading: false,
+      isError: false,
+      dataUpdatedAt: 1,
+    });
+
+    it('offers nothing more when the history fits on one page', () => {
+      query.current = page(['a'], false, 1);
+      renderPanel();
+      expect(screen.queryByRole('button', { name: 'Show older emails' })).not.toBeInTheDocument();
+    });
+
+    it('reads the next page from where the last stopped and adds it below, without repeats', async () => {
+      query.current = page(['a', 'b'], true, 3);
+      fetchPage.mockResolvedValueOnce({
+        emails: [mail({ id: 'b', subject: 'Mail b' }), mail({ id: 'c', subject: 'Mail c' })],
+        hasMore: false,
+        nextOffset: 5,
+      });
+      renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      expect(await screen.findByText('Mail c')).toBeInTheDocument();
+      expect(fetchPage).toHaveBeenCalledWith({ leadId: 'lead-1', limit: 50, offset: 3 });
+      expect(screen.getAllByText('Mail b')).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: 'Show older emails' })).not.toBeInTheDocument();
+    });
+
+    it('keeps going from the new offset while there is more', async () => {
+      query.current = page(['a'], true, 1);
+      fetchPage
+        .mockResolvedValueOnce({ emails: [mail({ id: 'b' })], hasMore: true, nextOffset: 2 })
+        .mockResolvedValueOnce({ emails: [mail({ id: 'c' })], hasMore: false });
+      renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Show older emails' }));
+      await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
+      expect(fetchPage).toHaveBeenLastCalledWith({ leadId: 'lead-1', limit: 50, offset: 2 });
+    });
+
+    it('says when older mail could not be loaded, keeps what is shown and lets the user retry', async () => {
+      query.current = page(['a'], true, 1);
+      fetchPage.mockRejectedValueOnce(new Error('network'));
+      renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not load older emails');
+      expect(screen.getByText('Mail a')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Show older emails' })).toBeEnabled();
+    });
   });
 
   it('shows the empty state with a Compose action, and nothing invented, when there is no mail', () => {
