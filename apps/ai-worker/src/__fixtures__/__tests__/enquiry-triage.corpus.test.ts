@@ -56,6 +56,23 @@ describe('enquiry triage corpus', () => {
     expect(rejected).toEqual([]);
   });
 
+  it('scores a shortened work answer the verifier keeps as right', () => {
+    const SMALL = new Set(['a', 'an', 'the', 'and', 'of', 'to', 'our', 'my', 'one']);
+    const wrong = ENQUIRY_TRIAGE_CORPUS.flatMap((m) => {
+      const work = m.expected.details?.work;
+      if (!work) return [];
+      const short = work
+        .split(/\s+/)
+        .filter((w) => !SMALL.has(w.toLowerCase()))
+        .join(' ');
+      const raw = Object.fromEntries(EXTRACTION_FIELDS.map((f) => [f, null])) as RawExtraction;
+      raw.work = { value: short, quote: work };
+      const kept = verifyExtraction(raw, `${m.subject}\n${m.body}`).work;
+      return kept && valueMatches(kept, work) ? [] : [`${m.id}: ${short}`];
+    });
+    expect(wrong).toEqual([]);
+  });
+
   it('covers several languages', () => {
     const ids = ENQUIRY_TRIAGE_CORPUS.map((m) => m.id);
     for (const lang of ['es', 'pt', 'fr', 'pl'])

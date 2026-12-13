@@ -63,10 +63,41 @@ export interface EvalReport {
 const ratio = (n: number, d: number): number | null => (d === 0 ? null : n / d);
 const squash = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
 
+/** Words that carry no part of the job, so an answer may add or drop them. */
+const SMALL_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'for', 'our', 'my', 'one']);
+
+const contentWords = (v: string): string[] =>
+  v
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length > 0 && !SMALL_WORDS.has(w));
+
+/**
+ * The same word, or the same word cut short ("rewire" for "rewired"), as the extraction verifier
+ * allows for work: only a word of 4+ letters with no digit may be shortened.
+ */
+const sameWord = (a: string, b: string): boolean => {
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return short.length >= 4 && !/\d/.test(short) && long.startsWith(short);
+};
+
+/**
+ * Work answers match when every content word of the shorter one is in the longer one, so an answer
+ * the verifier keeps (it may drop "a" or shorten a word of the email) is not marked wrong.
+ */
+function workWordsMatch(got: string, stated: string): boolean {
+  const g = contentWords(got);
+  const s = contentWords(stated);
+  if (g.length === 0 || s.length === 0) return false;
+  const [fewer, more] = g.length <= s.length ? [g, s] : [s, g];
+  return fewer.every((w) => more.some((m) => sameWord(w, m)));
+}
+
 /**
  * A returned value matches the stated one. Phone and postcode must be equal once whitespace and
  * punctuation are removed and case is folded (a number that merely contains the stated one is
- * wrong); the work may contain the stated words or be contained by them.
+ * wrong); the work may contain the stated words or be contained by them, small words aside.
  */
 export function valueMatches(
   got: string | null | undefined,
@@ -78,7 +109,7 @@ export function valueMatches(
   const s = squash(stated);
   if (g.length === 0 || s.length === 0) return false;
   if (field === 'phone' || field === 'postcode') return g === s;
-  return g.includes(s) || s.includes(g);
+  return g.includes(s) || s.includes(g) || workWordsMatch(got, stated);
 }
 
 function emptyConfusionRow(): Record<TriageClass | 'needs_look', number> {

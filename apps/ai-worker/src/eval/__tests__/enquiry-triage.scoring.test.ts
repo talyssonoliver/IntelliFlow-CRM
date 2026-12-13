@@ -50,6 +50,26 @@ describe('valueMatches', () => {
     expect(valueMatches('sw1a1aa', 'SW1A 1AA', 'postcode')).toBe(true);
     expect(valueMatches('(07700) 900-123', '07700 900123', 'phone')).toBe(true);
   });
+  it('accepts a work answer with the stated words, small words aside', () => {
+    // The verifier keeps a work value whose words all occur in its quote, so it may drop "a" or
+    // shorten a word ("rewire" for "rewired"): the scorer must not mark that answer wrong.
+    const stated = 'full rewire and a new consumer unit';
+    expect(valueMatches('full rewire and new consumer unit', stated)).toBe(true);
+    expect(valueMatches('Full rewire, new consumer unit', stated)).toBe(true);
+    expect(
+      valueMatches(
+        'replacing the flat roof over the garage',
+        'replacing the flat roof over our garage'
+      )
+    ).toBe(true);
+  });
+  it('rejects a work answer about a different job or missing a stated word', () => {
+    expect(valueMatches('new boiler', 'full rewire and a new consumer unit')).toBe(false);
+    expect(
+      valueMatches('full rewire and new fuse box', 'full rewire and a new consumer unit')
+    ).toBe(false);
+    expect(valueMatches('the and a', 'full rewire')).toBe(false);
+  });
   it('needs a phone or postcode to be equal, not merely to contain the stated one', () => {
     expect(valueMatches('07700 9001234', '07700 900123', 'phone')).toBe(false);
     expect(valueMatches('SW1A 1AAB', 'SW1A 1AA', 'postcode')).toBe(false);
