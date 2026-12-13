@@ -589,6 +589,25 @@ export function buildWinRateTrend(
 /** dealForecast input: the opportunity's record id (a cuid). */
 const dealForecastInputSchema = z.object({ id: recordIdSchema });
 
+/**
+ * MVP-012: queues the NPS survey for deals that just moved into CLOSED_WON, whichever mutation
+ * moved them (moveStage, update, bulkUpdateStage). One deal at a time in the background, so two
+ * deals of one contact cannot both pass the 30-day throttle, and it never delays or fails the call.
+ */
+function queueSurveysForWonDeals(ctx: Context, tenantId: string, ids: string[]): void {
+  if (ids.length === 0) return;
+  (async () => {
+    for (const id of ids) {
+      await queueSurveyForWonDeal(
+        ctx.prismaWithTenant as unknown as SurveyDb,
+        ctx.adapters?.notificationService,
+        tenantId,
+        id
+      );
+    }
+  })().catch((err) => console.error('[opportunity.router] Survey queue failed:', err));
+}
+
 export const opportunityRouter = createTRPCRouter({
   /**
    * Create a new opportunity
@@ -956,6 +975,11 @@ export const opportunityRouter = createTRPCRouter({
       );
     }
 
+    // MVP-012: an edit that wins the deal queues the survey, as the stage move does.
+    if (before && before.stage !== 'CLOSED_WON' && result.value.stage === 'CLOSED_WON') {
+      queueSurveysForWonDeals(ctx, typedCtx.tenant.tenantId, [id]);
+    }
+
     // IFC-281: Fire-and-forget audit logging
     const auditLogger = getAuditLogger(ctx.prisma);
     auditLogger
@@ -1162,12 +1186,7 @@ export const opportunityRouter = createTRPCRouter({
 
     // MVP-012: a won deal queues a satisfaction survey (tenant switch, one per contact per 30 days).
     if (input.targetStage === 'CLOSED_WON' && previousStage !== 'CLOSED_WON') {
-      queueSurveyForWonDeal(
-        ctx.prismaWithTenant as unknown as SurveyDb,
-        ctx.adapters?.notificationService,
-        typedCtx.tenant.tenantId,
-        input.id
-      ).catch((err) => console.error('[opportunity.router] Survey queue failed:', err));
+      queueSurveysForWonDeals(ctx, typedCtx.tenant.tenantId, [input.id]);
     }
 
     return mapOpportunityToResponse(result.value);
@@ -1582,10 +1601,24 @@ export const opportunityRouter = createTRPCRouter({
     // Dedupe IDs before the in: query
     const uniqueIds = [...new Set(input.ids)];
 
+    // MVP-012: remember which deals were not yet won, to survey only those.
+    const notYetWon =
+      input.stage === 'CLOSED_WON'
+        ? (
+            await ctx.prismaWithTenant.opportunity.findMany({
+              where: { id: { in: uniqueIds }, tenantId, deletedAt: null },
+              select: { id: true, stage: true },
+            })
+          )
+            .filter((deal) => deal.stage !== 'CLOSED_WON')
+            .map((deal) => deal.id)
+        : [];
+
     const result = await ctx.prismaWithTenant.opportunity.updateMany({
       where: { id: { in: uniqueIds }, tenantId, deletedAt: null },
       data: { stage: input.stage },
     });
+    queueSurveysForWonDeals(ctx, tenantId, notYetWon);
 
     // IFC-281: Fire-and-forget audit logging
     const auditLogger = getAuditLogger(ctx.prisma);
