@@ -63,13 +63,6 @@ export interface MailboxConnectionProps {
   googleClientId?: string | null;
 }
 
-/** Google refused reading for this mailbox (an untrusting Workspace domain, or a personal address). */
-function readBlocked(mailbox: MailboxDto | null): boolean {
-  return (
-    mailbox?.replySync === 'NEEDS_ADMIN_TRUST' || mailbox?.replySync === 'UNAVAILABLE_PERSONAL'
-  );
-}
-
 /** Google Calendar line under a healthy mailbox: the reconnect card, or when it last synced. */
 function CalendarSyncSection({
   mailbox,
@@ -296,7 +289,7 @@ export function MailboxConnection({
       {connected &&
         !broken &&
         mailbox?.calendarAccess === 'NOT_GRANTED' &&
-        !readBlocked(mailbox) && (
+        mailbox.replySync !== 'NEEDS_ADMIN_TRUST' && (
           <GoogleCalendarAccess
             idPrefix={prefix}
             onConnect={providersAvailable.GMAIL ? () => void startOAuth('GMAIL') : undefined}
