@@ -264,7 +264,7 @@ export const dealActionProcedures = {
     const automation = await loadDocumentAutomation(ctx as never);
     const filename = normalizeFilename(input.filename, automation);
 
-    const orchestrator = ctx.container!.get<IngestionOrchestrator>('IngestionOrchestrator');
+    const orchestrator = ctx.container!.get<IngestionOrchestrator>('ingestionOrchestrator');
     const result = await orchestrator.ingestFile(fileBuffer, {
       tenantId: tenant.tenantId,
       filename,

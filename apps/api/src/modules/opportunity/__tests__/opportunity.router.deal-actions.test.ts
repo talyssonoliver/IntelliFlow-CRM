@@ -76,7 +76,10 @@ describe('opportunity deal actions (PG-074)', () => {
     loadPolicies.mockResolvedValue({ general: { allowedMimeTypes: [], maxUploadSizeMb: 25 } });
     orchestrator.ingestFile.mockResolvedValue({ success: true, documentId: 'doc-1' });
     (ctx.container!.get as any).mockImplementation((name: string) => {
-      if (name === 'IngestionOrchestrator') return orchestrator;
+      // The real container registers it camelCase and THROWS for any other name (container.ts get()).
+      if (name === 'ingestionOrchestrator') return orchestrator;
+      if (name === 'IngestionOrchestrator')
+        throw new Error("Service 'IngestionOrchestrator' not found in container.");
       return name === 'moduleAccess'
         ? { isModuleEnabled: async () => true, getEnabledModules: async () => [] }
         : undefined;
@@ -413,6 +416,18 @@ describe('opportunity deal actions (PG-074)', () => {
       expect(enqueueProcessing).toHaveBeenCalledWith(
         expect.objectContaining({ documentId: 'doc-1', tenantId: TENANT })
       );
+    });
+
+    it('asks the container for the orchestrator under the name it is registered with', async () => {
+      db.dealFile.create.mockResolvedValue({ id: 'f1' });
+      await caller.attachFile({
+        opportunityId: OPP,
+        filename: 'proposal.pdf',
+        mimeType: 'application/pdf',
+        content: b64('hello world'),
+      });
+      expect(ctx.container!.get).toHaveBeenCalledWith('ingestionOrchestrator');
+      expect(ctx.container!.get).not.toHaveBeenCalledWith('IngestionOrchestrator');
     });
 
     it('maps the MIME type to a file type and formats larger sizes', async () => {
