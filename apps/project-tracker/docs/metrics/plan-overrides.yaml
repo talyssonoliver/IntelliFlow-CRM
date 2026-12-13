@@ -4263,3 +4263,8 @@ IFC-338:
     - 'A handler failure reaches the outbox retry and dead-letter path, never only a log line'
     - 'Notifications respect the user notification settings (deal_stage_changed, deal_won, deal_lost)'
   notes: 'Follow-up to IFC-283 found by the S-0717 review'
+
+PG-081:
+  override_deps_remove:
+    - PG-080 # Activities (Sprint 38): the task list does not need the activity feed
+  notes: 'CROSS-SPRINT FIX: PG-081 moved to Sprint 26 (owner 30/11); the PG-080 (Sprint 38) dependency is deferred.'

@@ -16,6 +16,8 @@ export interface TaskDetailData {
   readonly dueDate: DateStringNull;
   readonly priority: TaskPriority;
   readonly status: TaskStatus;
+  /** Minutes before the due date the task reminds: null = tenant default, 0 = off. */
+  readonly reminderMinutesBefore?: number | null;
   readonly ownerId: string;
   readonly owner: { id: string; email: string; name: string | null };
   readonly lead: {
