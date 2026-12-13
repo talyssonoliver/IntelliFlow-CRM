@@ -57,7 +57,7 @@ export const EXPORTED_COLUMN_EXCLUSIONS: Readonly<Record<string, readonly string
   CallRecord: ['recordingUrl'],
   // A survey's answer-link token (MVP-012): the hash would let anyone holding the archive test
   // tokens, and the expiry and use times only describe that link. The answers are exported.
-  FeedbackSurvey: ['tokenHash', 'tokenExpiresAt', 'tokenUsedAt'],
+  FeedbackSurvey: ['tokenHash', 'tokenExpiresAt', 'tokenUsedAt', 'unsubscribeTokenHash'],
   // The customer's own automation rules are theirs; only the webhook credentials stay out.
   TaskAutomationRule: [
     'webhookTokenHash',

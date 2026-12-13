@@ -39,6 +39,7 @@ const SEND_REFUSED_MESSAGE = {
   no_email: 'This contact has no email address.',
   restricted: 'This contact asked us to restrict use of their data, so no survey was sent.',
   throttled: 'This contact had a survey recently.',
+  unsubscribed: 'This contact unsubscribed from surveys, so no survey was sent.',
 } as const;
 
 export const feedbackSurveyRouter = createTRPCRouter({
@@ -153,7 +154,7 @@ export const feedbackSurveyRouter = createTRPCRouter({
     return { surveyId: result.surveyId, delivered: result.delivered };
   }),
 
-  /** The tenant's automatic-survey switches (no row: both on). */
+  /** The tenant's automatic-survey switches (no row: both off). */
   getSettings: tenantProcedure.query(async ({ ctx }) =>
     loadSurveySettings(ctx.prismaWithTenant as unknown as SurveyDb, ctx.tenant.tenantId)
   ),

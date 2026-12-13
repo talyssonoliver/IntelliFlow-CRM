@@ -185,6 +185,7 @@ model Tenant {
   dealTags               DealTag[]                @ignore
   dealAutomationSettings DealAutomationSetting[]  @ignore
   feedbackSurveySettings FeedbackSurveySetting[]  @ignore
+  feedbackSurveyOptOuts  FeedbackSurveyOptOut[]   @ignore
   ticketDuplicateRules   TicketDuplicateRule[]    @ignore
   ticketRequiredFields   TicketRequiredField[]    @ignore
   ticketTags             TicketTag[]              @ignore
@@ -5235,6 +5236,8 @@ model FeedbackSurvey {
   tokenExpiresAt DateTime?
   /// MVP-012 — set once, atomically, when the answer is stored; a second answer is refused.
   tokenUsedAt DateTime?
+  /// MVP-012 — SHA-256 hex of the token in the email's unsubscribe link. No expiry: an old email must still work.
+  unsubscribeTokenHash String? @unique
   accountId   String?
   /// MVP-012 — what queued the survey: MANUAL, DEAL_WON or TICKET_RESOLVED.
   trigger     String   @default("MANUAL")
@@ -5254,11 +5257,12 @@ model FeedbackSurvey {
   @@map("feedback_surveys")
 }
 
-/// MVP-012 — per-tenant switches for the automatic surveys. No row = both ON (owner rule: defaults on).
+/// MVP-012 — per-tenant switches for the automatic surveys. No row = both OFF (owner ruling: surveys
+/// stay off until a tenant enables them).
 model FeedbackSurveySetting {
   id                       String   @id @default(cuid())
-  autoSendOnDealWon        Boolean  @default(true)
-  autoSendOnTicketResolved Boolean  @default(true)
+  autoSendOnDealWon        Boolean  @default(false)
+  autoSendOnTicketResolved Boolean  @default(false)
   createdAt                DateTime @default(now())
   updatedAt                DateTime @updatedAt
 
@@ -5266,6 +5270,21 @@ model FeedbackSurveySetting {
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@map("feedback_survey_settings")
+}
+
+/// MVP-012 — an address that used the unsubscribe link in a survey email. No survey (manual or
+/// automatic) goes to it again for this tenant. Stored lower-cased (SQL CHECK), like email_suppressions;
+/// kept apart from it because that table also stops all one-to-one mail to the address.
+model FeedbackSurveyOptOut {
+  id        String   @id @default(cuid())
+  email     String   @db.VarChar(320)
+  createdAt DateTime @default(now())
+
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, email])
+  @@map("feedback_survey_optouts")
 }
 
 enum FeedbackType {

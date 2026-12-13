@@ -46,6 +46,7 @@ function staffCtx(overrides: Record<string, unknown> = {}) {
       ]),
     },
     processingRestriction: { findFirst: vi.fn(async () => null) },
+    feedbackSurveyOptOut: { findFirst: vi.fn(async () => null) },
     feedbackSurveySetting: {
       findUnique: vi.fn(async () => null),
       upsert: vi.fn(async () => ({})),
@@ -138,11 +139,11 @@ describe('feedbackSurvey.send', () => {
 });
 
 describe('feedbackSurvey settings', () => {
-  it('defaults both switches ON when the tenant has no row', async () => {
+  it('defaults both switches OFF when the tenant has no row', async () => {
     const caller = feedbackSurveyRouter.createCaller(staffCtx());
     expect(await caller.getSettings()).toEqual({
-      autoSendOnDealWon: true,
-      autoSendOnTicketResolved: true,
+      autoSendOnDealWon: false,
+      autoSendOnTicketResolved: false,
     });
   });
 
@@ -155,6 +156,50 @@ describe('feedbackSurvey settings', () => {
       create: { tenantId: TENANT, autoSendOnDealWon: false, autoSendOnTicketResolved: true },
       update: { autoSendOnDealWon: false, autoSendOnTicketResolved: true },
     });
+  });
+});
+
+describe('publicSurvey.unsubscribe', () => {
+  const unsubRow = { id: 's1', tenantId: TENANT, contactEmail: 'Mara@Example.invalid' };
+
+  function ctxFor(found: unknown) {
+    const prisma = {
+      feedbackSurvey: {
+        findUnique: vi.fn(async ({ where }: any) =>
+          found && where.unsubscribeTokenHash === hashSurveyToken(TOKEN) ? found : null
+        ),
+      },
+      feedbackSurveyOptOut: { upsert: vi.fn(async () => ({})) },
+    };
+    return {
+      prisma,
+      ctx: {
+        prisma,
+        req: new Request('http://x', { headers: { 'x-forwarded-for': '8.8.8.8' } }),
+      } as any,
+    };
+  }
+
+  beforeEach(() => surveySubmitLimiter.reset());
+
+  it('records the opt-out for the survey tenant and the lower-cased address', async () => {
+    const { ctx, prisma } = ctxFor(unsubRow);
+    expect(await publicSurveyRouter.createCaller(ctx).unsubscribe({ token: TOKEN })).toEqual({
+      status: 'ok',
+    });
+    expect(prisma.feedbackSurveyOptOut.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { tenantId_email: { tenantId: TENANT, email: 'mara@example.invalid' } },
+      })
+    );
+  });
+
+  it('an unknown token answers invalid and writes nothing; body tenant ids are refused', async () => {
+    const { ctx, prisma } = ctxFor(null);
+    const caller = publicSurveyRouter.createCaller(ctx);
+    expect(await caller.unsubscribe({ token: TOKEN })).toEqual({ status: 'invalid' });
+    await expect(caller.unsubscribe({ token: TOKEN, tenantId: 'x' } as any)).rejects.toThrow();
+    expect(prisma.feedbackSurveyOptOut.upsert).not.toHaveBeenCalled();
   });
 });
 

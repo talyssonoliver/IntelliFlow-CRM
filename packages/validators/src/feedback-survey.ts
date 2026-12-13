@@ -56,3 +56,8 @@ export const publicSurveySubmitSchema = z
   .strict();
 
 export type PublicSurveySubmitInput = z.infer<typeof publicSurveySubmitSchema>;
+
+/** The unsubscribe link carries its own token: strict, so a visitor can never name a tenant or address. */
+export const publicSurveyUnsubscribeSchema = z.object({ token: surveyTokenSchema }).strict();
+
+export type PublicSurveyUnsubscribeInput = z.infer<typeof publicSurveyUnsubscribeSchema>;

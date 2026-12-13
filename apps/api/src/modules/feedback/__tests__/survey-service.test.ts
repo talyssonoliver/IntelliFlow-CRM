@@ -11,6 +11,7 @@ import {
   queueSurveyForResolvedTicket,
   queueSurveyForWonDeal,
   submitPublicSurvey,
+  unsubscribeFromSurveys,
   cleanComment,
   type SurveyDb,
   type SurveyEmailSender,
@@ -41,7 +42,7 @@ function matches(row: Row, where: Row): boolean {
 /** The time the in-memory store stamps on createdAt (Prisma's @default(now())). */
 const clock = { now: new Date('2026-11-27T10:00:00Z') };
 
-function makeDb() {
+function makeDb(opts: { enabled?: boolean } = {}) {
   const surveys: Row[] = [];
   const contacts: Row[] = [
     {
@@ -60,8 +61,21 @@ function makeDb() {
       lastName: 'Vale',
       accountId: null,
     },
+    // The same address is also a contact of the other tenant: an unsubscribe in one must not reach it.
+    {
+      id: 'c3',
+      tenantId: TENANT_B,
+      email: 'mara@example.invalid',
+      firstName: 'Mara',
+      lastName: 'Quill',
+      accountId: null,
+    },
   ];
-  const settings: Row[] = [];
+  const optOuts: Row[] = [];
+  // Automatic surveys are OFF until a tenant enables them: no row means off.
+  const settings: Row[] = opts.enabled
+    ? [{ tenantId: TENANT_A, autoSendOnDealWon: true, autoSendOnTicketResolved: true }]
+    : [];
   const restrictions: Row[] = [];
   const deals: Row[] = [{ id: 'd1', tenantId: TENANT_A, contactId: 'c1' }];
   const tickets: Row[] = [
@@ -107,6 +121,19 @@ function makeDb() {
         async ({ where }: any) => settings.find((s) => s.tenantId === where.tenantId) ?? null
       ),
     },
+    feedbackSurveyOptOut: {
+      findFirst: vi.fn(
+        async ({ where }: any) =>
+          optOuts.find((o) => o.tenantId === where.tenantId && o.email === where.email) ?? null
+      ),
+      upsert: vi.fn(async ({ where, create }: any) => {
+        const key = where.tenantId_email;
+        const found = optOuts.find((o) => o.tenantId === key.tenantId && o.email === key.email);
+        if (found) return found;
+        optOuts.push({ ...create });
+        return create;
+      }),
+    },
     feedbackSurvey: {
       create: vi.fn(async ({ data }: any) => {
         const row = { id: `s${++seq}`, createdAt: data.createdAt ?? clock.now, ...data };
@@ -115,7 +142,11 @@ function makeDb() {
       }),
       count: vi.fn(async ({ where }: any) => surveys.filter((s) => matches(s, where)).length),
       findUnique: vi.fn(async ({ where }: any) => {
-        const row = surveys.find((s) => s.tokenHash === where.tokenHash);
+        const row = surveys.find((s) =>
+          where.tokenHash
+            ? s.tokenHash === where.tokenHash
+            : s.unsubscribeTokenHash === where.unsubscribeTokenHash
+        );
         return row ?? null;
       }),
       updateMany: vi.fn(async ({ where, data }: any) => {
@@ -125,7 +156,7 @@ function makeDb() {
       }),
     },
   };
-  return { db: db as unknown as SurveyDb, surveys, settings, restrictions, raw: db };
+  return { db: db as unknown as SurveyDb, surveys, settings, restrictions, optOuts, raw: db };
 }
 
 function okSender(): SurveyEmailSender & { sendEmail: ReturnType<typeof vi.fn> } {
@@ -173,6 +204,7 @@ describe('survey email', () => {
       companyName: 'Bad <b>Co</b>\nBcc: x',
       surveyType: 'NPS',
       link: 'https://app.example.invalid/feedback/abc',
+      unsubscribeLink: 'https://app.example.invalid/feedback/def?unsubscribe=1',
       recipientEmail: 'mara@example.invalid',
     });
     expect(message.subject).not.toMatch(/[\r\n]/);
@@ -396,30 +428,68 @@ describe('cleanComment', () => {
 
 describe('automatic triggers', () => {
   it('won deal queues an NPS to the deal contact', async () => {
-    const { db, surveys } = makeDb();
+    const { db, surveys } = makeDb({ enabled: true });
     const sender = okSender();
     expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd1')).toBe('queued');
     expect(surveys[0]).toMatchObject({ type: 'NPS', trigger: 'DEAL_WON', dealId: 'd1' });
   });
 
   it('resolved ticket queues a CSAT, finding the contact by the ticket email', async () => {
-    const { db, surveys } = makeDb();
+    const { db, surveys } = makeDb({ enabled: true });
     const sender = okSender();
     expect(await queueSurveyForResolvedTicket(db, sender, TENANT_A, 't1')).toBe('queued');
     expect(surveys[0]).toMatchObject({ type: 'CSAT', trigger: 'TICKET_RESOLVED', ticketId: 't1' });
   });
 
-  it('is on by default and off when the tenant switches it off', async () => {
+  const settingOn = { autoSendOnDealWon: true, autoSendOnTicketResolved: true };
+
+  it('is OFF until the tenant enables it: a deal or ticket sends nothing', async () => {
+    const { db, surveys } = makeDb();
+    const sender = okSender();
+    expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd1')).toBe('disabled');
+    expect(await queueSurveyForResolvedTicket(db, sender, TENANT_A, 't1')).toBe('disabled');
+    expect(surveys).toHaveLength(0);
+    expect(sender.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('sends after the switch is turned on, each trigger on its own switch', async () => {
     const { db, surveys, settings } = makeDb();
     const sender = okSender();
-    settings.push({ tenantId: TENANT_A, autoSendOnDealWon: false, autoSendOnTicketResolved: true });
+    // Off, then the admin turns on only the deal switch.
+    expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd1')).toBe('disabled');
+    settings.push({ tenantId: TENANT_A, autoSendOnDealWon: true, autoSendOnTicketResolved: false });
+    expect(await queueSurveyForResolvedTicket(db, sender, TENANT_A, 't1')).toBe('disabled');
+    expect(surveys).toHaveLength(0);
+    expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd1')).toBe('queued');
+    expect(surveys.map((s) => s.trigger)).toEqual(['DEAL_WON']);
+
+    // The ticket switch alone, on a fresh tenant state.
+    const other = makeDb();
+    other.settings.push({
+      tenantId: TENANT_A,
+      autoSendOnDealWon: false,
+      autoSendOnTicketResolved: true,
+    });
+    expect(await queueSurveyForWonDeal(other.db, sender, TENANT_A, 'd1')).toBe('disabled');
+    expect(await queueSurveyForResolvedTicket(other.db, sender, TENANT_A, 't1')).toBe('queued');
+    expect(other.surveys.map((s) => s.trigger)).toEqual(['TICKET_RESOLVED']);
+  });
+
+  it("another tenant's switch has no effect", async () => {
+    const { db, surveys, settings } = makeDb();
+    const sender = okSender();
+    settings.push({ tenantId: TENANT_B, ...settingOn });
+    // Tenant A never enabled it, even though tenant B did.
     expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd1')).toBe('disabled');
     expect(surveys).toHaveLength(0);
-    expect(await queueSurveyForResolvedTicket(db, sender, TENANT_A, 't1')).toBe('queued');
+    // And tenant B sends for its own contact.
+    const input = { tenantId: TENANT_B, trigger: 'DEAL_WON' as const, contactId: 'c2' };
+    expect(await queueAutoSurvey(db, sender, input, NOW)).toBe('queued');
+    expect(surveys.map((s) => s.tenantId)).toEqual([TENANT_B]);
   });
 
   it('sends at most one survey per contact per 30 days', async () => {
-    const { db, surveys } = makeDb();
+    const { db, surveys } = makeDb({ enabled: true });
     const sender = okSender();
     const input = { tenantId: TENANT_A, trigger: 'DEAL_WON' as const, contactId: 'c1' };
     expect(await queueAutoSurvey(db, sender, input, NOW)).toBe('queued');
@@ -434,7 +504,7 @@ describe('automatic triggers', () => {
   });
 
   it('skips a won deal whose contact restricted processing', async () => {
-    const { db, surveys, restrictions } = makeDb();
+    const { db, surveys, restrictions } = makeDb({ enabled: true });
     restrictions.push({ tenantId: TENANT_A, subjectEmail: 'mara@example.invalid', liftedAt: null });
     const sender = okSender();
     expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd1')).toBe('restricted');
@@ -443,7 +513,7 @@ describe('automatic triggers', () => {
   });
 
   it('two triggers at the same moment send one survey, not two', async () => {
-    const { db, surveys } = makeDb();
+    const { db, surveys } = makeDb({ enabled: true });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     const slow = {
@@ -466,7 +536,7 @@ describe('automatic triggers', () => {
   });
 
   it('a claim left by a crashed send frees the contact after a while', async () => {
-    const { db, surveys } = makeDb();
+    const { db, surveys } = makeDb({ enabled: true });
     surveys.push({
       id: 'stuck',
       tenantId: TENANT_A,
@@ -487,7 +557,7 @@ describe('automatic triggers', () => {
   });
 
   it('a failed send does not count against the throttle', async () => {
-    const { db } = makeDb();
+    const { db } = makeDb({ enabled: true });
     const failing = { sendEmail: vi.fn(async () => ({ isFailure: true })) };
     const input = { tenantId: TENANT_A, trigger: 'DEAL_WON' as const, contactId: 'c1' };
     expect(await queueAutoSurvey(db, failing, input, NOW)).toBe('not_sent');
@@ -495,7 +565,7 @@ describe('automatic triggers', () => {
   });
 
   it('skips quietly with no contact or no email sender, and never throws', async () => {
-    const { db } = makeDb();
+    const { db } = makeDb({ enabled: true });
     expect(
       await queueAutoSurvey(db, okSender(), {
         tenantId: TENANT_A,
@@ -522,5 +592,115 @@ describe('automatic triggers', () => {
         contactId: 'c1',
       })
     ).toBe('not_sent');
+  });
+});
+
+/** The unsubscribe token is the second 43-character token in the email, never the answer token. */
+function unsubscribeTokenFrom(sender: { sendEmail: ReturnType<typeof vi.fn> }): string {
+  const message = sender.sendEmail.mock.calls.at(-1)![0];
+  const found = /\/feedback\/([A-Za-z0-9_-]{43})\?unsubscribe=1/.exec(message.textBody);
+  expect(found).not.toBeNull();
+  expect(message.htmlBody).toContain(`/feedback/${found![1]}?unsubscribe=1`);
+  return found![1];
+}
+
+describe('unsubscribe link', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('every survey email carries an unsubscribe link, different from the answer link', async () => {
+    const { db, surveys } = makeDb();
+    const sender = okSender();
+    await createAndSendSurvey(
+      db,
+      sender,
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    const unsubscribeToken = unsubscribeTokenFrom(sender);
+    expect(unsubscribeToken).not.toBe(tokenFrom(sender));
+    // Only the hash is stored.
+    expect(surveys[0].unsubscribeTokenHash).toBe(hashSurveyToken(unsubscribeToken));
+    expect(JSON.stringify(surveys[0])).not.toContain(unsubscribeToken);
+  });
+
+  it('the email builder puts the link in both bodies', () => {
+    const message = buildSurveyEmail({
+      companyName: 'Harbour Mill Co',
+      surveyType: 'CSAT',
+      link: 'https://app.example.invalid/feedback/a',
+      unsubscribeLink: 'https://app.example.invalid/feedback/b?unsubscribe=1',
+      recipientEmail: 'mara@example.invalid',
+    });
+    expect(message.textBody).toContain('https://app.example.invalid/feedback/b?unsubscribe=1');
+    expect(message.htmlBody).toContain(
+      'href="https://app.example.invalid/feedback/b?unsubscribe=1"'
+    );
+  });
+
+  it('after unsubscribing, no survey (manual or automatic) goes to that address again', async () => {
+    const { db, surveys, optOuts } = makeDb({ enabled: true });
+    const sender = okSender();
+    await createAndSendSurvey(
+      db,
+      sender,
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    const token = unsubscribeTokenFrom(sender);
+
+    expect(await unsubscribeFromSurveys(db, token)).toEqual({ status: 'ok' });
+    expect(optOuts).toEqual([
+      expect.objectContaining({ tenantId: TENANT_A, email: 'mara@example.invalid' }),
+    ]);
+    // Doing it twice is harmless.
+    expect(await unsubscribeFromSurveys(db, token)).toEqual({ status: 'ok' });
+    expect(optOuts).toHaveLength(1);
+
+    sender.sendEmail.mockClear();
+    const later = new Date(NOW.getTime() + 60 * DAY);
+    expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd1')).toBe('unsubscribed');
+    expect(await queueSurveyForResolvedTicket(db, sender, TENANT_A, 't1')).toBe('unsubscribed');
+    expect(
+      await createAndSendSurvey(
+        db,
+        sender,
+        { tenantId: TENANT_A, contactId: 'c1', surveyType: 'CSAT', trigger: 'MANUAL' },
+        later
+      )
+    ).toEqual({ ok: false, reason: 'unsubscribed' });
+    expect(sender.sendEmail).not.toHaveBeenCalled();
+    expect(surveys).toHaveLength(1);
+  });
+
+  it('is tenant-scoped: the same address in another tenant still gets its surveys', async () => {
+    const { db, surveys, settings } = makeDb({ enabled: true });
+    settings.push({ tenantId: TENANT_B, autoSendOnDealWon: true, autoSendOnTicketResolved: true });
+    const sender = okSender();
+    await createAndSendSurvey(
+      db,
+      sender,
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    await unsubscribeFromSurveys(db, unsubscribeTokenFrom(sender));
+
+    const result = await queueAutoSurvey(
+      db,
+      sender,
+      { tenantId: TENANT_B, trigger: 'DEAL_WON', contactId: 'c3' },
+      NOW
+    );
+    expect(result).toBe('queued');
+    expect(surveys.at(-1)).toMatchObject({
+      tenantId: TENANT_B,
+      contactEmail: 'mara@example.invalid',
+    });
+  });
+
+  it('an unknown or malformed token unsubscribes nobody', async () => {
+    const { db, optOuts } = makeDb();
+    expect(await unsubscribeFromSurveys(db, 'z'.repeat(43))).toEqual({ status: 'invalid' });
+    expect(await unsubscribeFromSurveys(db, 'short')).toEqual({ status: 'invalid' });
+    expect(optOuts).toHaveLength(0);
   });
 });

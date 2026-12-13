@@ -2,7 +2,7 @@
 
 /**
  * The two automatic-survey switches (MVP-012): a survey after a won deal, and after a resolved or
- * closed ticket. Both default ON; only admins can change them.
+ * closed ticket. Both are OFF until a tenant turns them on; only admins can change them.
  */
 import { Switch, toast } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
@@ -38,7 +38,8 @@ export function AutoSurveySettings() {
         Automatic surveys
       </h2>
       <p className="mb-3 text-xs text-muted-foreground">
-        At most one survey per contact every 30 days.
+        Off until you turn it on. At most one survey per contact every 30 days, and nobody who
+        unsubscribed gets one.
       </p>
       <div className="space-y-3">
         {rows.map((row) => (

@@ -10,6 +10,8 @@ export interface SurveyEmailDetails {
   companyName: string;
   surveyType: SendableSurveyType;
   link: string;
+  /** One click stops further surveys to this address (tenant-scoped, no sign-in). */
+  unsubscribeLink: string;
   /** Where replies go: the user who sent it, when known. */
   replyTo?: string;
   recipientEmail: string;
@@ -50,6 +52,8 @@ export function buildSurveyEmail(d: SurveyEmailDetails): SurveyEmailMessage {
       `Answer here (it takes a few seconds): ${d.link}`,
       '',
       'The link works once and expires in 14 days.',
+      '',
+      `Do not want these surveys? Unsubscribe: ${d.unsubscribeLink}`,
     ].join('\n'),
     htmlBody: [
       '<p>Hello,</p>',
@@ -57,6 +61,7 @@ export function buildSurveyEmail(d: SurveyEmailDetails): SurveyEmailMessage {
       `<p>${escapeHtml(hint)}</p>`,
       `<p><a href="${escapeHtml(d.link)}">Answer in a few seconds</a></p>`,
       '<p>The link works once and expires in 14 days.</p>',
+      `<p style="font-size:12px;color:#666">Do not want these surveys? <a href="${escapeHtml(d.unsubscribeLink)}">Unsubscribe</a></p>`,
     ].join('\n'),
   };
 }

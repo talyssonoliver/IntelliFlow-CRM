@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-12T16:35:54.931Z",
+  "timestamp": "2026-12-13T14:50:28.137Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1016,9 +1016,9 @@
   },
   "api_inventory": {
     "total_routers": 87,
-    "total_endpoints": 635,
+    "total_endpoints": 636,
     "total_queries": 272,
-    "total_mutations": 363,
+    "total_mutations": 364,
     "routers": [
       {
         "name": "contact",
@@ -1417,6 +1417,12 @@
         "mutations": 1
       },
       {
+        "name": "publicSurvey",
+        "endpoints": 3,
+        "queries": 1,
+        "mutations": 2
+      },
+      {
         "name": "appointmentSettings",
         "endpoints": 3,
         "queries": 1,
@@ -1436,12 +1442,6 @@
       },
       {
         "name": "upload",
-        "endpoints": 2,
-        "queries": 1,
-        "mutations": 1
-      },
-      {
-        "name": "publicSurvey",
         "endpoints": 2,
         "queries": 1,
         "mutations": 1
@@ -1545,16 +1545,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 225,
-    "total_fields": 3382,
-    "total_indexes": 986,
-    "total_relations": 331,
+    "total_tables": 226,
+    "total_fields": 3389,
+    "total_indexes": 989,
+    "total_relations": 332,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 202,
+        "fields": 203,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1672,17 +1672,17 @@
         "hasEmbedding": false
       },
       {
+        "name": "FeedbackSurvey",
+        "fields": 29,
+        "indexes": 9,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "TicketAutomationSetting",
         "fields": 28,
         "indexes": 3,
         "relations": 2,
-        "hasEmbedding": false
-      },
-      {
-        "name": "FeedbackSurvey",
-        "fields": 28,
-        "indexes": 8,
-        "relations": 1,
         "hasEmbedding": false
       },
       {
@@ -3114,6 +3114,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "FeedbackSurveyOptOut",
+        "fields": 5,
+        "indexes": 2,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "NotificationPreference",
         "fields": 5,
         "indexes": 1,
@@ -3493,7 +3500,7 @@
   },
   "validators_inventory": {
     "total_validators": 76,
-    "total_schemas": 702,
+    "total_schemas": 703,
     "by_complexity": {
       "complex": 39,
       "moderate": 28,
@@ -3729,6 +3736,12 @@
         "complexity": "complex"
       },
       {
+        "name": "feedback-survey",
+        "file": "feedback-survey.ts",
+        "schemas": 7,
+        "complexity": "moderate"
+      },
+      {
         "name": "email-mailbox",
         "file": "email-mailbox.ts",
         "schemas": 6,
@@ -3739,12 +3752,6 @@
         "file": "email-settings.ts",
         "schemas": 6,
         "complexity": "complex"
-      },
-      {
-        "name": "feedback-survey",
-        "file": "feedback-survey.ts",
-        "schemas": 6,
-        "complexity": "moderate"
       },
       {
         "name": "report-templates",
@@ -5657,6 +5664,11 @@
         "name": "publicSurvey.submit",
         "method": "POST",
         "description": "Submit"
+      },
+      {
+        "name": "publicSurvey.unsubscribe",
+        "method": "POST",
+        "description": "Unsubscribe"
       }
     ],
     "helpArticle": [

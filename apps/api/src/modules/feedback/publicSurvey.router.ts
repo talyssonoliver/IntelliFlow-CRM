@@ -7,10 +7,19 @@
  * as the other public endpoints) runs before any database read.
  */
 import { createTRPCRouter, publicProcedure } from '../../trpc';
-import { publicSurveyLookupSchema, publicSurveySubmitSchema } from '@intelliflow/validators';
+import {
+  publicSurveyLookupSchema,
+  publicSurveySubmitSchema,
+  publicSurveyUnsubscribeSchema,
+} from '@intelliflow/validators';
 import { PublicRateLimiter } from '../../security/public-rate-limiter';
 import { extractClientIp } from '../public-feedback/public-feedback.router';
-import { lookupPublicSurvey, submitPublicSurvey, type SurveyDb } from './survey-service';
+import {
+  lookupPublicSurvey,
+  submitPublicSurvey,
+  unsubscribeFromSurveys,
+  type SurveyDb,
+} from './survey-service';
 
 export const surveyLookupLimiter = new PublicRateLimiter({ windowMs: 250 });
 export const surveySubmitLimiter = new PublicRateLimiter({ windowMs: 2000 });
@@ -30,4 +39,11 @@ export const publicSurveyRouter = createTRPCRouter({
     surveySubmitLimiter.check(ipKey(ctx.req));
     return submitPublicSurvey(ctx.prisma as unknown as SurveyDb, input);
   }),
+
+  unsubscribe: publicProcedure
+    .input(publicSurveyUnsubscribeSchema)
+    .mutation(async ({ ctx, input }) => {
+      surveySubmitLimiter.check(ipKey(ctx.req));
+      return unsubscribeFromSurveys(ctx.prisma as unknown as SurveyDb, input.token);
+    }),
 });

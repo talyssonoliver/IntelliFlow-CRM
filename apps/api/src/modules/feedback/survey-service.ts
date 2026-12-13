@@ -10,7 +10,7 @@
  */
 import { PrismaProcessingRestrictionRepository } from '@intelliflow/adapters';
 import type { PrismaClient } from '@intelliflow/db';
-import type { SurveyType } from '@intelliflow/domain';
+import { normalizeSubjectEmail, type SurveyType } from '@intelliflow/domain';
 import { requiredProdEnv } from '@intelliflow/validators/required-url';
 import { buildSurveyEmail } from './survey-email';
 import {
@@ -19,12 +19,18 @@ import {
   SENDABLE_SURVEY_TYPES,
   type SendableSurveyType,
 } from './survey-scoring';
-import { generateSurveyToken, hashSurveyToken, surveyTokenExpiry } from './survey-token';
+import {
+  generateSurveyToken,
+  hashSurveyToken,
+  SURVEY_TOKEN_PATTERN,
+  surveyTokenExpiry,
+} from './survey-token';
 
 export type SurveyDb = Pick<
   PrismaClient,
   | 'feedbackSurvey'
   | 'feedbackSurveySetting'
+  | 'feedbackSurveyOptOut'
   | 'contact'
   | 'tenant'
   | 'opportunity'
@@ -67,7 +73,10 @@ export interface CreateSurveyInput {
 
 export type CreateSurveyResult =
   | { ok: true; surveyId: string; delivered: boolean }
-  | { ok: false; reason: 'contact_not_found' | 'no_email' | 'restricted' | 'throttled' };
+  | {
+      ok: false;
+      reason: 'contact_not_found' | 'no_email' | 'restricted' | 'throttled' | 'unsubscribed';
+    };
 
 /**
  * A data subject who asked for processing to be restricted (or an erased record) gets no survey.
@@ -84,9 +93,19 @@ async function isProcessingRestricted(db: SurveyDb, tenantId: string, email: str
   }
 }
 
-function surveyLink(token: string): string {
+function surveyLink(token: string, unsubscribe = false): string {
   const appUrl = requiredProdEnv('APP_URL', process.env.APP_URL, 'http://localhost:3000');
-  return `${appUrl.endsWith('/') ? appUrl.slice(0, -1) : appUrl}/feedback/${token}`;
+  const base = `${appUrl.endsWith('/') ? appUrl.slice(0, -1) : appUrl}/feedback/${token}`;
+  return unsubscribe ? `${base}?unsubscribe=1` : base;
+}
+
+/** An address that used the unsubscribe link gets no survey from this tenant, manual or automatic. */
+async function hasUnsubscribed(db: SurveyDb, tenantId: string, email: string): Promise<boolean> {
+  const row = await db.feedbackSurveyOptOut.findFirst({
+    where: { tenantId, email: normalizeSubjectEmail(email) },
+    select: { id: true },
+  });
+  return row !== null;
 }
 
 /** Creates the survey row (token hash and expiry only) and emails the link. */
@@ -102,6 +121,9 @@ export async function createAndSendSurvey(
   });
   if (!contact) return { ok: false, reason: 'contact_not_found' };
   if (!contact.email) return { ok: false, reason: 'no_email' };
+  if (await hasUnsubscribed(db, input.tenantId, contact.email)) {
+    return { ok: false, reason: 'unsubscribed' };
+  }
   if (await isProcessingRestricted(db, input.tenantId, contact.email)) {
     return { ok: false, reason: 'restricted' };
   }
@@ -112,6 +134,7 @@ export async function createAndSendSurvey(
   });
 
   const token = generateSurveyToken();
+  const unsubscribeToken = generateSurveyToken();
   const createRow = (client: Pick<PrismaClient, 'feedbackSurvey'>) =>
     client.feedbackSurvey.create({
       data: {
@@ -127,6 +150,7 @@ export async function createAndSendSurvey(
         sentById: input.sentById ?? null,
         status: 'PENDING',
         tokenHash: hashSurveyToken(token),
+        unsubscribeTokenHash: hashSurveyToken(unsubscribeToken),
         tokenExpiresAt: surveyTokenExpiry(now),
       },
       select: { id: true },
@@ -152,6 +176,7 @@ export async function createAndSendSurvey(
     companyName: tenant?.name ?? 'us',
     surveyType: input.surveyType,
     link: surveyLink(token),
+    unsubscribeLink: surveyLink(unsubscribeToken, true),
     replyTo: input.replyTo,
     recipientEmail: contact.email,
   });
@@ -191,6 +216,7 @@ export type QueueReason =
   | 'no_contact'
   | 'no_sender'
   | 'restricted'
+  | 'unsubscribed'
   | 'error';
 
 const AUTO_TYPE: Record<'DEAL_WON' | 'TICKET_RESOLVED', SendableSurveyType> = {
@@ -198,12 +224,12 @@ const AUTO_TYPE: Record<'DEAL_WON' | 'TICKET_RESOLVED', SendableSurveyType> = {
   TICKET_RESOLVED: 'CSAT',
 };
 
-/** Owner rule "defaults on": a tenant with no settings row gets both automatic surveys. */
+/** Owner ruling: automatic surveys are off until a tenant enables them; no settings row means off. */
 export async function loadSurveySettings(db: SurveyDb, tenantId: string) {
   const row = await db.feedbackSurveySetting.findUnique({ where: { tenantId } });
   return {
-    autoSendOnDealWon: row?.autoSendOnDealWon ?? true,
-    autoSendOnTicketResolved: row?.autoSendOnTicketResolved ?? true,
+    autoSendOnDealWon: row?.autoSendOnDealWon ?? false,
+    autoSendOnTicketResolved: row?.autoSendOnTicketResolved ?? false,
   };
 }
 
@@ -245,7 +271,7 @@ export interface QueueAutoSurveyInput {
 
 /**
  * Queues the automatic survey for a closed-won deal or a resolved/closed ticket: respects the tenant
- * switch (default ON) and sends at most one survey per contact per 30 days. Never throws: a survey
+ * switch (default OFF) and sends at most one survey per contact per 30 days. Never throws: a survey
  * must not undo the deal or ticket change that triggered it.
  */
 export async function queueAutoSurvey(
@@ -276,7 +302,13 @@ export async function queueAutoSurvey(
       now
     );
     if (!result.ok) {
-      if (result.reason === 'restricted' || result.reason === 'throttled') return result.reason;
+      if (
+        result.reason === 'restricted' ||
+        result.reason === 'throttled' ||
+        result.reason === 'unsubscribed'
+      ) {
+        return result.reason;
+      }
       return 'no_contact';
     }
     return result.delivered ? 'queued' : 'not_sent';
@@ -442,4 +474,33 @@ export async function submitPublicSurvey(
     },
   });
   return updated.count === 1 ? { status: 'ok' } : { status: 'used' };
+}
+
+// --- Unsubscribe -------------------------------------------------------------
+
+export type UnsubscribeResult = { status: 'ok' | 'invalid' };
+
+/**
+ * The unsubscribe link in a survey email: finds the survey by the hash of its own token (so the
+ * tenant and address come from the stored row, never from the visitor) and records the address as
+ * opted out for that tenant. Repeating it changes nothing. The link has no expiry: an old email
+ * must still work.
+ */
+export async function unsubscribeFromSurveys(
+  db: SurveyDb,
+  token: string
+): Promise<UnsubscribeResult> {
+  if (!SURVEY_TOKEN_PATTERN.test(token)) return { status: 'invalid' };
+  const row = await db.feedbackSurvey.findUnique({
+    where: { unsubscribeTokenHash: hashSurveyToken(token) },
+    select: { tenantId: true, contactEmail: true },
+  });
+  if (!row?.contactEmail) return { status: 'invalid' };
+  const email = normalizeSubjectEmail(row.contactEmail);
+  await db.feedbackSurveyOptOut.upsert({
+    where: { tenantId_email: { tenantId: row.tenantId, email } },
+    create: { tenantId: row.tenantId, email },
+    update: {},
+  });
+  return { status: 'ok' };
 }
