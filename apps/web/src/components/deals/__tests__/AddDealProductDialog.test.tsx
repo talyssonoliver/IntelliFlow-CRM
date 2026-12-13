@@ -14,6 +14,7 @@ let capturedConfig: {
   onError?: (err: { message: string }) => void;
 } = {};
 let pending = false;
+let capturedCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -33,9 +34,10 @@ vi.mock('@intelliflow/ui', () => ({
   toast: (args: unknown) => mockToast(args),
   Dialog: ({ open, children }: Record<string, unknown>) =>
     (open as boolean) ? <div data-testid="dialog">{children as React.ReactNode}</div> : null,
-  DialogContent: ({ children }: Record<string, unknown>) => (
-    <div>{children as React.ReactNode}</div>
-  ),
+  DialogContent: ({ children, onCloseAutoFocus }: Record<string, unknown>) => {
+    capturedCloseAutoFocus = onCloseAutoFocus as typeof capturedCloseAutoFocus;
+    return <div>{children as React.ReactNode}</div>;
+  },
   DialogHeader: ({ children }: Record<string, unknown>) => <div>{children as React.ReactNode}</div>,
   DialogTitle: ({ children }: Record<string, unknown>) => <h2>{children as React.ReactNode}</h2>,
   DialogDescription: ({ children }: Record<string, unknown>) => (
@@ -154,5 +156,32 @@ describe('AddDealProductDialog', () => {
     pending = true;
     renderDialog();
     expect(screen.getByRole('button', { name: /Adding/ })).toBeDisabled();
+  });
+
+  it('hands focus back to the button that opened it when it closes', () => {
+    // Radix only restores focus to a Dialog.Trigger; this dialog is opened by the page's own button.
+    const Harness = () => {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Add product
+          </button>
+          <AddDealProductDialog dealId="deal-1" open={open} onOpenChange={setOpen} />
+        </>
+      );
+    };
+    render(<Harness />);
+    const opener = screen.getByRole('button', { name: 'Add product' });
+    opener.focus();
+    fireEvent.click(opener);
+    (document.activeElement as HTMLElement).blur(); // focus moves into the dialog and leaves the opener
+    expect(opener).not.toHaveFocus();
+
+    const preventDefault = vi.fn();
+    capturedCloseAutoFocus?.({ preventDefault });
+
+    expect(preventDefault).toHaveBeenCalled();
+    expect(opener).toHaveFocus();
   });
 });

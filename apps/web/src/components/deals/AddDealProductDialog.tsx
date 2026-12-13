@@ -4,12 +4,15 @@
  * The "Add product" action on the deal page: a line item (name, quantity, unit price) saved to the
  * deal through `opportunity.addProduct`. The line total is shown as quantity x unit price; the
  * server works out the stored total itself.
+ *
+ * Radix only restores focus to a Dialog.Trigger, and this dialog is opened by the page's own
+ * button, so the opener is remembered and focused when the dialog has closed.
  */
 
 'use client';
 
 import * as React from 'react';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -44,6 +47,11 @@ export function AddDealProductDialog({
   const [description, setDescription] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [unitPrice, setUnitPrice] = useState('');
+  // Taken in a layout effect: it runs before the dialog's own focus scope moves focus inside.
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open) opener.current = document.activeElement as HTMLElement | null;
+  }, [open]);
 
   const reset = () => {
     setName('');
@@ -98,7 +106,13 @@ export function AddDealProductDialog({
 
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && close()}>
-      <DialogContent>
+      <DialogContent
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const target = opener.current;
+          if (target?.isConnected && target !== document.body) target.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Add product</DialogTitle>
           <DialogDescription>
