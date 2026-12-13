@@ -274,6 +274,38 @@ describe('PrismaDsarRepository', () => {
     expect(prisma.$transaction).toHaveBeenCalledTimes(2);
   });
 
+  it('refusing a request revokes its live transfers in the same transaction; a lost race revokes nothing (IFC-317)', async () => {
+    const prisma = mockPrisma({
+      dsarRequest: {
+        updateMany: vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 }),
+        findFirst: vi.fn().mockResolvedValue({ id: 'r1', status: 'REJECTED' }),
+      },
+      dsarTransferEvent: { createMany: vi.fn().mockResolvedValue({ count: 2 }) },
+    });
+    prisma.$queryRaw.mockResolvedValue([{ id: 'tr1' }, { id: 'tr2' }]);
+    const repo = new PrismaDsarRepository(asClient(prisma));
+    const refuse = () => repo.transition('t1', 'r1', 'VERIFIED', { status: 'REJECTED' });
+    await expect(refuse()).resolves.toBeNull();
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    await expect(refuse()).resolves.toEqual({ id: 'r1', status: 'REJECTED' });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(prisma.$queryRaw.mock.calls[0].slice(1)).toEqual(expect.arrayContaining(['t1', 'r1']));
+    expect(prisma.dsarTransferEvent.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({
+        transferId: 'tr1',
+        kind: 'REVOKED',
+        actorType: 'SYSTEM',
+        reason: 'REQUEST_REJECTED',
+      }),
+      expect.objectContaining({
+        transferId: 'tr2',
+        kind: 'REVOKED',
+        actorType: 'SYSTEM',
+        reason: 'REQUEST_REJECTED',
+      }),
+    ]);
+  });
+
   it('counts a download only under the cap, with the same token, before expiry', async () => {
     const prisma = mockPrisma({
       dsarRequest: {

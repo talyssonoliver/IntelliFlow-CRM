@@ -25,6 +25,47 @@ export interface MatchMailbox {
 }
 
 /**
+ * The address without its `+tag` (`ada+invoices@x` -> `ada@x`). Null when the address has no tag.
+ * Syntax only: whether the two are the same person depends on the domain (see plusAliasOf).
+ */
+export function withoutPlusTag(email: string): string | null {
+  const at = email.lastIndexOf('@');
+  const plus = email.indexOf('+');
+  if (at < 1 || plus < 1 || plus > at) return null;
+  return `${email.slice(0, plus)}${email.slice(at)}`;
+}
+
+/**
+ * Public mail providers whose own documentation says mail to `name+tag@` is delivered to the
+ * `name@` mailbox, so a tagged sender there is the same person. A company's own domain is not on
+ * the list: its admin may have made `ada+sales@` a different mailbox from `ada@`, and linking one
+ * to the other would put private mail on the wrong person's record.
+ */
+export const PLUS_ALIAS_DOMAINS: ReadonlySet<string> = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'fastmail.com',
+  'proton.me',
+  'protonmail.com',
+  'zohomail.com',
+]);
+
+/** The untagged address when the domain guarantees it is the same mailbox; otherwise null. */
+export function plusAliasOf(email: string): string | null {
+  const plain = withoutPlusTag(email);
+  if (!plain) return null;
+  const domain = plain.slice(plain.lastIndexOf('@') + 1).toLowerCase();
+  return PLUS_ALIAS_DOMAINS.has(domain) ? plain : null;
+}
+
+/**
  * The lead or contact the sender is, in the mailbox's tenant; null when neither. A personal mailbox
  * (`ownerId` set) matches only the people its owner owns (register #64): mail is linked to a lead or
  * contact, and so becomes visible to whoever can see them, so it must never be linked to a person
@@ -36,15 +77,21 @@ async function matchSender(
   email: string,
   ownerId?: string | null
 ): Promise<{ contactId: string | null; leadId: string | null } | null> {
-  const where = {
-    tenantId,
-    email: { equals: email, mode: 'insensitive' },
-    ...(ownerId ? { ownerId } : {}),
-  };
-  const contact = await deps.prisma.contact.findFirst({ where, select: { id: true } });
-  if (contact) return { contactId: contact.id, leadId: null };
-  const lead = await deps.prisma.lead.findFirst({ where, select: { id: true } });
-  return lead ? { contactId: null, leadId: lead.id } : null;
+  // The address as written first, then without its +tag where the provider guarantees that is the
+  // same mailbox: an exact match is never overruled.
+  for (const address of [email, plusAliasOf(email)]) {
+    if (!address) continue;
+    const where = {
+      tenantId,
+      email: { equals: address, mode: 'insensitive' },
+      ...(ownerId ? { ownerId } : {}),
+    };
+    const contact = await deps.prisma.contact.findFirst({ where, select: { id: true } });
+    if (contact) return { contactId: contact.id, leadId: null };
+    const lead = await deps.prisma.lead.findFirst({ where, select: { id: true } });
+    if (lead) return { contactId: null, leadId: lead.id };
+  }
+  return null;
 }
 
 /**
@@ -76,7 +123,13 @@ export async function anyoneRestricted(
   const own = (mailbox.accountAddress ?? mailbox.fromAddress).toLowerCase();
   const people = new Set([message.fromAddress, ...message.to, ...message.cc]);
   for (const email of people) {
-    if (email && email !== own && (await deps.isRestricted(mailbox.tenantId, email))) return true;
+    if (!email || email === own) continue;
+    // A restriction on ada@x also holds back mail from ada+tag@x on every domain, not only the
+    // PLUS_ALIAS_DOMAINS that counterparty() links: holding back mail that might be hers is the
+    // privacy-safe direction (nothing is stored), while linking it could expose it.
+    for (const address of [email, withoutPlusTag(email)]) {
+      if (address && (await deps.isRestricted(mailbox.tenantId, address))) return true;
+    }
   }
   return false;
 }

@@ -5,12 +5,12 @@ import type { Lead } from '@/lib/leads/lead-types';
 import { leadDisplayName, leadListSubtitle } from '@/lib/leads/lead-format';
 import {
   emailComposeHref,
-  formatLeadListDate,
   leadMenuActions,
   leadQuickActions,
   type LeadRowActionHandlers,
 } from '@/lib/leads/lead-row-actions';
 import { LeadStatusBadge } from '@/components/leads/lead-detail';
+import { LeadWhen } from '@/components/leads/LeadWhen';
 import { LeadAvatar } from '@/components/leads/LeadAvatar';
 import { LeadScoreBadge } from '@/components/leads/LeadScoreBadge';
 
@@ -97,7 +97,7 @@ function LeadCard({
         />
         <LeadStatusBadge status={lead.status} />
         <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">
-          {formatLeadListDate(lead.createdAt, timezone)}
+          <LeadWhen lead={lead} timezone={timezone} />
         </span>
       </div>
       <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-700">

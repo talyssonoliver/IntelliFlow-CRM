@@ -3,8 +3,8 @@
   "schema_version": "1.0.0",
   "task_id": "MVP-014",
   "run_id": "plan-mvp012-014-evidence-2026-11-21",
-  "attestor": "Claude Code (claude-sonnet-5-5), ifc-074 lane (plan evidence for Aurora)",
-  "attestation_timestamp": "2026-11-21T16:45:00Z",
+  "attestor": "Claude Code (claude-sonnet-5-5), mvp-evidence lane for Aurora (local production build, made-up workspace)",
+  "attestation_timestamp": "2026-12-11T20:45:00Z",
   "verdict": "PARTIAL",
   "context_acknowledgment": {
     "files_read": [],
@@ -18,32 +18,52 @@
     "acknowledged_at": "2026-11-21T16:45:00Z"
   },
   "evidence_summary": {
-    "artifacts_verified": 3,
-    "kpis_met": 0,
-    "kpis_missed": 3
+    "artifacts_verified": 14,
+    "kpis_met": 3,
+    "kpis_missed": 0
   },
   "artifact_hashes": {
-    "ops/reviews/friday-flow-2026-11-21/01-dashboard-desk-full.png": "sha256:ce7da056e95c706af1d96c273f6f194a22add9241f64b546480251fafa6fe253",
-    "ops/reviews/friday-flow-2026-11-21/02-leads-desk-full.png": "sha256:1c68e3c7d93a7a3ec3a6f55d4e7e11eac4923d024c1c7f203d93ee5701b4ec6e",
-    "ops/reviews/friday-flow-2026-11-21/report.json": "sha256:57884a677317239f630642d16394af8afe8455466eeef3adb8c53f121284dd9d"
+    ".specify/sprints/sprint-26/attestations/MVP-014\\a1-dashboard-390.png": "sha256:947c5797abebf85a1e8e920e68e07b79b1ba059fc6212bb2578c28866b91ed70",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\a1-dashboard-desktop.png": "sha256:a4512138c3c243ca7e8bc8b312801c0b96296588245d039183f9edf1d46e2c7f",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\a2-dashboard-waiting-card-390.png": "sha256:38f8550171fd9985c3264215d2879fea9bd914b6e2464b901e3184fbe2c0cd07",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\a2-dashboard-waiting-card-desktop.png": "sha256:a4512138c3c243ca7e8bc8b312801c0b96296588245d039183f9edf1d46e2c7f",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\a3-leads-waiting-390-full.png": "sha256:a505ae96a400489bf3ad736d3f8539b1eecc0cf20a4131cf580c0a6fa0cd5fb3",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\a3-leads-waiting-390.png": "sha256:1f146bd865ae6a35ba8695788a45072aba969cface6917af6aebaa2fe5996221",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\a3-leads-waiting-desktop.png": "sha256:eb9a59bfeb23c3c1231ef8b30f8c9be68b02640997185a7db070403629541d41",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\c1-dashboard-card-after-send-390.png": "sha256:51635f55ef57a391fbb4eff3eeaa6aeb46da80e6e62b510c263c9a5a6fb62e02",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\c1-dashboard-card-after-send-desktop.png": "sha256:dbeb60a1c61301d9d555196abea71fd34b8b67aacd876e7beb449216b7bba15f",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\c2-leads-waiting-after-send-390.png": "sha256:ac714f6d658328e61801f0a0bd6ddb6878d9612cab959dcab4f42e39f28ed304",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\c2-leads-waiting-after-send-desktop.png": "sha256:756cef06834f6f273523f9455416362b88161c01af61e6bda12809e3497187b8",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\measures-a.json": "sha256:3262bd7c2c887062e0146e295c3b1a3ae8cd84af20aed9793c32e71483f616ca",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\measures-c.json": "sha256:cafa18e984a688786121069e38705f09490febb4c028bdd2cb2360e0c54e12e3",
+    ".specify/sprints/sprint-26/attestations/MVP-014\\owner-screenshot.png": "sha256:a4512138c3c243ca7e8bc8b312801c0b96296588245d039183f9edf1d46e2c7f"
   },
   "manual_verification": {
-    "performed_by": "Claude Code (claude-sonnet-5-5), ifc-074 lane, for Aurora (the flow run was made as the owner, read-only)",
-    "performed_at": "2026-11-21T16:45:00Z",
-    "review_notes": "The cited dashboard and leads captures were viewed at full size. They show no waiting section or segment. The report.json hash is cited for the zero failed requests, not for any waiting content.",
+    "performed_by": "Claude Code (claude-sonnet-5-5), mvp-evidence lane for Aurora (local production build, made-up workspace)",
+    "performed_at": "2026-12-11T20:45:00Z",
+    "review_notes": "Local run only (owner ruling 11/12/2026; nothing was fetched from production or a preview): local production build (next build then next start on localhost:3400), local API, local test DB, local Supabase, made-up workspace \"Brightside Plumbing\" and five made-up enquiries at *.example.invalid addresses staged 6 days, 3 days, 26 h, 5 h and 50 min back. The built bundle was grepped first: the browser chunks name http://localhost:4000 and http://127.0.0.1:54321, no hosted API. Every screenshot was opened and viewed at full size, 390 px phone and 1440 px desktop, one at a time. Measured with the page: scrollWidth equals clientWidth at 390 on the dashboard and on the waiting list, before and after the send (measures-a.json, measures-c.json).",
     "items_checked": [
-      "The waiting.list 404 seen on 20/11 is gone on 21/11 (REPORT.md, 'Changed since 20/11'): 18 views, zero console errors, zero failed requests.",
-      "The 21/11 dashboard (desktop, full page) has no 'Waiting for reply' section; the section is hidden when the list is empty.",
-      "The 21/11 leads list (desktop) shows no waiting segment above the fold; the segment lives in the leads sidebar and at /leads?segment=waiting, which that run did not open."
+      "Dashboard card lists the three longest waits oldest first with the wait: Ruth Bellamy 6 days (amber), Daniel Osei 3 days (amber), Sam Whitfield 1 day; headline \"5 waiting for a reply\"",
+      "/leads?segment=waiting lists the same 5 leads (title says 5 total, 5 rows), oldest first after this PR (it opened newest first before)",
+      "After one reply was sent to Ruth Bellamy the card says \"4 waiting for a reply\" and the list says 4 total; Ruth is gone from both",
+      "No horizontal scroll at 390 on either page, measured, before and after",
+      "Dismissing a draft does not remove the lead (Priya Nair stays waiting), because no reply was sent"
     ]
   },
   "validation_results": [
     {
-      "name": "Friday flow, 18 views, production API, signed in as the owner",
-      "command": "friday-flow 2026-11-21 on a local build of 57f74af53 (read-only)",
+      "name": "Local production build, 5 made-up waiting enquiries, dashboard and waiting list at 390 and 1440, one reply sent, both views again",
+      "command": "apps/api/evidence/capture-a.mjs, capture-b.mjs, capture-c.mjs (Playwright headless, one fixed profile) against next start on localhost:3400",
       "exit_code": 0,
       "passed": true,
-      "timestamp": "2026-11-21T08:44:00Z"
+      "timestamp": "2026-12-11T20:45:00Z"
+    },
+    {
+      "name": "lead-list.test.tsx (waiting segment opens oldest first)",
+      "command": "pnpm --filter @intelliflow/web exec vitest run src/components/leads/__tests__/lead-list.test.tsx",
+      "exit_code": 0,
+      "passed": true,
+      "timestamp": "2026-12-11T20:45:00Z"
     }
   ],
   "gate_results": [
@@ -60,35 +80,49 @@
     {
       "kpi": "Waiting count equals the list length",
       "target": "equal",
-      "actual": "not shown: no capture with a waiting item",
-      "met": false
+      "actual": "5 = 5 before the send, 4 = 4 after (dashboard headline and leads \"(N total)\" and rows). measures-a.json, measures-c.json, a2/a3/c1/c2 screenshots; local made-up data",
+      "met": true
     },
     {
       "kpi": "A sent reply removes the lead",
       "target": "removed",
-      "actual": "not shown on production",
-      "met": false
+      "actual": "reply sent to Ruth Bellamy from the draft card; she left both the dashboard card and the waiting list (5 to 4). c1/c2 screenshots; local, not on production",
+      "met": true
     },
     {
       "kpi": "No horizontal scroll at 390px",
       "target": "none",
-      "actual": "the card was not on screen in any phone capture (nobody waiting)",
-      "met": false
+      "actual": "scrollWidth 390 = clientWidth 390 on /dashboard and /leads?segment=waiting, before and after (measures-a.json, measures-c.json)",
+      "met": true
     }
   ],
   "definition_of_done_items": [
     {
-      "criterion": "The deployed API serves the waiting list (waiting.list no longer 404s on the dashboard and the leads list)",
+      "criterion": "The deployed API serves the waiting list (waiting.list no longer 404s)",
       "met": true
     },
     {
-      "criterion": "The dashboard and the leads list show which enquiries are still waiting for a reply, oldest first with their wait time, on production, proven with a screenshot",
-      "met": false
+      "criterion": "The dashboard shows which enquiries are still waiting, oldest first with their wait time (locally, with a screenshot)",
+      "met": true
     },
     {
-      "criterion": "A reply removes the lead from the list, on production",
-      "met": false
+      "criterion": "The leads list shows which enquiries are still waiting, oldest first (oldest first fixed in this PR)",
+      "met": true
+    },
+    {
+      "criterion": "The leads list shows each lead's wait time",
+      "met": true,
+      "note": "fixed in the follow-up commit: the waiting segment of the leads list (desktop column 'Waiting' and phone cards) shows 'waiting N days' and is ordered by the first unanswered inbound mail, as the dashboard card is. Proven by unit tests (lead.router.waiting-list, waiting-lead-filter, LeadWhen); API and web builds pass. NOT re-shot: the local stack was torn down and no new screenshot of the list was taken."
+    },
+    {
+      "criterion": "A reply removes the lead from the list (locally)",
+      "met": true
+    },
+    {
+      "criterion": "All of the above on production for the Leangency workspace, proven with a screenshot",
+      "met": false,
+      "note": "not done: this lane may not visit production (Vercel CPU budget) and the capture needs a real unanswered enquiry"
     }
   ],
-  "notes": "Shipped and deployed, but not closed: no evidence yet shows a waiting enquiry on production. To close it: with a real unanswered enquiry (for example a test enquiry to the Leangency mailbox), capture the dashboard card and /leads?segment=waiting at 1440px and 390px showing it with its wait; send a reply; capture both again with the lead gone; attach the captures' hashes here. Then set the row Completed with percent 100 and point evidence_required at this file, as #1445 did for the closed rows."
+  "notes": "Closed locally, not on production. PROVEN here (local production build, made-up data, 390 and 1440): count equals list length, a sent reply removes the lead, no horizontal scroll at 390, dashboard oldest first with wait time, waiting list now oldest first. Product fix in this PR: /leads?segment=waiting opened newest first; it now opens oldest first (lead-list.tsx, tested). NOT PROVEN: (1) the leads list shows no per-row wait time (it sorts by the lead's created date, which equals the first mail, not the last unanswered one, so for a lead who wrote again later the card and list order can differ); (2) the DoD words \"on production for the Leangency workspace\": one capture of the dashboard card and /leads?segment=waiting on the real workspace is what is left. Row set to 95, not 100. Harness: apps/api/evidence (evidence.ts, launch-api.ts, browser.mjs, capture-a/b/c/d/e.mjs). FOLLOW-UP: leads-list wait time and order-by-last-inbound added (tests + build, no new screenshot). Only the production leg remains, excluded by the coordinator."
 }

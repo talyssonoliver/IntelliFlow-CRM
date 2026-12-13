@@ -33,6 +33,7 @@ import {
   PrismaAppointmentRepository,
   PrismaConversationSearchRepository,
   PrismaDsarRepository,
+  PrismaDsarTransferRepository,
   PrismaProcessingRestrictionRepository,
   PrismaSubjectDataRepository,
   PrismaStoredObjectRepository,
@@ -92,6 +93,7 @@ import {
   NotificationService,
   ConversationSearchService,
   DataSubjectRequestService,
+  DsarTransferService,
   ErasedFilesCleanupService,
 } from '@intelliflow/application';
 import {
@@ -126,6 +128,7 @@ import {
 } from './modules/account/account-duplicate-detection.service';
 import { requiredProdEnv } from '@intelliflow/validators/required-url';
 import { createMailboxTransports } from './modules/email/mailbox-transport';
+import { createActivityFeedTelemetry } from './modules/misc/activity-feed-telemetry';
 
 /**
  * IFC-310: Generate an embedding for the check-time query contact.
@@ -336,7 +339,10 @@ const createAdapters = async (prismaClient: PrismaClient) => {
   const taskRepository = new PrismaTaskRepository(prismaClient);
   const chainVersionRepository = new PrismaChainVersionRepository(prismaClient);
   const chainVersionAuditRepository = new PrismaChainVersionAuditRepository(prismaClient);
-  const activityFeedRepository = new PrismaActivityFeedRepository(prismaClient);
+  const activityFeedRepository = new PrismaActivityFeedRepository(
+    prismaClient,
+    createActivityFeedTelemetry()
+  );
   const analyticsRepository = new PrismaAnalyticsRepository(prismaClient);
   const feedbackSurveyRepository = new PrismaFeedbackSurveyRepository(prismaClient);
   const publicFeedbackRepository = new PrismaPublicFeedbackRepository(prismaClient);
@@ -356,6 +362,7 @@ const createAdapters = async (prismaClient: PrismaClient) => {
   const appointmentRepository = new PrismaAppointmentRepository(prismaClient);
   // PG-203 DSAR: requests, processing restrictions, and one person's CRM data.
   const dsarRepository = new PrismaDsarRepository(prismaClient);
+  const dsarTransferRepository = new PrismaDsarTransferRepository(prismaClient);
   const processingRestrictionRepository = new PrismaProcessingRestrictionRepository(prismaClient);
   const subjectDataRepository = new PrismaSubjectDataRepository(prismaClient);
   // IFC-316: the queue of an erased person's stored files.
@@ -515,6 +522,7 @@ const createAdapters = async (prismaClient: PrismaClient) => {
     experimentRepository,
     appointmentRepository,
     dsarRepository,
+    dsarTransferRepository,
     processingRestrictionRepository,
     subjectDataRepository,
     storedObjectRepository,
@@ -583,6 +591,12 @@ const createServices = async (prismaClient: PrismaClient) => {
   );
 
   // PG-203 DSAR: the firm is the controller; links carry the token in the URL fragment only.
+  const dsarNotifications = createDsarEmailNotifier({
+    sender: adapters.notificationService,
+    adminEmails: (tenantId) => adapters.dsarRepository.adminEmails(tenantId),
+  });
+  const dsarTokens = createDsarTokenPort();
+  const dsarAppUrl = () => requiredProdEnv('APP_URL', process.env.APP_URL, 'http://localhost:3000');
   const dataSubjectRequestService = new DataSubjectRequestService({
     repo: adapters.dsarRepository,
     subjectData: adapters.subjectDataRepository,
@@ -592,12 +606,18 @@ const createServices = async (prismaClient: PrismaClient) => {
       adapters.storageService
     ),
     restrictions: adapters.processingRestrictionRepository,
-    notifications: createDsarEmailNotifier({
-      sender: adapters.notificationService,
-      adminEmails: (tenantId) => adapters.dsarRepository.adminEmails(tenantId),
-    }),
-    tokens: createDsarTokenPort(),
-    appUrl: () => requiredProdEnv('APP_URL', process.env.APP_URL, 'http://localhost:3000'),
+    notifications: dsarNotifications,
+    tokens: dsarTokens,
+    appUrl: dsarAppUrl,
+  });
+  // IFC-317 (Art 20(2)): admin-approved transfer of a portability export to another controller.
+  const dsarTransferService = new DsarTransferService({
+    requests: adapters.dsarRepository,
+    transfers: adapters.dsarTransferRepository,
+    exports: dataSubjectRequestService,
+    notifications: dsarNotifications,
+    tokens: dsarTokens,
+    appUrl: dsarAppUrl,
   });
 
   const contactService = new ContactService(
@@ -659,7 +679,8 @@ const createServices = async (prismaClient: PrismaClient) => {
   // IFC-069: Activity Feed Service
   const activityFeedService = new ActivityFeedService(
     adapters.activityFeedRepository,
-    adapters.cache
+    adapters.cache,
+    createActivityFeedTelemetry()
   );
 
   // IFC-157: Notification Orchestrator (unified notification service with preferences + audit)
@@ -842,6 +863,7 @@ const createServices = async (prismaClient: PrismaClient) => {
     leadService,
     // PG-203: data subject requests
     dataSubjectRequestService,
+    dsarTransferService,
     contactService,
     accountService,
     opportunityService,

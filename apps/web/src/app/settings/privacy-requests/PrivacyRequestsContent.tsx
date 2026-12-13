@@ -37,6 +37,7 @@ import {
 import { KeptFilesDialog } from './components/KeptFilesDialog';
 import { LogRequestDialog, TYPE_LABELS } from './components/LogRequestDialog';
 import { WorkspaceExportCard } from './components/WorkspaceExportCard';
+import { TransferDialog, canTransfer, canViewTransfers } from './components/TransferDialog';
 
 const OPEN_TITLE_ID = 'open-requests-title';
 
@@ -121,6 +122,7 @@ function RequestRow({
   request,
   onAction,
   onExport,
+  onTransfer,
   onRetryFiles,
   onKeptFiles,
   retrying,
@@ -128,6 +130,7 @@ function RequestRow({
   request: DsarRequestDto;
   onAction: (action: RequestAction, request: DsarRequestDto) => void;
   onExport: (request: DsarRequestDto) => void;
+  onTransfer: (request: DsarRequestDto) => void;
   onRetryFiles: (request: DsarRequestDto) => void;
   onKeptFiles: (request: DsarRequestDto) => void;
   retrying: boolean;
@@ -187,6 +190,17 @@ function RequestRow({
             Download data
           </Button>
         )}
+        {canViewTransfers(request) && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => onTransfer(request)}
+            aria-label={`${canTransfer(request) ? 'Send to another controller' : 'Transfer history'}: ${TYPE_LABELS[request.type]} for ${request.subjectEmail}`}
+          >
+            {canTransfer(request) ? 'Send to another controller' : 'Transfer history'}
+          </Button>
+        )}
         {(request.storedFilesKeptUnmanaged ?? 0) > 0 && (
           <Button
             type="button"
@@ -242,6 +256,7 @@ export default function PrivacyRequestsContent() {
     null
   );
   const [actionError, setActionError] = useState<string | null>(null);
+  const [transferFor, setTransferFor] = useState<DsarRequestDto | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
   const [lifting, setLifting] = useState<{ id: string; email: string } | null>(null);
@@ -453,6 +468,7 @@ export default function PrivacyRequestsContent() {
               onExport={(row) => {
                 runExport(row).catch(() => undefined);
               }}
+              onTransfer={setTransferFor}
               onRetryFiles={() => undefined}
               onKeptFiles={() => undefined}
               retrying={false}
@@ -532,6 +548,7 @@ export default function PrivacyRequestsContent() {
                   setActive({ action, request: row });
                 }}
                 onExport={() => undefined}
+                onTransfer={setTransferFor}
                 onRetryFiles={(row) => {
                   runRetryFiles(row).catch(() => undefined);
                 }}
@@ -556,6 +573,13 @@ export default function PrivacyRequestsContent() {
         onCloseAutoFocus={onDialogCloseAutoFocus}
       />
 
+      {transferFor && (
+        <TransferDialog
+          request={transferFor}
+          onClose={() => setTransferFor(null)}
+          onCloseAutoFocus={onDialogCloseAutoFocus}
+        />
+      )}
       <KeptFilesDialog
         request={keptFor}
         files={keptFiles.data ?? null}
