@@ -13,13 +13,11 @@
  */
 
 import { useEffect, useRef } from 'react';
+import { normalizeSearchTerm } from '@intelliflow/domain';
 import { trpc } from '@/lib/trpc';
 
 /** How long a term must stay unchanged before it counts as a search. */
 export const SEARCH_SETTLE_MS = 1200;
-
-/** Longest term the API accepts. */
-const MAX_TERM_LENGTH = 200;
 
 function newIdempotencyKey(): string {
   const c = globalThis.crypto;
@@ -29,20 +27,25 @@ function newIdempotencyKey(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function ignoreFailure(): void {
-  // Analytics must never get in the reader's way.
+/** Drop a failed write. Takes the promise so a rejection is never left unhandled. */
+function fireAndForget(write: Promise<unknown>): void {
+  write.catch(() => {
+    // Analytics must never get in the reader's way.
+  });
 }
 
 /** Record one view of an article per load, and again when the reader opens another. */
 export function useRecordArticleView(articleId: string | undefined): void {
-  const { mutate } = trpc.helpArticle.recordView.useMutation();
+  const { client } = trpc.useUtils();
   const recordedFor = useRef<string | null>(null);
 
   useEffect(() => {
     if (!articleId || recordedFor.current === articleId) return;
     recordedFor.current = articleId;
-    mutate({ articleId, idempotencyKey: newIdempotencyKey() }, { onError: ignoreFailure });
-  }, [articleId, mutate]);
+    fireAndForget(
+      client.helpArticle.recordView.mutate({ articleId, idempotencyKey: newIdempotencyKey() })
+    );
+  }, [articleId, client]);
 }
 
 /**
@@ -54,17 +57,24 @@ export function useRecordArticleView(articleId: string | undefined): void {
  * per page, however the query is re-evaluated.
  */
 export function useRecordNoResultSearch(query: string, resultCount: number | undefined): void {
-  const { mutate } = trpc.helpArticle.recordSearchNoResult.useMutation();
+  const { client } = trpc.useUtils();
   const recorded = useRef(new Set<string>());
 
   useEffect(() => {
-    const term = query.trim().replaceAll(/\s+/g, ' ').toLowerCase().slice(0, MAX_TERM_LENGTH);
+    // Redact the whole query before anything is cut: the same normalizer the server
+    // runs, so an address straddling a cut can never leave a fragment behind.
+    const term = normalizeSearchTerm(query);
     if (!term || resultCount !== 0 || recorded.current.has(term)) return;
 
     const timer = setTimeout(() => {
       recorded.current.add(term);
-      mutate({ term, idempotencyKey: newIdempotencyKey() }, { onError: ignoreFailure });
+      fireAndForget(
+        client.helpArticle.recordSearchNoResult.mutate({
+          term,
+          idempotencyKey: newIdempotencyKey(),
+        })
+      );
     }, SEARCH_SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [query, resultCount, mutate]);
+  }, [query, resultCount, client]);
 }

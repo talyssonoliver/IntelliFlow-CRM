@@ -10,15 +10,40 @@ import { renderHook } from '@testing-library/react';
 
 const recordViewMutate = vi.fn();
 const recordSearchMutate = vi.fn();
+const globalMutationError = vi.fn();
 
-vi.mock('@/lib/trpc', () => ({
-  trpc: {
-    helpArticle: {
-      recordView: { useMutation: () => ({ mutate: recordViewMutate }) },
-      recordSearchNoResult: { useMutation: () => ({ mutate: recordSearchMutate }) },
+// The hooks send through the imperative client. useMutation stays mocked with the
+// real TanStack one so that, if a hook went back to it, a rejected write would
+// reach the global MutationCache handler exactly as in providers.tsx.
+vi.mock('@/lib/trpc', async () => {
+  const { useMutation, MutationCache, QueryClient } = await import('@tanstack/react-query');
+  // Same shape as providers.tsx: one global handler on the mutation cache.
+  const queryClient = new QueryClient({
+    mutationCache: new MutationCache({ onError: (e) => globalMutationError(e) }),
+  });
+  return {
+    trpc: {
+      useUtils: () => ({
+        client: {
+          helpArticle: {
+            recordView: { mutate: (...a: unknown[]) => recordViewMutate(...a) },
+            recordSearchNoResult: { mutate: (...a: unknown[]) => recordSearchMutate(...a) },
+          },
+        },
+      }),
+      helpArticle: {
+        recordView: {
+          useMutation: () =>
+            useMutation({ mutationFn: (i: unknown) => recordViewMutate(i) }, queryClient),
+        },
+        recordSearchNoResult: {
+          useMutation: () =>
+            useMutation({ mutationFn: (i: unknown) => recordSearchMutate(i) }, queryClient),
+        },
+      },
     },
-  },
-}));
+  };
+});
 
 import {
   useRecordArticleView,
@@ -27,8 +52,9 @@ import {
 } from '../use-help-analytics';
 
 beforeEach(() => {
-  recordViewMutate.mockReset();
-  recordSearchMutate.mockReset();
+  recordViewMutate.mockReset().mockResolvedValue(undefined);
+  recordSearchMutate.mockReset().mockResolvedValue(undefined);
+  globalMutationError.mockReset();
   vi.useFakeTimers();
 });
 
@@ -103,12 +129,6 @@ describe('useRecordArticleView', () => {
       random.mockRestore();
       vi.stubGlobal('crypto', real);
     }
-  });
-
-  it('passes a failure handler so a refused write never surfaces to the reader', () => {
-    renderHook(() => useRecordArticleView('art-1'));
-    const options = recordViewMutate.mock.calls[0][1];
-    expect(() => options.onError(new Error('UNAUTHORIZED'))).not.toThrow();
   });
 });
 
@@ -207,10 +227,72 @@ describe('useRecordNoResultSearch', () => {
     expect(recordSearchMutate).not.toHaveBeenCalled();
   });
 
-  it('swallows a refused write', () => {
-    renderHook(() => useRecordNoResultSearch('refunds', 0));
+  it('redacts the whole query before cutting it, so no part of an email address is sent', async () => {
+    // Built at runtime. The address starts just before the old 200-character cut,
+    // so a cut-then-redact order leaves a fragment of it with no "@" to detect.
+    const digits = '1'.repeat(182);
+    const local = ['employee', 'name', 'example', 'person'].join('.');
+    const email = `${local}@${['corp', 'example', 'invalid'].join('.')}`;
+    const query = `${digits} ${email}`;
+    expect(query.indexOf('@')).toBeGreaterThan(200);
+
+    renderHook(() => useRecordNoResultSearch(query, 0));
+    await vi.advanceTimersByTimeAsync(SEARCH_SETTLE_MS);
+
+    expect(recordSearchMutate).toHaveBeenCalledTimes(1);
+    const { term } = recordSearchMutate.mock.calls[0][0];
+    expect(term).toContain('[redacted]');
+    for (const fragment of ['employee', 'name.', 'example', 'person', 'corp', 'invalid', '@']) {
+      expect(term).not.toContain(fragment);
+    }
+    expect(term).not.toMatch(/\d{7}/);
+  });
+
+  it('sends the same term the server would store, so repeats are still recorded once', () => {
+    const { rerender } = renderHook(({ q }) => useRecordNoResultSearch(q, 0), {
+      initialProps: { q: 'Refunds' },
+    });
     vi.advanceTimersByTime(SEARCH_SETTLE_MS);
-    const options = recordSearchMutate.mock.calls[0][1];
-    expect(() => options.onError(new Error('UNAUTHORIZED'))).not.toThrow();
+    rerender({ q: '  refunds  ' });
+    vi.advanceTimersByTime(SEARCH_SETTLE_MS);
+    expect(recordSearchMutate).toHaveBeenCalledTimes(1);
+    expect(recordSearchMutate.mock.calls[0][0].term).toBe('refunds');
+  });
+});
+
+describe('a refused background write never reaches the global auth handler', () => {
+  const unauthorized = () =>
+    Object.assign(new Error('UNAUTHORIZED'), { data: { code: 'UNAUTHORIZED' } });
+
+  it('swallows an UNAUTHORIZED article view', async () => {
+    recordViewMutate.mockRejectedValue(unauthorized());
+    renderHook(() => useRecordArticleView('art-1'));
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(recordViewMutate).toHaveBeenCalledTimes(1);
+    expect(globalMutationError).not.toHaveBeenCalled();
+  });
+
+  it('swallows an UNAUTHORIZED no-result search', async () => {
+    recordSearchMutate.mockRejectedValue(unauthorized());
+    renderHook(() => useRecordNoResultSearch('refunds', 0));
+    await vi.advanceTimersByTimeAsync(SEARCH_SETTLE_MS + 10);
+
+    expect(recordSearchMutate).toHaveBeenCalledTimes(1);
+    expect(globalMutationError).not.toHaveBeenCalled();
+  });
+
+  it('leaves no unhandled rejection behind', async () => {
+    const seen = vi.fn();
+    process.on('unhandledRejection', seen);
+    try {
+      recordViewMutate.mockRejectedValue(unauthorized());
+      renderHook(() => useRecordArticleView('art-1'));
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(seen).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', seen);
+    }
   });
 });
