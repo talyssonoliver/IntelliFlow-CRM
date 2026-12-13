@@ -248,6 +248,18 @@ describe('useRecordNoResultSearch', () => {
     expect(term).not.toMatch(/\d{7}/);
   });
 
+  it('counts two different long queries that share the stored prefix as two searches', () => {
+    const prefix = 'x'.repeat(120);
+    const { rerender } = renderHook(({ q }) => useRecordNoResultSearch(q, 0), {
+      initialProps: { q: `${prefix} alpha` },
+    });
+    vi.advanceTimersByTime(SEARCH_SETTLE_MS);
+    rerender({ q: `${prefix} beta` });
+    vi.advanceTimersByTime(SEARCH_SETTLE_MS);
+
+    expect(recordSearchMutate).toHaveBeenCalledTimes(2);
+  });
+
   it('sends the same term the server would store, so repeats are still recorded once', () => {
     const { rerender } = renderHook(({ q }) => useRecordNoResultSearch(q, 0), {
       initialProps: { q: 'Refunds' },
