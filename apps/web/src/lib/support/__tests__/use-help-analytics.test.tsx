@@ -88,6 +88,23 @@ describe('useRecordArticleView', () => {
     expect(recordViewMutate).toHaveBeenCalledTimes(1);
   });
 
+  it('builds the key from secure random bytes when randomUUID is missing', () => {
+    const real = globalThis.crypto;
+    const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(171));
+    vi.stubGlobal('crypto', { getRandomValues });
+    const random = vi.spyOn(Math, 'random');
+    try {
+      renderHook(() => useRecordArticleView('art-1'));
+      const [input] = recordViewMutate.mock.calls[0];
+      expect(getRandomValues).toHaveBeenCalledTimes(1);
+      expect(input.idempotencyKey).toBe('ab'.repeat(16));
+      expect(random).not.toHaveBeenCalled();
+    } finally {
+      random.mockRestore();
+      vi.stubGlobal('crypto', real);
+    }
+  });
+
   it('passes a failure handler so a refused write never surfaces to the reader', () => {
     renderHook(() => useRecordArticleView('art-1'));
     const options = recordViewMutate.mock.calls[0][1];

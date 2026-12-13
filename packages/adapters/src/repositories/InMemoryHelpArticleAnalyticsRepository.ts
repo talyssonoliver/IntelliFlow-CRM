@@ -44,7 +44,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
   private readonly views = new Map<string, ViewBucket>();
   private readonly searches = new Map<string, SearchBucket>();
   private readonly dedup = new Map<string, Date>();
-  private feedback: SeededFeedback[] = [];
+  private readonly feedback: SeededFeedback[] = [];
 
   /** Test helper: add one articleFeedback row. */
   seedFeedback(row: SeededFeedback): void {
