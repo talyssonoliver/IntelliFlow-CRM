@@ -15,6 +15,16 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    // The analytics writes go through the imperative client (so a rejected write never reaches the
+    // global mutation-cache handler that logs the reader out).
+    useUtils: () => ({
+      client: {
+        helpArticle: {
+          recordView: { mutate: () => Promise.resolve() },
+          recordSearchNoResult: { mutate: (input: unknown) => Promise.resolve(mockRecord(input)) },
+        },
+      },
+    }),
     helpArticle: {
       recordSearchNoResult: { useMutation: () => ({ mutate: mockRecord }) },
     },

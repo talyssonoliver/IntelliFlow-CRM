@@ -34,6 +34,16 @@ const mockRecordView = vi.fn();
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    // The analytics writes go through the imperative client (so a rejected write never reaches the
+    // global mutation-cache handler that logs the reader out).
+    useUtils: () => ({
+      client: {
+        helpArticle: {
+          recordView: { mutate: (input: unknown) => Promise.resolve(mockRecordView(input)) },
+          recordSearchNoResult: { mutate: () => Promise.resolve() },
+        },
+      },
+    }),
     helpArticle: {
       recordView: { useMutation: () => ({ mutate: mockRecordView }) },
       getBySlug: { useQuery: () => mockArticleQuery },
