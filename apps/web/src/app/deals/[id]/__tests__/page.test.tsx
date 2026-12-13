@@ -660,8 +660,37 @@ describe('DealDetailPage', () => {
       const { default: DealDetailPage } = await import('../page');
       render(<DealDetailPage />);
       expect(screen.getByText('Enterprise License')).toBeTruthy();
-      const priceElements = screen.getAllByText('£80,000');
+      const priceElements = screen.getAllByText('£80,000.00');
       expect(priceElements.length).toBeGreaterThan(0);
+    });
+
+    it('shows the pence on each line and on the total (3 x 19.99 is 59.97, not 60)', async () => {
+      mockProductsQueryState.data = {
+        products: [
+          {
+            id: 'p1',
+            name: 'Napkin set',
+            description: null,
+            totalPrice: '59.97',
+            quantity: 3,
+            unitPrice: '19.99',
+          },
+          {
+            id: 'p2',
+            name: 'Tablecloth',
+            description: null,
+            totalPrice: '249.50',
+            quantity: 1,
+            unitPrice: '249.50',
+          },
+        ],
+        totalValue: 309.47,
+      };
+      const { default: DealDetailPage } = await import('../page');
+      render(<DealDetailPage />);
+      expect(screen.getByText('£59.97')).toBeTruthy();
+      expect(screen.getByText('£249.50')).toBeTruthy();
+      expect(screen.getByText('£309.47')).toBeTruthy();
     });
 
     it('shows empty state when no products', async () => {

@@ -20,6 +20,7 @@ import { STAGE_TRANSITION_RULES, type OpportunityStage } from '@intelliflow/doma
 import { useTimezoneContext } from '@/providers/TimezoneProvider';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
 import { api } from '@/lib/api';
+import { formatMoney } from '@/lib/format/money';
 import { useTenantCurrency } from '@/lib/format/useTenantCurrency';
 import { AppAvatar } from '@/components/shared';
 import { PageHeader } from '@/components/shared/page-header';
@@ -36,7 +37,6 @@ import { DealFilesCard } from '@/components/deals/DealFilesCard';
 import {
   DealStageProgress,
   STAGE_LABELS,
-  formatCurrency,
   stageMoveToastTitle,
 } from '@/components/deals/DealStageProgress';
 import { useDealStageMove } from '@/components/deals/useDealStageMove';
@@ -290,7 +290,7 @@ function ProductsCard({
                   <p className="text-xs text-slate-500">{product.description}</p>
                 </div>
                 <p className="font-semibold text-slate-900 dark:text-white">
-                  {formatCurrency(Number(product.totalPrice), currency)}
+                  {formatMoney(Number(product.totalPrice), currency, { fractionDigits: 2 })}
                 </p>
               </div>
             ))}
@@ -298,7 +298,7 @@ function ProductsCard({
           <div className="mt-4 pt-4 border-t border-dashed border-slate-200 flex justify-between items-center">
             <span className="text-sm font-medium text-slate-500">Total</span>
             <span className="text-lg font-bold text-primary">
-              {formatCurrency(totalValue, currency)}
+              {formatMoney(totalValue, currency, { fractionDigits: 2 })}
             </span>
           </div>
         </>
