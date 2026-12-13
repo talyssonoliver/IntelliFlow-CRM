@@ -183,7 +183,9 @@ describe('case documents are tenant-scoped', () => {
   // that another tenant's document exists.
   it("upload.getUploadStatus: another tenant's document is NOT_FOUND, like a missing one", async () => {
     const upload = uploadRouter.createCaller(
-      createAdminContext({ container: { get: () => store.repo } as never })
+      createAdminContext({
+        container: { adapters: { caseDocumentRepository: store.repo } } as never,
+      })
     );
 
     await expect(upload.getUploadStatus({ documentId: foreign.id })).rejects.toMatchObject({
