@@ -57,7 +57,7 @@ describe('enquiry triage corpus', () => {
   });
 
   it('scores a shortened work answer the verifier keeps as right', () => {
-    const SMALL = new Set(['a', 'an', 'the', 'and', 'of', 'to', 'our', 'my', 'one']);
+    const SMALL = new Set(['a', 'an', 'the', 'and', 'of', 'to', 'our', 'my']);
     const wrong = ENQUIRY_TRIAGE_CORPUS.flatMap((m) => {
       const work = m.expected.details?.work;
       if (!work) return [];

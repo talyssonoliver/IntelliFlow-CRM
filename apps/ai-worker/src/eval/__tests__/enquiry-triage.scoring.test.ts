@@ -69,6 +69,12 @@ describe('valueMatches', () => {
       valueMatches('full rewire and new fuse box', 'full rewire and a new consumer unit')
     ).toBe(false);
     expect(valueMatches('the and a', 'full rewire')).toBe(false);
+    // Words in another order swap the jobs; a shorter answer leaves a job out.
+    const paint = 'two rooms to be painted and one wall papered';
+    expect(valueMatches('two rooms to be papered and one wall painted', paint)).toBe(false);
+    expect(valueMatches('painted two rooms', paint)).toBe(false);
+    expect(valueMatches('two rooms', paint)).toBe(false);
+    expect(valueMatches('one room to be painted and two walls papered', paint)).toBe(false);
   });
   it('needs a phone or postcode to be equal, not merely to contain the stated one', () => {
     expect(valueMatches('07700 9001234', '07700 900123', 'phone')).toBe(false);

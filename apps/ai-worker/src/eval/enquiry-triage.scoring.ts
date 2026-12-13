@@ -64,7 +64,7 @@ const ratio = (n: number, d: number): number | null => (d === 0 ? null : n / d);
 const squash = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
 
 /** Words that carry no part of the job, so an answer may add or drop them. */
-const SMALL_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'for', 'our', 'my', 'one']);
+const SMALL_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'for', 'our', 'my']);
 
 const contentWords = (v: string): string[] =>
   v
@@ -83,21 +83,28 @@ const sameWord = (a: string, b: string): boolean => {
 };
 
 /**
- * Work answers match when every content word of the shorter one is in the longer one, so an answer
- * the verifier keeps (it may drop "a" or shorten a word of the email) is not marked wrong.
+ * A work answer matches when it has every content word of the stated work, in the same order
+ * (other words may sit between them). Small words may be added or dropped and a word may be cut
+ * short, as the verifier allows; but words in another order swap the jobs ("rooms papered, wall
+ * painted") and a missing word leaves a job or a quantity out, so both are wrong.
  */
 function workWordsMatch(got: string, stated: string): boolean {
   const g = contentWords(got);
   const s = contentWords(stated);
   if (g.length === 0 || s.length === 0) return false;
-  const [fewer, more] = g.length <= s.length ? [g, s] : [s, g];
-  return fewer.every((w) => more.some((m) => sameWord(w, m)));
+  let at = 0;
+  for (const w of s) {
+    while (at < g.length && !sameWord(g[at]!, w)) at++;
+    if (at === g.length) return false;
+    at++;
+  }
+  return true;
 }
 
 /**
  * A returned value matches the stated one. Phone and postcode must be equal once whitespace and
  * punctuation are removed and case is folded (a number that merely contains the stated one is
- * wrong); the work may contain the stated words or be contained by them, small words aside.
+ * wrong); the work must hold every stated word in order, small words aside.
  */
 export function valueMatches(
   got: string | null | undefined,
@@ -109,7 +116,7 @@ export function valueMatches(
   const s = squash(stated);
   if (g.length === 0 || s.length === 0) return false;
   if (field === 'phone' || field === 'postcode') return g === s;
-  return g.includes(s) || s.includes(g) || workWordsMatch(got, stated);
+  return workWordsMatch(got, stated);
 }
 
 function emptyConfusionRow(): Record<TriageClass | 'needs_look', number> {
