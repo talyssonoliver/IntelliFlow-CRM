@@ -74,6 +74,7 @@ describe('alert rules config', () => {
       'ifc151-outbox-dead-letters',
       'ifc142-ai-budget-80pct',
       'ifc074-embedding-outage-1h',
+      'ifc204-activity-feed-p95',
     ]);
   });
 
@@ -107,6 +108,8 @@ describe('alert rules config', () => {
       'ifc142-ai-budget-80pct': traffic,
       // The counter exists only after the first handled embedding fallback.
       'ifc074-embedding-outage-1h': traffic,
+      // IFC-204: the activity_feed.procedure log record exists only after its first deploy.
+      'ifc204-activity-feed-p95': traffic,
     });
   });
 
@@ -217,9 +220,9 @@ describe('alert rules config', () => {
   });
 
   it('every other rule stays on the metrics datasource', () => {
-    for (const entry of CONFIG.rules.filter(
-      (r: { uid: string }) => r.uid !== 'ifc074-error-logs-direct'
-    )) {
+    // The two log rules (ifc074-error-logs-direct, ifc204-activity-feed-p95) read Loki.
+    const lokiRules = ['ifc074-error-logs-direct', 'ifc204-activity-feed-p95'];
+    for (const entry of CONFIG.rules.filter((r: { uid: string }) => !lokiRules.includes(r.uid))) {
       expect(entry.datasourceUid, entry.uid).toBeUndefined();
       expect(buildRule(entry, CONFIG).data[0].datasourceUid).toBe('grafanacloud-prom');
     }
@@ -386,13 +389,16 @@ describe('run', () => {
     await run({ env, argv: ['--dry-run'], fetchImpl: g.fetchImpl, log: quiet, now: () => now });
     const loki = g.calls.filter((c) => c.path.includes('/loki/api/v1/series'));
     const end = now / 1000;
-    expect(loki.map((c) => c.path)).toEqual([
-      '/api/datasources/proxy/uid/grafanacloud-logs/loki/api/v1/series?match%5B%5D=' +
-        encodeURIComponent('{service_name="ai-worker"}') +
-        `&start=${end - 7 * 86400}&end=${end}`,
-    ]);
+    expect(loki.map((c) => c.path)).toEqual(
+      ['{service_name="ai-worker"}', '{service_name=~"api|intelliflow-api"}'].map(
+        (stream) =>
+          '/api/datasources/proxy/uid/grafanacloud-logs/loki/api/v1/series?match%5B%5D=' +
+          encodeURIComponent(stream) +
+          `&start=${end - 7 * 86400}&end=${end}`
+      )
+    );
     const prom = g.calls.filter((c) => c.path.includes('/api/v1/query'));
-    expect(prom).toHaveLength(CONFIG.rules.length - 2);
+    expect(prom).toHaveLength(CONFIG.rules.length - 3);
     expect(
       prom.every((c) => c.path.startsWith('/api/datasources/proxy/uid/grafanacloud-prom/'))
     ).toBe(true);

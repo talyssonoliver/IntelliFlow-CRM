@@ -153,6 +153,53 @@ async function writeAnsweringDraft(
   await markAnswered(tx, tenantId, recordIds, created.id);
   return created;
 }
+/**
+ * Who sends the reply and for which business (read-only, tenant-scoped): the user who asked for
+ * the draft, else the owner of the mailbox the mail came to; the workspace name as the company.
+ * A failed lookup only leaves the draft unsigned, it never stops it.
+ */
+async function senderFor(
+  tenantId: string,
+  createdBy: string | undefined,
+  mailboxId: string | undefined
+): Promise<{ name?: string; company?: string }> {
+  const sender: { name?: string; company?: string } = {};
+  try {
+    const user = createdBy
+      ? await prisma.user.findFirst({ where: { id: createdBy, tenantId }, select: { name: true } })
+      : null;
+    const mailbox =
+      !user?.name && mailboxId
+        ? await prisma.emailMailbox.findFirst({
+            where: { id: mailboxId, tenantId },
+            select: { fromName: true, user: { select: { name: true } } },
+          })
+        : null;
+    const name = (user?.name ?? mailbox?.user?.name ?? mailbox?.fromName ?? '').trim();
+    if (name) sender.name = name;
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { name: true },
+    });
+    if (tenant?.name?.trim()) sender.company = tenant.name.trim();
+  } catch (err) {
+    logger.warn({ err, tenantId }, 'reply-draft sender lookup failed');
+  }
+  return sender;
+}
+
+type ChainResult = Awaited<ReturnType<typeof draftContactReply>>;
+type StorableDraft = Extract<ChainResult, { success: true }>['draft'];
+
+/** The draft to store, or why there is none (a failure, or the canned fallback placeholder). */
+function storableDraft(result: ChainResult): { draft: StorableDraft } | { reason: string } {
+  if (!result.success) return { reason: String(result.reason) };
+  if (result.draft.source === 'fallback') {
+    return { reason: 'no model answer, placeholder not stored' };
+  }
+  return { draft: result.draft };
+}
+
 export async function processReplyDraftJob(job: Job<ReplyDraftJobData>): Promise<{
   skipped?: boolean;
   draftId?: string;
@@ -221,22 +268,25 @@ export async function processReplyDraftJob(job: Job<ReplyDraftJobData>): Promise
       return { skipped: true };
     }
 
+    const sender = await senderFor(tenantId, createdBy, mailboxId);
     const result = await draftContactReply({
       contactId: subjectId,
       tenantId,
       emailThread: emailThread as EmailThreadEntry[],
       ...(userInstructions ? { userInstructions } : {}),
+      sender,
     });
 
-    if (!result.success) {
-      logger.warn(
-        { contactId, leadId, tenantId, reason: result.reason },
-        'reply-draft chain failed'
-      );
+    // MVP-012 (IFC-313): no placeholder draft is ever stored. When no model answered (an error,
+    // or output that failed validation) the chain returns a canned acknowledgement flagged
+    // `source: 'fallback'`; it says nothing about the enquiry, so nothing is written and the
+    // person is simply left to reply themselves.
+    const storable = storableDraft(result);
+    if ('reason' in storable) {
+      logger.warn({ contactId, leadId, tenantId, reason: storable.reason }, 'reply-draft skipped');
       return { skipped: true };
     }
-
-    const draft = result.draft;
+    const draft = storable.draft;
     // CRITICAL (ADR-037): status is HARD-CODED to DRAFT. Never emit SENT here.
     // Stored only under the contact row and address locks, after re-checking (Q22).
     const outcome = await writeSubjectIfStillEligible(
