@@ -30,6 +30,7 @@ export * from './ChainVersionService';
 
 // Activity Feed Service (IFC-069)
 export * from './ActivityFeedService';
+export * from './ActivityFeedTelemetry';
 
 // Billing Domain Service (IFC-198)
 export * from './BillingDomainService';
@@ -61,4 +62,5 @@ export * from './FeedbackService';
 // Domain events (IFC-310 duplicate-detection runtime)
 export * from './events';
 export * from './DataSubjectRequestService'; // PG-203 DSAR
+export * from './DsarTransferService'; // IFC-317 Art 20(2)
 export * from './ErasedFilesCleanupService'; // IFC-316

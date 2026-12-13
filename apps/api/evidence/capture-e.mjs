@@ -1,0 +1,12 @@
+import { openBrowser, signIn, BASE, SCRATCH, DESKTOP } from './browser.mjs';
+import path from 'node:path'; import { readFileSync } from 'node:fs';
+const ids = Object.fromEntries(readFileSync(path.join(SCRATCH, 'leads.txt'), 'utf8').trim().split('\n').map((l) => { const [id, n] = l.split('|'); return [n, id]; }));
+const { context, page } = await openBrowser(); await signIn(page); await page.setViewportSize(DESKTOP);
+await page.goto(`${BASE}/leads/${ids['Hannah Moreau']}`, { waitUntil: 'domcontentloaded' }); await page.waitForLoadState('networkidle').catch(() => {});
+const a = page.getByRole('button', { name: /accept all/i }); if (await a.count()) await a.first().click().catch(() => {});
+await page.getByRole('tab', { name: /emails/i }).or(page.getByRole('button', { name: /^emails/i })).first().click(); await page.waitForTimeout(2000);
+await page.screenshot({ path: path.join(SCRATCH, 'shots', 'e1-second-enquiry-drafted-itself-hannah-desktop.png') });
+await page.goto(`${BASE}/dashboard`, { waitUntil: 'domcontentloaded' }); await page.waitForLoadState('networkidle').catch(() => {}); await page.waitForTimeout(1500);
+await page.screenshot({ path: path.join(SCRATCH, 'shots', 'e2-dashboard-card-final-desktop.png') });
+console.log((await page.locator('body').innerText()).match(/\d{1,4} waiting for a reply/)?.[0]);
+await context.close();

@@ -91,6 +91,12 @@ function PublicPageFrame({
   );
 }
 
+// IFC-317: /dsar/transfer is read by another organisation, not by the firm's own client, so it
+// carries the product header and footer whoever is signed in: they can see whose service sent
+// them there. It is the exact route only (a firm handle can start with "transfer"), and it gets
+// no feedback button or tour.
+const TRANSFER_PAGE = '/dsar/transfer';
+
 export function PublicLayoutShell({
   isAuthenticated: serverIsAuthenticated,
   footer,
@@ -103,10 +109,12 @@ export function PublicLayoutShell({
 }) {
   const pathname = usePathname();
   const { isAuthenticated: clientIsAuthenticated, isLoading: authLoading } = useAuth();
-  const isAuthPage = AUTH_PAGES_NO_CHROME.some((page) => pathname?.startsWith(page));
+  const isTransferPage = pathname === TRANSFER_PAGE;
+  const isAuthPage =
+    !isTransferPage && AUTH_PAGES_NO_CHROME.some((page) => pathname?.startsWith(page));
 
   const effectiveAuthenticated = serverIsAuthenticated || (!authLoading && clientIsAuthenticated);
-  const showPublicHeader = !isAuthPage && !effectiveAuthenticated;
+  const showPublicHeader = !isAuthPage && (isTransferPage || !effectiveAuthenticated);
 
   if (isAuthPage) {
     return <>{children}</>;
@@ -121,7 +129,7 @@ export function PublicLayoutShell({
   // Do not mount while auth is still resolving — treat authLoading=true as
   // 'unknown' so the overlay never flashes for authenticated users whose
   // client-side session hasn't finished hydrating yet.
-  const shouldMountPublicOverlays = !authLoading && !effectiveAuthenticated;
+  const shouldMountPublicOverlays = !authLoading && !effectiveAuthenticated && !isTransferPage;
   const tourIsActiveRoute = pathname === '/features';
 
   const overlays = (

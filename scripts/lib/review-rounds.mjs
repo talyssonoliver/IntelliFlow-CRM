@@ -7,7 +7,8 @@
  *    a hunk is its +/- lines per file, so a push that moves line numbers or merges main does not
  *    make old code look new. Unresolved findings whose hunk is unchanged are carried forward and
  *    still judged against the waivers; a finding whose hunk changed is dropped and the new code is
- *    reviewed instead.
+ *    reviewed instead. A carried blocking finding is also re-checked (codex-recheck.mjs), because
+ *    its defect may have been fixed away from the hunk it is anchored on.
  *
  *  - ROUND LIMIT. After MAX_ROUNDS failed model rounds on one branch the gate stops and prints a
  *    human route (owner/orchestrator decides). It never waives anything itself; CODEX_REVIEW_MAX_ROUNDS
