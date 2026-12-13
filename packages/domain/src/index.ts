@@ -57,6 +57,7 @@ export * from './crm/task/Task';
 export * from './crm/task/TaskId';
 export * from './crm/task/TaskEvents';
 export * from './crm/task/TaskRepository';
+export * from './crm/task/TaskReminder';
 export * from './crm/task/automation';
 
 // Legal Domain - Cases/Matters
@@ -87,6 +88,7 @@ export * from './legal/appointments/availability-roles'; // PG-202
 export * from './legal/appointments/event-types'; // PG-203
 export * from './legal/appointments/listOpenSlots'; // PG-203
 export * from './legal/privacy/dsar'; // PG-203 DSAR
+export * from './legal/privacy/dsar-transfer'; // IFC-317 Art 20(2) direct transfer
 export * from './legal/privacy/stored-object'; // IFC-316 erased person's stored files
 export * from './legal/privacy/errors'; // PG-203 DSAR
 

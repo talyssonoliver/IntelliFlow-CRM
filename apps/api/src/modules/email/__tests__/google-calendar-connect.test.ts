@@ -94,7 +94,11 @@ beforeEach(() => {
 });
 
 const complete = () =>
-  caller().oauthComplete({ provider: 'GMAIL', code: 'c'.repeat(20), state: 's'.repeat(43) });
+  caller().oauthComplete({
+    provider: 'GMAIL',
+    code: 'c'.repeat(20),
+    state: `gm.${'s'.repeat(43)}`,
+  });
 
 describe('connecting Google asks to use the calendar too (MVP-013)', () => {
   it('stores the calendar permission with the others, and says it is granted', async () => {
