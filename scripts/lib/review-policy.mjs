@@ -40,8 +40,8 @@ export function codexErrorText(output) {
  * The model and reasoning effort Codex says it ran, from the header it prints on stderr between the
  * first two "--------" lines. The echoed prompt comes after it, so a diff cannot fake either. Null
  * when there is no header: the requested values are never recorded as used. A "model rerouted" line
- * later in stderr moves the model and leaves the effort unknown: Codex does not say what it ran at.
- * Such a line must name the model in use, so a diff line (prefixed +, - or space) cannot pass.
+ * later in stderr makes both unknown: stderr also carries command output, so it can be neither
+ * believed nor ignored.
  */
 export function parseCodexHeader(stderr) {
   const lines = String(stderr || '')
@@ -52,16 +52,12 @@ export function parseCodexHeader(stderr) {
   const header = close < 0 ? [] : lines.slice(open + 1, close);
   const value = (key) =>
     header.find((line) => line.startsWith(`${key}: `))?.slice(key.length + 2) ?? null;
-  let model = value('model');
-  let effort = value('reasoning effort');
-  for (const line of close < 0 ? [] : lines.slice(close + 1)) {
-    const [, from, to] = /^model rerouted: (\S+) -> (\S+)$/.exec(line) ?? [];
-    if (to && from === model) {
-      model = to;
-      effort = null;
-    }
-  }
-  return { model, effort };
+  const model = value('model');
+  const rerouted = lines
+    .slice(close + 1)
+    .some((line) => /^model rerouted: \S+ -> \S+$/.test(line) && line.includes(` ${model} -> `));
+  if (close >= 0 && rerouted) return { model: null, effort: null };
+  return { model, effort: value('reasoning effort') };
 }
 
 /**
@@ -173,6 +169,7 @@ export function makeReviewer({
     waited: false,
     modelFallback: null,
     fallbackOpts: null,
+    strongRejected: false,
   };
   const allowClaude = claudeAllowed({ risky: plan.risky, env });
 
@@ -222,8 +219,8 @@ export function makeReviewer({
       let a = tryCodex(prompt, opts, plan.why);
       if (a.parsed) return codexSuccess(a, attempts);
       let failText = recordFailure(a, opts, attempts);
-      // Not after a fallback: the strong model was already rejected earlier in this run.
-      const canEscalate = plan.tier === 'light' && !state.fallbackOpts;
+      const canEscalate =
+        plan.tier === 'light' && opts.model !== models.strong.model && !state.strongRejected;
       if (canEscalate && !isCapped(failText) && !isModelUnavailable(failText)) {
         // A light model that errors (not a cap) may be unknown to this CLI: one escalation to the strong model.
         opts = { model: models.strong.model, effort: models.strong.effort };
@@ -238,6 +235,9 @@ export function makeReviewer({
       // explicit. Never the codex config, whose effort may be low.
       const onFallback =
         opts.model === FALLBACK_MODEL.model && opts.effort === FALLBACK_MODEL.effort;
+      if (opts.model === models.strong.model && isModelUnavailable(failText)) {
+        state.strongRejected = true;
+      }
       if (!onFallback && isModelUnavailable(failText)) {
         state.modelFallback = {
           from: { model: opts.model, effort: opts.effort },

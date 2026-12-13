@@ -408,9 +408,9 @@ describe('the recorded model and effort are the ones Codex ran, not the ones ask
 describe('review findings of 13/12 on the gate itself', () => {
   const failed = (stderr: string) => ({ raw: '', status: 1, stderr, stdout: '' });
 
-  it('records the model a reroute moved the turn to, and no effort for it', () => {
+  it('records no model or effort once a reroute line appears: tool output can forge one', () => {
     const moved = header('gpt-6.2-sol', 'high') + '\nmodel rerouted: gpt-6.2-sol -> gpt-6-luna\n';
-    expect(parseCodexHeader(moved)).toEqual({ model: 'gpt-6-luna', effort: null });
+    expect(parseCodexHeader(moved)).toEqual({ model: null, effort: null });
     // the echoed diff cannot fake one: its lines carry a diff prefix
     const echoed = header('gpt-6.2-sol', 'high') + '\n+model rerouted: gpt-6.2-sol -> x\n';
     expect(parseCodexHeader(echoed)).toEqual({ model: 'gpt-6.2-sol', effort: 'high' });
@@ -444,5 +444,22 @@ describe('review findings of 13/12 on the gate itself', () => {
     review('chunk 2');
     const asked = runCodex.mock.calls.map(([, o]) => (o as { model: string }).model);
     expect(asked.filter((m) => m === 'strong-m')).toHaveLength(1);
+  });
+});
+
+describe('review findings of 13/12, second round', () => {
+  it('still tries the strong model on a later chunk when only the light model was rejected', () => {
+    const failed = (stderr: string) => ({ raw: '', status: 1, stderr, stdout: '' });
+    const gone =
+      "ERROR: The 'light-m' model is not supported when using Codex with a ChatGPT account.";
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce(failed(gone))
+      .mockImplementationOnce((_p: string, o: never) => ran(o))
+      .mockReturnValueOnce(failed('boom'))
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const { review } = setup({ runCodex });
+    review('chunk 1');
+    expect(review('chunk 2')).toMatchObject({ reviewer: 'codex', ...strong });
   });
 });

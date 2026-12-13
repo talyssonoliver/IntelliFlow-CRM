@@ -166,6 +166,18 @@ describe('a reviewer that hits the time limit', () => {
     ]);
   });
 
+  it('leaves the children of a process that reused the dead shell pid alone', () => {
+    const run = vi.fn();
+    const later = 1000 + 10 * 60 * 1000;
+    const procs = new Map([
+      [20, { ppid: 10, t: ticks(2000) }],
+      [10, { ppid: 1, t: ticks(later) }],
+      [50, { ppid: 10, t: ticks(later + 5) }],
+    ]);
+    killOrphansOf(10, 1000, { run, processes: () => procs });
+    expect(run.mock.calls.map(([, args]) => args)).toEqual([['/F', '/PID', '20']]);
+  });
+
   it('does it only after a timeout on Windows', () => {
     const cleanup = vi.fn();
     const timedOut = { pid: 10, error: { code: 'ETIMEDOUT' } };

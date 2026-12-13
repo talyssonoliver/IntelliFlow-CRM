@@ -81,16 +81,24 @@ export function reviewerSpawnOptions(input, cwd, platform = process.platform, en
 const EPOCH_TICKS = 621355968000000000;
 const TICKS_PER_MS = 10000;
 
+/** The shell starts its one command at once; a later "child" of its pid is another process's. */
+const SHELL_CHILD_WINDOW_MS = 60_000;
+
 /**
  * Windows: stop what a timed-out reviewer left running. spawnSync kills only the shell, so the
- * reviewer lives on. Walks from the dead shell's pid, taking only processes created since it
- * started, and stops each by its own pid, children first; never `taskkill /T`.
+ * reviewer lives on. Takes the children the dead shell's pid got as it started (never those of a
+ * process that reused the pid later) with their descendants, and stops each by its own pid,
+ * children first; never `taskkill /T`.
  */
 export function killOrphansOf(pid, startedMs, deps = {}) {
   const { run = childSpawnSync, processes = () => windowsProcesses(run) } = deps;
-  const procs = new Map(processes());
-  procs.set(pid, { ppid: 0, t: EPOCH_TICKS + startedMs * TICKS_PER_MS });
-  for (const p of descendantsOf(pid, procs).slice(1).reverse()) {
+  const procs = processes();
+  const from = EPOCH_TICKS + startedMs * TICKS_PER_MS;
+  const to = from + SHELL_CHILD_WINDOW_MS * TICKS_PER_MS;
+  const orphans = [...procs]
+    .filter(([, v]) => v.ppid === pid && v.t >= from && v.t <= to)
+    .flatMap(([child]) => descendantsOf(child, procs));
+  for (const p of orphans.reverse()) {
     run('taskkill', ['/F', '/PID', String(p)], {
       stdio: 'ignore',
       timeout: 30000,
