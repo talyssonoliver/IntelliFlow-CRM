@@ -121,6 +121,14 @@ describe('a Google mailbox without the calendar permission (MVP-013)', () => {
     );
   });
 
+  it('offers the calendar to personal Gmail, which has no admin-trust card to cover it', async () => {
+    renderCard({ mailbox: gmailMailbox({ replySync: 'UNAVAILABLE_PERSONAL' }) });
+    expect(screen.getByTestId('personal-gmail-notice')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Google Calendar' }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(api.oauthStart.mutateAsync).toHaveBeenCalledWith({ provider: 'GMAIL', scope: 'USER' });
+  });
+
   it('is not shown on a broken mailbox, which asks to be reconnected first', () => {
     renderCard({ mailbox: gmailMailbox({ status: 'ERROR', lastErrorCode: 'TOKEN_REVOKED' }) });
     expect(screen.queryByTestId('google-calendar-access')).not.toBeInTheDocument();
@@ -148,6 +156,14 @@ describe('a Google mailbox whose calendar sync Google has stopped (MVP-013)', ()
 
   it('signs in with Google again from the reconnect button', async () => {
     renderCard({ mailbox: stopped() });
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect Google Calendar' }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(api.oauthStart.mutateAsync).toHaveBeenCalledWith({ provider: 'GMAIL', scope: 'USER' });
+  });
+
+  it('keeps the reconnect for personal Gmail, which has no admin-trust card to cover it', async () => {
+    renderCard({ mailbox: { ...stopped(), replySync: 'UNAVAILABLE_PERSONAL' } });
+    expect(screen.getByTestId('personal-gmail-notice')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect Google Calendar' }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(api.oauthStart.mutateAsync).toHaveBeenCalledWith({ provider: 'GMAIL', scope: 'USER' });

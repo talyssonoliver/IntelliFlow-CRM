@@ -22,9 +22,8 @@ import {
 import { MailboxTransportError } from './mailbox-errors';
 import type { MailContent } from './mail-content';
 import { readGraphContent } from './graph-mail-content';
+import { isGraphOriginUrl, microsoftEndpoints } from './oauth-endpoints';
 
-const GRAPH_HOST = 'graph.microsoft.com';
-const GRAPH_ME = `https://${GRAPH_HOST}/v1.0/me`;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The message fields read: identity, threading, people, time, read state and the text body. */
@@ -123,12 +122,7 @@ interface GraphDeltaPage {
 
 /** True for an https URL on Graph's own host: the only place the token may go. */
 export function isGraphUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' && parsed.hostname === GRAPH_HOST;
-  } catch {
-    return false;
-  }
+  return isGraphOriginUrl(url);
 }
 
 /** The first delta URL for a folder: mail received in the last `initialDays`, newest data only. */
@@ -138,7 +132,7 @@ export function initialDeltaUrl(folder: GraphSyncFolder, initialDays: number, no
     $select: SELECT,
     $filter: `receivedDateTime ge ${since}`,
   });
-  return `${GRAPH_ME}/mailFolders('${folder}')/messages/delta?${params.toString()}`;
+  return `${microsoftEndpoints().graphMe}/mailFolders('${folder}')/messages/delta?${params.toString()}`;
 }
 
 /**

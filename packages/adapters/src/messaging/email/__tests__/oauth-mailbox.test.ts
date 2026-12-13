@@ -3,6 +3,7 @@ import { EMAIL_LIMITS } from '@intelliflow/domain';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GMAIL_MAILBOX_SCOPES,
+  GMAIL_READ_CHECK_SCOPES,
   GMAIL_SEND_ONLY_SCOPES,
   GOOGLE_CALENDAR_EVENTS_SCOPE,
   MICROSOFT_MAILBOX_SCOPES,
@@ -116,6 +117,41 @@ describe('scopes', () => {
       })
     );
     expect(microsoft.searchParams.get('scope')).toBe(MICROSOFT_MAILBOX_SCOPES.join(' '));
+  });
+  it('re-tests reading (readCheck): read and calendar only, keeping what was granted', () => {
+    const url = new URL(
+      new OAuthMailboxClient('GMAIL', config).authorizationUrl({
+        state: 's'.repeat(43),
+        codeChallenge: 'c'.repeat(43),
+        readCheck: true,
+      })
+    );
+    const scopes = (url.searchParams.get('scope') ?? '').split(' ');
+    expect(scopes).toEqual(GMAIL_READ_CHECK_SCOPES);
+    expect(scopes).toContain('https://www.googleapis.com/auth/gmail.readonly');
+    expect(scopes).not.toContain('https://www.googleapis.com/auth/gmail.send');
+    expect(url.searchParams.get('include_granted_scopes')).toBe('true');
+    expect(url.searchParams.get('access_type')).toBe('offline');
+    // A normal sign-in neither narrows the scopes nor merges earlier grants.
+    const normal = new URL(
+      new OAuthMailboxClient('GMAIL', config).authorizationUrl({
+        state: 's'.repeat(43),
+        codeChallenge: 'c'.repeat(43),
+      })
+    );
+    expect(normal.searchParams.get('include_granted_scopes')).toBeNull();
+    expect(normal.searchParams.get('scope')).toBe(GMAIL_MAILBOX_SCOPES.join(' '));
+  });
+  it('ignores readCheck for Microsoft, and for a send-only sign-in', () => {
+    const args = { state: 's'.repeat(43), codeChallenge: 'c'.repeat(43), readCheck: true };
+    const microsoft = new URL(new OAuthMailboxClient('MICROSOFT', config).authorizationUrl(args));
+    expect(microsoft.searchParams.get('scope')).toBe(MICROSOFT_MAILBOX_SCOPES.join(' '));
+    expect(microsoft.searchParams.get('include_granted_scopes')).toBeNull();
+    const sendOnly = new URL(
+      new OAuthMailboxClient('GMAIL', config).authorizationUrl({ ...args, sendOnly: true })
+    );
+    expect(sendOnly.searchParams.get('scope')).toBe(GMAIL_SEND_ONLY_SCOPES.join(' '));
+    expect(sendOnly.searchParams.get('include_granted_scopes')).toBeNull();
   });
   it('exposes the public client id a Workspace admin trusts', () => {
     expect(new OAuthMailboxClient('GMAIL', config).clientId).toBe(config.clientId);
