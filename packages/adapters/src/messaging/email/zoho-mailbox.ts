@@ -14,6 +14,7 @@
  */
 import { MailboxTransportError } from './mailbox-errors';
 import { readCapped } from './mail-content';
+import { zohoEndpointOverride } from './oauth-endpoints';
 import type { MimeAttachment } from './mime';
 import type { OAuthClientConfig, OAuthTokens, RefreshedTokens } from './oauth-mailbox';
 import type { MailboxErrorCode } from '@intelliflow/domain';
@@ -31,8 +32,12 @@ export const ZOHO_MAILBOX_SCOPES = [
 
 export interface ZohoDataCentre {
   location: string;
+  /** Host (and port, if any) of the accounts server. */
   accounts: string;
+  /** Host (and port, if any) of the Mail API. */
   mail: string;
+  /** Only the local test override is ever `http`; absent means https. */
+  scheme?: 'http';
 }
 
 /** Zoho's data centres (zoho.com/accounts/protocol/oauth/multi-dc.html): the only hosts used. */
@@ -49,25 +54,65 @@ export const ZOHO_DATA_CENTRES: readonly ZohoDataCentre[] = [
 
 const US = ZOHO_DATA_CENTRES[0]!;
 
-function hostOf(value: string): string | null {
+/** The local fake identity provider, only when both EMAIL_OAUTH_ZOHO_*_BASE_URL variables are valid. */
+function overrideDataCentre(): ZohoDataCentre | null {
+  const o = zohoEndpointOverride();
+  if (!o) return null;
+  return {
+    location: 'override',
+    accounts: o.accounts,
+    mail: o.mail,
+    ...(o.scheme === 'http' ? { scheme: 'http' as const } : {}),
+  };
+}
+
+function allDataCentres(): readonly ZohoDataCentre[] {
+  const override = overrideDataCentre();
+  return override ? [...ZOHO_DATA_CENTRES, override] : ZOHO_DATA_CENTRES;
+}
+
+/** Where new connections start: Zoho's US data centre, or the override when one is configured. */
+function defaultDataCentre(): ZohoDataCentre {
+  return overrideDataCentre() ?? US;
+}
+
+function originOf(dc: ZohoDataCentre, which: 'accounts' | 'mail'): string {
+  return `${dc.scheme ?? 'https'}://${dc[which]}`;
+}
+
+/** `host[:port]` and the scheme when the value names one. Null when it is not a usable host. */
+function hostOf(value: string): { host: string; scheme: 'http' | 'https' | null } | null {
   try {
-    const url = new URL(value.includes('://') ? value : `https://${value}`);
-    return url.protocol === 'https:' ? url.hostname.toLowerCase() : null;
+    const explicit = value.includes('://');
+    const url = new URL(explicit ? value : `https://${value}`);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    const scheme = url.protocol === 'http:' ? 'http' : 'https';
+    return { host: url.host.toLowerCase(), scheme: explicit ? scheme : null };
   } catch {
     return null;
   }
 }
 
+function findDataCentre(value: string, which: 'accounts' | 'mail'): ZohoDataCentre | null {
+  const parsed = hostOf(value);
+  if (!parsed) return null;
+  return (
+    allDataCentres().find(
+      (dc) =>
+        dc[which] === parsed.host &&
+        (parsed.scheme ?? dc.scheme ?? 'https') === (dc.scheme ?? 'https')
+    ) ?? null
+  );
+}
+
 /** The data centre of an accounts server from the OAuth redirect; null when not Zoho's own. */
 export function zohoDataCentreByAccounts(accountsServer: string): ZohoDataCentre | null {
-  const host = hostOf(accountsServer);
-  return ZOHO_DATA_CENTRES.find((dc) => dc.accounts === host) ?? null;
+  return findDataCentre(accountsServer, 'accounts');
 }
 
 /** The data centre of a stored Mail API host; null when not Zoho's own. */
 export function zohoDataCentreByMailHost(mailHost: string): ZohoDataCentre | null {
-  const host = hostOf(mailHost);
-  return ZOHO_DATA_CENTRES.find((dc) => dc.mail === host) ?? null;
+  return findDataCentre(mailHost, 'mail');
 }
 
 /** Where a Zoho mailbox lives: its Mail API host and account id (both stored on the mailbox). */
@@ -191,7 +236,7 @@ export async function zohoAccountGet(
   ref: ZohoAccountRef,
   path: string
 ): Promise<unknown> {
-  const base = `https://${dataCentreFor(ref.mailHost).mail}/api/accounts/${encodeURIComponent(ref.accountId)}`;
+  const base = `${originOf(dataCentreFor(ref.mailHost), 'mail')}/api/accounts/${encodeURIComponent(ref.accountId)}`;
   const response = await call(fetchImpl, base + path, {
     headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
   });
@@ -216,7 +261,7 @@ export async function zohoAccountGetBytes(
   path: string,
   maxBytes: number
 ): Promise<{ bytes: Buffer; contentType: string | null }> {
-  const base = `https://${dataCentreFor(ref.mailHost).mail}/api/accounts/${encodeURIComponent(ref.accountId)}`;
+  const base = `${originOf(dataCentreFor(ref.mailHost), 'mail')}/api/accounts/${encodeURIComponent(ref.accountId)}`;
   const response = await call(fetchImpl, base + path, {
     headers: {
       Authorization: `Zoho-oauthtoken ${accessToken}`,
@@ -247,7 +292,7 @@ export class ZohoMailboxClient {
       code_challenge: args.codeChallenge,
       code_challenge_method: 'S256',
     });
-    return `https://${US.accounts}/oauth/v2/auth?${params.toString()}`;
+    return `${originOf(defaultDataCentre(), 'accounts')}/oauth/v2/auth?${params.toString()}`;
   }
 
   private async token(
@@ -255,7 +300,7 @@ export class ZohoMailboxClient {
     body: Record<string, string>,
     refreshing: boolean
   ): Promise<TokenBody> {
-    const response = await call(this.fetchImpl, `https://${dc.accounts}/oauth/v2/token`, {
+    const response = await call(this.fetchImpl, `${originOf(dc, 'accounts')}/oauth/v2/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -280,7 +325,8 @@ export class ZohoMailboxClient {
     now: Date,
     accountsServer: string | null
   ): Promise<ZohoTokens> {
-    const dc = accountsServer === null ? US : zohoDataCentreByAccounts(accountsServer);
+    const dc =
+      accountsServer === null ? defaultDataCentre() : zohoDataCentreByAccounts(accountsServer);
     if (!dc) throw new MailboxTransportError('AUTH_FAILED');
     const data = await this.token(
       dc,
@@ -321,7 +367,7 @@ export class ZohoMailboxClient {
     const dc = zohoDataCentreByMailHost(mailHost);
     if (!dc) return;
     const query = new URLSearchParams({ token: refreshToken }).toString();
-    await call(this.fetchImpl, `https://${dc.accounts}/oauth/v2/token/revoke?${query}`, {
+    await call(this.fetchImpl, `${originOf(dc, 'accounts')}/oauth/v2/token/revoke?${query}`, {
       method: 'POST',
     }).catch(() => undefined);
   }
@@ -333,7 +379,7 @@ export class ZohoMailboxClient {
   /** The account's id and the addresses it may send as: the only From values allowed. */
   async identity(accessToken: string, mailHost: string): Promise<ZohoIdentity> {
     const dc = dataCentreFor(mailHost);
-    const response = await call(this.fetchImpl, `https://${dc.mail}/api/accounts`, {
+    const response = await call(this.fetchImpl, `${originOf(dc, 'mail')}/api/accounts`, {
       headers: this.headers(accessToken),
     });
     if (!response.ok) throw await apiError(response);
@@ -362,7 +408,7 @@ export class ZohoMailboxClient {
     ref: ZohoAccountRef,
     message: ZohoOutgoingMessage
   ): Promise<{ providerMessageId: string | null }> {
-    const base = `https://${dataCentreFor(ref.mailHost).mail}/api/accounts/${encodeURIComponent(ref.accountId)}`;
+    const base = `${originOf(dataCentreFor(ref.mailHost), 'mail')}/api/accounts/${encodeURIComponent(ref.accountId)}`;
     const attachments = [];
     for (const file of message.attachments ?? []) {
       attachments.push(await this.upload(accessToken, base, file));

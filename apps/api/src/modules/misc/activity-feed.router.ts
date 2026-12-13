@@ -8,6 +8,9 @@
  *
  * Uses cursor-based pagination with virtual scrolling support.
  * KPIs: Response <500ms for 100+ items, <250ms for cached first page.
+ *
+ * IFC-204: every query procedure returns `queryDurationMs` (the service call, in ms) and writes
+ * one structured `activity_feed.procedure` log record (tenant id and numbers only, no PII).
  */
 
 import { TRPCError } from '@trpc/server';
@@ -24,6 +27,7 @@ import {
   activityFeedSearchQuerySchema,
 } from '@intelliflow/validators';
 import { ACTIVITY_FEED_DEFAULT_LIMIT, type ActivityFeedViewer } from '@intelliflow/domain';
+import { recordProcedureTiming, roundMs } from './activity-feed-telemetry';
 
 /**
  * Mail feed items have ids like `email_<record id>` (register #64): a reaction or comment on one
@@ -87,12 +91,15 @@ export const activityFeedRouter = createTRPCRouter({
       viewer: feedViewerOf(ctx.tenant),
     });
 
-    const duration = performance.now() - startTime;
-    if (duration > 500) {
-      console.warn(`[activityFeed.getUnifiedFeed] SLOW: ${duration.toFixed(2)}ms (target: <500ms)`);
-    }
+    const queryDurationMs = roundMs(performance.now() - startTime);
+    recordProcedureTiming({
+      procedure: 'getUnifiedFeed',
+      tenantId,
+      queryDurationMs,
+      itemCount: result.items.length,
+    });
 
-    return result;
+    return { ...result, queryDurationMs };
   }),
 
   /**
@@ -121,12 +128,15 @@ export const activityFeedRouter = createTRPCRouter({
       feedViewerOf(ctx.tenant)
     );
 
-    const duration = performance.now() - startTime;
-    if (duration > 500) {
-      console.warn(`[activityFeed.getEntityFeed] SLOW: ${duration.toFixed(2)}ms (target: <500ms)`);
-    }
+    const queryDurationMs = roundMs(performance.now() - startTime);
+    recordProcedureTiming({
+      procedure: 'getEntityFeed',
+      tenantId,
+      queryDurationMs,
+      itemCount: result.items.length,
+    });
 
-    return result;
+    return { ...result, queryDurationMs };
   }),
 
   /**
@@ -150,13 +160,10 @@ export const activityFeedRouter = createTRPCRouter({
       entityType: input.entityType,
       viewer: feedViewerOf(ctx.tenant),
     });
-    const duration = performance.now() - startTime;
+    const queryDurationMs = roundMs(performance.now() - startTime);
+    recordProcedureTiming({ procedure: 'getStats', tenantId, queryDurationMs });
 
-    if (duration > 200) {
-      console.warn(`[activityFeed.getStats] SLOW: ${duration.toFixed(2)}ms (target: <200ms)`);
-    }
-
-    return result;
+    return { ...result, queryDurationMs };
   }),
 
   /**
@@ -187,13 +194,15 @@ export const activityFeedRouter = createTRPCRouter({
         viewer: feedViewerOf(ctx.tenant),
       }
     );
-    const duration = performance.now() - startTime;
+    const queryDurationMs = roundMs(performance.now() - startTime);
+    recordProcedureTiming({
+      procedure: 'search',
+      tenantId,
+      queryDurationMs,
+      itemCount: result.items.length,
+    });
 
-    if (duration > 500) {
-      console.warn(`[activityFeed.search] SLOW: ${duration.toFixed(2)}ms (target: <500ms)`);
-    }
-
-    return result;
+    return { ...result, queryDurationMs };
   }),
 
   /**

@@ -26,6 +26,7 @@ import {
   type SuppressionDto,
 } from '@intelliflow/validators';
 import { lookbackProgress } from './mail-sync-lookback';
+import { isConsumerMailAddress } from './mailbox-connect-policy';
 import { SYNC_READ_CHECKS, hasGoogleCalendar } from './mail-sync-scopes';
 
 /** A mailbox row; the SMTP columns come from SmtpEndpointRow and SmtpAccountRow (#1103). */
@@ -63,15 +64,19 @@ export interface MailboxRowLike extends SmtpEndpointRow, SmtpAccountRow {
  * read permission was granted; NEEDS_RECONNECT when the kind can sync but the connection predates
  * the read permission; null when the kind does not sync (password mailboxes). MVP-011: a Gmail
  * mailbox without read is NEEDS_ADMIN_TRUST: Google grants read only once the Workspace admin trusts
- * Aurora, so reconnecting alone does not help.
+ * Aurora, so reconnecting alone does not help. A plain @gmail.com address has no Workspace admin to
+ * ask: its state is UNAVAILABLE_PERSONAL (sending works; reading personal Gmail is not offered yet).
  */
 export function replySyncState(
-  row: Pick<MailboxRowLike, 'kind' | 'grantedScopes'>
-): 'ON' | 'NEEDS_RECONNECT' | 'NEEDS_ADMIN_TRUST' | null {
+  row: Pick<MailboxRowLike, 'kind' | 'grantedScopes'> &
+    Partial<Pick<MailboxRowLike, 'accountAddress' | 'fromAddress'>>
+): 'ON' | 'NEEDS_RECONNECT' | 'NEEDS_ADMIN_TRUST' | 'UNAVAILABLE_PERSONAL' | null {
   const canRead = SYNC_READ_CHECKS[row.kind];
   if (!canRead) return null;
   if (canRead(row.grantedScopes ?? [])) return 'ON';
-  return row.kind === 'GMAIL' ? 'NEEDS_ADMIN_TRUST' : 'NEEDS_RECONNECT';
+  if (row.kind !== 'GMAIL') return 'NEEDS_RECONNECT';
+  const address = row.accountAddress ?? row.fromAddress ?? '';
+  return isConsumerMailAddress(address) ? 'UNAVAILABLE_PERSONAL' : 'NEEDS_ADMIN_TRUST';
 }
 
 /**
