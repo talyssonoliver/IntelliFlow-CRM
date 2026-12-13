@@ -260,7 +260,7 @@ export const taskRouter = createTRPCRouter({
       });
     }
 
-    const { calendarId, ...taskInput } = input;
+    const { calendarId, reminderMinutesBefore, ...taskInput } = input;
 
     const result = await taskService.createTask({
       ...taskInput,
@@ -272,11 +272,15 @@ export const taskRouter = createTRPCRouter({
       throwCreateTaskError(result.error.code, result.error.message);
     }
 
-    // Set calendarId if provided (not part of domain model)
-    if (calendarId) {
+    // Set calendarId / reminder offset if provided (not part of the domain model)
+    if (calendarId || (reminderMinutesBefore !== undefined && reminderMinutesBefore !== null)) {
       await typedCtx.prismaWithTenant.task.update({
         where: { id: result.value.id.toString() },
-        data: { calendarId },
+        data: {
+          ...(calendarId && { calendarId }),
+          ...(reminderMinutesBefore !== undefined &&
+            reminderMinutesBefore !== null && { reminderMinutesBefore }),
+        },
       });
     }
 
