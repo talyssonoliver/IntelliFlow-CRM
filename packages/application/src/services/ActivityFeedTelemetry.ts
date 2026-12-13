@@ -1,5 +1,5 @@
 /**
- * Activity Feed Telemetry Port
+ * Activity Feed Telemetry
  * IFC-204: Activity feed performance observability
  *
  * Lets the application and adapter layers report how long feed queries take without
@@ -52,3 +52,8 @@ export interface ActivityFeedTelemetryPort {
   /** Record one event. Must never throw: telemetry cannot change a feed response. */
   record(event: ActivityFeedTelemetryEvent): void;
 }
+
+/** The sink used when none is given: measurements are dropped. */
+export const NOOP_ACTIVITY_FEED_TELEMETRY: ActivityFeedTelemetryPort = {
+  record: () => undefined,
+};
