@@ -66,6 +66,8 @@ describe('a lead draft (MVP-012 PR B)', () => {
     expect((prismaMock.leadActivity.create as any).mock.calls[0][0].data).toMatchObject({
       type: 'EMAIL',
       title: 'Re: Fence repair quote',
+      // The timeline row says the reply was sent, not that it is a draft.
+      userName: 'Reply sent (drafted by Aurora)',
       leadId: LEAD,
       tenantId: TEST_UUIDS.tenant,
       metadata: { emailRecordId: 'email-1', source: 'ai-reply' },
