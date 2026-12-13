@@ -19,6 +19,7 @@ import {
 import { hashSurveyToken, tokenMatchesHash, SURVEY_TOKEN_PATTERN } from '../survey-token';
 import { isValidSurveyScore, sentimentForScore } from '../survey-scoring';
 import { buildSurveyEmail } from '../survey-email';
+import { MockNotificationServiceAdapter } from '@intelliflow/adapters';
 
 type Row = Record<string, any>;
 
@@ -28,11 +29,13 @@ const TENANT_B = 'tenant-b';
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, cond]) => {
     if (key === 'OR') return (cond as Row[]).some((branch) => matches(row, branch));
+    if (key === 'NOT') return !matches(row, cond as Row);
     const value = row[key];
     if (cond === null) return value == null;
     if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
       if ('gte' in cond) return value != null && value >= cond.gte;
       if ('gt' in cond) return value != null && value > cond.gt;
+      if ('endsWith' in cond) return typeof value === 'string' && value.endsWith(cond.endsWith);
       return false;
     }
     return value === cond;
@@ -48,6 +51,7 @@ function makeDb(opts: { enabled?: boolean } = {}) {
     {
       id: 'c1',
       tenantId: TENANT_A,
+      ownerId: 'owner1',
       email: 'mara@example.invalid',
       firstName: 'Mara',
       lastName: 'Quill',
@@ -308,7 +312,124 @@ describe('createAndSendSurvey', () => {
     );
     expect(result).toMatchObject({ ok: true, delivered: false });
     expect(surveys[0].status).toBe('PENDING');
-    expect(surveys[0].sentAt).toBeUndefined();
+    expect(surveys[0].sentAt ?? null).toBeNull();
+  });
+
+  it('only the mock mail adapter: nothing is created and nothing counts as sent', async () => {
+    const { db, surveys } = makeDb({ enabled: true });
+    const mock = new MockNotificationServiceAdapter();
+    const result = await createAndSendSurvey(
+      db,
+      mock,
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    expect(result).toEqual({ ok: false, reason: 'email_not_configured' });
+    expect(surveys).toHaveLength(0);
+    expect(mock.sentEmails).toHaveLength(0);
+    const input = { tenantId: TENANT_A, trigger: 'DEAL_WON' as const, contactId: 'c1' };
+    expect(await queueAutoSurvey(db, mock, input, NOW)).toBe('no_sender');
+  });
+
+  it('a regular staff member cannot survey a contact outside their owner scope', async () => {
+    const { db, surveys } = makeDb();
+    const sender = okSender();
+    const base = {
+      tenantId: TENANT_A,
+      contactId: 'c1',
+      surveyType: 'NPS' as const,
+      trigger: 'MANUAL' as const,
+    };
+    const stranger = { tenantId: TENANT_A, userId: 'someone-else', role: 'USER' } as any;
+    expect(await createAndSendSurvey(db, sender, { ...base, scope: stranger }, NOW)).toEqual({
+      ok: false,
+      reason: 'contact_not_found',
+    });
+    const owner = { tenantId: TENANT_A, userId: 'owner1', role: 'USER' } as any;
+    expect(await createAndSendSurvey(db, sender, { ...base, scope: owner }, NOW)).toMatchObject({
+      ok: true,
+    });
+    expect(surveys).toHaveLength(1);
+  });
+
+  it('an opt-out committed while the send is being prepared stops the send', async () => {
+    const { db, surveys, optOuts, raw } = makeDb();
+    raw.tenant.findUnique.mockImplementationOnce(async () => {
+      optOuts.push({ tenantId: TENANT_A, email: 'mara@example.invalid' });
+      return { name: 'Harbour Mill Co' };
+    });
+    const sender = okSender();
+    const result = await createAndSendSurvey(
+      db,
+      sender,
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    expect(result).toEqual({ ok: false, reason: 'unsubscribed' });
+    expect(sender.sendEmail).not.toHaveBeenCalled();
+    expect(surveys).toHaveLength(0);
+  });
+
+  it('an unsubscribe waits for a send in flight, so it cannot land between check and send', async () => {
+    const { db, optOuts } = makeDb();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const slow = {
+      sendEmail: vi.fn(async () => {
+        await gate;
+        return { isFailure: false };
+      }),
+    };
+    const sending = createAndSendSurvey(
+      db,
+      slow,
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const unsub = unsubscribeFromSurveys(db, unsubscribeTokenFrom(slow));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(optOuts).toHaveLength(0);
+    release();
+    await sending;
+    await unsub;
+  });
+
+  it('a failed write after the email was accepted cannot strand the link', async () => {
+    const { db, surveys, raw } = makeDb();
+    raw.feedbackSurvey.updateMany.mockRejectedValue(new Error('db blip'));
+    const sender = okSender();
+    const result = await createAndSendSurvey(
+      db,
+      sender,
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    expect(result).toMatchObject({ ok: true, delivered: true });
+    // The row was already SENT when the email went out: the recipient's link works.
+    expect(surveys[0]).toMatchObject({ status: 'SENT' });
+    expect(await lookupPublicSurvey(db, tokenFrom(sender), NOW)).toMatchObject({ status: 'ok' });
+  });
+
+  it('never writes the raw token to the console', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { db } = makeDb();
+      const sender = { sendEmail: vi.fn(async () => ({ isFailure: true })) };
+      await createAndSendSurvey(
+        db,
+        sender,
+        { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+        NOW
+      );
+      const token = tokenFrom(sender);
+      const logged = JSON.stringify([...warn.mock.calls, ...error.mock.calls]);
+      expect(logged).not.toContain(token);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
   });
 });
 
@@ -377,6 +498,18 @@ describe('token lifecycle: lookup and answer', () => {
     ]);
     expect([a.status, b.status].filter((s) => s === 'ok')).toHaveLength(1);
     expect(surveys.filter((s) => s.status === 'RESPONDED')).toHaveLength(1);
+  });
+
+  it('an erased survey refuses an answer and shows as invalid', async () => {
+    const { db, surveys, token } = await sendOne();
+    // What the data-subject erasure leaves behind on a row it could not un-hash.
+    Object.assign(surveys[0], { contactEmail: 'erased@erased.invalid', comment: null });
+    expect(await lookupPublicSurvey(db, token, NOW)).toEqual({ status: 'invalid' });
+    expect(await submitPublicSurvey(db, { token, score: 9, comment: 'hello' }, NOW)).toEqual({
+      status: 'invalid',
+    });
+    expect(surveys[0].comment).toBeNull();
+    expect(surveys[0].status).toBe('SENT');
   });
 
   it('rejects a score outside the type range', async () => {
@@ -533,27 +666,6 @@ describe('automatic triggers', () => {
     expect((await both).sort()).toEqual(['queued', 'throttled']);
     expect(slow.sendEmail).toHaveBeenCalledTimes(1);
     expect(surveys).toHaveLength(1);
-  });
-
-  it('a claim left by a crashed send frees the contact after a while', async () => {
-    const { db, surveys } = makeDb({ enabled: true });
-    surveys.push({
-      id: 'stuck',
-      tenantId: TENANT_A,
-      contactId: 'c1',
-      status: 'PENDING',
-      sentAt: null,
-      createdAt: NOW,
-      tokenExpiresAt: new Date(NOW.getTime() + 14 * DAY),
-    });
-    const input = { tenantId: TENANT_A, trigger: 'DEAL_WON' as const, contactId: 'c1' };
-    expect(await queueAutoSurvey(db, okSender(), input, NOW)).toBe('throttled');
-    clock.now = new Date(NOW.getTime() + 20 * 60 * 1000);
-    try {
-      expect(await queueAutoSurvey(db, okSender(), input, clock.now)).toBe('queued');
-    } finally {
-      clock.now = NOW;
-    }
   });
 
   it('a failed send does not count against the throttle', async () => {

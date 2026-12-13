@@ -8,9 +8,13 @@
  *   - the public lookup and answer find the row by the token's hash alone, and take the tenant from
  *     that row. Nothing the visitor sends can name a tenant.
  */
-import { PrismaProcessingRestrictionRepository } from '@intelliflow/adapters';
+import {
+  MockNotificationServiceAdapter,
+  PrismaProcessingRestrictionRepository,
+} from '@intelliflow/adapters';
 import type { PrismaClient } from '@intelliflow/db';
-import { normalizeSubjectEmail, type SurveyType } from '@intelliflow/domain';
+import { ERASED_EMAIL_DOMAIN, normalizeSubjectEmail, type SurveyType } from '@intelliflow/domain';
+import { createTenantWhereClause, type TenantContext } from '../../security/tenant-context';
 import { requiredProdEnv } from '@intelliflow/validators/required-url';
 import { buildSurveyEmail } from './survey-email';
 import {
@@ -55,8 +59,8 @@ export type SurveyTrigger = 'MANUAL' | 'DEAL_WON' | 'TICKET_RESOLVED';
 export const SURVEY_THROTTLE_DAYS = 30;
 const MS_PER_DAY = 86_400_000;
 export const COMMENT_MAX_LENGTH = 2000;
-/** A claimed survey still being sent holds the throttle this long (a crash mid-send frees it). */
-const SURVEY_CLAIM_MS = 15 * 60 * 1000;
+/** A send holds its row lock for the duration of the email call; this bounds it. */
+const SEND_TRANSACTION = { timeout: 30_000, maxWait: 10_000 } as const;
 
 export interface CreateSurveyInput {
   tenantId: string;
@@ -69,14 +73,44 @@ export interface CreateSurveyInput {
   dealId?: string;
   /** Automatic surveys: at most one per contact per SURVEY_THROTTLE_DAYS, claimed atomically. */
   throttle?: boolean;
+  /**
+   * The signed-in staff member's access scope. A manual send sets it, so a regular user can only
+   * survey contacts the contact router would show them. The automatic triggers act for the system
+   * on the deal's or ticket's own contact and leave it out.
+   */
+  scope?: TenantContext;
 }
 
 export type CreateSurveyResult =
   | { ok: true; surveyId: string; delivered: boolean }
   | {
       ok: false;
-      reason: 'contact_not_found' | 'no_email' | 'restricted' | 'throttled' | 'unsubscribed';
+      reason:
+        | 'contact_not_found'
+        | 'no_email'
+        | 'restricted'
+        | 'throttled'
+        | 'unsubscribed'
+        | 'email_not_configured';
     };
+
+/**
+ * The container falls back to a mock mail adapter when no provider is configured. It records the
+ * message in memory and reports success, so it must never count as a delivery.
+ */
+export function isMockEmailSender(sender: SurveyEmailSender): boolean {
+  return sender instanceof MockNotificationServiceAdapter;
+}
+
+/** An address erased under a data request: its survey links must never take an answer again. */
+function isErasedAddress(email: string | null | undefined): boolean {
+  return !!email && email.toLowerCase().endsWith(`@${ERASED_EMAIL_DOMAIN}`);
+}
+
+/** One lock per tenant and address: a send and an unsubscribe for it never overlap. */
+function surveyLockKey(tenantId: string, email: string): string {
+  return `feedback-survey:${tenantId}:${normalizeSubjectEmail(email)}`;
+}
 
 /**
  * A data subject who asked for processing to be restricted (or an erased record) gets no survey.
@@ -100,7 +134,11 @@ function surveyLink(token: string, unsubscribe = false): string {
 }
 
 /** An address that used the unsubscribe link gets no survey from this tenant, manual or automatic. */
-async function hasUnsubscribed(db: SurveyDb, tenantId: string, email: string): Promise<boolean> {
+async function hasUnsubscribed(
+  db: Pick<PrismaClient, 'feedbackSurveyOptOut'>,
+  tenantId: string,
+  email: string
+): Promise<boolean> {
   const row = await db.feedbackSurveyOptOut.findFirst({
     where: { tenantId, email: normalizeSubjectEmail(email) },
     select: { id: true },
@@ -108,23 +146,34 @@ async function hasUnsubscribed(db: SurveyDb, tenantId: string, email: string): P
   return row !== null;
 }
 
-/** Creates the survey row (token hash and expiry only) and emails the link. */
+/**
+ * Creates the survey row (token hash and expiry only) and emails the link.
+ *
+ * One transaction holds a lock for the tenant and address while it checks the opt-out and the
+ * throttle, writes the row as SENT, and calls the mail provider. So an unsubscribe cannot land
+ * between the check and the send, and a database write cannot fail after the provider accepted the
+ * message: the row is already SENT when the email goes out, and is put back to PENDING (link
+ * expired, throttle released) only when the provider refuses it.
+ */
 export async function createAndSendSurvey(
   db: SurveyDb,
   sender: SurveyEmailSender,
   input: CreateSurveyInput,
   now: Date = new Date()
 ): Promise<CreateSurveyResult> {
+  if (isMockEmailSender(sender)) return { ok: false, reason: 'email_not_configured' };
+
+  const contactWhere = input.scope
+    ? { ...createTenantWhereClause(input.scope, { id: input.contactId }), tenantId: input.tenantId }
+    : { id: input.contactId, tenantId: input.tenantId };
   const contact = await db.contact.findFirst({
-    where: { id: input.contactId, tenantId: input.tenantId },
+    where: contactWhere,
     select: { id: true, email: true, firstName: true, lastName: true, accountId: true },
   });
   if (!contact) return { ok: false, reason: 'contact_not_found' };
   if (!contact.email) return { ok: false, reason: 'no_email' };
-  if (await hasUnsubscribed(db, input.tenantId, contact.email)) {
-    return { ok: false, reason: 'unsubscribed' };
-  }
-  if (await isProcessingRestricted(db, input.tenantId, contact.email)) {
+  const email = contact.email;
+  if (await isProcessingRestricted(db, input.tenantId, email)) {
     return { ok: false, reason: 'restricted' };
   }
 
@@ -135,20 +184,33 @@ export async function createAndSendSurvey(
 
   const token = generateSurveyToken();
   const unsubscribeToken = generateSurveyToken();
-  const createRow = (client: Pick<PrismaClient, 'feedbackSurvey'>) =>
-    client.feedbackSurvey.create({
+  const lockKey = surveyLockKey(input.tenantId, email);
+
+  return db.$transaction(async (tx): Promise<CreateSurveyResult> => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+    if (await hasUnsubscribed(tx, input.tenantId, email)) {
+      return { ok: false, reason: 'unsubscribed' };
+    }
+    // Two triggers at the same moment (a ticket closed while a deal is won, two bulk calls) queue
+    // on the lock, so the second sees the first's row and is throttled.
+    if (input.throttle && (await hasRecentSurvey(tx, input.tenantId, contact.id, now))) {
+      return { ok: false, reason: 'throttled' };
+    }
+
+    const row = await tx.feedbackSurvey.create({
       data: {
         tenantId: input.tenantId,
         type: input.surveyType,
         contactId: contact.id,
         contactName: `${contact.firstName} ${contact.lastName}`.trim(),
-        contactEmail: contact.email,
+        contactEmail: email,
         accountId: contact.accountId ?? null,
         ticketId: input.ticketId ?? null,
         dealId: input.dealId ?? null,
         trigger: input.trigger,
         sentById: input.sentById ?? null,
-        status: 'PENDING',
+        status: 'SENT',
+        sentAt: now,
         tokenHash: hashSurveyToken(token),
         unsubscribeTokenHash: hashSurveyToken(unsubscribeToken),
         tokenExpiresAt: surveyTokenExpiry(now),
@@ -156,54 +218,32 @@ export async function createAndSendSurvey(
       select: { id: true },
     });
 
-  let row: { id: string };
-  if (input.throttle) {
-    // Check and claim in one transaction under a per-contact lock: two triggers at the same moment
-    // (a ticket closed while a deal is won, two bulk calls) cannot both pass the throttle.
-    const lockKey = `feedback-survey:${input.tenantId}:${contact.id}`;
-    const claimed = await db.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
-      if (await hasRecentSurvey(tx, input.tenantId, contact.id, now)) return null;
-      return createRow(tx);
+    const message = buildSurveyEmail({
+      companyName: tenant?.name ?? 'us',
+      surveyType: input.surveyType,
+      link: surveyLink(token),
+      unsubscribeLink: surveyLink(unsubscribeToken, true),
+      replyTo: input.replyTo,
+      recipientEmail: email,
     });
-    if (!claimed) return { ok: false, reason: 'throttled' };
-    row = claimed;
-  } else {
-    row = await createRow(db);
-  }
 
-  const message = buildSurveyEmail({
-    companyName: tenant?.name ?? 'us',
-    surveyType: input.surveyType,
-    link: surveyLink(token),
-    unsubscribeLink: surveyLink(unsubscribeToken, true),
-    replyTo: input.replyTo,
-    recipientEmail: contact.email,
-  });
-
-  let delivered: boolean;
-  try {
-    const result = await sender.sendEmail(message);
-    delivered = !result.isFailure;
-  } catch {
-    delivered = false;
-  }
-  if (!delivered) {
-    // The row stays PENDING and unsent: nobody has the link, and it does not count against the throttle.
-    console.warn('[feedback-survey] Survey email was not sent', { trigger: input.trigger });
-    // Release the throttle claim: expire the link nobody received.
-    await db.feedbackSurvey.updateMany({
-      where: { id: row.id, tenantId: input.tenantId },
-      data: { tokenExpiresAt: now },
-    });
-    return { ok: true, surveyId: row.id, delivered: false };
-  }
-
-  await db.feedbackSurvey.updateMany({
-    where: { id: row.id, tenantId: input.tenantId },
-    data: { status: 'SENT', sentAt: now },
-  });
-  return { ok: true, surveyId: row.id, delivered: true };
+    let delivered: boolean;
+    try {
+      const result = await sender.sendEmail(message);
+      delivered = !result.isFailure;
+    } catch {
+      delivered = false;
+    }
+    if (!delivered) {
+      // Nobody has the link: expire it and release the throttle. The raw token is never logged.
+      console.warn('[feedback-survey] Survey email was not sent', { trigger: input.trigger });
+      await tx.feedbackSurvey.updateMany({
+        where: { id: row.id, tenantId: input.tenantId },
+        data: { status: 'PENDING', sentAt: null, tokenExpiresAt: now },
+      });
+    }
+    return { ok: true, surveyId: row.id, delivered };
+  }, SEND_TRANSACTION);
 }
 
 // --- Automatic triggers ------------------------------------------------------
@@ -240,23 +280,9 @@ export async function hasRecentSurvey(
   now: Date = new Date()
 ): Promise<boolean> {
   const since = new Date(now.getTime() - SURVEY_THROTTLE_DAYS * MS_PER_DAY);
-  const claimedSince = new Date(now.getTime() - SURVEY_CLAIM_MS);
+  // A row counts once it is SENT; a send the provider refused is put back with no sentAt.
   const count = await db.feedbackSurvey.count({
-    where: {
-      tenantId,
-      contactId,
-      OR: [
-        // Sent in the window.
-        { sentAt: { gte: since } },
-        // Claimed and still being sent (a failed send expires its link, which releases it).
-        {
-          status: 'PENDING',
-          sentAt: null,
-          createdAt: { gte: claimedSince },
-          tokenExpiresAt: { gt: now },
-        },
-      ],
-    },
+    where: { tenantId, contactId, sentAt: { gte: since } },
   });
   return count > 0;
 }
@@ -302,6 +328,7 @@ export async function queueAutoSurvey(
       now
     );
     if (!result.ok) {
+      if (result.reason === 'email_not_configured') return 'no_sender';
       if (
         result.reason === 'restricted' ||
         result.reason === 'throttled' ||
@@ -401,9 +428,12 @@ export async function lookupPublicSurvey(
       tokenExpiresAt: true,
       tokenUsedAt: true,
       tenantId: true,
+      contactEmail: true,
     },
   });
-  if (!row || !isSendable(row.type)) return { status: 'invalid' };
+  if (!row || !isSendable(row.type) || isErasedAddress(row.contactEmail)) {
+    return { status: 'invalid' };
+  }
   if (row.tokenUsedAt || row.status === 'RESPONDED') return { status: 'used' };
   if (row.status !== 'SENT') return { status: 'invalid' };
   if (!row.tokenExpiresAt || row.tokenExpiresAt.getTime() <= now.getTime()) {
@@ -445,9 +475,19 @@ export async function submitPublicSurvey(
   const tokenHash = hashSurveyToken(input.token);
   const row = await db.feedbackSurvey.findUnique({
     where: { tokenHash },
-    select: { id: true, tenantId: true, type: true, status: true, tokenExpiresAt: true },
+    select: {
+      id: true,
+      tenantId: true,
+      type: true,
+      status: true,
+      tokenExpiresAt: true,
+      contactEmail: true,
+    },
   });
-  if (!row || !isSendable(row.type)) return { status: 'invalid' };
+  // An erased person's survey takes no answer: the erasure also clears the token hashes.
+  if (!row || !isSendable(row.type) || isErasedAddress(row.contactEmail)) {
+    return { status: 'invalid' };
+  }
   if (row.status === 'RESPONDED') return { status: 'used' };
   if (row.status !== 'SENT') return { status: 'invalid' };
   if (!row.tokenExpiresAt || row.tokenExpiresAt.getTime() <= now.getTime()) {
@@ -463,6 +503,7 @@ export async function submitPublicSurvey(
       tokenUsedAt: null,
       status: 'SENT',
       tokenExpiresAt: { gt: now },
+      NOT: { contactEmail: { endsWith: `@${ERASED_EMAIL_DOMAIN}` } },
     },
     data: {
       score: input.score,
@@ -496,11 +537,17 @@ export async function unsubscribeFromSurveys(
     select: { tenantId: true, contactEmail: true },
   });
   if (!row?.contactEmail) return { status: 'invalid' };
+  if (isErasedAddress(row.contactEmail)) return { status: 'invalid' };
   const email = normalizeSubjectEmail(row.contactEmail);
-  await db.feedbackSurveyOptOut.upsert({
-    where: { tenantId_email: { tenantId: row.tenantId, email } },
-    create: { tenantId: row.tenantId, email },
-    update: {},
+  const lockKey = surveyLockKey(row.tenantId, email);
+  // Same lock as a send: the opt-out waits for a send in flight and the next send sees it.
+  await db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+    await tx.feedbackSurveyOptOut.upsert({
+      where: { tenantId_email: { tenantId: row.tenantId, email } },
+      create: { tenantId: row.tenantId, email },
+      update: {},
+    });
   });
   return { status: 'ok' };
 }

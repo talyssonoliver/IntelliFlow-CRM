@@ -33,12 +33,16 @@ export const sendFeedbackSurveySchema = z
 
 export type SendFeedbackSurveyInput = z.infer<typeof sendFeedbackSurveySchema>;
 
+/** Each switch is saved on its own: a save names only the one that changed. */
 export const feedbackSurveySettingsSchema = z
   .object({
-    autoSendOnDealWon: z.boolean(),
-    autoSendOnTicketResolved: z.boolean(),
+    autoSendOnDealWon: z.boolean().optional(),
+    autoSendOnTicketResolved: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.autoSendOnDealWon !== undefined || v.autoSendOnTicketResolved !== undefined, {
+    message: 'Name the switch to change.',
+  });
 
 export type FeedbackSurveySettingsInput = z.infer<typeof feedbackSurveySettingsSchema>;
 

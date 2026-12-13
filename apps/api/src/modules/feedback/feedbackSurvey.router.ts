@@ -11,14 +11,20 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import { createTRPCRouter, tenantProcedure } from '../../trpc';
+import { z } from 'zod';
+import {
+  adminTenantProcedure,
+  createTRPCRouter,
+  tenantProcedure,
+  verifiedTenantProcedure,
+} from '../../trpc';
 import { type Context } from '../../context';
 import {
   feedbackSurveyAnalyticsQuerySchema,
   feedbackSurveySettingsSchema,
   sendFeedbackSurveySchema,
 } from '@intelliflow/validators';
-import { adminTenantProcedure } from '../../trpc';
+import { createTenantWhereClause, getTenantContext } from '../../security/tenant-context';
 import { createAndSendSurvey, loadSurveySettings, type SurveyDb } from './survey-service';
 
 /**
@@ -40,7 +46,40 @@ const SEND_REFUSED_MESSAGE = {
   restricted: 'This contact asked us to restrict use of their data, so no survey was sent.',
   throttled: 'This contact had a survey recently.',
   unsubscribed: 'This contact unsubscribed from surveys, so no survey was sent.',
+  email_not_configured: 'Email sending is not set up, so a survey cannot be sent yet.',
 } as const;
+
+const REFUSED_CODE = {
+  contact_not_found: 'NOT_FOUND',
+  email_not_configured: 'PRECONDITION_FAILED',
+} as const;
+
+const COMMENT_LIMIT = 20;
+const COMMENT_BATCH = 60;
+const COMMENT_MAX_BATCHES = 10;
+const COMMENT_STATUSES = ['RESPONDED', 'FOLLOWED_UP', 'CLOSED'] as const;
+
+function withoutContactId<T extends { contactId: string }>(rows: T[]): Array<Omit<T, 'contactId'>> {
+  return rows.map(({ contactId: _contactId, ...row }) => row);
+}
+
+/**
+ * A scoped caller: walks the newest answers in batches and keeps those whose contact they can
+ * see, up to the limit (a contact outside their owner / team scope never shows).
+ */
+async function collectVisibleComments<T extends { contactId: string }>(
+  fetchBatch: (skip: number, take: number) => Promise<T[]>,
+  allowedContacts: (ids: string[]) => Promise<Set<string>>
+): Promise<Array<Omit<T, 'contactId'>>> {
+  const visible: T[] = [];
+  for (let batch = 0; batch < COMMENT_MAX_BATCHES && visible.length < COMMENT_LIMIT; batch++) {
+    const rows = await fetchBatch(batch * COMMENT_BATCH, COMMENT_BATCH);
+    const allowed = await allowedContacts([...new Set(rows.map((r) => r.contactId))]);
+    visible.push(...rows.filter((r) => allowed.has(r.contactId)));
+    if (rows.length < COMMENT_BATCH) break;
+  }
+  return withoutContactId(visible.slice(0, COMMENT_LIMIT));
+}
 
 export const feedbackSurveyRouter = createTRPCRouter({
   /**
@@ -81,38 +120,59 @@ export const feedbackSurveyRouter = createTRPCRouter({
   /**
    * MVP-012: the latest written answers in the period, newest first, so the page can show what
    * customers actually said next to the scores. Tenant from the session; at most 20 rows.
+   *
+   * The period is on createdAt, the same cohort the score cards use, so the two never disagree.
+   * An answer names its contact, so a regular user or manager only sees answers from contacts the
+   * contact router would show them (owner / team scope); an admin sees the tenant's.
    */
   recentComments: tenantProcedure
     .input(feedbackSurveyAnalyticsQuerySchema)
     .query(async ({ ctx, input }) => {
-      const tenantId = ctx.tenant.tenantId;
-      const rows = await ctx.prismaWithTenant.feedbackSurvey.findMany({
-        where: {
-          tenantId,
-          status: { in: ['RESPONDED', 'FOLLOWED_UP', 'CLOSED'] },
-          comment: { not: null },
-          NOT: { comment: '' },
-          ...(input.surveyType && { type: input.surveyType }),
-          ...((input.dateFrom || input.dateTo) && {
-            respondedAt: {
-              ...(input.dateFrom && { gte: input.dateFrom }),
-              ...(input.dateTo && { lte: input.dateTo }),
-            },
-          }),
-        },
-        orderBy: { respondedAt: 'desc' },
-        take: 20,
-        select: {
-          id: true,
-          type: true,
-          score: true,
-          comment: true,
-          sentiment: true,
-          contactName: true,
-          respondedAt: true,
-        },
+      const typedCtx = getTenantContext(ctx);
+      const tenantId = typedCtx.tenant.tenantId;
+      const where = {
+        tenantId,
+        status: { in: [...COMMENT_STATUSES] },
+        comment: { not: null },
+        NOT: { comment: '' },
+        ...(input.surveyType && { type: input.surveyType }),
+        ...((input.dateFrom || input.dateTo) && {
+          createdAt: {
+            ...(input.dateFrom && { gte: input.dateFrom }),
+            ...(input.dateTo && { lte: input.dateTo }),
+          },
+        }),
+      };
+      const select = {
+        id: true,
+        contactId: true,
+        type: true,
+        score: true,
+        comment: true,
+        sentiment: true,
+        contactName: true,
+        respondedAt: true,
+      } as const;
+      const db = typedCtx.prismaWithTenant;
+      const fetchBatch = (skip: number, take: number) =>
+        db.feedbackSurvey.findMany({
+          where,
+          orderBy: { respondedAt: 'desc' },
+          skip,
+          take,
+          select,
+        });
+
+      if (createTenantWhereClause(typedCtx.tenant).ownerId === undefined) {
+        return withoutContactId(await fetchBatch(0, COMMENT_LIMIT));
+      }
+      return collectVisibleComments(fetchBatch, async (ids) => {
+        const allowed = await db.contact.findMany({
+          where: createTenantWhereClause(typedCtx.tenant, { id: { in: ids } }),
+          select: { id: true },
+        });
+        return new Set(allowed.map((c: { id: string }) => c.id));
       });
-      return rows;
     }),
 
   /**
@@ -127,27 +187,61 @@ export const feedbackSurveyRouter = createTRPCRouter({
     }),
 
   /**
-   * MVP-012: email one customer a short NPS or CSAT question with a single-use link. The tenant
-   * comes from the session; the contact must belong to it.
+   * Contacts the caller may survey, found by full name or email: every word of the search must
+   * match the first name, last name or email. The same owner / team scope as the contact list.
    */
-  send: tenantProcedure.input(sendFeedbackSurveySchema).mutation(async ({ ctx, input }) => {
+  searchContacts: tenantProcedure
+    .input(z.object({ search: z.string().trim().max(100).optional() }).strict())
+    .query(async ({ ctx, input }) => {
+      const typedCtx = getTenantContext(ctx);
+      const words = (input.search ?? '').split(/\s+/).filter(Boolean).slice(0, 5);
+      const where = createTenantWhereClause(typedCtx.tenant, {
+        ...(words.length > 0 && {
+          AND: words.map((word) => ({
+            OR: [
+              { firstName: { contains: word, mode: 'insensitive' as const } },
+              { lastName: { contains: word, mode: 'insensitive' as const } },
+              { email: { contains: word, mode: 'insensitive' as const } },
+            ],
+          })),
+        }),
+      });
+      return typedCtx.prismaWithTenant.contact.findMany({
+        where,
+        take: 8,
+        orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+        select: { id: true, firstName: true, lastName: true, email: true },
+      });
+    }),
+
+  /**
+   * MVP-012: email one customer a short NPS or CSAT question with a single-use link. The tenant
+   * comes from the session; the contact must belong to it AND be one the caller may access (owner
+   * / team scope). Outbound email needs a verified address, like every other send.
+   */
+  send: verifiedTenantProcedure.input(sendFeedbackSurveySchema).mutation(async ({ ctx, input }) => {
+    const typedCtx = getTenantContext(ctx);
     const sender = ctx.adapters?.notificationService;
     if (!sender) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
-        message: 'Email sending is not set up, so a survey cannot be sent yet.',
+        message: SEND_REFUSED_MESSAGE.email_not_configured,
       });
     }
     const result = await createAndSendSurvey(ctx.prismaWithTenant as unknown as SurveyDb, sender, {
-      tenantId: ctx.tenant.tenantId,
+      tenantId: typedCtx.tenant.tenantId,
       contactId: input.contactId,
       surveyType: input.surveyType,
       trigger: 'MANUAL',
-      sentById: ctx.tenant.userId,
+      sentById: typedCtx.tenant.userId,
+      scope: typedCtx.tenant,
     });
     if (!result.ok) {
+      const code = (REFUSED_CODE as Record<string, 'NOT_FOUND' | 'PRECONDITION_FAILED'>)[
+        result.reason
+      ];
       throw new TRPCError({
-        code: result.reason === 'contact_not_found' ? 'NOT_FOUND' : 'BAD_REQUEST',
+        code: code ?? 'BAD_REQUEST',
         message: SEND_REFUSED_MESSAGE[result.reason],
       });
     }
@@ -163,6 +257,8 @@ export const feedbackSurveyRouter = createTRPCRouter({
     .input(feedbackSurveySettingsSchema)
     .mutation(async ({ ctx, input }) => {
       const tenantId = ctx.tenant.tenantId;
+      // Only the switches in the request are written: the column defaults (off) cover the rest,
+      // so one admin's change never undoes another's.
       await ctx.prismaWithTenant.feedbackSurveySetting.upsert({
         where: { tenantId },
         create: { tenantId, ...input },
