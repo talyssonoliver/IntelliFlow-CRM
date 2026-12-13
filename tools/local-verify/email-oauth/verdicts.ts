@@ -339,7 +339,7 @@ export function buildKpis(a: AttestationInput) {
 
 export function buildAttestation(a: AttestationInput) {
   const kpis = buildKpis(a);
-  const files = [...a.screenshotFiles].sort();
+  const files = [...a.screenshotFiles].sort((x, y) => x.localeCompare(y));
   const hashes: Record<string, string> = {};
   for (const f of files) hashes[SHOTS_PATH + f] = a.hashOf(f);
   const met = kpis.filter((k) => k.met).length;
