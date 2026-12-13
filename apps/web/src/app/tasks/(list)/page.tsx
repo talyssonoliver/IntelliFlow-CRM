@@ -24,6 +24,7 @@ import {
 import { TaskForm, type TaskFormData } from '@/components/tasks/TaskForm';
 import { ReminderConfig } from '@/components/tasks/ReminderConfig';
 import { revalidateTasksCache } from '@/lib/tasks/revalidate-tasks-cache';
+import { reminderFormValueToMinutes, reminderMinutesToFormValue } from '@/lib/tasks/task-reminder';
 
 const SORT_OPTIONS = [
   { value: 'newest', label: 'Newest First' },
@@ -281,6 +282,7 @@ export default function TasksPage() {
         dueDate: formData.dueDate ? new Date(formData.dueDate) : undefined,
         priority: formData.priority,
         calendarId: formData.calendarId || undefined,
+        reminderMinutesBefore: reminderFormValueToMinutes(formData.reminder),
         ...resolveEntityIds(formData),
       });
     },
@@ -297,6 +299,7 @@ export default function TasksPage() {
         dueDate: formData.dueDate ? new Date(formData.dueDate) : undefined,
         priority: formData.priority,
         status: formData.status,
+        reminderMinutesBefore: reminderFormValueToMinutes(formData.reminder),
         ...resolveEntityIds(formData),
       });
     },
@@ -516,6 +519,7 @@ export default function TasksPage() {
                   editingTask.opportunity?.id ??
                   '',
                 entityName: getEntityName(editingTask),
+                reminder: reminderMinutesToFormValue(editingTask.reminderMinutesBefore),
               }
             : null
         }

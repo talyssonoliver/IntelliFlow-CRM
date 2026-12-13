@@ -2061,6 +2061,9 @@ model Task {
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
   completedAt   DateTime?
+  // PG-081: minutes before dueDate the task reminds. NULL = the tenant default
+  // (TaskSettings.reminderDefaults), 0 = off, 1..40320 = that many minutes.
+  reminderMinutesBefore Int?
 
   // Multi-tenancy
   tenantId      String
