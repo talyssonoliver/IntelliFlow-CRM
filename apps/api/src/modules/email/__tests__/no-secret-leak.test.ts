@@ -199,7 +199,7 @@ describe('no mailbox secret ever leaves the server', () => {
             mailbox.oauthComplete({
               provider: 'GMAIL',
               code: 'c'.repeat(20),
-              state: 's'.repeat(43),
+              state: `gm.${'s'.repeat(43)}`,
             })
           ),
         ],
