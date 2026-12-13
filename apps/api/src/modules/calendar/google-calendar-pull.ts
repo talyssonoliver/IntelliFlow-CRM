@@ -17,6 +17,8 @@ import {
   activeAccountLinks,
   appointmentFields,
   isPersonal,
+  LeaseLostError,
+  leaseGuard,
   prismaCode,
   type SyncContext,
 } from './google-calendar-links';
@@ -216,10 +218,17 @@ async function forgetOtherAccount(ctx: SyncContext, saved: string | null): Promi
   // Saved before anything is imported, naming the new account: a retry after a failure starts from it.
   // The first sync is a replacement.
   const reset = encodeState(ctx, { t: null, r: 1, h: ctx.now.toISOString() });
-  await ctx.prisma.calendarConnection.updateMany({
-    where: { id: ctx.connection.id, tenantId: ctx.connection.tenantId },
+  // Only while this round still holds the lease and the credential it read: after an account switch
+  // another worker may already own the row and have saved its own cursor, which this must not replace.
+  const { count } = await ctx.prisma.calendarConnection.updateMany({
+    where: {
+      id: ctx.connection.id,
+      tenantId: ctx.connection.tenantId,
+      ...leaseGuard(ctx.connection),
+    },
     data: { syncToken: reset },
   });
+  if (count === 0) throw new LeaseLostError();
   ctx.rememberState?.(reset);
   return reset;
 }

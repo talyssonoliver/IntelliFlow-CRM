@@ -28,6 +28,7 @@ import { NO_SMTP_ACCOUNT, NO_SMTP_ENDPOINT } from '@intelliflow/validators';
 import { errorCause, logNoClient } from '../email/mail-sync-report';
 import {
   newReport,
+  LeaseLostError,
   type CalendarGateway,
   type CalendarSyncReport,
   type SyncContext,
@@ -35,6 +36,7 @@ import {
 import { pullChanges, type PullResult } from './google-calendar-pull';
 import { pushChanges, type PushResult } from './google-calendar-push';
 import { isDecryptFailure } from '../email/mailbox-undecryptable';
+import { keyOpensAnotherCredential } from './calendar-credential-read';
 
 /**
  * A mailbox is due this long after its last round began. The shared tick runs every minute, so a round
@@ -191,7 +193,8 @@ function roundContext(
   accessToken: string,
   now: Date,
   report: CalendarSyncReport,
-  deadline: number
+  deadline: number,
+  guard: { leaseUntil: Date; credentialId: string; tokenVersion: number }
 ): SyncContext {
   return {
     prisma: deps.prisma,
@@ -202,6 +205,7 @@ function roundContext(
       tenantId: row.tenantId,
       userId: row.userId,
       account: accountKey(row.connection),
+      guard,
     },
     now,
     hasTime: () => deps.now().getTime() < deadline,
@@ -212,14 +216,18 @@ function roundContext(
 
 /**
  * The credential, read with a top-level query. #1627: a token that cannot be decrypted costs only this
- * connection its round, never the tick; nothing is marked, since a wrong key would otherwise disconnect
- * every customer.
+ * connection its round, never the tick. What happens to the row depends on why:
+ * - another stored credential decrypts with the same key: this one is damaged on its own, no later
+ *   round can fix it, so it is marked NEEDS_RECONNECT (the card the user can act on);
+ * - nothing decrypts: the deploy's key is wrong or missing, and marking would disconnect every customer
+ *   for good where fixing the key recovers them all, so the row stays ACTIVE and is only rescheduled.
  */
 async function readCredential(
   deps: CalendarSyncDeps,
   claim: Claim,
   row: SyncConnectionRow,
-  nextRound: Date
+  nextRound: Date,
+  report: CalendarSyncReport
 ): Promise<SyncCredential | null> {
   try {
     return await deps.prisma.providerConnection.findFirst({
@@ -227,10 +235,20 @@ async function readCredential(
     });
   } catch (error) {
     if (!isDecryptFailure(error)) throw error;
-    console.error('[calendar-sync] connection token cannot be decrypted: round skipped', {
-      connectionId: row.id,
-      cause: (error as Error).name,
-    });
+    const cause = (error as Error).name;
+    if (await keyOpensAnotherCredential(deps.prisma, row.connectionId)) {
+      console.error('[calendar-sync] connection token cannot be decrypted: marked for reconnect', {
+        connectionId: row.id,
+        cause,
+      });
+      report.reconnects += 1;
+      await release(deps, claim, row.connection, { status: 'NEEDS_RECONNECT' });
+      return null;
+    }
+    console.error(
+      '[calendar-sync] field encryption key cannot decrypt any stored credential: check PRISMA_FIELD_ENCRYPTION_KEY; round skipped',
+      { connectionId: row.id, cause }
+    );
     await release(deps, claim, row.connection, { nextSyncAt: nextRound });
     return null;
   }
@@ -242,15 +260,17 @@ async function syncConnection(
   now: Date,
   report: CalendarSyncReport
 ): Promise<void> {
+  // Only while the lease is still the one this worker claimed: after an account switch cleared it, the
+  // row (and its cursor) belongs to whoever claims it next, and this round must not run on it.
   const row: SyncConnectionRow | null = await deps.prisma.calendarConnection.findFirst({
-    where: { id: claim.id },
+    where: { id: claim.id, lockedUntil: claim.leaseUntil },
     include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
   });
   if (!row) return;
   const nextRound = new Date(now.getTime() + CALENDAR_SYNC_INTERVAL_MS);
   // The token is read with a top-level query: the field encryption extension decrypts only those, so
   // the row's own `connection` include would hand Google the ciphertext.
-  const credential = await readCredential(deps, claim, row, nextRound);
+  const credential = await readCredential(deps, claim, row, nextRound, report);
   if (!credential) return;
   // The row can change between the claim and this read: check again what the claim looked for.
   if (
@@ -294,7 +314,11 @@ async function syncConnection(
     // Where a retry in this run resumes: the latest saved state, not the one the run began with.
     let saved = row.syncToken;
     const round = async (accessToken: string) => {
-      const ctx = roundContext(deps, row, accessToken, now, report, deadline);
+      const ctx = roundContext(deps, row, accessToken, now, report, deadline, {
+        leaseUntil: claim.leaseUntil,
+        credentialId: credential.id,
+        tokenVersion: version,
+      });
       ctx.rememberState = (state) => {
         saved = state;
       };
@@ -340,25 +364,48 @@ async function syncConnection(
       }
     );
   } catch (error) {
-    const current = { id: credential.id, tokenVersion: version };
-    // Google says the permission is not there (never granted or withdrawn): stop until reconnected.
-    if (error instanceof CalendarAuthenticationError) {
-      report.reconnects += 1;
-      await release(deps, claim, current, { ...progress, status: 'NEEDS_RECONNECT' });
-      return;
-    }
-    report.failures += 1;
-    const failures = row.failureCount + 1;
-    // Google's own wait, when it gave one, is a minimum on top of the (capped) backoff.
-    const asked = error instanceof CalendarRateLimitError ? error.retryAfterSeconds * 1000 : 0;
-    const backoff = Math.min(CALENDAR_SYNC_INTERVAL_MS * 2 ** failures, MAX_BACKOFF_MS);
-    await release(deps, claim, current, {
-      ...progress,
-      failureCount: failures,
-      nextSyncAt: new Date(deps.now().getTime() + Math.max(backoff, asked)),
-    });
-    logFailure(claim.id, error);
+    // The lease was lost mid-round: whoever holds the row now owns it, and nothing is written for it.
+    if (error instanceof LeaseLostError) return;
+    await releaseFailedRound(
+      deps,
+      claim,
+      row,
+      { id: credential.id, tokenVersion: version },
+      {
+        error,
+        progress,
+        report,
+      }
+    );
   }
+}
+
+/** What a failed round writes: a reconnect when the permission is gone, otherwise a backoff. */
+async function releaseFailedRound(
+  deps: CalendarSyncDeps,
+  claim: Claim,
+  row: SyncConnectionRow,
+  current: { id: string; tokenVersion: number },
+  round: { error: unknown; progress: Record<string, unknown>; report: CalendarSyncReport }
+): Promise<void> {
+  const { error, progress, report } = round;
+  // Google says the permission is not there (never granted or withdrawn): stop until reconnected.
+  if (error instanceof CalendarAuthenticationError) {
+    report.reconnects += 1;
+    await release(deps, claim, current, { ...progress, status: 'NEEDS_RECONNECT' });
+    return;
+  }
+  report.failures += 1;
+  const failures = row.failureCount + 1;
+  // Google's own wait, when it gave one, is a minimum on top of the (capped) backoff.
+  const asked = error instanceof CalendarRateLimitError ? error.retryAfterSeconds * 1000 : 0;
+  const backoff = Math.min(CALENDAR_SYNC_INTERVAL_MS * 2 ** failures, MAX_BACKOFF_MS);
+  await release(deps, claim, current, {
+    ...progress,
+    failureCount: failures,
+    nextSyncAt: new Date(deps.now().getTime() + Math.max(backoff, asked)),
+  });
+  logFailure(claim.id, error);
 }
 
 /** Class name and codes only: never an event title, an address or a token. */

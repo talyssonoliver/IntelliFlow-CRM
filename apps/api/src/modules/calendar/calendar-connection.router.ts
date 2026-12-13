@@ -5,7 +5,8 @@
  * connected, reconnected and disconnected independently; the Google grant is revoked only when
  * nothing else in the tenant still holds a token for the account (calendar-connection-grant.ts).
  * The credential's token is always read with a top-level providerConnection query: the field
- * encryption extension decrypts top-level reads only, never a nested include. The owner-tenant address allowlist applies to
+ * encryption extension decrypts top-level reads only, never a nested include. A token that cannot be
+ * decrypted never blocks a reconnect or a disconnect: it is replaced or cleared, and not revoked. The owner-tenant address allowlist applies to
  * the connected Google account, as it does for a mailbox. tenantId and userId come from the context.
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -30,6 +31,7 @@ import {
   CREDENTIAL_PUBLIC_FIELDS,
   revokeGoogleGrantUnlessInUse,
 } from './calendar-connection-grant';
+import { readCredentialOrBlank } from './calendar-credential-read';
 
 interface Ctx {
   prisma: any;
@@ -297,9 +299,12 @@ export const calendarConnectionRouter = createTRPCRouter({
     if (!row || row.status === 'DISCONNECTED') {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'No calendar is connected.' });
     }
-    // Top-level read: the encryption extension decrypts the token here, never through the include.
-    const credential = await c.prismaWithTenant.providerConnection.findFirst({
-      where: { id: row.connectionId, tenantId: row.tenantId },
+    // Top-level read: the encryption extension decrypts the token here, never through the include. A
+    // token that cannot be decrypted comes back as null: the disconnect still clears it, and nothing
+    // is revoked (there is no token to give back).
+    const credential = await readCredentialOrBlank<any>(c.prismaWithTenant, {
+      id: row.connectionId,
+      tenantId: row.tenantId,
     });
     if (!credential) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'No calendar is connected.' });
@@ -377,12 +382,15 @@ async function storeConnection(
   };
   const result = await db.$transaction(async (tx: any) => {
     const existing = await tx.calendarConnection.findFirst({ where: mine(c) });
-    // Top-level read, so the old token is plain text for the revoke after the commit.
+    // Top-level read, so the old token is plain text for the revoke after the commit. One that cannot
+    // be decrypted reads as null: it is replaced all the same and simply not revoked.
     const old = existing
-      ? await tx.providerConnection.findFirst({ where: { id: existing.connectionId, tenantId } })
+      ? await readCredentialOrBlank<any>(tx, { id: existing.connectionId, tenantId })
       : null;
+    // Only the id is needed: no token is read, so a damaged one cannot stop the reconnect.
     const sameAccount = await tx.providerConnection.findFirst({
       where: { tenantId, userId, provider: 'GOOGLE', providerAccountId: grant.subject },
+      select: { id: true },
     });
     const credential = sameAccount
       ? await tx.providerConnection.update({
