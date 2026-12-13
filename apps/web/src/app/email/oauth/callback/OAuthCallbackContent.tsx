@@ -13,7 +13,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
 import { trpc } from '@/lib/trpc';
-import { oauthProviderKey, oauthSendOnlyKey } from '../oauth-session';
+import { oauthProviderKey, oauthReadCheckKey, oauthSendOnlyKey } from '../oauth-session';
 import { PERSONAL_MAILBOX_NOTICE, parsePersonalRefusal } from '../personal-mailbox';
 
 const SETTINGS_PATH = '/email/email-settings';
@@ -55,7 +55,15 @@ export default function OAuthCallbackContent() {
     if (params.get('error')) {
       // MVP-011: Google refuses reading for a Workspace domain that does not trust Aurora yet.
       const google = state && sessionStorage.getItem(oauthProviderKey(state)) === 'GMAIL';
-      router.replace(`${SETTINGS_PATH}?error=${google ? 'google-denied' : 'denied'}`);
+      const readCheck = state && sessionStorage.getItem(oauthReadCheckKey(state)) === '1';
+      if (state) {
+        sessionStorage.removeItem(oauthReadCheckKey(state));
+        sessionStorage.removeItem(oauthSendOnlyKey(state));
+        sessionStorage.removeItem(oauthProviderKey(state));
+      }
+      let error = 'denied';
+      if (google) error = readCheck ? 'google-still-blocked' : 'google-denied';
+      router.replace(`${SETTINGS_PATH}?error=${error}`);
       return;
     }
     if (!code || !state) {
@@ -74,6 +82,7 @@ export default function OAuthCallbackContent() {
       .then(() => {
         sessionStorage.removeItem(oauthProviderKey(state));
         sessionStorage.removeItem(oauthSendOnlyKey(state));
+        sessionStorage.removeItem(oauthReadCheckKey(state));
         router.replace(`${SETTINGS_PATH}?connected=${RETURN_NAME[provider]}`);
       })
       .catch((error: unknown) => {
@@ -81,6 +90,7 @@ export default function OAuthCallbackContent() {
         const sendOnly = sessionStorage.getItem(oauthSendOnlyKey(state)) === '1';
         sessionStorage.removeItem(oauthProviderKey(state));
         sessionStorage.removeItem(oauthSendOnlyKey(state));
+        sessionStorage.removeItem(oauthReadCheckKey(state));
         const refusal = parsePersonalRefusal((error as { message?: unknown } | null)?.message);
         if (refusal) {
           setPersonal({ provider, scope: refusal.scope, sendOnly });

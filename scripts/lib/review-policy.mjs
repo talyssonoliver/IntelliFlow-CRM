@@ -26,6 +26,16 @@ const MODEL_UNAVAILABLE_RE =
   /model_not_found|unknown model|invalid model|model[^\n]{0,80}(is not (supported|available|enabled)|not supported|not available|not found|does not exist|doesn't exist|no access|not on (the|your) plan|unsupported)|(not supported|unsupported|not available|invalid)[^\n]{0,80}(model|reasoning[ _]effort)|reasoning[ _]effort[^\n]{0,80}(not supported|unsupported|invalid|unknown)|do(es)? not have access to[^\n]{0,40}model/i;
 
 /**
+ * What Codex itself said about a failed run: its `ERROR:` lines when it printed any. `codex exec`
+ * echoes the prompt, so a diff that mentions a rate limit read as a usage cap, and a model that was
+ * not on the plan was never retried (12/12/2026).
+ */
+export function codexErrorText(output) {
+  const errors = output.split('\n').filter((line) => line.startsWith('ERROR:'));
+  return errors.length > 0 ? errors.join('\n') : output;
+}
+
+/**
  * Does a failed Codex run say the chosen model or reasoning effort is not available on the plan?
  * A usage cap is never this: a capped run reads as a cap first.
  */
@@ -147,7 +157,8 @@ export function makeReviewer({
     const r = runCodex(prompt, opts);
     const raw = r.raw || '';
     const parsed = extract(raw);
-    return { r, raw, parsed };
+    const said = codexErrorText(`${r.stderr || ''}\n${r.stdout || ''}\n${raw}`);
+    return { r, raw, parsed, said };
   }
 
   /** The result of a Codex run that produced parseable findings. */
@@ -165,14 +176,13 @@ export function makeReviewer({
 
   /** Records a failed Codex run in `attempts` and returns its combined output text. */
   function recordFailure(a, opts, attempts) {
-    const failText = `${a.r.stderr || ''}\n${a.r.stdout || ''}\n${a.raw}`;
     attempts.push({
       reviewer: 'codex',
       ...opts,
       status: a.r.status ?? -1,
-      capped: isCapped(failText),
+      capped: isCapped(a.said),
     });
-    return failText;
+    return a.said;
   }
 
   return function review(prompt) {
@@ -227,9 +237,8 @@ export function makeReviewer({
         if (a.parsed) return codexSuccess(a, opts, attempts);
         attempts.push({ reviewer: 'codex', ...opts, status: a.r.status ?? -1, capped: false });
       }
-      const text = `${a.r.stderr || ''}\n${a.r.stdout || ''}\n${a.raw}`;
-      if (isCapped(text)) {
-        state.resetAt = parseResetAt(text, now());
+      if (isCapped(a.said)) {
+        state.resetAt = parseResetAt(a.said, now());
         state.reason = 'usage cap';
         const wait = state.resetAt
           ? state.resetAt.getTime() - now().getTime() + RESET_MARGIN_MIN * 60_000
@@ -246,7 +255,7 @@ export function makeReviewer({
             reviewer: 'codex',
             ...opts,
             status: b.r.status ?? -1,
-            capped: isCapped(`${b.r.stderr}${b.raw}`),
+            capped: isCapped(b.said),
           });
         }
       } else {

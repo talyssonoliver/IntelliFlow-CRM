@@ -35,12 +35,25 @@ export const MICROSOFT_PERSONAL = {
   id: 'microsoft-personal' as const,
   label: 'Outlook, Hotmail or Live',
   hint: 'A personal Microsoft address',
-  note: 'Not available yet',
   docsUrl:
     'https://support.microsoft.com/en-us/office/pop-imap-and-smtp-settings-for-outlook-com-d088b986-291d-42b8-9564-9c414e2aa040',
 };
 
-export const MICROSOFT_PERSONAL_ADDRESS_MESSAGE = `Outlook, Hotmail and Live addresses need Microsoft sign-in, so a password will not work. ${oneClickNotYet('Microsoft')}`;
+/** The badge on the Outlook, Hotmail or Live choice: only while Microsoft sign-in is not set up here. */
+export function microsoftPersonalNote(microsoftAvailable: boolean): string | undefined {
+  return microsoftAvailable ? undefined : 'Not available yet';
+}
+
+/** Personal Microsoft mail takes Microsoft's own sign-in; what to do instead depends on whether it is set up. */
+export function microsoftPersonalAddressMessage(microsoftAvailable: boolean): string {
+  const base =
+    'Outlook, Hotmail and Live addresses need Microsoft sign-in, so a password will not work.';
+  return microsoftAvailable
+    ? `${base} Use Connect Microsoft instead.`
+    : `${base} ${oneClickNotYet('Microsoft')}`;
+}
+
+export const MICROSOFT_PERSONAL_ADDRESS_MESSAGE = microsoftPersonalAddressMessage(false);
 
 /** outlook.com, hotmail.co.uk, live.com, msn.com and so on. */
 export function isPersonalMicrosoftAddress(address: string): boolean {

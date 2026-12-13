@@ -21,6 +21,7 @@ import {
 } from '@intelliflow/domain';
 import { isBounceSenderAddress } from './bounce-senders';
 import { MailboxTransportError } from './mailbox-errors';
+import { googleEndpoints, microsoftEndpoints } from './oauth-endpoints';
 
 /** Sending only: what a Google mailbox falls back to when its domain does not trust Aurora. */
 export const GMAIL_SEND_ONLY_SCOPES = [
@@ -47,20 +48,20 @@ export const GMAIL_MAILBOX_SCOPES = [
   GOOGLE_CALENDAR_EVENTS_SCOPE,
 ] as const;
 
+/** MVP-011: the permissions a re-test asks for; sending stays as already granted. */
+export const GMAIL_READ_CHECK_SCOPES = [
+  'openid',
+  'email',
+  'https://www.googleapis.com/auth/gmail.readonly',
+  GOOGLE_CALENDAR_EVENTS_SCOPE,
+] as const;
+
 export const MICROSOFT_MAILBOX_SCOPES = [
   'offline_access',
   'User.Read',
   'Mail.Send',
   'Mail.Read',
 ] as const;
-
-const GOOGLE_AUTHORIZE = 'https://accounts.google.com/o/oauth2/v2/auth';
-const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
-const GOOGLE_REVOKE = 'https://oauth2.googleapis.com/revoke';
-const GOOGLE_USERINFO = 'https://openidconnect.googleapis.com/v1/userinfo';
-const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
-const MS_AUTHORITY = 'https://login.microsoftonline.com/common/oauth2/v2.0';
-const GRAPH_API = 'https://graph.microsoft.com/v1.0/me';
 
 /** Bounce reports come from these senders or carry these subjects (Graph has no content-type filter). */
 const BOUNCE_SUBJECT =
@@ -197,7 +198,9 @@ export class OAuthMailboxClient {
   }
 
   private get tokenUrl(): string {
-    return this.provider === 'GMAIL' ? GOOGLE_TOKEN : `${MS_AUTHORITY}/token`;
+    return this.provider === 'GMAIL'
+      ? googleEndpoints().token
+      : `${microsoftEndpoints().authority}/token`;
   }
 
   /** The OAuth client id: public (it is in every consent URL); a Workspace admin trusts it. */
@@ -205,10 +208,21 @@ export class OAuthMailboxClient {
     return this.config.clientId;
   }
 
-  /** `sendOnly` (Gmail): ask for sending only, after a domain refused the read permission. */
-  authorizationUrl(args: { state: string; codeChallenge: string; sendOnly?: boolean }): string {
-    const scopes =
-      this.provider === 'GMAIL' && args.sendOnly ? GMAIL_SEND_ONLY_SCOPES : this.scopes;
+  /**
+   * `sendOnly` (Gmail): ask for sending only, after a domain refused the read permission.
+   * `readCheck` (Gmail): ask only for the read and calendar permissions and keep what the account
+   * already granted (include_granted_scopes), to re-test once the domain's admin trusted Aurora.
+   */
+  authorizationUrl(args: {
+    state: string;
+    codeChallenge: string;
+    sendOnly?: boolean;
+    readCheck?: boolean;
+  }): string {
+    const readCheck = this.provider === 'GMAIL' && args.readCheck === true && !args.sendOnly;
+    let scopes = this.scopes;
+    if (this.provider === 'GMAIL' && args.sendOnly) scopes = GMAIL_SEND_ONLY_SCOPES;
+    if (readCheck) scopes = GMAIL_READ_CHECK_SCOPES;
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,
@@ -222,10 +236,11 @@ export class OAuthMailboxClient {
       // A refresh token is only issued with offline access + consent.
       params.set('access_type', 'offline');
       params.set('prompt', 'consent');
-      return `${GOOGLE_AUTHORIZE}?${params.toString()}`;
+      if (readCheck) params.set('include_granted_scopes', 'true');
+      return `${googleEndpoints().authorize}?${params.toString()}`;
     }
     params.set('response_mode', 'query');
-    return `${MS_AUTHORITY}/authorize?${params.toString()}`;
+    return `${microsoftEndpoints().authority}/authorize?${params.toString()}`;
   }
 
   private async token(body: Record<string, string>): Promise<TokenResponse> {
@@ -284,7 +299,7 @@ export class OAuthMailboxClient {
   async revoke(token: string): Promise<void> {
     if (this.provider !== 'GMAIL') return; // Microsoft has no token revocation endpoint.
     try {
-      await fetch(GOOGLE_REVOKE, {
+      await fetch(googleEndpoints().revoke, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ token }).toString(),
@@ -298,14 +313,16 @@ export class OAuthMailboxClient {
   async accountAddress(accessToken: string): Promise<string> {
     const headers = { Authorization: `Bearer ${accessToken}` };
     if (this.provider === 'GMAIL') {
-      const response = await call(GOOGLE_USERINFO, { headers });
+      const response = await call(googleEndpoints().userinfo, { headers });
       if (!response.ok) throw httpError(response.status);
       const data = await json<{ email?: string; email_verified?: boolean }>(response);
       if (!data.email || data.email_verified !== true)
         throw new MailboxTransportError('AUTH_FAILED');
       return data.email.trim().toLowerCase();
     }
-    const response = await call(`${GRAPH_API}?$select=mail,userPrincipalName`, { headers });
+    const response = await call(`${microsoftEndpoints().graphMe}?$select=mail,userPrincipalName`, {
+      headers,
+    });
     if (!response.ok) throw httpError(response.status);
     const data = await json<{ mail?: string | null; userPrincipalName?: string | null }>(response);
     const address = data.mail ?? data.userPrincipalName;
@@ -319,7 +336,7 @@ export class OAuthMailboxClient {
    */
   async accountSubject(accessToken: string): Promise<string | null> {
     if (this.provider !== 'GMAIL') return null;
-    const response = await call(GOOGLE_USERINFO, {
+    const response = await call(googleEndpoints().userinfo, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!response.ok) throw httpError(response.status);
@@ -331,7 +348,7 @@ export class OAuthMailboxClient {
 
   async sendRaw(accessToken: string, raw: Buffer): Promise<{ providerMessageId: string | null }> {
     if (this.provider === 'GMAIL') {
-      const response = await call(`${GMAIL_API}/messages/send`, {
+      const response = await call(`${googleEndpoints().gmailApi}/messages/send`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ raw: raw.toString('base64url') }),
@@ -341,7 +358,7 @@ export class OAuthMailboxClient {
       return { providerMessageId: data.id ?? null };
     }
     // Graph accepts a whole MIME message as base64 text and returns 202 with no body.
-    const response = await call(`${GRAPH_API}/sendMail`, {
+    const response = await call(`${microsoftEndpoints().graphMe}/sendMail`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'text/plain' },
       body: raw.toString('base64'),
@@ -372,7 +389,7 @@ export class OAuthMailboxClient {
     const out: RawDsnMessage[] = [];
     for (const message of scan.candidates) {
       const response = await call(
-        `${GRAPH_API}/messages/${encodeURIComponent(message.id)}/$value`,
+        `${microsoftEndpoints().graphMe}/messages/${encodeURIComponent(message.id)}/$value`,
         { headers }
       );
       if (!response.ok) throw httpError(response.status);
@@ -412,7 +429,7 @@ async function scanGraphCandidates(
     $orderby: 'receivedDateTime asc',
     $top: String(LIST_PAGE_SIZE),
   });
-  let url: string | undefined = `${GRAPH_API}/messages?${params.toString()}`;
+  let url: string | undefined = `${microsoftEndpoints().graphMe}/messages?${params.toString()}`;
   const scan: GraphScan = { candidates: [], lastSeen: null, resumeAt: null, truncated: false };
   for (let pages = 0; url && pages < MAX_LIST_PAGES && !scan.truncated; pages++) {
     const list = await call(url, { headers });
@@ -466,5 +483,5 @@ function isBounceCandidate(message: GraphMessage): boolean {
 }
 
 function isGraphLink(link: string): boolean {
-  return link.startsWith(`${GRAPH_API}/`);
+  return link.startsWith(`${microsoftEndpoints().graphMe}/`);
 }

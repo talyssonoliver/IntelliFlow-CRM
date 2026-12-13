@@ -128,6 +128,7 @@ import {
 } from './modules/account/account-duplicate-detection.service';
 import { requiredProdEnv } from '@intelliflow/validators/required-url';
 import { createMailboxTransports } from './modules/email/mailbox-transport';
+import { createActivityFeedTelemetry } from './modules/misc/activity-feed-telemetry';
 
 /**
  * IFC-310: Generate an embedding for the check-time query contact.
@@ -338,7 +339,10 @@ const createAdapters = async (prismaClient: PrismaClient) => {
   const taskRepository = new PrismaTaskRepository(prismaClient);
   const chainVersionRepository = new PrismaChainVersionRepository(prismaClient);
   const chainVersionAuditRepository = new PrismaChainVersionAuditRepository(prismaClient);
-  const activityFeedRepository = new PrismaActivityFeedRepository(prismaClient);
+  const activityFeedRepository = new PrismaActivityFeedRepository(
+    prismaClient,
+    createActivityFeedTelemetry()
+  );
   const analyticsRepository = new PrismaAnalyticsRepository(prismaClient);
   const feedbackSurveyRepository = new PrismaFeedbackSurveyRepository(prismaClient);
   const publicFeedbackRepository = new PrismaPublicFeedbackRepository(prismaClient);
@@ -675,7 +679,8 @@ const createServices = async (prismaClient: PrismaClient) => {
   // IFC-069: Activity Feed Service
   const activityFeedService = new ActivityFeedService(
     adapters.activityFeedRepository,
-    adapters.cache
+    adapters.cache,
+    createActivityFeedTelemetry()
   );
 
   // IFC-157: Notification Orchestrator (unified notification service with preferences + audit)

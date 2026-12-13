@@ -21,7 +21,7 @@ vi.mock('../mailbox-transport', () => ({
 }));
 
 import { INBOX_SYNC_INTERVAL_MS, runInboxSync } from '../outlook-inbox-sync';
-import { NOW, mail, released, round, setup } from './inbox-sync-harness';
+import { NOW, TENANT, mail, released, round, setup } from './inbox-sync-harness';
 
 describe('mailbox sync logs (MVP-001)', () => {
   let warn: ReturnType<typeof vi.spyOn>;
@@ -97,6 +97,8 @@ describe('mailbox sync logs (MVP-001)', () => {
       sentitems: { read: 0 },
       inbox: { read: 3, stored: 1, unmatched: 1, own: 1 },
       complete: true,
+      tenantId: TENANT,
+      match: { linked: 1, enquiries: 0, unmatched: 1, alreadyLogged: 0, otherSkipped: 1 },
     });
   });
 
