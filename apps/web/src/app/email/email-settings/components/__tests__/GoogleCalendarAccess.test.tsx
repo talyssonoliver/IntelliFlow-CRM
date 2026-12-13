@@ -119,6 +119,59 @@ describe('the Google Calendar card under a Google mailbox (INT-02)', () => {
   });
 });
 
+describe('personal Gmail and a stopped calendar still reach the calendar connection (MVP-013, #1643)', () => {
+  const pointsToCalendarSettings = () =>
+    expect(screen.getByRole('link', { name: 'Open Calendar settings' })).toHaveAttribute(
+      'href',
+      '/calendar/calendar-settings'
+    );
+
+  it('offers the calendar to personal Gmail, which has no admin-trust card to cover it', () => {
+    renderCard({ mailbox: gmailMailbox({ replySync: 'UNAVAILABLE_PERSONAL' }) });
+    expect(screen.getByTestId('personal-gmail-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('google-calendar-access')).toBeInTheDocument();
+    pointsToCalendarSettings();
+    expect(api.oauthStart.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('keeps the way to reconnect for personal Gmail whose calendar Google has stopped', () => {
+    renderCard({
+      mailbox: gmailMailbox({
+        replySync: 'UNAVAILABLE_PERSONAL',
+        calendarAccess: 'GRANTED',
+        calendarSync: 'NEEDS_RECONNECT',
+      } as Partial<MailboxDto>),
+    });
+    expect(screen.getByTestId('personal-gmail-notice')).toBeInTheDocument();
+    pointsToCalendarSettings();
+    expect(screen.queryByRole('button', { name: /Google Calendar/ })).not.toBeInTheDocument();
+  });
+
+  it('points to Calendar settings next to the admin-trust card, since the calendar no longer depends on the mailbox', () => {
+    renderCard({ mailbox: gmailMailbox({ replySync: 'NEEDS_ADMIN_TRUST' }) });
+    expect(screen.getByTestId('google-calendar-access')).toBeInTheDocument();
+    pointsToCalendarSettings();
+  });
+
+  it('is not shown for personal Gmail whose mailbox is broken', () => {
+    renderCard({
+      mailbox: gmailMailbox({
+        replySync: 'UNAVAILABLE_PERSONAL',
+        status: 'ERROR',
+        lastErrorCode: 'TOKEN_REVOKED',
+      }),
+    });
+    expect(screen.queryByTestId('google-calendar-access')).not.toBeInTheDocument();
+  });
+
+  it('has no axe violations for personal Gmail', async () => {
+    const { container } = renderCard({
+      mailbox: gmailMailbox({ replySync: 'UNAVAILABLE_PERSONAL' }),
+    });
+    expect((await axe.run(container)).violations).toEqual([]);
+  });
+});
+
 describe('GoogleCalendarAccess on its own', () => {
   it('is a plain link card', () => {
     render(<GoogleCalendarAccess idPrefix="x" />);
