@@ -39,6 +39,7 @@ function makePrisma() {
     },
     lead: { findMany: vi.fn() },
     task: { findMany: vi.fn() },
+    taskSettings: { findMany: vi.fn().mockResolvedValue([]) },
     opportunity: { findMany: vi.fn(), groupBy: vi.fn().mockResolvedValue([]) },
     forecastSnapshot: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     appointment: { findMany: vi.fn() },
@@ -58,6 +59,7 @@ function makeScheduler(prisma: MockPrisma) {
       staleDealCheckIntervalMs: 999_999,
       sessionCleanupIntervalMs: 999_999,
       appointmentReminderIntervalMs: 999_999,
+      dueTaskReminderIntervalMs: 60_000,
       forecastSnapshotIntervalMs: 60_000,
       staleLeadDays: 7,
       staleDealDays: 14,
@@ -603,7 +605,73 @@ describe('checkAppointmentReminders (NP-032)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Job 7: daily forecast snapshots (PG-079)
+// Job 7: pre-due task reminders (PG-081)
+// ---------------------------------------------------------------------------
+describe('due-task-reminders job (PG-081)', () => {
+  const now = new Date('2026-12-20T08:30:00Z');
+  let prisma: MockPrisma;
+  let scheduler: MaintenanceScheduler;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    prisma = makePrisma();
+    scheduler = makeScheduler(prisma);
+  });
+
+  afterEach(() => {
+    scheduler.stop();
+    vi.useRealTimers();
+  });
+
+  it('runs on its own interval and reminds the assignee of a task due within the offset', async () => {
+    prisma.task.findMany.mockResolvedValueOnce([
+      {
+        id: 'task-1',
+        tenantId: 'tenant-1',
+        title: 'Send contract',
+        dueDate: new Date('2026-12-20T09:00:00Z'),
+        priority: 'HIGH',
+        status: 'PENDING',
+        reminderMinutesBefore: 60,
+        assigneeId: 'user-a',
+        ownerId: 'user-o',
+      },
+    ]);
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(prisma.notification.createMany).toHaveBeenCalledTimes(1);
+    const rows = prisma.notification.createMany.mock.calls[0][0].data;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      tenantId: 'tenant-1',
+      recipientId: 'user-a',
+      sourceType: 'due_task_reminder',
+      sourceId: 'task-1',
+    });
+  });
+
+  it('does nothing before its interval has elapsed', async () => {
+    scheduler.start();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(prisma.task.findMany).not.toHaveBeenCalled();
+  });
+
+  it('survives a database error without stopping the scheduler', async () => {
+    prisma.task.findMany.mockRejectedValueOnce(new Error('db down'));
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(prisma.task.findMany).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Job 8: daily forecast snapshots (PG-079)
 // ---------------------------------------------------------------------------
 describe('forecast-snapshots job (PG-079)', () => {
   const now = new Date('2026-12-12T10:00:00Z');

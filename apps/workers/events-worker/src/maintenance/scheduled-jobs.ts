@@ -4,6 +4,7 @@
  * Server-side cron jobs for CRM maintenance tasks:
  * - SLA breach detection & notification
  * - Stale lead / overdue task follow-up reminders
+ * - Pre-due task reminders (PG-081)
  * - Stale deal pipeline alerts
  * - Expired session cleanup
  * - Upcoming appointment reminders
@@ -19,6 +20,7 @@ import type { Logger } from 'pino';
 import { writeStaleLeadDigests } from './stale-lead-digest';
 import { alertOverdueDepositInvoices } from './deposit-invoice-alert';
 import { captureForecastSnapshots, type SnapshotDb } from './forecast-snapshots';
+import { sendDueTaskReminders, type ReminderCursor } from './due-task-reminders';
 import type { PrismaClient, EncryptedPrismaClient } from '@intelliflow/db';
 import { runWithEgressJob } from '@intelliflow/db';
 
@@ -39,6 +41,8 @@ export interface MaintenanceConfig {
   appointmentReminderIntervalMs: number;
   /** Forecast snapshot check interval in ms (default: 1 hour; one snapshot per day is kept) */
   forecastSnapshotIntervalMs: number;
+  /** Pre-due task reminder check interval in ms (default: 5 min) */
+  dueTaskReminderIntervalMs: number;
   /** Days without activity before a lead is considered stale */
   staleLeadDays: number;
   /** Days without activity before a deal is considered stale */
@@ -52,6 +56,7 @@ const DEFAULT_CONFIG: MaintenanceConfig = {
   sessionCleanupIntervalMs: 30 * 60_000, // every 30 min
   appointmentReminderIntervalMs: 5 * 60_000, // every 5 min
   forecastSnapshotIntervalMs: 60 * 60_000, // every 1 hour (idempotent per day)
+  dueTaskReminderIntervalMs: 5 * 60_000, // every 5 min
   staleLeadDays: 7,
   staleDealDays: 14,
 };
@@ -62,6 +67,8 @@ const DEFAULT_CONFIG: MaintenanceConfig = {
 
 export class MaintenanceScheduler {
   private intervals: NodeJS.Timeout[] = [];
+  /** Where the next pre-due task reminder run continues (PG-081); null = start over. */
+  private dueReminderCursor: ReminderCursor | null = null;
   private readonly config: MaintenanceConfig;
   private readonly logger: Logger;
   private readonly prisma: PrismaClient;
@@ -109,6 +116,10 @@ export class MaintenanceScheduler {
       setInterval(
         () => this.runSafe('forecast-snapshots', () => this.captureForecastSnapshotsJob()),
         this.config.forecastSnapshotIntervalMs
+      ),
+      setInterval(
+        () => this.runSafe('due-task-reminders', () => this.checkDueTaskReminders()),
+        this.config.dueTaskReminderIntervalMs
       )
     );
 
@@ -122,9 +133,10 @@ export class MaintenanceScheduler {
           `session-cleanup (every ${this.config.sessionCleanupIntervalMs / 60000}min)`,
           `appointment-reminders (every ${this.config.appointmentReminderIntervalMs / 60000}min)`,
           `forecast-snapshots (every ${this.config.forecastSnapshotIntervalMs / 60000}min)`,
+          `due-task-reminders (every ${this.config.dueTaskReminderIntervalMs / 60000}min)`,
         ],
       },
-      'Maintenance scheduler started with 7 jobs'
+      'Maintenance scheduler started with 8 jobs'
     );
   }
 
@@ -550,6 +562,25 @@ export class MaintenanceScheduler {
     const result = await captureForecastSnapshots(this.prisma as unknown as SnapshotDb, new Date());
     if (result.inserted > 0) {
       this.logger.info(result, 'Forecast snapshots captured');
+    }
+  }
+
+  // ==========================================================================
+  // Job 7: Pre-due Task Reminders (PG-081)
+  // ==========================================================================
+
+  private async checkDueTaskReminders(): Promise<void> {
+    const result = await sendDueTaskReminders(
+      this.prisma as unknown as Parameters<typeof sendDueTaskReminders>[0],
+      new Date(),
+      this.dueReminderCursor
+    );
+    this.dueReminderCursor = result.nextCursor;
+    if (result.sent > 0 || result.nextCursor) {
+      this.logger.info(
+        { scanned: result.scanned, sent: result.sent, continues: result.nextCursor !== null },
+        'Due task reminders processed'
+      );
     }
   }
 

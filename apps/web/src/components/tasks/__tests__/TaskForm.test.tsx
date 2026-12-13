@@ -22,7 +22,8 @@ vi.mock('@intelliflow/ui', () => ({
   SheetDescription: ({ children }: any) => <p>{children}</p>,
 }));
 
-vi.mock('@intelliflow/domain', () => ({
+vi.mock('@intelliflow/domain', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@intelliflow/domain')>()),
   TASK_STATUSES: ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const,
   TASK_PRIORITIES: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const,
 }));
@@ -263,5 +264,80 @@ describe('TaskForm', () => {
     render(<TaskForm open={true} onClose={onClose} onSubmit={onSubmit} mode="create" />);
     fireEvent.click(screen.getByDisplayValue('opportunity'));
     expect(screen.getByTestId('entity-search-opportunity')).toBeInTheDocument();
+  });
+
+  describe('Remind me (PG-081)', () => {
+    it('offers default, off, 15 minutes, 1 hour and 1 day, defaulting to the tenant default', () => {
+      render(<TaskForm open={true} onClose={onClose} onSubmit={onSubmit} mode="create" />);
+
+      const select = screen.getByLabelText('Remind me') as HTMLSelectElement;
+      expect(select.tagName).toBe('SELECT');
+      expect(Array.from(select.options).map((o) => o.text)).toEqual([
+        'Use my default',
+        'Off',
+        '15 minutes before',
+        '1 hour before',
+        '1 day before',
+      ]);
+      expect(select.value).toBe('');
+    });
+
+    it('is described by a hint that says it needs a due date', () => {
+      render(<TaskForm open={true} onClose={onClose} onSubmit={onSubmit} mode="create" />);
+
+      const select = screen.getByLabelText('Remind me');
+      const hint = document.getElementById(select.getAttribute('aria-describedby') ?? '');
+      expect(hint).not.toBeNull();
+      expect(hint?.textContent).toMatch(/needs a due date/i);
+    });
+
+    it('submits the chosen reminder', () => {
+      render(<TaskForm open={true} onClose={onClose} onSubmit={onSubmit} mode="create" />);
+
+      fireEvent.change(screen.getByLabelText(/title/i), { target: { value: 'Call Acme' } });
+      fireEvent.change(screen.getByLabelText('Remind me'), { target: { value: '15' } });
+      fireEvent.click(screen.getByText('Create Task'));
+
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ reminder: '15' }));
+    });
+
+    it('submits "default" as an empty value when nothing was chosen', () => {
+      render(<TaskForm open={true} onClose={onClose} onSubmit={onSubmit} mode="create" />);
+
+      fireEvent.change(screen.getByLabelText(/title/i), { target: { value: 'Call Acme' } });
+      fireEvent.click(screen.getByText('Create Task'));
+
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ reminder: '' }));
+    });
+
+    it('shows a task that turned reminders off as Off', () => {
+      render(
+        <TaskForm
+          open={true}
+          onClose={onClose}
+          onSubmit={onSubmit}
+          mode="edit"
+          initialData={{ title: 'Quiet task', reminder: '0' }}
+        />
+      );
+
+      expect((screen.getByLabelText('Remind me') as HTMLSelectElement).value).toBe('0');
+    });
+
+    it('keeps an offset the presets do not cover, so editing never silently changes it', () => {
+      render(
+        <TaskForm
+          open={true}
+          onClose={onClose}
+          onSubmit={onSubmit}
+          mode="edit"
+          initialData={{ title: 'Odd task', reminder: '120' }}
+        />
+      );
+
+      const select = screen.getByLabelText('Remind me') as HTMLSelectElement;
+      expect(select.value).toBe('120');
+      expect(Array.from(select.options).map((o) => o.text)).toContain('2 hours before');
+    });
   });
 });
