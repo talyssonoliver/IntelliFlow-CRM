@@ -8,7 +8,112 @@ import {
   ANALYTICS_RETENTION_DAYS,
   DEDUP_TTL_MS,
   REDACTION_TOKEN,
+  ANALYTICS_WINDOWS,
+  analyticsWindowStart,
+  helpfulnessPercent,
+  rankByHelpfulness,
 } from '../help-article-analytics';
+
+describe('analyticsWindowStart', () => {
+  it('starts at UTC midnight so a 7-day window includes today', () => {
+    const now = new Date('2026-12-13T15:30:00Z');
+    expect(analyticsWindowStart(now, 7).toISOString()).toBe('2026-12-07T00:00:00.000Z');
+  });
+
+  it('a 1-day window starts today', () => {
+    const now = new Date('2026-12-13T23:59:59Z');
+    expect(analyticsWindowStart(now, 1).toISOString()).toBe('2026-12-13T00:00:00.000Z');
+  });
+
+  it('crosses month and year boundaries', () => {
+    const now = new Date('2027-01-03T01:00:00Z');
+    expect(analyticsWindowStart(now, 7).toISOString()).toBe('2026-12-28T00:00:00.000Z');
+  });
+
+  it('offers 7, 30 and 90 day windows, all inside retention', () => {
+    expect(ANALYTICS_WINDOWS).toEqual([7, 30, 90]);
+    expect(Math.max(...ANALYTICS_WINDOWS)).toBeLessThan(ANALYTICS_RETENTION_DAYS);
+  });
+});
+
+describe('helpfulnessPercent', () => {
+  it('rounds to a whole percent', () => {
+    expect(helpfulnessPercent(2, 3)).toBe(67);
+    expect(helpfulnessPercent(1, 3)).toBe(33);
+  });
+
+  it('is null when there is no feedback, never an invented 0', () => {
+    expect(helpfulnessPercent(0, 0)).toBeNull();
+  });
+});
+
+describe('rankByHelpfulness', () => {
+  const rows = [
+    { articleId: 'a', helpful: 9, total: 10 },
+    { articleId: 'b', helpful: 1, total: 10 },
+    { articleId: 'c', helpful: 3, total: 3 },
+    { articleId: 'd', helpful: 0, total: 4 },
+    { articleId: 'e', helpful: 5, total: 10 },
+  ];
+
+  it('orders best first by share helpful, then by volume', () => {
+    const { top } = rankByHelpfulness(rows, 3);
+    expect(top.map((r) => r.articleId)).toEqual(['c', 'a', 'e']);
+    expect(top[0]).toMatchObject({ helpful: 3, notHelpful: 0, total: 3, helpfulPct: 100 });
+  });
+
+  it('orders worst first, and keeps the better half out of the worst list', () => {
+    const { bottom } = rankByHelpfulness(rows, 3);
+    expect(bottom.map((r) => r.articleId)).toEqual(['d', 'b']);
+    expect(bottom[0]).toMatchObject({ helpful: 0, notHelpful: 4, helpfulPct: 0 });
+  });
+
+  it('breaks a tie in the worst list by the larger number of responses', () => {
+    const { bottom } = rankByHelpfulness(
+      [
+        { articleId: 'hi', helpful: 9, total: 10 },
+        { articleId: 'small', helpful: 0, total: 1 },
+        { articleId: 'big', helpful: 0, total: 6 },
+        { articleId: 'mid', helpful: 5, total: 5 },
+      ],
+      5
+    );
+    expect(bottom.map((r) => r.articleId)).toEqual(['big', 'small']);
+  });
+
+  it('only calls an article helpful if someone said so, and unhelpful if someone said so', () => {
+    const { top, bottom } = rankByHelpfulness(
+      [
+        { articleId: 'allbad', helpful: 0, total: 2 },
+        { articleId: 'allbad2', helpful: 0, total: 3 },
+      ],
+      5
+    );
+    expect(top).toEqual([]);
+    expect(bottom.map((r) => r.articleId)).toEqual(['allbad2', 'allbad']);
+  });
+
+  it('never lists an article in both lists when there are few rows', () => {
+    const { top, bottom } = rankByHelpfulness(rows.slice(0, 2), 5);
+    const topIds = top.map((r) => r.articleId);
+    expect(bottom.every((r) => !topIds.includes(r.articleId))).toBe(true);
+    expect(top.length + bottom.length).toBe(2);
+  });
+
+  it('ignores rows with no feedback and returns empty lists for none', () => {
+    expect(rankByHelpfulness([{ articleId: 'x', helpful: 0, total: 0 }], 5)).toEqual({
+      top: [],
+      bottom: [],
+    });
+    expect(rankByHelpfulness([], 5)).toEqual({ top: [], bottom: [] });
+  });
+
+  it('does not mutate its input', () => {
+    const copy = rows.map((r) => ({ ...r }));
+    rankByHelpfulness(rows, 2);
+    expect(rows).toEqual(copy);
+  });
+});
 
 describe('normalizeSearchTerm', () => {
   it('trims, collapses whitespace, and lowercases', () => {

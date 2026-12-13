@@ -89,3 +89,63 @@ export function analyticsRetentionCutoff(now: Date): Date {
   const today = toUtcDay(now);
   return new Date(today.getTime() - ANALYTICS_RETENTION_DAYS * 24 * 60 * 60 * 1000);
 }
+
+// ─── Read side (IFC-304 PR B) ────────────────────────────────────────────────
+
+/** Windows, in days, the admin dashboard offers. All sit inside the retention period. */
+export const ANALYTICS_WINDOWS = [7, 30, 90] as const;
+export type AnalyticsWindowDays = (typeof ANALYTICS_WINDOWS)[number];
+
+/** UTC midnight `days - 1` days before `now`, so a window of N days includes today. */
+export function analyticsWindowStart(now: Date, days: number): Date {
+  const today = toUtcDay(now);
+  return new Date(today.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
+}
+
+/** Share of feedback that was helpful, as a whole percent; null when there is none. */
+export function helpfulnessPercent(helpful: number, total: number): number | null {
+  if (total <= 0) return null;
+  return Math.round((helpful / total) * 100);
+}
+
+export interface FeedbackTally {
+  articleId: string;
+  helpful: number;
+  total: number;
+}
+
+export interface RankedFeedback extends FeedbackTally {
+  notHelpful: number;
+  helpfulPct: number;
+}
+
+/**
+ * Split articles that have feedback into the better half (`top`, best first) and
+ * the worse half (`bottom`, worst first), so one article never appears in both.
+ * An article is only "top" if somebody found it helpful and only "bottom" if
+ * somebody did not. Ties go to the article with more responses.
+ */
+export function rankByHelpfulness(
+  rows: readonly FeedbackTally[],
+  limit: number
+): { top: RankedFeedback[]; bottom: RankedFeedback[] } {
+  const ranked: RankedFeedback[] = rows
+    .filter((r) => r.total > 0)
+    .map((r) => ({
+      ...r,
+      notHelpful: r.total - r.helpful,
+      helpfulPct: Math.round((r.helpful / r.total) * 100),
+    }));
+
+  const bestFirst = [...ranked].sort(
+    (a, b) => b.helpful / b.total - a.helpful / a.total || b.total - a.total
+  );
+  const topPool = bestFirst.slice(0, Math.ceil(bestFirst.length / 2)).filter((r) => r.helpful > 0);
+  const inTop = new Set(topPool.map((r) => r.articleId));
+
+  const bottom = bestFirst
+    .filter((r) => !inTop.has(r.articleId) && r.notHelpful > 0)
+    .sort((a, b) => a.helpful / a.total - b.helpful / b.total || b.total - a.total);
+
+  return { top: topPool.slice(0, limit), bottom: bottom.slice(0, limit) };
+}
