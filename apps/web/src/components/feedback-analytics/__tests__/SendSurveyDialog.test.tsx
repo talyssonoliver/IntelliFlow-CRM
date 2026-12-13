@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
 const mockMutate = vi.fn();
+const mockSearches: Array<string | undefined> = [];
 const CONTACTS = [
   { id: 'c1', firstName: 'Mara', lastName: 'Quill', email: 'mara@example.invalid' },
   { id: 'c2', firstName: 'Orin', lastName: 'Vale', email: 'orin@example.invalid' },
@@ -15,21 +16,22 @@ const CONTACTS = [
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ feedbackSurvey: { getDashboardStats: { invalidate: vi.fn() } } }),
-    contact: {
-      list: {
-        useQuery: (input: { search?: string }) => ({
-          isLoading: false,
-          data: {
-            contacts: CONTACTS.filter(
-              (c) =>
-                !input.search ||
-                `${c.firstName} ${c.lastName}`.toLowerCase().includes(input.search.toLowerCase())
-            ),
-          },
-        }),
-      },
-    },
     feedbackSurvey: {
+      // The server matches every word of a search against first name, last name or email.
+      searchContacts: {
+        useQuery: (input: { search?: string }) => {
+          mockSearches.push(input.search);
+          const words = (input.search ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+          return {
+            isLoading: false,
+            data: CONTACTS.filter((c) =>
+              words.every((w) =>
+                `${c.firstName} ${c.lastName} ${c.email}`.toLowerCase().includes(w)
+              )
+            ),
+          };
+        },
+      },
       send: { useMutation: () => ({ mutate: mockMutate, isPending: false }) },
     },
   },
@@ -50,6 +52,14 @@ describe('SendSurveyDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: /Mara Quill/ }));
     fireEvent.click(sendButton());
     expect(mockMutate).toHaveBeenCalledWith({ contactId: 'c1', surveyType: 'NPS' });
+  });
+
+  it('finds a contact by the full name shown on screen', () => {
+    render(<SendSurveyDialog open onOpenChange={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Contact'), { target: { value: ' Mara Quill ' } });
+    expect(screen.getByRole('button', { name: /Mara Quill/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Orin Vale/ })).toBeNull();
+    expect(mockSearches.at(-1)).toBe('Mara Quill');
   });
 
   it('clears the choice when a new search hides the chosen contact', () => {

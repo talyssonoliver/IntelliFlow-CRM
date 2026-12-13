@@ -40,22 +40,16 @@ describe('AutoSurveySettings', () => {
     expect(screen.getByText(/Off until you turn it on/)).toBeInTheDocument();
   });
 
-  it('saves the deal-won switch with the other one unchanged', () => {
+  it('saves only the deal-won switch, never the cached value of the other one', () => {
     render(<AutoSurveySettings />);
     fireEvent.click(screen.getByRole('switch', { name: 'After a deal is won' }));
-    expect(h.mutate).toHaveBeenCalledWith({
-      autoSendOnDealWon: true,
-      autoSendOnTicketResolved: false,
-    });
+    expect(h.mutate).toHaveBeenCalledWith({ autoSendOnDealWon: true });
   });
 
   it('saves the ticket switch turned back off', () => {
     h.settings = { data: { autoSendOnDealWon: true, autoSendOnTicketResolved: true } };
     render(<AutoSurveySettings />);
     fireEvent.click(screen.getByRole('switch', { name: 'After a ticket is resolved or closed' }));
-    expect(h.mutate).toHaveBeenCalledWith({
-      autoSendOnDealWon: true,
-      autoSendOnTicketResolved: false,
-    });
+    expect(h.mutate).toHaveBeenCalledWith({ autoSendOnTicketResolved: false });
   });
 });

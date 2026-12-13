@@ -62,11 +62,12 @@ export default function FeedbackAnalyticsPage() {
   const [sendOpen, setSendOpen] = useState(false);
 
   // Built once per period/tab: a fresh `new Date()` on every render made a new query key each
-  // render, so the query refetched, re-rendered and refetched again without end.
+  // render, so the query refetched, re-rendered and refetched again without end. There is no upper
+  // bound: the window runs to "now" on the server at every poll, so a survey sent after the page
+  // opened still counts once the customer answers.
   const filters = useMemo<FeedbackDashboardFilters>(
     () => ({
       dateFrom: PERIOD_MAP[period](),
-      dateTo: new Date(),
       surveyType: surveyTab === 'All' ? undefined : surveyTab,
       granularity: (() => {
         if (period === '7d') return 'day';

@@ -47,8 +47,9 @@ export function SendSurveyDialog({
     setContactId(null);
   };
 
-  const contacts = trpc.contact.list.useQuery(
-    { page: 1, limit: 8, ...(search.trim() ? { search: search.trim() } : {}) },
+  // The contacts this person may survey, matched on the full name (every word) or the email.
+  const contacts = trpc.feedbackSurvey.searchContacts.useQuery(
+    { ...(search.trim() ? { search: search.trim() } : {}) },
     { enabled: open }
   );
   const send = trpc.feedbackSurvey.send.useMutation({
@@ -70,7 +71,7 @@ export function SendSurveyDialog({
   });
 
   const rows: Array<{ id: string; firstName: string; lastName: string; email: string }> =
-    contacts.data?.contacts ?? [];
+    contacts.data ?? [];
   const selected = rows.find((c) => c.id === contactId) ?? null;
 
   return (

@@ -52,7 +52,7 @@ export function AutoSurveySettings() {
               aria-label={row.label}
               checked={current[row.key]}
               disabled={update.isPending}
-              onCheckedChange={(checked) => update.mutate({ ...current, [row.key]: checked })}
+              onCheckedChange={(checked) => update.mutate({ [row.key]: checked })}
             />
           </div>
         ))}

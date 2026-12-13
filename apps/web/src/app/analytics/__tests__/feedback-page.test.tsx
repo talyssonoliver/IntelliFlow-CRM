@@ -88,6 +88,15 @@ describe('FeedbackAnalyticsPage', () => {
     expect(new Set(dashboardFilters).size).toBe(1);
   });
 
+  it('has no upper date bound, so a survey sent after the page opened still counts', () => {
+    dashboardFilters.length = 0;
+    mockDashboardData.isLoading = true;
+    render(<FeedbackAnalyticsPage />);
+    const filters = dashboardFilters[0] as { dateFrom?: Date; dateTo?: Date };
+    expect(filters.dateFrom).toBeInstanceOf(Date);
+    expect(filters.dateTo).toBeUndefined();
+  });
+
   it('renders loading skeleton during data fetch', () => {
     mockDashboardData.isLoading = true;
     mockDashboardData.data = undefined;
