@@ -84,7 +84,12 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
   const { timezone } = useTimezoneContext();
   const utils = api.useUtils();
   const inputRef = useRef<HTMLInputElement>(null);
-  const { data: files, isLoading } = api.opportunity.listFiles.useQuery({ opportunityId: dealId });
+  const {
+    data: files,
+    isLoading,
+    isError,
+    refetch,
+  } = api.opportunity.listFiles.useQuery({ opportunityId: dealId });
 
   const attachFile = api.opportunity.attachFile.useMutation({
     onSuccess: async () => {
@@ -160,10 +165,22 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
           <Skeleton className="h-10 w-full" />
         </div>
       )}
+      {!isLoading && isError && (!files || files.length === 0) && (
+        <div role="alert" className="flex items-center justify-between gap-3 text-sm">
+          <p className="text-destructive">Could not load the files.</p>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="min-h-11 shrink-0 rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground"
+          >
+            Try again
+          </button>
+        </div>
+      )}
       {!isLoading && files && files.length > 0 && (
         <DealFilesList files={files} timezone={timezone} />
       )}
-      {!isLoading && (!files || files.length === 0) && (
+      {!isLoading && !isError && (!files || files.length === 0) && (
         <EmptyState entity="files" showCta={false} className="py-2" />
       )}
     </Card>

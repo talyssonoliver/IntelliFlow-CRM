@@ -14,7 +14,13 @@ let capturedConfig: {
   onError?: (err: { message: string }) => void;
 } = {};
 let pending = false;
-const filesQuery: { data: unknown; isLoading: boolean } = { data: [], isLoading: false };
+const mockRefetch = vi.fn();
+const filesQuery: { data: unknown; isLoading: boolean; isError: boolean; refetch: () => void } = {
+  data: [],
+  isLoading: false,
+  isError: false,
+  refetch: mockRefetch,
+};
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -59,11 +65,22 @@ describe('DealFilesCard', () => {
     capturedConfig = {};
     filesQuery.data = [];
     filesQuery.isLoading = false;
+    filesQuery.isError = false;
   });
 
   it('shows the empty state when the deal has no files', () => {
     render(<DealFilesCard dealId="deal-1" />);
     expect(screen.getByTestId('empty-state')).toHaveTextContent('files');
+  });
+
+  it('says the files could not be loaded, instead of "No files attached", and can retry', () => {
+    filesQuery.data = undefined;
+    filesQuery.isError = true;
+    render(<DealFilesCard dealId="deal-1" />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load the files.');
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mockRefetch).toHaveBeenCalled();
   });
 
   it('shows skeletons while loading', () => {
