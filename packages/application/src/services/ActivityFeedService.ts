@@ -14,10 +14,11 @@
 
 import type { ActivityFeedRepositoryPort } from '../ports/repositories/ActivityFeedRepositoryPort';
 import type { CachePort } from '../ports/external/CachePort';
-import type {
-  ActivityFeedOperation,
-  ActivityFeedTelemetryPort,
-} from '../ports/external/ActivityFeedTelemetryPort';
+import {
+  NOOP_ACTIVITY_FEED_TELEMETRY,
+  type ActivityFeedOperation,
+  type ActivityFeedTelemetryPort,
+} from './ActivityFeedTelemetry';
 import type {
   ActivityFeedPage,
   ActivityFeedCursor,
@@ -41,8 +42,8 @@ export class ActivityFeedService {
   constructor(
     private readonly feedRepository: ActivityFeedRepositoryPort,
     private readonly cache: CachePort,
-    /** IFC-204: reports cache hit, miss or bypass for each call. Optional. */
-    private readonly telemetry?: ActivityFeedTelemetryPort
+    /** IFC-204: reports cache hit, miss or bypass for each call. Defaults to dropping them. */
+    private readonly telemetry: ActivityFeedTelemetryPort = NOOP_ACTIVITY_FEED_TELEMETRY
   ) {}
 
   /** Report how a call used the cache. Telemetry never changes or fails a feed response. */
@@ -52,7 +53,7 @@ export class ActivityFeedService {
     cache: 'hit' | 'miss' | 'bypass'
   ): void {
     try {
-      this.telemetry?.record({ event: 'activity_feed.cache', tenantId, operation, cache });
+      this.telemetry.record({ event: 'activity_feed.cache', tenantId, operation, cache });
     } catch {
       // A broken sink must not change the feed.
     }

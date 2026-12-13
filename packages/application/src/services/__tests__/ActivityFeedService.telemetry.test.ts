@@ -2,10 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ActivityFeedService } from '../ActivityFeedService';
 import type { ActivityFeedRepositoryPort } from '../../ports/repositories/ActivityFeedRepositoryPort';
 import type { CachePort } from '../../ports/external/CachePort';
-import type {
-  ActivityFeedTelemetryEvent,
-  ActivityFeedTelemetryPort,
-} from '../../ports/external/ActivityFeedTelemetryPort';
+import {
+  NOOP_ACTIVITY_FEED_TELEMETRY,
+  type ActivityFeedTelemetryEvent,
+  type ActivityFeedTelemetryPort,
+} from '../ActivityFeedTelemetry';
 
 // IFC-204: the service reports whether each feed or stats call was served from the cache.
 
@@ -88,7 +89,7 @@ describe('ActivityFeedService cache telemetry (IFC-204)', () => {
       repo as unknown as ActivityFeedRepositoryPort,
       cache as unknown as CachePort
     );
-    await expect(bare.getUnifiedFeed(TENANT, 20, null, {})).resolves.toBeDefined();
+    await expect(bare.getUnifiedFeed(TENANT, 20, null, {})).resolves.toMatchObject({ items: [] });
 
     const broken = new ActivityFeedService(
       repo as unknown as ActivityFeedRepositoryPort,
@@ -99,6 +100,17 @@ describe('ActivityFeedService cache telemetry (IFC-204)', () => {
         },
       }
     );
-    await expect(broken.getUnifiedFeed(TENANT, 20, null, {})).resolves.toBeDefined();
+    await expect(broken.getUnifiedFeed(TENANT, 20, null, {})).resolves.toMatchObject({ items: [] });
+  });
+
+  it('offers a no-op sink that accepts any event and returns nothing', () => {
+    expect(
+      NOOP_ACTIVITY_FEED_TELEMETRY.record({
+        event: 'activity_feed.cache',
+        tenantId: TENANT,
+        operation: 'unified',
+        cache: 'hit',
+      })
+    ).toBeUndefined();
   });
 });

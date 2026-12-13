@@ -6,7 +6,6 @@
 export * from './AIServicePort';
 export * from './EventBusPort';
 export * from './CachePort';
-export * from './ActivityFeedTelemetryPort';
 export * from './AuthServicePort';
 export * from './CalendarServicePort';
 export * from './IcsGenerationServicePort';
