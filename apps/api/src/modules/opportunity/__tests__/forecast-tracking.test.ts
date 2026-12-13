@@ -7,7 +7,6 @@ import { describe, it, expect, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import type { PrismaClient } from '@intelliflow/db';
 import {
-  MAX_ADJUSTMENT_MONTHS_AHEAD,
   loadPeriodForecasts,
   loadTrackedAccuracy,
   resolveAdjustablePeriod,
@@ -289,20 +288,33 @@ describe('loadPeriodForecasts', () => {
 });
 
 describe('resolveAdjustablePeriod', () => {
-  it('accepts this month, next month and the last month in range', () => {
+  it('accepts this month and next month, the same two months the forecast offers', () => {
     expect(resolveAdjustablePeriod('2026-12', NOW).toISOString()).toBe('2026-12-01T00:00:00.000Z');
     expect(resolveAdjustablePeriod('2027-01', NOW).toISOString()).toBe('2027-01-01T00:00:00.000Z');
-    expect(resolveAdjustablePeriod('2027-12', NOW).toISOString()).toBe('2027-12-01T00:00:00.000Z');
+  });
+
+  it('follows the clock in UTC across a month rollover', () => {
+    const rolled = new Date('2027-01-01T00:00:01.000Z');
+    expect(resolveAdjustablePeriod('2027-01', rolled).toISOString()).toBe(
+      '2027-01-01T00:00:00.000Z'
+    );
+    expect(resolveAdjustablePeriod('2027-02', rolled).toISOString()).toBe(
+      '2027-02-01T00:00:00.000Z'
+    );
+    expect(() => resolveAdjustablePeriod('2026-12', rolled)).toThrow(/already closed/);
+    const lastSecond = new Date('2026-12-31T23:59:59.000Z');
+    expect(() => resolveAdjustablePeriod('2027-02', lastSecond)).toThrow(/this month or next/);
   });
 
   it('refuses a month that is already scored', () => {
     expect(() => resolveAdjustablePeriod('2026-11', NOW)).toThrow(TRPCError);
-    expect(() => resolveAdjustablePeriod('2026-11', NOW)).toThrow(/already scored/);
+    expect(() => resolveAdjustablePeriod('2026-11', NOW)).toThrow(/already closed/);
   });
 
-  it('refuses a month beyond the horizon', () => {
-    expect(MAX_ADJUSTMENT_MONTHS_AHEAD).toBe(12);
-    expect(() => resolveAdjustablePeriod('2028-01', NOW)).toThrow(/next 12 months/);
+  it('refuses any month after next month', () => {
+    expect(() => resolveAdjustablePeriod('2027-02', NOW)).toThrow(TRPCError);
+    expect(() => resolveAdjustablePeriod('2027-02', NOW)).toThrow(/this month or next/);
+    expect(() => resolveAdjustablePeriod('2028-01', NOW)).toThrow(/this month or next/);
   });
 
   it('refuses a key that is not a month', () => {

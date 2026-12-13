@@ -45,7 +45,10 @@ function formatRecorded(iso: string): string {
 function AdjustmentForm({ periods }: Readonly<{ periods: readonly PeriodForecastRow[] }>) {
   const ids = { period: useId(), value: useId(), reason: useId(), error: useId() };
   const utils = trpc.useUtils();
-  const [period, setPeriod] = useState(periods[0]?.period ?? '');
+  const [chosen, setChosen] = useState(periods[0]?.period ?? '');
+  // The page can stay open across a month rollover: the offered months then move on, so a choice
+  // that is no longer offered falls back to the first open month. The server refuses a closed one.
+  const period = periods.some((p) => p.period === chosen) ? chosen : (periods[0]?.period ?? '');
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -88,7 +91,7 @@ function AdjustmentForm({ periods }: Readonly<{ periods: readonly PeriodForecast
         <select
           id={ids.period}
           value={period}
-          onChange={(e) => setPeriod(e.target.value)}
+          onChange={(e) => setChosen(e.target.value)}
           className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
         >
           {periods.map((p) => (

@@ -170,6 +170,40 @@ describe('ForecastAdjustments', () => {
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toBeDisabled();
   });
 
+  it('moves the selected month to the first open month when the page outlives a month rollover', () => {
+    const { rerender } = render(
+      <ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />
+    );
+    expect(screen.getByLabelText('Month')).toHaveValue('2026-12');
+
+    const rolled: PeriodForecastRow[] = [
+      { period: '2027-01', systemForecast: 10000, committed: 0, openDeals: 1, adjustment: null },
+      { period: '2027-02', systemForecast: 0, committed: 0, openDeals: 0, adjustment: null },
+    ];
+    rerender(<ForecastAdjustments periods={rolled} canAdjust={true} formatMoney={money} />);
+
+    expect(screen.getByLabelText('Month')).toHaveValue('2027-01');
+    fireEvent.change(screen.getByLabelText('Adjusted forecast'), { target: { value: '900' } });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'new month' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record adjustment' }));
+    expect(mutate).toHaveBeenCalledWith({
+      period: '2027-01',
+      adjustedValue: 900,
+      reason: 'new month',
+    });
+  });
+
+  it('keeps the chosen month when it is still offered after the periods refresh', () => {
+    const { rerender } = render(
+      <ForecastAdjustments periods={periods} canAdjust={true} formatMoney={money} />
+    );
+    fireEvent.change(screen.getByLabelText('Month'), { target: { value: '2027-01' } });
+
+    rerender(<ForecastAdjustments periods={[...periods]} canAdjust={true} formatMoney={money} />);
+
+    expect(screen.getByLabelText('Month')).toHaveValue('2027-01');
+  });
+
   it('labels every cell so the phone layout can stack a month without losing a column', () => {
     render(<ForecastAdjustments periods={periods} canAdjust={false} formatMoney={money} />);
     const row = screen.getAllByRole('row').find((r) => /Dec 2026/.test(r.textContent ?? ''));

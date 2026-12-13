@@ -25,9 +25,6 @@ import {
 } from '@intelliflow/domain';
 import type { PrismaClient } from '@intelliflow/db';
 
-/** How far ahead a month can be adjusted. */
-export const MAX_ADJUSTMENT_MONTHS_AHEAD = 12;
-
 type DecimalLike = { toString(): string } | number | string | null | undefined;
 
 function toNumber(value: DecimalLike): number {
@@ -174,6 +171,12 @@ export interface PeriodForecastView {
   } | null;
 }
 
+/** The months the forecast offers and an adjustment may target: this month and next, in UTC. */
+export function adjustablePeriods(now: Date): [Date, Date] {
+  const current = startOfForecastPeriod(now);
+  return [current, nextForecastPeriodStart(current)];
+}
+
 /** The current and next month: the system forecast next to the latest adjustment. */
 export async function loadPeriodForecasts(
   db: PrismaClient,
@@ -181,8 +184,7 @@ export async function loadPeriodForecasts(
   deals: readonly ForecastDealInput[],
   now: Date
 ): Promise<PeriodForecastView[]> {
-  const current = startOfForecastPeriod(now);
-  const periods = [current, nextForecastPeriodStart(current)];
+  const periods = adjustablePeriods(now);
 
   const adjustments =
     (await db.forecastAdjustment.findMany({
@@ -217,27 +219,27 @@ export async function loadPeriodForecasts(
   });
 }
 
-/** The month an adjustment may target: this month up to a year ahead; closed months are scored. */
+/**
+ * The month an adjustment may target: this month or next, the same two the forecast offers. The
+ * page can stay open across a month rollover, so this is the guarantee that a closed month, which
+ * is already scored, never takes an adjustment.
+ */
 export function resolveAdjustablePeriod(key: string, now: Date): Date {
   const period = parseForecastPeriod(key);
   if (!period) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Use a month like 2026-12' });
   }
-  const current = startOfForecastPeriod(now);
-  const last = new Date(
-    Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + MAX_ADJUSTMENT_MONTHS_AHEAD, 1)
-  );
+  const [current, next] = adjustablePeriods(now);
   if (period.getTime() < current.getTime()) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message:
-        'Only this month or a later month can be adjusted: earlier months are already scored',
+      message: 'That month has already closed and is scored: pick this month or next',
     });
   }
-  if (period.getTime() > last.getTime()) {
+  if (period.getTime() > next.getTime()) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: `Only the next ${MAX_ADJUSTMENT_MONTHS_AHEAD} months can be adjusted`,
+      message: 'Only this month or next can be adjusted',
     });
   }
   return period;

@@ -87,11 +87,25 @@ describe('opportunity.recordForecastAdjustment', () => {
     expect(prismaMock.forecastAdjustment.create).not.toHaveBeenCalled();
   });
 
-  it('refuses a month more than a year ahead', async () => {
+  it('refuses any month after next month, as the forecast only offers this and next', async () => {
     const caller = opportunityRouter.createCaller(createManagerContext());
-    await expect(
-      caller.recordForecastAdjustment({ ...input, period: '2028-01' })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    for (const period of ['2027-02', '2028-01']) {
+      await expect(caller.recordForecastAdjustment({ ...input, period })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('this month or next'),
+      });
+    }
+    expect(prismaMock.forecastAdjustment.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses the month that was current when the page loaded once the month has rolled over', async () => {
+    vi.setSystemTime(new Date('2027-01-01T00:00:05.000Z'));
+    const caller = opportunityRouter.createCaller(createManagerContext());
+    await expect(caller.recordForecastAdjustment(input)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('already closed'),
+    });
+    expect(prismaMock.forecastAdjustment.create).not.toHaveBeenCalled();
   });
 
   it('refuses an empty reason, a negative value and a bad month before reaching the database', async () => {
