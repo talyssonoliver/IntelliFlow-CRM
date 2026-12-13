@@ -173,6 +173,8 @@ export function makeReviewer({
   };
   const allowClaude = claudeAllowed({ risky: plan.risky, env });
 
+  const isStrong = (o) => o.model === models.strong.model && o.effort === models.strong.effort;
+
   function tryCodex(prompt, opts, why) {
     log.out(`[codex-review] asking Codex for ${opts.model}, effort ${opts.effort} (${why})\n`);
     const r = runCodex(prompt, opts);
@@ -219,8 +221,8 @@ export function makeReviewer({
       let a = tryCodex(prompt, opts, plan.why);
       if (a.parsed) return codexSuccess(a, attempts);
       let failText = recordFailure(a, opts, attempts);
-      const canEscalate =
-        plan.tier === 'light' && opts.model !== models.strong.model && !state.strongRejected;
+      // Model AND effort: a rejected light effort says nothing about the strong one.
+      const canEscalate = plan.tier === 'light' && !isStrong(opts) && !state.strongRejected;
       if (canEscalate && !isCapped(failText) && !isModelUnavailable(failText)) {
         // A light model that errors (not a cap) may be unknown to this CLI: one escalation to the strong model.
         opts = { model: models.strong.model, effort: models.strong.effort };
@@ -235,7 +237,7 @@ export function makeReviewer({
       // explicit. Never the codex config, whose effort may be low.
       const onFallback =
         opts.model === FALLBACK_MODEL.model && opts.effort === FALLBACK_MODEL.effort;
-      if (opts.model === models.strong.model && isModelUnavailable(failText)) {
+      if (isStrong(opts) && isModelUnavailable(failText)) {
         state.strongRejected = true;
       }
       if (!onFallback && isModelUnavailable(failText)) {

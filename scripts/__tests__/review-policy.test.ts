@@ -463,3 +463,21 @@ describe('review findings of 13/12, second round', () => {
     expect(review('chunk 2')).toMatchObject({ reviewer: 'codex', ...strong });
   });
 });
+
+describe('review findings of 13/12, third round', () => {
+  it('still tries the strong effort when only a light effort of that model was rejected', () => {
+    const failed = (stderr: string) => ({ raw: '', status: 1, stderr, stdout: '' });
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce(
+        failed("ERROR: Unsupported value: 'none' is not supported with the model.")
+      )
+      .mockImplementationOnce((_p: string, o: never) => ran(o))
+      .mockReturnValueOnce(failed('boom'))
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const plan = { tier: 'light', risky: false, model: strong.model, effort: 'none', why: 'small' };
+    const { review } = setup({ runCodex, plan });
+    review('chunk 1');
+    expect(review('chunk 2')).toMatchObject({ reviewer: 'codex', ...strong });
+  });
+});
