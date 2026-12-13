@@ -6,7 +6,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Prisma } from '@intelliflow/db';
 import { loadWaitingLeadIds, waitingSql } from '../waiting-sql';
-import { narrowToWaiting } from '../waiting-lead-filter';
+import { narrowToWaiting, waitingScope } from '../waiting-lead-filter';
 
 const viewer = { tenantId: 't1', userId: 'u1', role: 'USER', teamMemberIds: null };
 
@@ -94,5 +94,42 @@ describe('narrowToWaiting', () => {
       'c',
     ]);
     expect(await narrowToWaiting(ctxOf([]), { waitingForReply: true })).toEqual([]);
+  });
+});
+
+describe("waitingScope and leadSince (the list shows and orders by the card's wait)", () => {
+  const ctxOf = (rows: unknown[]) =>
+    ({
+      prismaWithTenant: {
+        $transaction: async (fn: (t: unknown) => unknown) =>
+          fn({ $executeRaw: async () => 1, $queryRaw: async () => rows }),
+      },
+      tenant: { tenantId: 't1', userId: 'u1', role: 'USER', teamMemberIds: null },
+    }) as never;
+
+  it('selects id and since, in the card order', () => {
+    const t = waitingSql(viewer, { leadSince: true }).text;
+    expect(t).toMatch(
+      /SELECT id, since FROM listed WHERE kind = 'lead' ORDER BY since, id COLLATE "C"/
+    );
+    expect(t).not.toContain('LIMIT');
+  });
+
+  it("returns each waiting lead's since, within any ids", async () => {
+    const rows = [
+      { id: 'a', since: '2026-12-01T10:00:00.000Z' },
+      { id: 'b', since: new Date('2026-12-02T10:00:00.000Z') },
+    ];
+    const all = await waitingScope(ctxOf(rows), { waitingForReply: true });
+    expect(all.ids).toEqual(['a', 'b']);
+    expect(all.since?.get('a')).toEqual(new Date('2026-12-01T10:00:00.000Z'));
+    expect(all.since?.get('b')).toEqual(new Date('2026-12-02T10:00:00.000Z'));
+    const some = await waitingScope(ctxOf(rows), { waitingForReply: true, ids: ['b'] });
+    expect(some.ids).toEqual(['b']);
+    expect(some.since?.has('a')).toBe(false);
+  });
+
+  it('is a no-op when the filter is off', async () => {
+    expect(await waitingScope(ctxOf([]), { ids: ['x'] })).toEqual({ ids: ['x'], since: null });
   });
 });

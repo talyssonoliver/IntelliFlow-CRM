@@ -810,6 +810,19 @@ describe('LeadList — sidebar view + segment wiring', () => {
     expect(diffDays).toBeLessThanOrEqual(7.1);
   });
 
+  it('segment=waiting → opens oldest first (MVP-014: longest wait at the top, like the card)', () => {
+    currentSearchParams = new URLSearchParams('segment=waiting');
+    render(<LeadList />);
+    const last = listQueryCalls[listQueryCalls.length - 1]?.input as {
+      waitingForReply?: boolean;
+      sortBy?: string;
+      sortOrder?: string;
+    };
+    expect(last.waitingForReply).toBe(true);
+    expect(last.sortBy).toBe('createdAt');
+    expect(last.sortOrder).toBe('asc');
+  });
+
   it('segment=followup → query includes lastContactedBefore ~7 days ago; no pending notice', () => {
     currentSearchParams = new URLSearchParams('segment=followup');
     render(<LeadList />);
