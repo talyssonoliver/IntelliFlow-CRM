@@ -21,9 +21,10 @@ const BASE = 'https://stack.example.invalid';
 const ALLOWED_METRICS = ['traces_spanmetrics_calls_total', 'traces_spanmetrics_latency'];
 const ALLOWED_SERVICES = ['api', 'ai-worker'];
 // IFC-074 D8: the Loki datasources a panel may read, each with the one stream it may select.
-const LOKI_STREAMS: Record<string, string> = {
-  'grafanacloud-logs': '{service_name="ai-worker"}',
-  'grafanacloud-alert-state-history': '{from="state-history"}',
+// IFC-204 added the api's logs (the activity feed records) to the logs datasource.
+const LOKI_STREAMS: Record<string, string[]> = {
+  'grafanacloud-logs': ['{service_name="ai-worker"}', '{service_name=~"api|intelliflow-api"}'],
+  'grafanacloud-alert-state-history': ['{from="state-history"}'],
 };
 const RULES = JSON.parse(
   readFileSync(join(__dirname, '../../../infra/monitoring/grafana/cloud/alert-rules.json'), 'utf8')
@@ -91,11 +92,11 @@ const quiet = () => {};
 const noSleep = async () => {};
 
 describe('dashboard-production.json', () => {
-  it('is valid, with a fixed uid in the production folder and six panels', () => {
+  it('is valid, with a fixed uid in the production folder and seven panels', () => {
     expect(validateConfig(CONFIG)).toEqual([]);
     expect(CONFIG.dashboard.uid).toBe('env008-production');
     expect(CONFIG.folderUid).toBe('intelliflow-prod');
-    expect(CONFIG.dashboard.panels).toHaveLength(6);
+    expect(CONFIG.dashboard.panels).toHaveLength(7);
   });
 
   it('queries only the span-metric series that production emits, never a _bucket series', () => {
@@ -137,7 +138,7 @@ describe('dashboard-production.json', () => {
     for (const t of loki) {
       // Exactly one stream selector, and it is the allowed one.
       expect(t.expr.split('{').length - 1, t.expr).toBe(1);
-      expect(t.expr).toContain(LOKI_STREAMS[t.datasource.uid]);
+      expect(LOKI_STREAMS[t.datasource.uid].some((stream) => t.expr.includes(stream))).toBe(true);
     }
   });
 
@@ -246,16 +247,18 @@ describe('validateConfig', () => {
   };
 
   it('accepts each allowed Loki stream on its own datasource', () => {
-    for (const [uid, stream] of Object.entries(LOKI_STREAMS)) {
-      expect(
-        validateConfig(
-          withTarget({
-            refId: 'A',
-            datasource: { type: 'loki', uid },
-            expr: `count_over_time(${stream} [1m])`,
-          })
-        )
-      ).toEqual([]);
+    for (const [uid, streams] of Object.entries(LOKI_STREAMS)) {
+      for (const stream of streams) {
+        expect(
+          validateConfig(
+            withTarget({
+              refId: 'A',
+              datasource: { type: 'loki', uid },
+              expr: `count_over_time(${stream} [1m])`,
+            })
+          )
+        ).toEqual([]);
+      }
     }
   });
 

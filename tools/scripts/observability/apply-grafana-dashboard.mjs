@@ -42,11 +42,13 @@ const FOLDER_UID = 'intelliflow-prod';
 const ALLOWED_METRICS = new Set(['traces_spanmetrics_calls_total', 'traces_spanmetrics_latency']);
 const ALLOWED_SERVICES = new Set(['api', 'ai-worker']);
 const PROM_UID = 'grafanacloud-prom';
-// The Loki datasources a panel may read, each with the only stream it may select:
-// ai-worker's logs (the combined worker logs as ai-worker), and the alert state history.
+// The Loki datasources a panel may read, each with the streams it may select:
+// ai-worker's logs (the combined worker logs as ai-worker), the api's logs (IFC-204: the
+// activity feed records; the api logs as OTEL_SERVICE_NAME, default intelliflow-api, which
+// production names api), and the alert state history.
 const LOKI_STREAMS = {
-  'grafanacloud-logs': '{service_name="ai-worker"}',
-  'grafanacloud-alert-state-history': '{from="state-history"}',
+  'grafanacloud-logs': ['{service_name="ai-worker"}', '{service_name=~"api|intelliflow-api"}'],
+  'grafanacloud-alert-state-history': ['{from="state-history"}'],
 };
 
 /** The identifier right before each `{` in a PromQL expression: its metric names. */
@@ -91,11 +93,11 @@ function streamSelectors(expr) {
   return selectors;
 }
 
-/** A Loki target may select only the one stream its datasource is allowed (IFC-074 D8). */
-function checkLokiExpr(problems, label, stream, expr) {
+/** A Loki target may select only the streams its datasource is allowed (IFC-074 D8, IFC-204). */
+function checkLokiExpr(problems, label, streams, expr) {
   const selectors = streamSelectors(expr);
-  if (selectors.length === 0 || selectors.some((s) => s !== stream))
-    problems.push(`${label}: Loki stream must be ${stream}`);
+  if (selectors.length === 0 || selectors.some((s) => !streams.includes(s)))
+    problems.push(`${label}: Loki stream must be ${streams.join(' or ')}`);
 }
 
 /** Validate the dashboard file before touching the API. Returns a list of problems. */
