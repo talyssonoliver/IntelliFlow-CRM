@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-11T18:19:10.252Z",
+  "timestamp": "2026-12-13T06:36:12.008Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1016,8 +1016,8 @@
   },
   "api_inventory": {
     "total_routers": 86,
-    "total_endpoints": 630,
-    "total_queries": 270,
+    "total_endpoints": 631,
+    "total_queries": 271,
     "total_mutations": 360,
     "routers": [
       {
@@ -1069,6 +1069,12 @@
         "mutations": 7
       },
       {
+        "name": "helpArticle",
+        "endpoints": 16,
+        "queries": 8,
+        "mutations": 8
+      },
+      {
         "name": "ticket",
         "endpoints": 16,
         "queries": 5,
@@ -1085,12 +1091,6 @@
         "endpoints": 15,
         "queries": 5,
         "mutations": 10
-      },
-      {
-        "name": "helpArticle",
-        "endpoints": 15,
-        "queries": 7,
-        "mutations": 8
       },
       {
         "name": "autoresponse",
@@ -5694,6 +5694,11 @@
         "name": "helpArticle.recordSearchNoResult",
         "method": "POST",
         "description": "Record search no result"
+      },
+      {
+        "name": "helpArticle.getAnalytics",
+        "method": "GET",
+        "description": "Get analytics"
       }
     ],
     "home": [

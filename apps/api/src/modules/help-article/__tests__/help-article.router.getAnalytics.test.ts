@@ -1,0 +1,279 @@
+/**
+ * Help Article Router — getAnalytics tests (IFC-304 PR B).
+ *
+ * The read side of the analytics dashboard: restricted to ADMIN and MANAGER,
+ * scoped to the caller's tenant, and built only from what the repository
+ * measured (views, articleFeedback, no-result searches).
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { helpArticleRouter } from '../help-article.router';
+import { prismaMock, createTestContext, createAdminContext, TEST_UUIDS } from '../../../test/setup';
+
+// Return the same prismaMock instead of a real Prisma extension.
+vi.mock('../../../security/tenant-context', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...actual,
+    createTenantScopedPrisma: vi.fn((prisma: unknown) => prisma),
+  };
+});
+
+const NOW = new Date('2026-12-13T10:00:00Z');
+
+function managerContext() {
+  return createTestContext({
+    user: {
+      userId: TEST_UUIDS.user1,
+      email: 'mgr@test.com',
+      role: 'MANAGER',
+      tenantId: TEST_UUIDS.tenant,
+      emailVerified: true,
+    },
+    tenant: {
+      tenantId: TEST_UUIDS.tenant,
+      tenantType: 'user' as const,
+      userId: TEST_UUIDS.user1,
+      role: 'MANAGER',
+      canAccessAllTenantData: true,
+    },
+  });
+}
+
+const m = prismaMock as any;
+
+function arm({
+  views = [] as Array<{ articleId: string; sum: number | null }>,
+  feedback = [] as Array<{ articleId: string; helpful: boolean; n: number }>,
+  terms = [] as Array<{ term: string; sum: number | null }>,
+  searchTotal = 0 as number | null,
+  articles = [] as Array<{ id: string; title: string; slug: string }>,
+} = {}) {
+  m.helpArticleViewDaily.groupBy.mockResolvedValue(
+    views.map((v) => ({ articleId: v.articleId, _sum: { viewCount: v.sum } }))
+  );
+  m.articleFeedback.groupBy.mockResolvedValue(
+    feedback.map((f) => ({ articleId: f.articleId, helpful: f.helpful, _count: { _all: f.n } }))
+  );
+  m.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue(
+    terms.map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }))
+  );
+  m.helpArticleSearchNoResultDaily.aggregate.mockResolvedValue({
+    _sum: { searchCount: searchTotal },
+  });
+  m.helpArticle.findMany.mockResolvedValue(articles);
+}
+
+describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe('access', () => {
+    it('rejects a plain USER with FORBIDDEN and reads nothing', async () => {
+      const caller = helpArticleRouter.createCaller(createTestContext());
+      await expect(caller.getAnalytics({ days: 30 })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(m.helpArticleViewDaily.groupBy).not.toHaveBeenCalled();
+      expect(m.articleFeedback.groupBy).not.toHaveBeenCalled();
+    });
+
+    it('allows ADMIN', async () => {
+      arm();
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+      await expect(caller.getAnalytics({ days: 30 })).resolves.toBeDefined();
+    });
+
+    it('allows MANAGER', async () => {
+      arm();
+      const caller = helpArticleRouter.createCaller(managerContext());
+      await expect(caller.getAnalytics({ days: 30 })).resolves.toBeDefined();
+    });
+
+    it('only accepts the offered windows', async () => {
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+      await expect(caller.getAnalytics({ days: 5 as unknown as 7 })).rejects.toBeDefined();
+      await expect(caller.getAnalytics({ days: 365 as unknown as 7 })).rejects.toBeDefined();
+    });
+
+    it('defaults to 30 days when no input is given', async () => {
+      arm();
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+      const res = await caller.getAnalytics();
+      expect(res.periodDays).toBe(30);
+    });
+  });
+
+  describe('tenant scope and window', () => {
+    it('asks every read for the caller tenant only, from the window start', async () => {
+      arm();
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 7 });
+
+      expect(res.since).toBe('2026-12-07');
+      const since = new Date('2026-12-07T00:00:00Z');
+      expect(m.helpArticleViewDaily.groupBy.mock.calls[0][0].where).toEqual({
+        tenantId: TEST_UUIDS.tenant,
+        day: { gte: since },
+      });
+      expect(m.articleFeedback.groupBy.mock.calls[0][0].where).toEqual({
+        tenantId: TEST_UUIDS.tenant,
+        createdAt: { gte: since },
+      });
+      expect(m.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0].where).toEqual({
+        tenantId: TEST_UUIDS.tenant,
+        day: { gte: since },
+      });
+    });
+
+    it('resolves titles from the tenant own articles and built-ins, never another tenant', async () => {
+      arm({
+        views: [{ articleId: 'a1', sum: 3 }],
+        articles: [{ id: 'a1', title: 'Getting started', slug: 'getting-started' }],
+      });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      await caller.getAnalytics({ days: 30 });
+
+      const where = m.helpArticle.findMany.mock.calls[0][0].where;
+      expect(where.OR).toEqual([{ tenantId: TEST_UUIDS.tenant }, { isSystem: true }]);
+      expect(where.id).toEqual({ in: ['a1'] });
+    });
+
+    it('does not look up titles when there is nothing to show', async () => {
+      arm();
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+      await caller.getAnalytics({ days: 30 });
+      expect(m.helpArticle.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('result', () => {
+    it('reports the totals, rankings and search terms from the measured data', async () => {
+      arm({
+        views: [
+          { articleId: 'a1', sum: 40 },
+          { articleId: 'a2', sum: 10 },
+        ],
+        feedback: [
+          { articleId: 'a1', helpful: true, n: 9 },
+          { articleId: 'a1', helpful: false, n: 1 },
+          { articleId: 'a2', helpful: true, n: 1 },
+          { articleId: 'a2', helpful: false, n: 3 },
+        ],
+        terms: [
+          { term: 'refunds', sum: 5 },
+          { term: 'sso', sum: 2 },
+        ],
+        searchTotal: 9,
+        articles: [
+          { id: 'a1', title: 'Getting started', slug: 'getting-started' },
+          { id: 'a2', title: 'Billing', slug: 'billing' },
+        ],
+      });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 30 });
+
+      expect(res.totals).toEqual({
+        views: 50,
+        feedback: 14,
+        helpful: 10,
+        helpfulPct: 71,
+        searchesWithNoResult: 9,
+      });
+      expect(res.topViewed).toEqual([
+        { id: 'a1', title: 'Getting started', slug: 'getting-started', views: 40 },
+        { id: 'a2', title: 'Billing', slug: 'billing', views: 10 },
+      ]);
+      expect(res.mostHelpful).toEqual([
+        {
+          id: 'a1',
+          title: 'Getting started',
+          slug: 'getting-started',
+          helpful: 9,
+          notHelpful: 1,
+          total: 10,
+          helpfulPct: 90,
+        },
+      ]);
+      expect(res.leastHelpful).toEqual([
+        {
+          id: 'a2',
+          title: 'Billing',
+          slug: 'billing',
+          helpful: 1,
+          notHelpful: 3,
+          total: 4,
+          helpfulPct: 25,
+        },
+      ]);
+      expect(res.noResultSearches).toEqual([
+        { term: 'refunds', searches: 5 },
+        { term: 'sso', searches: 2 },
+      ]);
+    });
+
+    it('returns nulls and empty lists, never invented zeros, when nothing was recorded', async () => {
+      arm({ searchTotal: null });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 90 });
+
+      expect(res.totals).toEqual({
+        views: 0,
+        feedback: 0,
+        helpful: 0,
+        helpfulPct: null,
+        searchesWithNoResult: 0,
+      });
+      expect(res.topViewed).toEqual([]);
+      expect(res.mostHelpful).toEqual([]);
+      expect(res.leastHelpful).toEqual([]);
+      expect(res.noResultSearches).toEqual([]);
+    });
+
+    it('lists at most 5 most-viewed articles', async () => {
+      const ids = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'];
+      arm({
+        views: ids.map((id, i) => ({ articleId: id, sum: 100 - i })),
+        articles: ids.map((id) => ({ id, title: id, slug: id })),
+      });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 30 });
+
+      expect(res.topViewed.map((r) => r.id)).toEqual(['a1', 'a2', 'a3', 'a4', 'a5']);
+      expect(res.totals.views).toBe(ids.reduce((s, _id, i) => s + 100 - i, 0));
+    });
+
+    it('leaves out rows whose article is no longer visible, but still counts the views', async () => {
+      arm({
+        views: [
+          { articleId: 'gone', sum: 8 },
+          { articleId: 'a1', sum: 2 },
+        ],
+        articles: [{ id: 'a1', title: 'Getting started', slug: 'getting-started' }],
+      });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 30 });
+
+      expect(res.topViewed.map((r) => r.id)).toEqual(['a1']);
+      expect(res.totals.views).toBe(10);
+    });
+
+    it('asks for at most 10 search terms', async () => {
+      arm();
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+      await caller.getAnalytics({ days: 30 });
+      expect(m.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0].take).toBe(10);
+    });
+  });
+});

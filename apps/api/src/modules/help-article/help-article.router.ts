@@ -12,9 +12,8 @@
 import { TRPCError } from '@trpc/server';
 import { Prisma, type ArticleSection, type HelpArticle, type PrismaClient } from '@intelliflow/db';
 import { PrismaHelpArticleAnalyticsRepository } from '@intelliflow/adapters';
-import { normalizeSearchTerm, IDEMPOTENCY_KEY_MAX_LENGTH } from '@intelliflow/domain';
+import { normalizeSearchTerm } from '@intelliflow/domain';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
-import { z } from 'zod';
 import {
   helpArticleQuerySchema,
   helpArticleSlugSchema,
@@ -23,51 +22,16 @@ import {
   createHelpArticleSchema,
   updateHelpArticleSchema,
 } from '@intelliflow/validators/help-article';
-
-// ─── Feedback Schemas (IFC-303) ─────────────────────────────────────────────
-
-const submitFeedbackSchema = z.object({
-  articleId: z.string().min(1),
-  value: z.enum(['helpful', 'not_helpful']),
-  comment: z.string().max(1000).optional(),
-});
-
-const getFeedbackStatsSchema = z.object({
-  articleId: z.string().min(1),
-});
-
-// ─── Analytics Instrumentation Schemas (IFC-304 PR A) ───────────────────────
-
-const recordViewSchema = z.object({
-  articleId: z.string().min(1),
-  /** Opaque per-render nonce enabling idempotent retries. */
-  idempotencyKey: z.string().min(1).max(IDEMPOTENCY_KEY_MAX_LENGTH).optional(),
-});
-
-const recordSearchNoResultSchema = z.object({
-  term: z.string().min(1).max(200),
-  idempotencyKey: z.string().min(1).max(IDEMPOTENCY_KEY_MAX_LENGTH).optional(),
-});
-
-// ─── Role Guards ─────────────────────────────────────────────────────────────
-
-function assertAdminOrManager(role: string): void {
-  if (role !== 'ADMIN' && role !== 'MANAGER') {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Admin or Manager access required',
-    });
-  }
-}
-
-function assertAdmin(role: string): void {
-  if (role !== 'ADMIN') {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Admin access required',
-    });
-  }
-}
+import {
+  assertAdmin,
+  assertAdminOrManager,
+  getAnalyticsSchema,
+  getFeedbackStatsSchema,
+  recordSearchNoResultSchema,
+  recordViewSchema,
+  submitFeedbackSchema,
+} from './help-article.inputs';
+import { getArticleAnalytics, type ArticleAnalyticsDto } from './help-article.analytics';
 
 // ─── Router ──────────────────────────────────────────────────────────────────
 
@@ -718,5 +682,35 @@ export const helpArticleRouter = createTRPCRouter({
         normalizedTerm,
         idempotencyKey: input.idempotencyKey,
       });
+    }),
+
+  // ─── Analytics Dashboard (IFC-304 PR B) ──────────────────────────────────
+
+  /**
+   * Article analytics for the admin dashboard: views over a window, the most and
+   * least helpful articles (from articleFeedback), feedback counts and the most
+   * frequent searches that found nothing. Tenant-scoped; ADMIN or MANAGER only.
+   * Article titles resolve to the caller's own articles and built-in ones, never
+   * another tenant's.
+   */
+  getAnalytics: tenantProcedure
+    .input(getAnalyticsSchema)
+    .query(async ({ ctx, input }): Promise<ArticleAnalyticsDto> => {
+      assertAdminOrManager(ctx.tenant.role);
+      const tenantId = ctx.tenant.tenantId;
+
+      const repo = new PrismaHelpArticleAnalyticsRepository(
+        ctx.prismaWithTenant as unknown as PrismaClient
+      );
+      return getArticleAnalytics(
+        repo,
+        (ids) =>
+          ctx.prismaWithTenant.helpArticle.findMany({
+            where: { id: { in: ids }, OR: [{ tenantId }, { isSystem: true }] },
+            select: { id: true, title: true, slug: true },
+          }),
+        tenantId,
+        input.days
+      );
     }),
 });
