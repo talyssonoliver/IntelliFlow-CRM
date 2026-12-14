@@ -7,17 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_MODELS,
-  PREFERRED_MODELS,
+  FALLBACK_MODEL,
   LIGHT_MAX_LINES,
   RISKY_LINES,
-  catalogFallbackFor,
   classifyDiff,
   classifyFile,
   isCommentOnlyDiff,
   isReviewGateFile,
   modelForTier,
-  parseModelCache,
-  parseModelCatalog,
   parseNumstat,
   riskArea,
   sizeRange,
@@ -209,26 +206,20 @@ describe('modelForTier', () => {
     expect(modelForTier('light', env)).toMatchObject({ model: 'm-x', effort: 'low' });
   });
 
-  it('leaves the model to the codex config when the plan does not list it', () => {
-    const r = modelForTier('light', {}, ['some-other-model']);
-    expect(r.model).toBeNull();
-    expect(r.note).toMatch(/not on the plan/);
-    expect(modelForTier('light', {}, [DEFAULT_MODELS.light.model]).model).toBe(
-      DEFAULT_MODELS.light.model
-    );
+  it('pins the strong tier to gpt-6.2-sol at high: no env override lowers it', () => {
+    expect(modelForTier('strong', {})).toMatchObject({ model: 'gpt-6.2-sol', effort: 'high' });
+    const env = { CODEX_REVIEW_STRONG_MODEL: 'm-x', CODEX_REVIEW_STRONG_EFFORT: 'low' };
+    const r = modelForTier('strong', env);
+    expect(r).toMatchObject({ model: 'gpt-6.2-sol', effort: 'high' });
+    expect(r.note).toMatch(/pinned/);
+  });
+
+  it('pins the fallback to gpt-6.1-sol at high, never low', () => {
+    expect(FALLBACK_MODEL).toEqual({ model: 'gpt-6.1-sol', effort: 'high' });
   });
 });
 
-describe('parseModelCache and parseNumstat', () => {
-  it('reads the slugs of a codex models cache', () => {
-    expect(parseModelCache(JSON.stringify({ models: [{ slug: 'a' }, { slug: 'b' }] }))).toEqual([
-      'a',
-      'b',
-    ]);
-    expect(parseModelCache('not json')).toBeNull();
-    expect(parseModelCache('{"models":[]}')).toBeNull();
-  });
-
+describe('parseNumstat', () => {
   it('parses numstat lines, binary files as 0', () => {
     expect(parseNumstat('3\t1\tapps/a.ts\n-\t-\timg.png\n')).toEqual([
       { file: 'apps/a.ts', added: 3, deleted: 1 },
@@ -297,75 +288,6 @@ describe('the dry-run sizing of a revision range', () => {
       fakeGit({ numstat: numstat(1, 1, web), diff: diffOf(web, '-// a', '+// b') })
     );
     expect(row).toMatchObject({ tier: 'skip' });
-  });
-});
-
-describe('parseModelCatalog and effort validation', () => {
-  it('reads each slug with its supported efforts, null when unreadable', () => {
-    const cat = parseModelCatalog(
-      JSON.stringify({
-        models: [{ slug: 'a', supported_reasoning_levels: [{ effort: 'low' }] }, { slug: 'b' }],
-      })
-    );
-    expect(cat).toEqual([
-      { slug: 'a', efforts: ['low'] },
-      { slug: 'b', efforts: null },
-    ]);
-    expect(parseModelCatalog('nope')).toBeNull();
-  });
-
-  it('keeps a known model, drops an effort it does not list, skips an unknown slug', () => {
-    const cat = [{ slug: 'gpt-6.2-sol', efforts: ['low', 'medium'] }];
-    expect(modelForTier('strong', {}, cat)).toMatchObject({ model: 'gpt-6.2-sol', effort: null });
-    expect(modelForTier('strong', {}, [{ slug: 'z', efforts: ['high'] }])).toMatchObject({
-      model: null,
-      effort: 'high',
-    });
-    expect(modelForTier('strong', {}, [{ slug: 'gpt-6.2-sol', efforts: ['high'] }])).toMatchObject({
-      model: 'gpt-6.2-sol',
-      effort: 'high',
-      note: '',
-    });
-  });
-});
-
-describe('catalog fallback models', () => {
-  it('lists the strong and light preferences next to the tier models', () => {
-    expect(PREFERRED_MODELS.strong).toEqual(['gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol']);
-    expect(PREFERRED_MODELS.light).toEqual(['gpt-6-luna', 'gpt-5.6-luna']);
-  });
-
-  it('takes the first preference the catalog lists, in preference order', () => {
-    const catalog = [
-      { slug: 'gpt-5.6-sol', efforts: null },
-      { slug: 'gpt-6-sol', efforts: null },
-    ];
-    expect(catalogFallbackFor('strong', catalog, {})).toEqual({
-      model: 'gpt-6-sol',
-      effort: 'high',
-    });
-    expect(catalogFallbackFor('light', [{ slug: 'gpt-5.6-luna', efforts: null }], {})).toEqual({
-      model: 'gpt-5.6-luna',
-      effort: 'medium',
-    });
-  });
-
-  it('picks an explicit supported effort, never null, and returns null when none is listed', () => {
-    const lowOnly = [{ slug: 'gpt-6.1-sol', efforts: ['low'] }];
-    expect(catalogFallbackFor('strong', lowOnly, {})).toEqual({
-      model: 'gpt-6.1-sol',
-      effort: 'low',
-    });
-    const mid = [{ slug: 'gpt-6.1-sol', efforts: ['low', 'medium'] }];
-    expect(catalogFallbackFor('strong', mid, {})?.effort).toBe('medium');
-    expect(catalogFallbackFor('strong', [{ slug: 'other', efforts: null }], {})).toBeNull();
-    expect(catalogFallbackFor('strong', null, {})).toBeNull();
-    expect(catalogFallbackFor('skip', [{ slug: 'gpt-6.1-sol', efforts: null }], {})).toBeNull();
-  });
-
-  it('reads the preference list from an env override', () => {
-    const env = { CODEX_REVIEW_STRONG_FALLBACKS: 'x-1, x-2' };
-    expect(catalogFallbackFor('strong', ['x-2', 'gpt-6.1-sol'], env)?.model).toBe('x-2');
   });
 });
 

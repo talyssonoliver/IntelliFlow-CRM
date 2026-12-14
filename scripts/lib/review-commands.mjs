@@ -13,6 +13,9 @@
  * Kept apart from codex-review.mjs (which runs on import) so tests can check them in-process.
  */
 
+import { spawnSync as childSpawnSync } from 'node:child_process';
+import { descendantsOf, windowsProcesses } from '../preship-process.mjs';
+
 /**
  * Argv for `codex exec`: the prompt on stdin, the last message to `lastMessagePath`. `model` and
  * `effort` (from lib/review-tier.mjs) are passed as `-m` and `-c model_reasoning_effort=` for this
@@ -60,7 +63,7 @@ export function claudeReviewArgs(model) {
   return [CLAUDE_REVIEW_ARGS[0], '--model', model, ...CLAUDE_REVIEW_ARGS.slice(1)];
 }
 
-/** spawnSync options for a reviewer: the prompt on stdin, a 5-minute wall clock. */
+/** spawnSync options for a reviewer: the prompt on stdin, a 10-minute wall clock. */
 export function reviewerSpawnOptions(input, cwd, platform = process.platform, env = process.env) {
   return {
     encoding: 'utf8',
@@ -70,18 +73,60 @@ export function reviewerSpawnOptions(input, cwd, platform = process.platform, en
     cwd,
     shell: platform === 'win32',
     maxBuffer: 32 * 1024 * 1024,
-    timeout: 5 * 60 * 1000,
+    timeout: 10 * 60 * 1000,
   };
+}
+
+/** .NET ticks (what windowsProcesses reports) of the Unix epoch, and per millisecond. */
+const EPOCH_TICKS = 621355968000000000;
+const TICKS_PER_MS = 10000;
+
+/** The shell starts its one command at once; a later "child" of its pid is another process's. */
+const SHELL_CHILD_WINDOW_MS = 60_000;
+
+/**
+ * Windows: stop what a timed-out reviewer left running. spawnSync kills only the shell, so the
+ * reviewer lives on. Takes the children the dead shell's pid got as it started (never those of a
+ * process that reused the pid later) with their descendants, and stops each by its own pid,
+ * children first; never `taskkill /T`.
+ */
+export function killOrphansOf(pid, startedMs, deps = {}) {
+  const { run = childSpawnSync, processes = () => windowsProcesses(run) } = deps;
+  const procs = processes();
+  const from = EPOCH_TICKS + startedMs * TICKS_PER_MS;
+  const to = from + SHELL_CHILD_WINDOW_MS * TICKS_PER_MS;
+  const orphans = [...procs]
+    .filter(([, v]) => v.ppid === pid && v.t >= from && v.t <= to)
+    .flatMap(([child]) => descendantsOf(child, procs));
+  for (const p of orphans.reverse()) {
+    run('taskkill', ['/F', '/PID', String(p)], {
+      stdio: 'ignore',
+      timeout: 30000,
+      windowsHide: true,
+    });
+  }
+}
+
+/** spawn() for a reviewer, with the Windows clean-up after a time-out. */
+export function spawnReviewer(spawn, command, args, options, deps = {}) {
+  const { platform = process.platform, now = Date.now, cleanup = killOrphansOf } = deps;
+  const started = now();
+  const result = spawn(command, args, options);
+  if (platform === 'win32' && result?.error?.code === 'ETIMEDOUT' && result.pid) {
+    cleanup(result.pid, started);
+  }
+  return result;
 }
 
 /** Runs the codex reviewer in the read-only sandbox. spawn is child_process.spawnSync. */
 export function runCodexReviewer(input, lastMessagePath, cwd, spawn, tier = {}) {
-  return spawn('codex', codexExecArgs(lastMessagePath, tier), reviewerSpawnOptions(input, cwd));
+  const args = codexExecArgs(lastMessagePath, tier);
+  return spawnReviewer(spawn, 'codex', args, reviewerSpawnOptions(input, cwd));
 }
 
 /** Runs the Claude fallback reviewer with no shell tools. spawn is child_process.spawnSync. */
 export function runClaudeReviewer(input, cwd, spawn, { model = claudeReviewModel() } = {}) {
-  return spawn('claude', claudeReviewArgs(model), reviewerSpawnOptions(input, cwd));
+  return spawnReviewer(spawn, 'claude', claudeReviewArgs(model), reviewerSpawnOptions(input, cwd));
 }
 
 /**
