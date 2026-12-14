@@ -7,7 +7,7 @@
  * sentiment analysis, and export capabilities.
  */
 
-import { Suspense, lazy, useState, useCallback, useMemo } from 'react';
+import { Suspense, lazy, useState, useCallback, useEffect, useMemo } from 'react';
 import { EmptyState } from '@intelliflow/ui';
 import { PageHeader, type PageAction } from '@/components/shared/page-header';
 import { SendSurveyDialog } from '@/components/feedback-analytics/SendSurveyDialog';
@@ -26,24 +26,15 @@ const NpsBreakdownBar = lazy(() => import('@/components/feedback-analytics/NpsBr
 type PeriodKey = '7d' | '30d' | '90d' | 'ytd';
 type SurveyTab = 'All' | 'NPS' | 'CSAT' | 'CES' | 'CUSTOM';
 
-const PERIOD_MAP: Record<PeriodKey, () => Date> = {
-  '7d': () => {
-    const d = new Date();
-    d.setUTCDate(d.getUTCDate() - 7);
-    return d;
-  },
-  '30d': () => {
-    const d = new Date();
-    d.setUTCDate(d.getUTCDate() - 30);
-    return d;
-  },
-  '90d': () => {
-    const d = new Date();
-    d.setUTCDate(d.getUTCDate() - 90);
-    return d;
-  },
-  ytd: () => new Date(new Date().getFullYear(), 0, 1),
-};
+const DAYS: Record<'7d' | '30d' | '90d', number> = { '7d': 7, '30d': 30, '90d': 90 };
+
+/** Start of a period, counted back from `now` (epoch ms). */
+function periodStart(period: PeriodKey, now: number): Date {
+  if (period === 'ytd') return new Date(new Date(now).getFullYear(), 0, 1);
+  const d = new Date(now);
+  d.setUTCDate(d.getUTCDate() - DAYS[period]);
+  return d;
+}
 
 const PERIOD_LABELS: Record<PeriodKey, string> = {
   '7d': 'Last 7 days',
@@ -60,6 +51,13 @@ export default function FeedbackAnalyticsPage() {
   const [period, setPeriod] = useState<PeriodKey>('90d');
   const [surveyTab, setSurveyTab] = useState<SurveyTab>('All');
   const [sendOpen, setSendOpen] = useState(false);
+  // A rolling period moves with the clock: once a minute its start is worked out again, so a page
+  // left open never shows more than the selected days.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Built once per period/tab: a fresh `new Date()` on every render made a new query key each
   // render, so the query refetched, re-rendered and refetched again without end. There is no upper
@@ -67,7 +65,7 @@ export default function FeedbackAnalyticsPage() {
   // opened still counts once the customer answers.
   const filters = useMemo<FeedbackDashboardFilters>(
     () => ({
-      dateFrom: PERIOD_MAP[period](),
+      dateFrom: periodStart(period, now),
       surveyType: surveyTab === 'All' ? undefined : surveyTab,
       granularity: (() => {
         if (period === '7d') return 'day';
@@ -75,7 +73,7 @@ export default function FeedbackAnalyticsPage() {
         return 'month';
       })() as 'day' | 'week' | 'month',
     }),
-    [period, surveyTab]
+    [period, surveyTab, now]
   );
 
   const { data, isLoading } = useFeedbackSurveyDashboard(filters);

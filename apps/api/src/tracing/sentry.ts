@@ -140,16 +140,24 @@ function getSentryConfig(): SentryConfig {
 const SENSITIVE_URL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/(\/webhooks\/task-automation\/)[^/?#\s]+/g, '$1***'],
   [/(apikey=)[^&#\s]+/gi, '$1***'],
-  // MVP-012: a public survey query carries the link token in its input parameter.
-  [/(publicSurvey\.[A-Za-z]+\?[^#\s]*?\binput=)[^&#\s]+/g, '$1***'],
 ];
 
 /** Replace secrets in a URL (or a `METHOD /path` string) with `***`. */
 export function scrubSensitiveUrl(value: string): string {
-  return SENSITIVE_URL_PATTERNS.reduce(
+  const scrubbed = SENSITIVE_URL_PATTERNS.reduce(
     (out, [pattern, replacement]) => out.replaceAll(pattern, replacement),
     value
   );
+  return isSurveyCall(scrubbed) ? scrubSurveyInput(scrubbed) : scrubbed;
+}
+
+/** MVP-012: a public survey call (alone or in a tRPC batch) carries the link token in its input. */
+function isSurveyCall(value: string | undefined): boolean {
+  return !!value && value.includes('publicSurvey.');
+}
+
+function scrubSurveyInput(value: string): string {
+  return value.replaceAll(/(\binput=)[^&#\s]+/g, '$1***');
 }
 
 /** Same rule as @intelliflow/observability `isSecretBearingPath`: these requests are not traced. */
@@ -160,7 +168,7 @@ export function isSecretBearingPath(urlPath: string): boolean {
 type SpanData = Record<string, unknown>;
 
 interface ScrubbableEvent {
-  request?: { url?: string; headers?: Record<string, string> };
+  request?: { url?: string; headers?: Record<string, string>; query_string?: unknown };
   transaction?: string;
   spans?: Array<{ description?: string; data?: SpanData }>;
   contexts?: { trace?: { data?: SpanData } };
@@ -176,7 +184,16 @@ function scrubStringValues(data: SpanData | undefined): void {
 
 /** Error AND transaction events: every URL-bearing field, span attributes included. */
 export function scrubSensitiveEventUrls(event: ScrubbableEvent): void {
-  if (event.request?.url) event.request.url = scrubSensitiveUrl(event.request.url);
+  if (event.request?.url) {
+    // The raw query string and the span's url.query hold the same input as the URL.
+    if (isSurveyCall(event.request.url) || isSurveyCall(event.transaction)) {
+      delete event.request.query_string;
+      for (const span of event.spans ?? []) {
+        if (typeof span.data?.['url.query'] === 'string') span.data['url.query'] = '***';
+      }
+    }
+    event.request.url = scrubSensitiveUrl(event.request.url);
+  }
   if (event.transaction) event.transaction = scrubSensitiveUrl(event.transaction);
   for (const span of event.spans ?? []) {
     if (span.description) span.description = scrubSensitiveUrl(span.description);

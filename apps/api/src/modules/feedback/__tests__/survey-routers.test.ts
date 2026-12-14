@@ -165,6 +165,48 @@ describe('feedbackSurvey.recentComments contact scope', () => {
   });
 });
 
+describe('feedbackSurvey.recentComments for a scoped user with many other answers', () => {
+  it('keeps looking past the first batches until it finds their own contact comments', async () => {
+    const ctx = staffCtx({
+      user: {
+        userId: 'u1',
+        email: 's@example.invalid',
+        role: 'USER',
+        tenantId: TENANT,
+        emailVerified: true,
+      },
+      tenant: {
+        tenantId: TENANT,
+        tenantType: 'user',
+        userId: 'u1',
+        role: 'USER',
+        canAccessAllTenantData: false,
+      },
+    });
+    // 700 answers from contacts nobody here owns, then one from a contact u1 owns.
+    const others = Array.from({ length: 700 }, (_, i) => ({
+      id: `o${i}`,
+      contactId: `x${i}`,
+      type: 'NPS',
+      score: 5,
+      comment: 'x',
+      sentiment: 'NEUTRAL',
+      contactName: 'Other',
+      respondedAt: new Date('2026-11-01T00:00:00Z'),
+    }));
+    const mine = { ...others[0], id: 'mine', contactId: 'cmine', contactName: 'Mine' };
+    const all = [...others, mine];
+    ctx.prismaWithTenant.feedbackSurvey.findMany = vi.fn(async ({ skip = 0, take }: any) =>
+      all.slice(skip, skip + take)
+    );
+    ctx.prismaWithTenant.contact.findMany = vi.fn(async ({ where }: any) =>
+      where.id.in.filter((id: string) => id === 'cmine').map((id: string) => ({ id }))
+    );
+    const rows = await feedbackSurveyRouter.createCaller(ctx).recentComments({});
+    expect(rows.map((r: any) => r.id)).toEqual(['mine']);
+  });
+});
+
 describe('feedbackSurvey.send', () => {
   it('emails the contact and reports delivery', async () => {
     const ctx = staffCtx();
@@ -256,6 +298,15 @@ describe('feedbackSurvey.send', () => {
 });
 
 describe('feedbackSurvey.searchContacts', () => {
+  it('uses every word of a long full name, none are dropped', async () => {
+    const ctx = staffCtx();
+    ctx.prismaWithTenant.contact.findMany = vi.fn(async () => []);
+    await feedbackSurveyRouter
+      .createCaller(ctx)
+      .searchContacts({ search: 'Maria Clara de Souza Lima Santos' });
+    expect(ctx.prismaWithTenant.contact.findMany.mock.calls[0][0].where.AND).toHaveLength(6);
+  });
+
   it('finds a contact by full name: every word must match the name or email', async () => {
     const ctx = staffCtx();
     ctx.prismaWithTenant.contact.findMany = vi.fn(async () => []);
@@ -437,7 +488,8 @@ describe('publicSurvey router', () => {
       publicSurveyRouter.createCaller({
         prisma,
         req: new Request('http://x', {
-          headers: { 'x-real-ip': ip, 'x-forwarded-for': `${ip}, 10.0.0.1` },
+          // One shared proxy chain for everybody; only x-real-ip tells the visitors apart.
+          headers: { 'x-real-ip': ip, 'x-forwarded-for': '10.0.0.9, 10.0.0.1' },
         }),
       } as any);
     await asVisitor('7.7.7.1').submit({ token: TOKEN, score: 10 });

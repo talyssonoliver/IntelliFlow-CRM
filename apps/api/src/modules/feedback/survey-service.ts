@@ -59,8 +59,8 @@ export type SurveyTrigger = 'MANUAL' | 'DEAL_WON' | 'TICKET_RESOLVED';
 export const SURVEY_THROTTLE_DAYS = 30;
 const MS_PER_DAY = 86_400_000;
 export const COMMENT_MAX_LENGTH = 2000;
-/** A send holds its row lock for the duration of the email call; this bounds it. */
-const SEND_TRANSACTION = { timeout: 30_000, maxWait: 10_000 } as const;
+/** The claim transaction only waits on the per-contact and per-address locks. */
+const SEND_TRANSACTION = { timeout: 15_000, maxWait: 10_000 } as const;
 
 export interface CreateSurveyInput {
   tenantId: string;
@@ -149,11 +149,12 @@ async function hasUnsubscribed(
 /**
  * Creates the survey row (token hash and expiry only) and emails the link.
  *
- * One transaction holds a lock for the tenant and address while it checks the opt-out and the
- * throttle, writes the row as SENT, and calls the mail provider. So an unsubscribe cannot land
- * between the check and the send, and a database write cannot fail after the provider accepted the
- * message: the row is already SENT when the email goes out, and is put back to PENDING (link
- * expired, throttle released) only when the provider refuses it.
+ * Two steps. First one short transaction, under a lock for the tenant and address, checks the
+ * opt-out and the throttle and commits the row as SENT: an unsubscribe is serialized with that
+ * check (a later send sees it) and is never held behind the mail provider. Then the email goes
+ * out. The row is committed before the provider is called, so a link that was emailed always
+ * resolves. Only when the provider refuses the message is the row put back to PENDING (link
+ * expired, throttle released).
  */
 export async function createAndSendSurvey(
   db: SurveyDb,
@@ -184,20 +185,20 @@ export async function createAndSendSurvey(
 
   const token = generateSurveyToken();
   const unsubscribeToken = generateSurveyToken();
-  const lockKey = surveyLockKey(input.tenantId, email);
+  const addressLock = surveyLockKey(input.tenantId, email);
+  const contactLock = `feedback-survey:${input.tenantId}:contact:${contact.id}`;
 
-  return db.$transaction(async (tx): Promise<CreateSurveyResult> => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
-    if (await hasUnsubscribed(tx, input.tenantId, email)) {
-      return { ok: false, reason: 'unsubscribed' };
-    }
+  const claim = await db.$transaction(async (tx) => {
+    // Always the same order (contact, then address), so two sends cannot deadlock.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${contactLock}, 0))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${addressLock}, 0))`;
+    if (await hasUnsubscribed(tx, input.tenantId, email)) return 'unsubscribed' as const;
     // Two triggers at the same moment (a ticket closed while a deal is won, two bulk calls) queue
-    // on the lock, so the second sees the first's row and is throttled.
+    // on the lock, so the second sees the first's committed row and is throttled.
     if (input.throttle && (await hasRecentSurvey(tx, input.tenantId, contact.id, now))) {
-      return { ok: false, reason: 'throttled' };
+      return 'throttled' as const;
     }
-
-    const row = await tx.feedbackSurvey.create({
+    return tx.feedbackSurvey.create({
       data: {
         tenantId: input.tenantId,
         type: input.surveyType,
@@ -217,33 +218,34 @@ export async function createAndSendSurvey(
       },
       select: { id: true },
     });
-
-    const message = buildSurveyEmail({
-      companyName: tenant?.name ?? 'us',
-      surveyType: input.surveyType,
-      link: surveyLink(token),
-      unsubscribeLink: surveyLink(unsubscribeToken, true),
-      replyTo: input.replyTo,
-      recipientEmail: email,
-    });
-
-    let delivered: boolean;
-    try {
-      const result = await sender.sendEmail(message);
-      delivered = !result.isFailure;
-    } catch {
-      delivered = false;
-    }
-    if (!delivered) {
-      // Nobody has the link: expire it and release the throttle. The raw token is never logged.
-      console.warn('[feedback-survey] Survey email was not sent', { trigger: input.trigger });
-      await tx.feedbackSurvey.updateMany({
-        where: { id: row.id, tenantId: input.tenantId },
-        data: { status: 'PENDING', sentAt: null, tokenExpiresAt: now },
-      });
-    }
-    return { ok: true, surveyId: row.id, delivered };
   }, SEND_TRANSACTION);
+  if (claim === 'unsubscribed' || claim === 'throttled') return { ok: false, reason: claim };
+
+  const message = buildSurveyEmail({
+    companyName: tenant?.name ?? 'us',
+    surveyType: input.surveyType,
+    link: surveyLink(token),
+    unsubscribeLink: surveyLink(unsubscribeToken, true),
+    replyTo: input.replyTo,
+    recipientEmail: email,
+  });
+
+  let delivered: boolean;
+  try {
+    const result = await sender.sendEmail(message);
+    delivered = !result.isFailure;
+  } catch {
+    delivered = false;
+  }
+  if (!delivered) {
+    // Nobody has the link: expire it and release the throttle. The raw token is never logged.
+    console.warn('[feedback-survey] Survey email was not sent', { trigger: input.trigger });
+    await db.feedbackSurvey.updateMany({
+      where: { id: claim.id, tenantId: input.tenantId },
+      data: { status: 'PENDING', sentAt: null, tokenExpiresAt: now },
+    });
+  }
+  return { ok: true, surveyId: claim.id, delivered };
 }
 
 // --- Automatic triggers ------------------------------------------------------
@@ -348,7 +350,7 @@ export async function queueAutoSurvey(
   }
 }
 
-/** Deal moved to CLOSED_WON: survey the deal's contact. */
+/** Deal moved to CLOSED_WON: survey the deal's contact (only while it is still won and not deleted). */
 export async function queueSurveyForWonDeal(
   db: SurveyDb,
   sender: SurveyEmailSender | undefined,
@@ -357,7 +359,8 @@ export async function queueSurveyForWonDeal(
 ): Promise<QueueReason> {
   try {
     const deal = await db.opportunity.findFirst({
-      where: { id: opportunityId, tenantId },
+      // Only a deal that is still won and not deleted: a bulk move can be raced by a delete.
+      where: { id: opportunityId, tenantId, deletedAt: null, stage: 'CLOSED_WON' },
       select: { id: true, contactId: true },
     });
     if (!deal) return 'no_contact';

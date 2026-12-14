@@ -42,6 +42,8 @@ function matches(row: Row, where: Row): boolean {
   });
 }
 
+const NOW_ISH = new Date('2026-11-26T10:00:00Z');
+
 /** The time the in-memory store stamps on createdAt (Prisma's @default(now())). */
 const clock = { now: new Date('2026-11-27T10:00:00Z') };
 
@@ -81,17 +83,35 @@ function makeDb(opts: { enabled?: boolean } = {}) {
     ? [{ tenantId: TENANT_A, autoSendOnDealWon: true, autoSendOnTicketResolved: true }]
     : [];
   const restrictions: Row[] = [];
-  const deals: Row[] = [{ id: 'd1', tenantId: TENANT_A, contactId: 'c1' }];
+  const deals: Row[] = [
+    { id: 'd1', tenantId: TENANT_A, contactId: 'c1', stage: 'CLOSED_WON', deletedAt: null },
+    // Soft-deleted after a bulk move was read: it must never be surveyed.
+    { id: 'd-gone', tenantId: TENANT_A, contactId: 'c1', stage: 'CLOSED_WON', deletedAt: NOW_ISH },
+    { id: 'd-open', tenantId: TENANT_A, contactId: 'c1', stage: 'PROPOSAL', deletedAt: null },
+  ];
   const tickets: Row[] = [
     { id: 't1', tenantId: TENANT_A, contactId: null, contactEmail: 'mara@example.invalid' },
   ];
   let seq = 0;
+  // Rows written inside a transaction are invisible to other readers until it commits.
+  let pending: Row[] = [];
+  let txOpen = false;
   // Stands in for pg_advisory_xact_lock: transactions run one at a time, in arrival order.
   let lock: Promise<unknown> = Promise.resolve();
   const db: Row = {
     $executeRaw: vi.fn(async () => 0),
     $transaction: vi.fn((fn: (tx: unknown) => Promise<unknown>) => {
-      const run = lock.then(() => fn(db));
+      const run = lock.then(async () => {
+        txOpen = true;
+        try {
+          const out = await fn(db);
+          surveys.push(...pending);
+          return out;
+        } finally {
+          pending = [];
+          txOpen = false;
+        }
+      });
       lock = run.catch(() => undefined);
       return run;
     }),
@@ -141,7 +161,7 @@ function makeDb(opts: { enabled?: boolean } = {}) {
     feedbackSurvey: {
       create: vi.fn(async ({ data }: any) => {
         const row = { id: `s${++seq}`, createdAt: data.createdAt ?? clock.now, ...data };
-        surveys.push(row);
+        (txOpen ? pending : surveys).push(row);
         return { id: row.id };
       }),
       count: vi.fn(async ({ where }: any) => surveys.filter((s) => matches(s, where)).length),
@@ -370,7 +390,26 @@ describe('createAndSendSurvey', () => {
     expect(surveys).toHaveLength(0);
   });
 
-  it('an unsubscribe waits for a send in flight, so it cannot land between check and send', async () => {
+  it('the survey is committed before the email goes out, so the emailed link resolves', async () => {
+    const { db } = makeDb();
+    let resolvedDuringSend: unknown;
+    const sender = {
+      sendEmail: vi.fn(async (message: { textBody?: string }) => {
+        const token = /\/feedback\/([A-Za-z0-9_-]{43})/.exec(message.textBody ?? '')![1];
+        resolvedDuringSend = await lookupPublicSurvey(db, token, NOW);
+        return { isFailure: false };
+      }),
+    };
+    await createAndSendSurvey(
+      db,
+      sender,
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    expect(resolvedDuringSend).toMatchObject({ status: 'ok' });
+  });
+
+  it('an unsubscribe during a slow send is recorded at once and stops the next send', async () => {
     const { db, optOuts } = makeDb();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -387,12 +426,18 @@ describe('createAndSendSurvey', () => {
       NOW
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const unsub = unsubscribeFromSurveys(db, unsubscribeTokenFrom(slow));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(optOuts).toHaveLength(0);
+    // The send holds no lock while the provider call is out: the opt-out is not blocked behind it.
+    expect(await unsubscribeFromSurveys(db, unsubscribeTokenFrom(slow))).toEqual({ status: 'ok' });
+    expect(optOuts).toHaveLength(1);
     release();
     await sending;
-    await unsub;
+    const next = await createAndSendSurvey(
+      db,
+      okSender(),
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    expect(next).toEqual({ ok: false, reason: 'unsubscribed' });
   });
 
   it('a failed write after the email was accepted cannot strand the link', async () => {
@@ -406,7 +451,6 @@ describe('createAndSendSurvey', () => {
       NOW
     );
     expect(result).toMatchObject({ ok: true, delivered: true });
-    // The row was already SENT when the email went out: the recipient's link works.
     expect(surveys[0]).toMatchObject({ status: 'SENT' });
     expect(await lookupPublicSurvey(db, tokenFrom(sender), NOW)).toMatchObject({ status: 'ok' });
   });
@@ -560,6 +604,15 @@ describe('cleanComment', () => {
 });
 
 describe('automatic triggers', () => {
+  it('never surveys a deleted deal or a deal that is not won', async () => {
+    const { db, surveys } = makeDb({ enabled: true });
+    const sender = okSender();
+    expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd-gone')).toBe('no_contact');
+    expect(await queueSurveyForWonDeal(db, sender, TENANT_A, 'd-open')).toBe('no_contact');
+    expect(surveys).toHaveLength(0);
+    expect(sender.sendEmail).not.toHaveBeenCalled();
+  });
+
   it('won deal queues an NPS to the deal contact', async () => {
     const { db, surveys } = makeDb({ enabled: true });
     const sender = okSender();

@@ -55,8 +55,7 @@ const REFUSED_CODE = {
 } as const;
 
 const COMMENT_LIMIT = 20;
-const COMMENT_BATCH = 60;
-const COMMENT_MAX_BATCHES = 10;
+const COMMENT_BATCH = 200;
 const COMMENT_STATUSES = ['RESPONDED', 'FOLLOWED_UP', 'CLOSED'] as const;
 
 function withoutContactId<T extends { contactId: string }>(rows: T[]): Array<Omit<T, 'contactId'>> {
@@ -65,14 +64,15 @@ function withoutContactId<T extends { contactId: string }>(rows: T[]): Array<Omi
 
 /**
  * A scoped caller: walks the newest answers in batches and keeps those whose contact they can
- * see, up to the limit (a contact outside their owner / team scope never shows).
+ * see, up to the limit (a contact outside their owner / team scope never shows). It scans until
+ * the limit is filled or the answers run out, so a long run of other owners' answers hides nothing.
  */
 async function collectVisibleComments<T extends { contactId: string }>(
   fetchBatch: (skip: number, take: number) => Promise<T[]>,
   allowedContacts: (ids: string[]) => Promise<Set<string>>
 ): Promise<Array<Omit<T, 'contactId'>>> {
   const visible: T[] = [];
-  for (let batch = 0; batch < COMMENT_MAX_BATCHES && visible.length < COMMENT_LIMIT; batch++) {
+  for (let batch = 0; visible.length < COMMENT_LIMIT; batch++) {
     const rows = await fetchBatch(batch * COMMENT_BATCH, COMMENT_BATCH);
     const allowed = await allowedContacts([...new Set(rows.map((r) => r.contactId))]);
     visible.push(...rows.filter((r) => allowed.has(r.contactId)));
@@ -191,10 +191,10 @@ export const feedbackSurveyRouter = createTRPCRouter({
    * match the first name, last name or email. The same owner / team scope as the contact list.
    */
   searchContacts: tenantProcedure
-    .input(z.object({ search: z.string().trim().max(100).optional() }).strict())
+    .input(z.object({ search: z.string().trim().max(250).optional() }).strict())
     .query(async ({ ctx, input }) => {
       const typedCtx = getTenantContext(ctx);
-      const words = (input.search ?? '').split(/\s+/).filter(Boolean).slice(0, 5);
+      const words = (input.search ?? '').split(/\s+/).filter(Boolean);
       const where = createTenantWhereClause(typedCtx.tenant, {
         ...(words.length > 0 && {
           AND: words.map((word) => ({

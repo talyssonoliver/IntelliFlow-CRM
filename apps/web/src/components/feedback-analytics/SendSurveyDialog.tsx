@@ -112,7 +112,12 @@ export function SendSurveyDialog({
                   </button>
                 </li>
               ))}
-              {!contacts.isLoading && rows.length === 0 && (
+              {contacts.isError && (
+                <li className="px-1 text-sm text-destructive">
+                  The search failed. Try a shorter search.
+                </li>
+              )}
+              {!contacts.isLoading && !contacts.isError && rows.length === 0 && (
                 <li className="px-1 text-sm text-muted-foreground">No contacts found.</li>
               )}
             </ul>

@@ -238,6 +238,19 @@ describe('survey link tokens (MVP-012)', () => {
     )}`;
     expect(scrubSensitiveUrl(encoded)).not.toContain(token);
     expect(scrubSensitiveUrl(encoded)).toContain('publicSurvey.get');
+    // A batch that lists the survey procedure after another one, or twice, is covered too.
+    const batch = `/trpc/contact.list,publicSurvey.get?batch=1&input=${token}`;
+    expect(scrubSensitiveUrl(batch)).not.toContain(token);
+    const event: any = {
+      request: {
+        url: `https://api.example.invalid/trpc/publicSurvey.get,publicSurvey.get?batch=1&input=${token}`,
+        query_string: `batch=1&input=${token}`,
+      },
+      spans: [{ data: { 'url.query': `batch=1&input=${token}` } }],
+    };
+    const { scrubSensitiveEventUrls } = await import('./sentry.js');
+    scrubSensitiveEventUrls(event);
+    expect(JSON.stringify(event)).not.toContain(token);
     // Other procedures keep their query inputs untouched.
     expect(scrubSensitiveUrl('/trpc/contact.list?input=abc')).toBe('/trpc/contact.list?input=abc');
   });

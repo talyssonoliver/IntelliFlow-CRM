@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 
 // Mock Recharts
@@ -95,6 +95,23 @@ describe('FeedbackAnalyticsPage', () => {
     const filters = dashboardFilters[0] as { dateFrom?: Date; dateTo?: Date };
     expect(filters.dateFrom).toBeInstanceOf(Date);
     expect(filters.dateTo).toBeUndefined();
+  });
+
+  it('moves the start of a rolling period forward while the page stays open', () => {
+    vi.useFakeTimers();
+    try {
+      dashboardFilters.length = 0;
+      mockDashboardData.isLoading = true;
+      render(<FeedbackAnalyticsPage />);
+      const first = (dashboardFilters.at(-1) as { dateFrom: Date }).dateFrom.getTime();
+      act(() => {
+        vi.advanceTimersByTime(5 * 60_000);
+      });
+      const later = (dashboardFilters.at(-1) as { dateFrom: Date }).dateFrom.getTime();
+      expect(later - first).toBeGreaterThanOrEqual(4 * 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders loading skeleton during data fetch', () => {
