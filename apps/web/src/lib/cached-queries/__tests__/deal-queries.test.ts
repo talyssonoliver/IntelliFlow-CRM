@@ -78,7 +78,8 @@ const SAMPLE_FORECAST = {
   weightedValue: 48200,
   totalOpportunities: 2,
   winRate: 45,
-  forecastAccuracy: { accuracy: 87, target: 85, isAtRisk: false },
+  forecastAccuracy: null,
+  periodForecasts: [],
   stageBreakdown: [
     { stage: 'PROPOSAL', totalValue: 50000, percentage: 80.6 },
     { stage: 'NEGOTIATION', totalValue: 12000, percentage: 19.4 },

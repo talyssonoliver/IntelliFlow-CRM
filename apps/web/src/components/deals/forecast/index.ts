@@ -10,6 +10,16 @@ export { RiskFactorsCard, type RiskFactorsCardProps } from './RiskFactorsCard';
 export { RecommendedActions, type RecommendedActionsProps } from './RecommendedActions';
 export { ForecastHistory, type ForecastHistoryProps } from './ForecastHistory';
 export { ConfidenceIndicator, type ConfidenceIndicatorProps } from './ConfidenceIndicator';
+export {
+  ForecastAdjustments,
+  type ForecastAdjustmentsProps,
+  type PeriodForecastRow,
+} from './ForecastAdjustments';
+export {
+  ForecastAccuracyCard,
+  type ForecastAccuracyCardProps,
+  type AccuracyRow,
+} from './ForecastAccuracyCard';
 export type {
   RiskFactor,
   Recommendation,
