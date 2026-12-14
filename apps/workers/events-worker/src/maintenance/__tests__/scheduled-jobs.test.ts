@@ -41,6 +41,7 @@ function makePrisma() {
     task: { findMany: vi.fn() },
     taskSettings: { findMany: vi.fn().mockResolvedValue([]) },
     opportunity: { findMany: vi.fn(), groupBy: vi.fn().mockResolvedValue([]) },
+    tenant: { findMany: vi.fn().mockResolvedValue([]) },
     forecastSnapshot: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     appointment: { findMany: vi.fn() },
     session: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },

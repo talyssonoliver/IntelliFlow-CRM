@@ -13,6 +13,12 @@
  * - Idempotent per day: the unique key (tenant, month, owner, day) plus `skipDuplicates` turn
  *   every later run of the same day into a no-op. Two unique indexes back it (one for owner rows,
  *   a partial one for the tenant-wide row where the owner is NULL).
+ * - capturedAt is `now`, which the caller takes before this runs, so it precedes every read. It is
+ *   written on each row instead of left to the column default (the insert time): a deal won between
+ *   the read and the insert would otherwise be in the snapshot AND counted as already won by the
+ *   scorer (wins closed before capturedAt), a permanent double count.
+ * - Every active or trial tenant gets a tenant-wide row per month, a zero one when its open pipeline
+ *   is empty, so a month with no open deals is still scored (not silently left out of accuracy).
  * - Cheap: one grouped query per month (rows grouped by tenant, owner, stage, probability), never
  *   a read of individual deals.
  */
@@ -27,6 +33,9 @@ import {
 export const SNAPSHOT_INSERT_BATCH = 500;
 
 const CLOSED_STAGES = ['CLOSED_WON', 'CLOSED_LOST'] as const;
+
+/** Tenants that get a snapshot; a suspended one is left out. */
+const LIVE_TENANT_STATUSES = ['ACTIVE', 'TRIAL'] as const;
 
 export interface PipelineGroup {
   tenantId: string;
@@ -45,6 +54,8 @@ export interface SnapshotRow {
   committedValue: number;
   openDealCount: number;
   methodVersion: string;
+  /** When the pipeline was read (taken before the read), not when the row is inserted. */
+  capturedAt: Date;
 }
 
 export interface SnapshotDb {
@@ -55,6 +66,12 @@ export interface SnapshotDb {
       _sum: { value: true };
       _count: { _all: true };
     }): Promise<Array<PipelineGroup & { _count: { _all: number } }>>;
+  };
+  tenant: {
+    findMany(args: {
+      where: { status: { in: string[] } };
+      select: { id: true };
+    }): Promise<Array<{ id: string }>>;
   };
   forecastSnapshot: {
     createMany(args: { data: SnapshotRow[]; skipDuplicates: true }): Promise<{ count: number }>;
@@ -114,7 +131,7 @@ export function buildSnapshotRows(
   groups: ReadonlyArray<PipelineGroup & { _count: { _all: number } }>,
   period: Date,
   snapshotDay: Date
-): SnapshotRow[] {
+): Array<Omit<SnapshotRow, 'capturedAt'>> {
   const perOwner = new Map<string, Totals>();
   const perTenant = new Map<string, Totals>();
 
@@ -126,8 +143,12 @@ export function buildSnapshotRows(
     add(perTenant, group.tenantId, forecast, committed, deals);
   }
 
-  const rows: SnapshotRow[] = [];
-  const toRow = (tenantId: string, ownerId: string | null, t: Totals): SnapshotRow => ({
+  const rows: Array<Omit<SnapshotRow, 'capturedAt'>> = [];
+  const toRow = (
+    tenantId: string,
+    ownerId: string | null,
+    t: Totals
+  ): Omit<SnapshotRow, 'capturedAt'> => ({
     tenantId,
     period,
     ownerId,
@@ -145,10 +166,18 @@ export function buildSnapshotRows(
   return rows;
 }
 
-/** Captures today's snapshots for the current and next month. Safe to run any number of times. */
+/**
+ * Captures today's snapshots for the current and next month. Safe to run any number of times.
+ * `now` must be taken by the caller before calling: it is the capture time stamped on every row.
+ */
 export async function captureForecastSnapshots(db: SnapshotDb, now: Date): Promise<SnapshotResult> {
   const snapshotDay = snapshotDayOf(now);
+  const capturedAt = now;
   const rows: SnapshotRow[] = [];
+  const tenants = await db.tenant.findMany({
+    where: { status: { in: [...LIVE_TENANT_STATUSES] } },
+    select: { id: true },
+  });
 
   for (const period of snapshotPeriods(now)) {
     const groups = await db.opportunity.groupBy({
@@ -161,7 +190,25 @@ export async function captureForecastSnapshots(db: SnapshotDb, now: Date): Promi
       _sum: { value: true },
       _count: { _all: true },
     });
-    rows.push(...buildSnapshotRows(groups, period, snapshotDay));
+    const built = buildSnapshotRows(groups, period, snapshotDay);
+    rows.push(...built.map((row) => ({ ...row, capturedAt })));
+
+    // A tenant with no open deal this month has no row above: store its zero forecast.
+    const withWideRow = new Set(built.filter((r) => r.ownerId === null).map((r) => r.tenantId));
+    for (const { id: tenantId } of tenants) {
+      if (withWideRow.has(tenantId)) continue;
+      rows.push({
+        tenantId,
+        period,
+        ownerId: null,
+        snapshotDay,
+        forecastValue: 0,
+        committedValue: 0,
+        openDealCount: 0,
+        methodVersion: FORECAST_METHOD_VERSION,
+        capturedAt,
+      });
+    }
   }
 
   let inserted = 0;

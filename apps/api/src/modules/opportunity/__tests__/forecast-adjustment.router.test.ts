@@ -68,13 +68,16 @@ describe('opportunity.recordForecastAdjustment', () => {
 
   it('refuses a sales rep and a basic user, and writes nothing', async () => {
     for (const role of ['SALES_REP', 'USER', 'VIEWER']) {
+      // tenantProcedure rebuilds ctx.tenant.role from ctx.user.role, so the user's role is what
+      // the guard sees; setting only ctx.tenant would test the default USER three times.
       const ctx = createTestContext();
-      ctx.tenant = { ...ctx.tenant!, role };
+      ctx.user = { ...ctx.user!, role } as never;
       const caller = opportunityRouter.createCaller(ctx);
 
-      await expect(caller.recordForecastAdjustment(input)).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-      });
+      await expect(
+        caller.recordForecastAdjustment(input),
+        `role ${role} must be refused`
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
     expect(prismaMock.forecastAdjustment.create).not.toHaveBeenCalled();
   });

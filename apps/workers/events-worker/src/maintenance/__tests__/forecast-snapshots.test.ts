@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { trackForecastAccuracy } from '@intelliflow/domain';
 import {
   SNAPSHOT_INSERT_BATCH,
   buildSnapshotRows,
@@ -18,6 +19,14 @@ const DEC = new Date('2026-12-01T00:00:00.000Z');
 const DAY = new Date('2026-12-12T00:00:00.000Z');
 
 type Group = PipelineGroup & { _count: { _all: number } };
+type SnapshotLike = {
+  ownerId: string | null;
+  period: Date;
+  snapshotDay: Date;
+  capturedAt: Date;
+  forecastValue: number;
+  committedValue: number;
+};
 
 function group(over: Partial<Group> & { value?: unknown } = {}): Group {
   const { value, ...rest } = over;
@@ -32,12 +41,13 @@ function group(over: Partial<Group> & { value?: unknown } = {}): Group {
   };
 }
 
-function makeDb(groupsByCall: Group[][] = [[], []]) {
+function makeDb(groupsByCall: Group[][] = [[], []], tenants: string[] = []) {
   const groupBy = vi.fn();
   for (const g of groupsByCall) groupBy.mockResolvedValueOnce(g);
   groupBy.mockResolvedValue([]);
   return {
     opportunity: { groupBy },
+    tenant: { findMany: vi.fn().mockResolvedValue(tenants.map((id) => ({ id }))) },
     forecastSnapshot: {
       createMany: vi.fn().mockImplementation(async ({ data }) => ({ count: data.length })),
     },
@@ -188,11 +198,110 @@ describe('captureForecastSnapshots', () => {
     expect(result).toEqual({ offered: 2, inserted: 0 });
   });
 
-  it('writes nothing when no tenant has an open deal in either month', async () => {
+  it('writes nothing when there is no tenant and no open deal', async () => {
     const db = makeDb();
     const result = await captureForecastSnapshots(db, NOW);
     expect(result).toEqual({ offered: 0, inserted: 0 });
     expect(db.forecastSnapshot.createMany).not.toHaveBeenCalled();
+  });
+
+  describe('a tenant with an empty pipeline (C4)', () => {
+    it('stores a zero tenant-wide row per month, so its accuracy has a forecast to compare', async () => {
+      const db = makeDb([[], []], ['ten-empty']);
+      const result = await captureForecastSnapshots(db, NOW);
+
+      expect(result).toEqual({ offered: 2, inserted: 2 });
+      const rows = db.forecastSnapshot.createMany.mock.calls[0][0].data;
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          tenantId: 'ten-empty',
+          ownerId: null,
+          forecastValue: 0,
+          committedValue: 0,
+          openDealCount: 0,
+        });
+      }
+      expect(rows.map((r: { period: Date }) => r.period.toISOString())).toEqual([
+        '2026-12-01T00:00:00.000Z',
+        '2027-01-01T00:00:00.000Z',
+      ]);
+    });
+
+    it('reads only active and trial tenants, and adds a zero row only where there is no row yet', async () => {
+      const db = makeDb([[group({ tenantId: 'ten-busy' })], []], ['ten-busy', 'ten-empty']);
+      await captureForecastSnapshots(db, NOW);
+
+      expect(db.tenant.findMany.mock.calls[0][0].where).toEqual({
+        status: { in: ['ACTIVE', 'TRIAL'] },
+      });
+      const rows = db.forecastSnapshot.createMany.mock.calls[0][0].data as Array<{
+        tenantId: string;
+        ownerId: string | null;
+        period: Date;
+        openDealCount: number;
+      }>;
+      const wide = (tenantId: string) =>
+        rows.filter((r) => r.tenantId === tenantId && r.ownerId === null);
+      // ten-busy: December from its deals, January a zero row. ten-empty: two zero rows.
+      expect(wide('ten-busy').map((r) => r.openDealCount)).toEqual([2, 0]);
+      expect(wide('ten-empty').map((r) => r.openDealCount)).toEqual([0, 0]);
+    });
+  });
+
+  describe('capturedAt is taken before the pipeline is read (C1)', () => {
+    const WON_AT = new Date(NOW.getTime() + 1000); // won in the gap after the read
+    const INSERTED_AT = new Date(NOW.getTime() + 2000); // what CURRENT_TIMESTAMP would stamp
+
+    it('stamps every row with the moment before the read, not left to the insert default', async () => {
+      const db = makeDb([[group()], [group({ probability: 20 })]], ['ten-1']);
+      await captureForecastSnapshots(db, NOW);
+      const rows = db.forecastSnapshot.createMany.mock.calls[0][0].data;
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(row.capturedAt).toEqual(NOW);
+    });
+
+    it('does not count a deal won between the read and the insert twice', async () => {
+      // A GBP 100k deal at 50% is open when read; it is won a second later; the insert
+      // lands a second after that. A row with no capturedAt takes the insert time.
+      const stored: SnapshotLike[] = [];
+      const db = makeDb(
+        [
+          [group({ stage: 'PROPOSAL', probability: 50, value: '100000.00', _count: { _all: 1 } })],
+          [],
+        ],
+        ['ten-1']
+      );
+      db.forecastSnapshot.createMany.mockImplementation(async ({ data }) => {
+        stored.push(
+          ...data.map((r: SnapshotLike) => ({ ...r, capturedAt: r.capturedAt ?? INSERTED_AT }))
+        );
+        return { count: data.length };
+      });
+      await captureForecastSnapshots(db, NOW);
+
+      const tenantWide = stored.filter(
+        (r) => r.ownerId === null && r.period.getTime() === DEC.getTime()
+      );
+      const report = trackForecastAccuracy({
+        snapshots: tenantWide.map((r) => ({
+          period: r.period,
+          ownerId: r.ownerId,
+          snapshotDay: r.snapshotDay,
+          capturedAt: r.capturedAt,
+          forecastValue: r.forecastValue,
+          committedValue: r.committedValue,
+        })),
+        adjustments: [],
+        closedWon: [{ period: DEC, wonValue: 100000, closedAt: WON_AT }],
+        now: new Date('2027-01-05T00:00:00.000Z'),
+      });
+
+      const row = report.first.rows[0];
+      expect(row.alreadyWon).toBe(0);
+      expect(row.forecast).toBe(50000);
+      expect(row.actual).toBe(100000);
+    });
   });
 
   it('inserts in bounded batches', async () => {
