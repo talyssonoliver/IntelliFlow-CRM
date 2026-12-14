@@ -67,10 +67,16 @@ const squash = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
 
 /**
  * Case, punctuation and spacing folded: "Full rewire,  and a new unit." is "full rewire and a new unit".
- * Punctuation between two digits stays, so "2.4m" is not "2-4m" or "2 4m" (a range is not a size).
+ * Punctuation between two digits stays, so "2.4m" is not "2-4m" or "2 4m" (a range is not a size); every
+ * dash reads as "-" ("2–4" is "2-4"), and an operator on a word stays ("7kw+", "50%", "~3m", "<3m").
  */
 const fold = (v: string): string =>
-  (v.toLowerCase().match(/[a-z0-9]+(?:[.,:/-][0-9][a-z0-9]*)*/g) ?? []).join(' ');
+  (
+    v
+      .toLowerCase()
+      .replaceAll(/[\u2010-\u2015\u2212]/g, '-')
+      .match(/[<>~]?[a-z0-9]+(?:[.,:/-][0-9][a-z0-9]*)*[+%]?/g) ?? []
+  ).join(' ');
 
 /**
  * A returned value matches the stated one. Phone and postcode must be equal once whitespace and

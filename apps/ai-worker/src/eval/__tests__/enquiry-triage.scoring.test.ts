@@ -109,6 +109,15 @@ describe('valueMatches', () => {
     expect(valueMatches('fitted wardrobes roughly 2 4m wide', wardrobe)).toBe(false);
     expect(valueMatches('call 07700 900102', ['call 07700-900102'])).toBe(false);
   });
+  it('reads every dash in a range alike and keeps an operator on a quantity (round 16)', () => {
+    expect(valueMatches('paint 2–4 rooms', ['paint 2-4 rooms'])).toBe(true);
+    expect(valueMatches('paint 2—4 rooms', ['paint 2-4 rooms'])).toBe(true);
+    expect(valueMatches('fit a 7kW+ car charger', ['fit a 7kW car charger'])).toBe(false);
+    expect(valueMatches('fit a 7kW+ car charger', ['fit a 7kW+ car charger'])).toBe(true);
+    expect(valueMatches('cut it by 50% please', ['cut it by 50 please'])).toBe(false);
+    expect(valueMatches('a ~3m wall', ['a 3m wall'])).toBe(false);
+    expect(valueMatches('a <3m wall', ['a 3m wall'])).toBe(false);
+  });
   it('scores the article-free enq-elec-1 answer right through scoreEval (round 15)', () => {
     const mail = ENQUIRY_TRIAGE_CORPUS.find((m) => m.id === 'enq-elec-1')!;
     const answer = (work: string): Case => ({
