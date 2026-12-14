@@ -22,8 +22,10 @@
  *   - docs / tests / generated / comment-only diffs: NO model. Recorded as "skipped: <reason>".
  *   - small diffs: Codex on a light model and effort; large or risky ones: the strong Codex.
  *     Models are passed as flags per run; ~/.codex/config.toml is never edited.
- *     A model missing from the plan falls back to the codex config model, then (when codex rejects
- *     that too) to the tier's first preference listed in ~/.codex/models_cache.json.
+ *     The strong tier is pinned to gpt-6.2-sol at high. A model missing from the plan gets ONE retry
+ *     on gpt-6.1-sol at high (owner 13/12/2026). The shared models_cache.json is not read, and the
+ *     log records the model and effort Codex's own header reports, never the requested ones.
+ *   - Each reviewer call has a 10-minute limit.
  *
  * Reviewer selection (lib/review-policy.mjs):
  *   - Codex (OAuth) reviews. Claude (`claude -p`, lean flags) reviews ONLY when Codex is
@@ -32,7 +34,8 @@
  *     retries once, or FAILS with "REVIEW_DEFERRED: codex unavailable". Never a silent pass.
  *
  * Rounds (lib/review-rounds.mjs): a new push re-reviews only hunks unseen since the last round
- * (state in artifacts/codex-review/round-state.json, keyed by branch); after CODEX_REVIEW_MAX_ROUNDS
+ * (state in artifacts/codex-review/round-state.json, keyed by branch). Each carried blocking finding
+ * is re-checked by Codex (lib/codex-recheck.mjs) and clears only on its "resolved"; after CODEX_REVIEW_MAX_ROUNDS
  * (default 4) failed rounds the gate stops with a human route and never waives.
  * Metrics: one JSON line per run in artifacts/codex-review/metrics.jsonl
  * (summary: node scripts/codex-review-metrics.mjs).
@@ -58,10 +61,9 @@
  *   CODEX_REVIEW_VERBOSE=1         — print full reviewer stdout to stderr
  *   CODEX_REVIEW_FORCE_FALLBACK=1  — treat codex as unavailable (the policy above then decides)
  *   CODEX_REVIEW_ALLOW_CLAUDE=1    — owner/orchestrator: let Claude review a non-risky diff too
- *   CODEX_REVIEW_MODELS_CACHE       — path of models_cache.json (read-only)
  *   CODEX_REVIEW_MAX_WAIT_MIN=20   — longest wait for Codex's reset before deferring
  *   CODEX_REVIEW_MAX_ROUNDS=4      — failed model rounds per branch before the human route
- *   CODEX_REVIEW_{LIGHT,STRONG}_{MODEL,EFFORT} — override the tier models
+ *   CODEX_REVIEW_LIGHT_{MODEL,EFFORT} — override the light tier (the strong tier is pinned)
  *   CODEX_REVIEW_PR=<n>            — PR number written to the metrics
  *
  * Auth:

@@ -147,6 +147,44 @@
             "legendFormat": "alert fired {{ruleUID}}"
           }
         ]
+      },
+      {
+        "type": "timeseries",
+        "title": "Activity feed query duration (p95 and p50, ms)",
+        "description": "IFC-204. queryDurationMs per procedure (getUnifiedFeed, getEntityFeed, getStats, search) from the activity_feed.procedure records apps/api logs: p95 (A) and p50 (B) per step, in milliseconds. The red line at 500 ms is the threshold of the ifc204-activity-feed-p95 alert. Empty until the first deploy of IFC-204 and while nobody opens an activity feed. Per-source timings are in the activity_feed.source_query records.",
+        "gridPos": { "h": 8, "w": 24, "x": 0, "y": 30 },
+        "interval": "1m",
+        "fieldConfig": {
+          "defaults": {
+            "unit": "ms",
+            "min": 0,
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                { "color": "green", "value": null },
+                { "color": "red", "value": 500 }
+              ]
+            },
+            "custom": { "thresholdsStyle": { "mode": "line" } }
+          },
+          "overrides": []
+        },
+        "targets": [
+          {
+            "refId": "A",
+            "datasource": { "type": "loki", "uid": "grafanacloud-logs" },
+            "queryType": "range",
+            "expr": "quantile_over_time(0.95, {service_name=~\"api|intelliflow-api\"} | event=\"activity_feed.procedure\" | unwrap queryDurationMs [$__interval]) by (procedure)",
+            "legendFormat": "p95 {{procedure}}"
+          },
+          {
+            "refId": "B",
+            "datasource": { "type": "loki", "uid": "grafanacloud-logs" },
+            "queryType": "range",
+            "expr": "quantile_over_time(0.5, {service_name=~\"api|intelliflow-api\"} | event=\"activity_feed.procedure\" | unwrap queryDurationMs [$__interval]) by (procedure)",
+            "legendFormat": "p50 {{procedure}}"
+          }
+        ]
       }
     ]
   }

@@ -59,6 +59,10 @@ vi.mock('@intelliflow/db', async () => {
       contactAIInsight: { upsert: prismaContactAIInsightUpsertMock },
       accountAIInsight: { upsert: prismaAccountAIInsightUpsertMock },
       contactReplyDraft: { create: prismaReplyDraftCreateMock },
+      // MVP-012: who sends the reply and for which business (read-only, tenant-scoped).
+      user: { findFirst: vi.fn().mockResolvedValue({ name: 'Ana Silva' }) },
+      emailMailbox: { findFirst: vi.fn().mockResolvedValue(null) },
+      tenant: { findUnique: vi.fn().mockResolvedValue({ name: 'Silva Plumbing' }) },
       // PG-203: the reply-draft write takes each thread participant's address lock.
       $queryRaw: vi.fn().mockResolvedValue([{ locked: 1 }]),
       opportunity: { count: prismaOpportunityCountMock },
@@ -276,6 +280,75 @@ describe('IFC-312 job happy paths', () => {
       } as any);
       expect(out.draftId).toBe('draft-new');
       expect(prismaReplyDraftCreateMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('stores no draft when no model answered (the canned fallback is a placeholder)', async () => {
+      // MVP-012 (IFC-313): a model error makes the chain return its canned acknowledgement
+      // ("Thanks for reaching out..."); the job must not store that as a reply draft.
+      prismaContactSettingMock.findUnique.mockResolvedValue({ aiAutoReplyDrafting: true });
+      const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+      vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+        withStructuredOutput: vi.fn(() => ({
+          invoke: vi.fn().mockRejectedValue(new Error('model unreachable')),
+        })),
+      } as never);
+      const { processReplyDraftJob } = await import('../reply-draft.job.js');
+      const out = await processReplyDraftJob({
+        data: {
+          contactId: 'c-1',
+          tenantId: 't-1',
+          emailThread: [{ from: 'x@y.com', body: 'hi', at: '2026-01-01' }],
+        },
+      } as any);
+      expect(out.skipped).toBe(true);
+      expect(out.draftId).toBeUndefined();
+      expect(prismaReplyDraftCreateMock).not.toHaveBeenCalled();
+    });
+
+    it('stores no draft when the model output fails validation', async () => {
+      prismaContactSettingMock.findUnique.mockResolvedValue({ aiAutoReplyDrafting: true });
+      const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+      vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+        withStructuredOutput: vi.fn(() => ({
+          invoke: vi.fn().mockResolvedValue({ draftSubject: 'Re: Hi' }),
+        })),
+      } as never);
+      const { processReplyDraftJob } = await import('../reply-draft.job.js');
+      const out = await processReplyDraftJob({
+        data: {
+          contactId: 'c-1',
+          tenantId: 't-1',
+          emailThread: [{ from: 'x@y.com', body: 'hi', at: '2026-01-01' }],
+        },
+      } as any);
+      expect(out.skipped).toBe(true);
+      expect(prismaReplyDraftCreateMock).not.toHaveBeenCalled();
+    });
+
+    it('tells the model who sends the reply and for which business', async () => {
+      prismaContactSettingMock.findUnique.mockResolvedValue({ aiAutoReplyDrafting: true });
+      const invoke = vi.fn().mockResolvedValue({
+        draftSubject: 'Re: Hi',
+        draftBody: 'Happy to help.',
+        tone: 'friendly',
+        confidence: 0.9,
+      });
+      const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+      vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+        withStructuredOutput: vi.fn(() => ({ invoke })),
+      } as never);
+      const { processReplyDraftJob } = await import('../reply-draft.job.js');
+      await processReplyDraftJob({
+        data: {
+          contactId: 'c-1',
+          tenantId: 't-1',
+          createdBy: 'user-9',
+          emailThread: [{ from: 'x@y.com', body: 'hi', at: '2026-01-01' }],
+        },
+      } as any);
+      const system = String(invoke.mock.calls[0]![0][0].content);
+      expect(system).toContain('Ana Silva');
+      expect(system).toContain('Silva Plumbing');
     });
 
     it('includes createdBy + emailThreadId + userInstructions on insert when provided', async () => {

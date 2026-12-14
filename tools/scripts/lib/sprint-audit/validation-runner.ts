@@ -11,6 +11,7 @@ import { spawn, SpawnOptions } from 'child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'crypto';
+import { killTree } from '../../../../scripts/preship-process.mjs';
 import type { ValidationResult } from './types';
 
 // =============================================================================
@@ -189,20 +190,16 @@ export async function executeCommand(
 }
 
 /**
- * Kills a process tree on Windows using taskkill
+ * Stops a timed-out command and everything it started. Uses the pre-ship walk,
+ * which follows a child only if it was created at or after its parent and never
+ * calls `taskkill /T`: Windows reuses pids, and `/T` follows stale parent links
+ * into unrelated processes.
  */
-function killProcessTree(pid: number): void {
-  const isWindows = process.platform === 'win32';
-  if (isWindows) {
-    try {
-      // Use taskkill to kill the entire process tree on Windows
-      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
-        stdio: 'ignore',
-        shell: true,
-      });
-    } catch {
-      // Ignore errors - process may already be dead
-    }
+export function killProcessTree(pid: number, deps: Parameters<typeof killTree>[1] = {}): void {
+  try {
+    killTree(pid, deps);
+  } catch {
+    // Ignore errors - process may already be dead
   }
 }
 

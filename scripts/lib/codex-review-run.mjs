@@ -1,7 +1,7 @@
 /**
  * The semantic-review run, kept free of process state so it is tested in-process: size the diff,
- * skip or reuse, apply the round limit, send only unseen hunks, pick the reviewer, then judge,
- * store the round and write the metrics. scripts/codex-review.mjs only wires argv, git, the codex
+ * skip or reuse, apply the round limit, send only unseen hunks, re-check the carried findings, pick
+ * the reviewer, then judge, store the round and write the metrics. scripts/codex-review.mjs only wires argv, git, the codex
  * and claude CLIs and process.exit into it.
  *
  * run() returns the exit code (0 pass or recorded skip, 1 fail). Nothing here calls process.exit.
@@ -17,13 +17,9 @@ import {
   scopeChanges,
 } from './codex-chunk-review.mjs';
 import { collectScopedDiff } from './codex-diff.mjs';
+import { applyVerdicts, extractVerdicts, needsRecheck, recheckPrompt } from './codex-recheck.mjs';
 import { makeReviewIo } from './codex-review-cache.mjs';
-import {
-  catalogFallbackFor,
-  classifyDiff,
-  modelForTier,
-  parseModelCatalog,
-} from './review-tier.mjs';
+import { classifyDiff, modelForTier } from './review-tier.mjs';
 import { deferredMessage, makeReviewer } from './review-policy.mjs';
 import { assignReviewer } from './review-assign.mjs';
 import {
@@ -60,7 +56,7 @@ export function summarizeRuns(runs) {
   return {
     reviewer: reviewers.length ? reviewers.join('+') : 'none',
     model: models.join('+') || null,
-    effort: runs.find((r) => r.effort)?.effort ?? null,
+    effort: [...new Set(runs.map((r) => r.effort).filter(Boolean))].join('+') || null,
     fallback: runs.find((r) => r.modelFallback)?.modelFallback?.reason ?? null,
     tokens: total > 0 ? { total } : null,
     costUsd: runs.some((r) => typeof r.costUsd === 'number') ? cost : null,
@@ -125,17 +121,6 @@ export function createGate(d) {
     if (env.CODEX_REVIEW_BRANCH) return env.CODEX_REVIEW_BRANCH;
     const b = gitOut(['rev-parse', '--abbrev-ref', 'HEAD']);
     return b && b !== 'HEAD' ? b : `detached@${gitOut(['rev-parse', '--short', 'HEAD'])}`;
-  }
-
-  /** The model slugs the ChatGPT plan lists (codex's own cache), or null when unreadable. */
-  function planModels() {
-    try {
-      const file =
-        env.CODEX_REVIEW_MODELS_CACHE || path.join(d.homedir(), '.codex', 'models_cache.json');
-      return parseModelCatalog(fs.readFileSync(file, 'utf8'));
-    } catch {
-      return null;
-    }
   }
 
   /** The metrics record for this run; written exactly once per run. */
@@ -368,11 +353,121 @@ export function createGate(d) {
       hunksReviewed: delta.newHunks,
       previousRound: previousRoundOutcome(prev, delta.dropped, delta.carried),
     };
-    const carried = delta.carried.map((f) => ({ ...f, carried: true }));
+    let carried = delta.carried.map((f) => ({ ...f, carried: true }));
     out(
       `[codex-review] round ${prev.rounds + 1}/${limit} (${mode}): ${delta.newHunks} new hunk(s), ` +
         `${delta.seenHunks} already reviewed, ${carried.length} finding(s) carried forward\n`
     );
+
+    const forceFallback = env.CODEX_REVIEW_FORCE_FALLBACK === '1';
+    const codexUsable = !forceFallback && d.commandAvailable('codex') && d.codexLoggedIn();
+    const strong = modelForTier('strong', env);
+    const log = { out, err };
+    const runCodex = makeCodexRunner({
+      lastMsgPath: path.join(outDir, 'codex-last-message.txt'),
+      repoRoot,
+      fs,
+      runCodexReviewer: d.runCodexReviewer,
+      spawn: d.spawn,
+      verbose: Boolean(d.verbose),
+      log,
+    });
+
+    /** Codex with its model retries and cap wait; Claude only where `claudeUsable` allows it. */
+    const reviewerFor = (plan, claudeUsable, extract) =>
+      makeReviewer({
+        plan,
+        codexUsable,
+        claudeUsable,
+        runCodex: (prompt, tier) => {
+          const r = runCodex(prompt, tier);
+          return { ...r, tokens: parseCodexTokens(`${r.stdout}\n${r.stderr}`) };
+        },
+        runClaude: d.runClaude,
+        extract,
+        log,
+        sleep: d.sleep,
+        now,
+        models: { strong },
+        env,
+      });
+
+    // The reviewer is named before the first model call (release binding): the same session as the
+    // builder is refused, and the assignment is on the head's record when the review is made.
+    let named = false;
+    function nameReviewer() {
+      if (named) return;
+      named = true;
+      const assigned = assignReviewer({
+        spawn: d.spawn,
+        fs,
+        homedir: d.homedir,
+        env,
+        head: ctx.head,
+        branch: ctx.branch,
+      });
+      out(assigned.line);
+      // An artifact of an earlier run (another head or reviewer) must not be read as this run's identities.
+      fs.rmSync(path.join(outDir, 'release-assignment.json'), { force: true });
+      // The identities to pass to `release-record.mjs review --builder ... --reviewer ...` once the review is made.
+      if (assigned.reviewer) {
+        fs.writeFileSync(
+          path.join(outDir, 'release-assignment.json'),
+          JSON.stringify(
+            { head: ctx.head, builder: assigned.builder, reviewer: assigned.reviewer },
+            null,
+            2
+          )
+        );
+      }
+      if (assigned.refused) stopGate(assigned.line.trim(), scopedFiles, []);
+    }
+
+    // A carried finding may have been fixed away from the line it is anchored on: Codex is asked
+    // again, and only its own "resolved" clears it (lib/codex-recheck.mjs).
+    const waivers = d.loadWaivers();
+    carried = carried.map((f) => ({ ...f, fingerprint: f.fingerprint || d.fingerprintOf(f) }));
+    const open = carried.filter((f) => needsRecheck(f, waivers));
+    const recheckRuns = [];
+    let recheckNote = '';
+    let cacheable = cache;
+    let recheckAnswered = false;
+    if (open.length > 0) {
+      nameReviewer();
+      const prompt = recheckPrompt({ findings: open, sections, baseRef });
+      fs.writeFileSync(path.join(outDir, 'codex-recheck-prompt.txt'), prompt, 'utf8');
+      out(`[codex-review] re-check : ${open.length} carried finding(s)\n`);
+      const ask = reviewerFor(
+        {
+          tier: 'strong',
+          risky: sizing.risky,
+          model: strong.model,
+          effort: strong.effort,
+          why: 're-check of carried findings',
+        },
+        false,
+        extractVerdicts
+      );
+      const answer = ask(prompt);
+      fs.writeFileSync(path.join(outDir, 'codex-recheck-raw.txt'), answer.raw, 'utf8');
+      recheckRuns.push(answer);
+      const { resolved, answered } = applyVerdicts(open, answer.parsed?.verdicts);
+      for (const r of resolved) {
+        out(
+          `[codex-review] re-check: ${r.id} ${r.finding.rule} resolved by codex: ${r.evidence}\n`
+        );
+      }
+      // By object, not fingerprint: two findings on the same source line share one.
+      const gone = new Set(resolved.map((r) => r.finding));
+      carried = carried.filter((f) => !gone.has(f));
+      recheckAnswered = answered > 0;
+      recheckNote = recheckAnswered
+        ? `re-check: ${resolved.length} of ${open.length} carried finding(s) resolved`
+        : `re-check: no verdict from codex, ${open.length} finding(s) kept open`;
+      // A finding left without a verdict: a rerun of this head must ask again.
+      if (answered < open.length) cacheable = null;
+      out(`[codex-review] ${recheckNote}\n`);
+    }
 
     // Nothing new to look at, or only trivial new hunks: no model; the carried findings still judge.
     let deltaSizing = sizing;
@@ -386,36 +481,48 @@ export function createGate(d) {
       deltaSizing = classifyDiff(sectionStats(delta.review), delta.review, { scoped: scopedFiles });
     }
     if (deltaSizing.tier === 'skip') {
-      out(`[codex-review] skipped: no model needed for this round (${deltaSizing.reason}).\n`);
+      const asked = recheckRuns.length > 0 ? summarizeRuns(recheckRuns) : null;
+      out(
+        asked
+          ? `[codex-review] no new code to review this round (${deltaSizing.reason}).\n`
+          : `[codex-review] skipped: no model needed for this round (${deltaSizing.reason}).\n`
+      );
       finish({
         scopedFiles,
         findings: carried,
-        reviewerUsed: 'none (no model needed this round)',
+        reviewerUsed: asked
+          ? `${asked.reviewer}, re-check only`
+          : 'none (no model needed this round)',
         chunkCount: 0,
         io,
-        cache,
+        cache: cacheable,
         ctx,
         sections,
         prev,
-        modelRound: false,
+        // An answered re-check is a model round: the round limit bounds those too.
+        modelRound: recheckAnswered,
         meta: {
           ...common,
           mode: delta.newHunks === 0 ? 'delta-empty' : 'skipped',
-          round: 0,
+          round: recheckAnswered ? prev.rounds + 1 : 0,
           tier: 'skip',
           why: deltaSizing.reason,
-          note: `skipped: ${deltaSizing.reason}`,
+          ...(asked
+            ? {
+                reviewer: asked.reviewer,
+                model: asked.model,
+                effort: asked.effort,
+                tokens: asked.tokens,
+              }
+            : {}),
+          note: recheckNote || `skipped: ${deltaSizing.reason}`,
         },
       });
     }
 
     // 6. Pick the reviewer: Codex on the tier's model; Claude only for a risky diff Codex cannot review.
-    const forceFallback = env.CODEX_REVIEW_FORCE_FALLBACK === '1';
-    const codexUsable = !forceFallback && d.commandAvailable('codex') && d.codexLoggedIn();
     const claudeUsable = d.commandAvailable('claude');
-    const available = planModels();
-    const chosen = modelForTier(deltaSizing.tier, env, available);
-    const strong = modelForTier('strong', env, available);
+    const chosen = modelForTier(deltaSizing.tier, env);
     const plan = {
       tier: deltaSizing.tier,
       risky: sizing.risky,
@@ -424,66 +531,13 @@ export function createGate(d) {
       why: `${deltaSizing.reason}; ${deltaSizing.tier} tier${chosen.note ? `; ${chosen.note}` : ''}`,
     };
     out(
-      `[codex-review] reviewer : codex ${chosen.model ?? '(config model)'} / effort ${chosen.effort}` +
+      `[codex-review] asking   : codex ${chosen.model} / effort ${chosen.effort}` +
         `${sizing.risky ? '; Claude only if Codex cannot review (risky diff)' : '; no Claude for this diff'}\n`
     );
 
-    // The reviewer is named before the review starts (release binding): the same session as the
-    // builder is refused, and the assignment is on the head's record when the review is made.
-    const assigned = assignReviewer({
-      spawn: d.spawn,
-      fs,
-      homedir: d.homedir,
-      env,
-      head: ctx.head,
-      branch: ctx.branch,
-    });
-    out(assigned.line);
-    // An artifact of an earlier run (another head or reviewer) must not be read as this run's identities.
-    fs.rmSync(path.join(outDir, 'release-assignment.json'), { force: true });
-    // The identities to pass to `release-record.mjs review --builder ... --reviewer ...` once the review is made.
-    if (assigned.reviewer) {
-      fs.writeFileSync(
-        path.join(outDir, 'release-assignment.json'),
-        JSON.stringify({ head: ctx.head, builder: assigned.builder, reviewer: assigned.reviewer }, null, 2)
-      );
-    }
-    if (assigned.refused) stopGate(assigned.line.trim(), scopedFiles, []);
-
+    nameReviewer();
     d.writeSchema();
-    const log = { out, err };
-    const runCodex = makeCodexRunner({
-      lastMsgPath: path.join(outDir, 'codex-last-message.txt'),
-      repoRoot,
-      fs,
-      runCodexReviewer: d.runCodexReviewer,
-      spawn: d.spawn,
-      verbose: Boolean(d.verbose),
-      log,
-    });
-    const reviewer = makeReviewer({
-      plan,
-      codexUsable,
-      claudeUsable,
-      runCodex: (prompt, tier) => {
-        const r = runCodex(prompt, tier);
-        return { ...r, tokens: parseCodexTokens(`${r.stdout}\n${r.stderr}`) };
-      },
-      runClaude: d.runClaude,
-      extract: d.extract,
-      log,
-      sleep: d.sleep,
-      now,
-      models: { strong },
-      env,
-      // Asked only after the retry on the codex config model was rejected as "not on the plan" too.
-      // Reads the plan catalog (plain JSON) only; the codex config is never read.
-      catalogFallback: () => {
-        const available = planModels();
-        const alt = available ? catalogFallbackFor(plan.tier, available, env) : null;
-        return alt ? { ...alt, reason: 'codex rejected its config model too' } : null;
-      },
-    });
+    const reviewer = reviewerFor(plan, claudeUsable, d.extract);
     out('[codex-review] Preparing diff + review prompt ...\n');
     const result = runChunkedReview({
       baseRef,
@@ -501,7 +555,7 @@ export function createGate(d) {
       log,
       sections: delta.review,
     });
-    const used = summarizeRuns(result.runs ?? []);
+    const used = summarizeRuns([...recheckRuns, ...(result.runs ?? [])]);
     if (result.kind === 'deferred') {
       const deferred = (result.runs ?? []).find((r) => r.deferred)?.deferred ?? {
         reason: 'codex unavailable',
@@ -519,8 +573,8 @@ export function createGate(d) {
         mode: 'deferred',
         tier: plan.tier,
         reviewer: used.reviewer,
-        model: plan.model,
-        effort: plan.effort,
+        model: used.model,
+        effort: used.effort,
         why: withFallback(plan.why, used.fallback),
         verdict: 'DEFERRED',
         findings: carried,
@@ -536,7 +590,7 @@ export function createGate(d) {
         tier: plan.tier,
         reviewer: used.reviewer,
         model: used.model,
-        effort: plan.effort,
+        effort: used.effort,
         why: withFallback(plan.why, used.fallback),
         tokens: used.tokens,
         costUsd: used.costUsd,
@@ -546,14 +600,17 @@ export function createGate(d) {
       stopGate(result.message, scopedFiles, result.findings);
     }
 
-    out(`[codex-review] reviewer : ${result.reviewerUsed}\n`);
+    // Only the new hunks' runs: the re-check's model did not review them.
+    const own = summarizeRuns(result.runs ?? []);
+    const ran = own.model ? ` (${own.model} / ${own.effort ?? 'effort not reported'})` : '';
+    out(`[codex-review] reviewer : ${result.reviewerUsed}${ran}\n`);
     finish({
       scopedFiles,
       findings: [...carried, ...result.findings],
       reviewerUsed: result.reviewerUsed,
       chunkCount: result.chunkCount,
       io,
-      cache,
+      cache: cacheable,
       ctx,
       sections,
       prev,
@@ -564,11 +621,13 @@ export function createGate(d) {
         tier: plan.tier,
         reviewer: used.reviewer,
         model: used.model,
-        effort: used.effort ?? plan.effort,
+        effort: used.effort,
         why: withFallback(plan.why, used.fallback),
         tokens: used.tokens,
         costUsd: used.costUsd,
-        note: used.fallback ? `model fallback: ${used.fallback}` : '',
+        note: [recheckNote, used.fallback ? `model fallback: ${used.fallback}` : '']
+          .filter(Boolean)
+          .join('; '),
       },
     });
   }
