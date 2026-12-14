@@ -76,6 +76,23 @@ describe('valueMatches', () => {
     expect(valueMatches('two rooms', paint)).toBe(false);
     expect(valueMatches('one room to be painted and two walls papered', paint)).toBe(false);
   });
+  it('matches job clauses in any order and treats "a" as one (review round 13)', () => {
+    const paint = 'two rooms to be painted and one wall papered';
+    // Same jobs, other order: nothing is swapped, so it is right.
+    expect(valueMatches('one wall papered and two rooms to be painted', paint)).toBe(true);
+    expect(valueMatches('one wall papered, also two rooms to be painted', paint)).toBe(true);
+    expect(valueMatches('one wall papered plus two rooms to be painted', paint)).toBe(true);
+    // enq-dent-1: "a filling" is the same quantity as "one filling"; two fillings is not.
+    const dent = 'a check up and one filling looked at';
+    expect(valueMatches('a check up and a filling looked at', dent)).toBe(true);
+    expect(valueMatches('one filling looked at and a check up', dent)).toBe(true);
+    expect(valueMatches('a check up and two fillings looked at', dent)).toBe(false);
+    // An extra clause may repeat a stated job but may not add a new one.
+    expect(valueMatches('a check up; one filling looked at, a filling', dent)).toBe(true);
+    expect(valueMatches('a check up, one filling looked at and a crown', dent)).toBe(false);
+    // Two stated clauses need two distinct got-clauses.
+    expect(valueMatches('two rooms to be painted', paint)).toBe(false);
+  });
   it('needs a phone or postcode to be equal, not merely to contain the stated one', () => {
     expect(valueMatches('07700 9001234', '07700 900123', 'phone')).toBe(false);
     expect(valueMatches('SW1A 1AAB', 'SW1A 1AA', 'postcode')).toBe(false);
