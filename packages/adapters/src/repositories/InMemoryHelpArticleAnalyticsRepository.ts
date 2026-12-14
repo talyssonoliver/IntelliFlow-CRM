@@ -50,7 +50,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
   private readonly views = new Map<string, ViewBucket>();
   private readonly searches = new Map<string, SearchBucket>();
   private readonly dedup = new Map<string, Date>();
-  /** `tenant|term` -> reader key -> the UTC day that reader first searched it. */
+  /** `tenant|term` -> reader key -> the UTC day that reader last searched it. */
   private readonly readers = new Map<string, Map<string, Date>>();
   private readonly feedback: SeededFeedback[] = [];
 
@@ -92,7 +92,8 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
       if (input.readerKey) {
         const termKey = `${input.tenantId}|${input.normalizedTerm}`;
         const seen = this.readers.get(termKey) ?? new Map<string, Date>();
-        if (!seen.has(input.readerKey)) seen.set(input.readerKey, day);
+        const last = seen.get(input.readerKey);
+        if (!last || last < day) seen.set(input.readerKey, day);
         this.readers.set(termKey, seen);
       }
     });
@@ -142,7 +143,8 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
   async getNoResultSearchTerms(
     tenantId: string,
     since: Date,
-    limit: number
+    limit: number,
+    offset = 0
   ): Promise<NoResultSearchTerm[]> {
     const byTerm = new Map<string, number>();
     for (const b of this.searches.values()) {
@@ -153,13 +155,13 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
     const readersOf = (term: string): number => {
       const seen = this.readers.get(`${tenantId}|${term}`);
       if (!seen) return 0;
-      return [...seen.values()].filter((firstDay) => firstDay >= since).length;
+      return [...seen.values()].filter((lastDay) => lastDay >= since).length;
     };
     return [...byTerm.entries()]
       .map(([term, searches]) => ({ term, searches, readers: readersOf(term) }))
       .filter((r) => r.searches > 0)
       .sort((a, b) => b.searches - a.searches || a.term.localeCompare(b.term))
-      .slice(0, limit);
+      .slice(offset, offset + limit);
   }
 
   async countNoResultSearches(tenantId: string, since: Date): Promise<number> {

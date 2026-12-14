@@ -154,6 +154,16 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
       ]);
     });
 
+    it('pages through the terms with an offset', async () => {
+      expect((await repo.getNoResultSearchTerms('t1', SINCE, 1, 0)).map((t) => t.term)).toEqual([
+        'refunds',
+      ]);
+      expect((await repo.getNoResultSearchTerms('t1', SINCE, 1, 1)).map((t) => t.term)).toEqual([
+        'sso',
+      ]);
+      expect(await repo.getNoResultSearchTerms('t1', SINCE, 5, 50)).toEqual([]);
+    });
+
     it('counts every no-result search in the window for the tenant', async () => {
       expect(await repo.countNoResultSearches('t1', SINCE)).toBe(7);
       expect(await repo.countNoResultSearches('t3', SINCE)).toBe(0);
@@ -239,6 +249,25 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
         expect((await repo.getNoResultSearchTerms('t2', SINCE, 10))[0]).toMatchObject({
           readers: 1,
         });
+      });
+
+      it('counts a reader for the window they searched in, not by their first search ever', async () => {
+        // r1 first searched long before the window and again inside it; r2 only before it.
+        for (const [readerKey, occurredAt] of [
+          ['r1', new Date('2026-09-01T10:00:00Z')],
+          ['r1', IN_WINDOW],
+          ['r2', new Date('2026-09-01T10:00:00Z')],
+        ] as const) {
+          await repo.recordSearchNoResult({
+            tenantId: 't1',
+            normalizedTerm: 'rolling topic',
+            occurredAt,
+            readerKey,
+          });
+        }
+        expect(await repo.getNoResultSearchTerms('t1', SINCE, 10)).toEqual([
+          { term: 'rolling topic', searches: 1, readers: 1 },
+        ]);
       });
 
       it('gives a bucket recorded without a reader key (stored before the fix) zero readers', async () => {

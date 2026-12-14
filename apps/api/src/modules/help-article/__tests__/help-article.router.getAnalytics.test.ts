@@ -55,12 +55,28 @@ function arm({
   m.articleFeedback.groupBy.mockResolvedValue(
     feedback.map((f) => ({ articleId: f.articleId, helpful: f.helpful, _count: { _all: f.n } }))
   );
-  m.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue(
-    terms.map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }))
+  // The repository pages the terms with take/skip and reads the readers of each page in one query
+  // (one guard row per reader, keyed by the term's prefix, in the order the page came back).
+  let page: typeof terms = [];
+  m.helpArticleSearchNoResultDaily.groupBy.mockReset();
+  m.helpArticleSearchNoResultDaily.groupBy.mockImplementation(
+    async (args: { skip?: number; take: number }) => {
+      const from = args.skip ?? 0;
+      page = terms.slice(from, from + args.take).filter((t) => (t.sum ?? 0) > 0);
+      return terms
+        .slice(from, from + args.take)
+        .map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }));
+    }
   );
-  // Distinct readers per candidate term, asked in the order the terms come back.
-  m.helpArticleAnalyticsDedup.count.mockReset();
-  for (const t of terms) m.helpArticleAnalyticsDedup.count.mockResolvedValueOnce(t.readers ?? 3);
+  m.helpArticleAnalyticsDedup.findMany.mockReset();
+  m.helpArticleAnalyticsDedup.findMany.mockImplementation(
+    async (args: { where: { OR: Array<{ idempotencyKey: { startsWith: string } }> } }) =>
+      args.where.OR.flatMap((o, i) =>
+        Array.from({ length: page[i].readers ?? 3 }, (_, n) => ({
+          idempotencyKey: `${o.idempotencyKey.startsWith}r${n}`,
+        }))
+      )
+  );
   m.helpArticleSearchNoResultDaily.aggregate.mockResolvedValue({
     _sum: { searchCount: searchTotal },
   });
@@ -205,6 +221,17 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
           total: 10,
           helpfulPct: 90,
         },
+        // Most helpful has no majority gate: a2 was found helpful by someone, so it is ranked
+        // (last) here as well as under least helpful.
+        {
+          id: 'a2',
+          title: 'Billing',
+          slug: 'billing',
+          helpful: 1,
+          notHelpful: 3,
+          total: 4,
+          helpfulPct: 25,
+        },
       ]);
       expect(res.leastHelpful).toEqual([
         {
@@ -316,6 +343,45 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
 
       expect(res.topViewed.map((r) => r.id)).toEqual(['a1']);
       expect(res.totals.views).toBe(10);
+    });
+
+    it('still shows 10 terms when the 50 most searched are all ones that may not be shown', async () => {
+      // 60 busy terms typed by one reader each (a name, say), then 12 real topics further down.
+      const unshown = Array.from({ length: 60 }, (_, i) => ({
+        term: `person ${i}`,
+        sum: 500 - i,
+        readers: 1,
+      }));
+      const topics = Array.from({ length: 12 }, (_, i) => ({
+        term: `topic ${String.fromCharCode(97 + i)}`,
+        sum: 100 - i,
+        readers: 4,
+      }));
+      arm({ terms: [...unshown, ...topics] });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 30 });
+
+      expect(res.noResultSearches.map((t) => t.term)).toEqual(
+        topics.slice(0, 10).map((t) => t.term)
+      );
+      const skips = m.helpArticleSearchNoResultDaily.groupBy.mock.calls.map(
+        (c: any[]) => c[0].skip ?? 0
+      );
+      expect(skips).toEqual([0, 50]);
+    });
+
+    it('stops paging when the candidates run out, showing what it found', async () => {
+      arm({
+        terms: [
+          { term: 'topic a', sum: 9, readers: 3 },
+          { term: 'person', sum: 8, readers: 1 },
+        ],
+      });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+      const res = await caller.getAnalytics({ days: 30 });
+      expect(res.noResultSearches).toEqual([{ term: 'topic a', searches: 9 }]);
+      expect(m.helpArticleSearchNoResultDaily.groupBy).toHaveBeenCalledTimes(1);
     });
 
     it('shows at most 10 search terms, reading extra candidates so unshown ones do not crowd them out', async () => {

@@ -200,6 +200,33 @@ describeDb('HelpArticleAnalytics integration (real DB)', () => {
     expect(b).toEqual({ term, searches: 1, readers: 1 });
   });
 
+  it('counts a reader in a window by their latest search, not their first', async () => {
+    const term = 'ifc304 rolling topic';
+    const early = new Date('2026-07-02T10:00:00Z');
+    for (const [readerKey, occurredAt] of [
+      ['w1', early],
+      ['w1', OCCURRED],
+      ['w2', early],
+    ] as const) {
+      await repo.recordSearchNoResult({
+        tenantId: TENANT_A,
+        normalizedTerm: term,
+        occurredAt,
+        readerKey,
+      });
+    }
+    const narrow = new Date('2026-07-20T00:00:00Z');
+    const wide = new Date('2026-07-01T00:00:00Z');
+    const inNarrow = (await repo.getNoResultSearchTerms(TENANT_A, narrow, 100)).find(
+      (t) => t.term === term
+    );
+    const inWide = (await repo.getNoResultSearchTerms(TENANT_A, wide, 100)).find(
+      (t) => t.term === term
+    );
+    expect(inNarrow).toEqual({ term, searches: 1, readers: 1 });
+    expect(inWide).toEqual({ term, searches: 3, readers: 2 });
+  });
+
   it('purges expired dedup guards and out-of-retention aggregates', async () => {
     const now = new Date('2026-07-26T00:00:00Z');
 

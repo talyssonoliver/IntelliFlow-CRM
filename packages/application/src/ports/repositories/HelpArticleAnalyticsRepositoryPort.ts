@@ -7,8 +7,9 @@
  * (`PrismaHelpArticleAnalyticsRepository`).
  *
  * No user id or session is accepted or stored. The one exception is the optional
- * `readerKey` of a no-result search: a one-way hash the API makes from tenant and user,
- * kept only as part of a guard row (with a hash of the term) so distinct readers can be
+ * `readerKey` of a no-result search: a keyed hash (HMAC over tenant, term and user with a
+ * server-only subkey) the API makes, kept only as part of a guard row (with a hash of the term)
+ * so distinct readers can be
  * counted. It expires with the stored terms, after 90 days. Writes are atomic (DB-side
  * increment) and idempotent when the caller supplies an `idempotencyKey`.
  */
@@ -31,7 +32,8 @@ export interface RecordSearchNoResultInput {
   /** Opaque caller-supplied nonce for idempotent retries. */
   idempotencyKey?: string;
   /**
-   * One-way key of the reader (a hash the caller makes; never the user id). Lets the
+   * Keyed hash of the reader AND the term (made by the caller with a server secret; never the
+   * user id, and unrelated across terms). Lets the
    * repository count DISTINCT readers of a term. Absent = the search counts, the reader does not.
    */
   readerKey?: string;
@@ -68,7 +70,10 @@ export interface ArticleFeedbackTotal {
 export interface NoResultSearchTerm {
   term: string;
   searches: number;
-  /** Different readers who searched it in the window; 0 for a bucket stored without reader keys. */
+  /**
+   * Different readers who searched it inside the window (by their latest search, not their
+   * first ever); 0 for a bucket stored without reader keys.
+   */
   readers: number;
 }
 
@@ -99,13 +104,15 @@ export interface HelpArticleAnalyticsRepository {
 
   /**
    * The most frequent no-result search terms of a tenant from `since` on, most
-   * frequent first (ties alphabetical), at most `limit` of them, each with the
-   * number of distinct readers who searched it.
+   * frequent first (ties alphabetical), at most `limit` of them after skipping the first
+   * `offset` (so a caller can page on when the first page holds too few terms it may show),
+   * each with the number of distinct readers whose latest search of it is in the window.
    */
   getNoResultSearchTerms(
     tenantId: string,
     since: Date,
-    limit: number
+    limit: number,
+    offset?: number
   ): Promise<NoResultSearchTerm[]>;
 
   /** Every no-result search of a tenant from `since` on, whatever the term. */

@@ -2,7 +2,8 @@
  * Prisma implementation of HelpArticleAnalyticsRepository (IFC-304 PR A).
  *
  * Privacy-preserving daily aggregates. No user id or session is stored; the only reader
- * trace is a one-way hash inside a reader guard row (see help-analytics-reader-key.ts),
+ * trace is a keyed hash (not derivable from a member id without the server secret) inside a
+ * reader guard row (see help-analytics-reader-key.ts),
  * which expires with the stored terms after 90 days.
  *
  * Atomic + idempotent write model: the counter increment and the idempotency
@@ -33,6 +34,9 @@ import type {
   RecordArticleViewInput,
   RecordSearchNoResultInput,
 } from '@intelliflow/application';
+
+/** A reader guard lives as long as the stored terms: 90 days after the reader's last search. */
+const GUARD_TTL_MS = SEARCH_TERM_RETENTION_DAYS * 24 * 3600 * 1000;
 
 /** Minimal transaction-client shape used by the increment callbacks. */
 type Tx = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
@@ -135,20 +139,22 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
           update: { searchCount: { increment: 1 } },
         });
         if (input.readerKey) {
-          // First search of this term by this reader: one guard row; a repeat is skipped.
+          // One guard row per reader and term. It expires 90 days after the reader's LAST search,
+          // so "searched inside this window" is `expiresAt >= since + 90 days` whatever date their
+          // first search was; a later search moves the expiry forward, never back.
+          const idempotencyKey = readerGuardKey(
+            input.tenantId,
+            input.normalizedTerm,
+            input.readerKey
+          );
+          const expiresAt = new Date((input.occurredAt ?? new Date()).getTime() + GUARD_TTL_MS);
           await tx.helpArticleAnalyticsDedup.createMany({
-            data: [
-              {
-                tenantId: input.tenantId,
-                idempotencyKey: readerGuardKey(
-                  input.tenantId,
-                  input.normalizedTerm,
-                  input.readerKey
-                ),
-                expiresAt: new Date(Date.now() + SEARCH_TERM_RETENTION_DAYS * 24 * 3600 * 1000),
-              },
-            ],
+            data: [{ tenantId: input.tenantId, idempotencyKey, expiresAt }],
             skipDuplicates: true,
+          });
+          await tx.helpArticleAnalyticsDedup.updateMany({
+            where: { tenantId: input.tenantId, idempotencyKey, expiresAt: { lt: expiresAt } },
+            data: { expiresAt },
           });
         }
       }
@@ -202,7 +208,8 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
   async getNoResultSearchTerms(
     tenantId: string,
     since: Date,
-    limit: number
+    limit: number,
+    offset = 0
   ): Promise<NoResultSearchTerm[]> {
     const groups = await this.prisma.helpArticleSearchNoResultDaily.groupBy({
       by: ['normalizedTerm'],
@@ -210,23 +217,30 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
       _sum: { searchCount: true },
       orderBy: [{ _sum: { searchCount: 'desc' } }, { normalizedTerm: 'asc' }],
       take: limit,
+      ...(offset > 0 ? { skip: offset } : {}),
     });
     const terms = groups
       .map((g) => ({ term: g.normalizedTerm, searches: g._sum.searchCount ?? 0 }))
       .filter((g) => g.searches > 0);
-    // Distinct readers of each term: its reader guards created inside the window.
-    return Promise.all(
-      terms.map(async (t) => ({
-        ...t,
-        readers: await this.prisma.helpArticleAnalyticsDedup.count({
-          where: {
-            tenantId,
-            idempotencyKey: { startsWith: readerGuardPrefix(tenantId, t.term) },
-            createdAt: { gte: since },
-          },
-        }),
-      }))
-    );
+    if (terms.length === 0) return [];
+
+    // Distinct readers of each term in the window, from ONE read of their guard rows. A guard
+    // expires 90 days after the reader's latest search, so "searched on or after `since`" is
+    // "expires on or after since + 90 days": a reader whose first search was long ago but who
+    // searched again inside the window still counts.
+    const prefixes = terms.map((t) => readerGuardPrefix(tenantId, t.term));
+    const guards = await this.prisma.helpArticleAnalyticsDedup.findMany({
+      where: {
+        tenantId,
+        expiresAt: { gte: new Date(since.getTime() + GUARD_TTL_MS) },
+        OR: prefixes.map((prefix) => ({ idempotencyKey: { startsWith: prefix } })),
+      },
+      select: { idempotencyKey: true },
+    });
+    return terms.map((t, i) => ({
+      ...t,
+      readers: guards.filter((g) => g.idempotencyKey.startsWith(prefixes[i])).length,
+    }));
   }
 
   async countNoResultSearches(tenantId: string, since: Date): Promise<number> {

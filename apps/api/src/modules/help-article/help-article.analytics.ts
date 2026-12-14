@@ -20,8 +20,10 @@ import type { HelpArticleAnalyticsRepository } from '@intelliflow/application';
 
 const TOP_ARTICLES = 5;
 const TOP_SEARCH_TERMS = 10;
-/** Candidates read so terms that are not shown cannot crowd out the ones that are. */
-const SEARCH_TERM_CANDIDATES = TOP_SEARCH_TERMS * 5;
+/** Terms read per page while looking for ones that may be shown. */
+const SEARCH_TERM_PAGE = 50;
+/** Safety ceiling on pages (5,000 candidate terms); far beyond what a help centre produces. */
+const SEARCH_TERM_MAX_PAGES = 100;
 
 export interface ArticleRef {
   id: string;
@@ -69,7 +71,7 @@ export async function getArticleAnalytics(
   const [views, feedback, terms, searchesWithNoResult] = await Promise.all([
     repo.getViewTotalsByArticle(tenantId, since),
     repo.getFeedbackTotalsByArticle(tenantId, since),
-    repo.getNoResultSearchTerms(tenantId, since, SEARCH_TERM_CANDIDATES),
+    shownTerms(repo, tenantId, since),
     repo.countNoResultSearches(tenantId, since),
   ]);
 
@@ -110,20 +112,39 @@ export async function getArticleAnalytics(
     topViewed,
     mostHelpful: top.map(withArticle),
     leastHelpful: bottom.map(withArticle),
-    noResultSearches: shownTerms(terms),
+    noResultSearches: terms,
   };
 }
 
 /**
- * The terms safe to show: searched by several different readers (a name typed by one person is
- * never shown), and unchanged by today's normalization, so a bucket stored before the rule
- * tightened (a phone number, an address, a look-alike) is never shown either.
+ * The terms safe to show, most searched first: searched by several different readers (a name
+ * typed by one person is never shown), and unchanged by today's normalization, so a bucket stored
+ * before the rule tightened (a phone number, an address, a look-alike) is never shown either.
+ *
+ * Terms are read a page at a time, most searched first, until 10 that may be shown are found or
+ * the terms run out: a run of busy terms that may not be shown (one reader typing a name over and
+ * over) can never push a real topic off the list.
  */
-function shownTerms(
-  terms: ReadonlyArray<{ term: string; searches: number; readers: number }>
-): Array<{ term: string; searches: number }> {
-  return terms
-    .filter((t) => t.readers >= MIN_TERM_READERS_SHOWN && normalizeSearchTerm(t.term) === t.term)
-    .slice(0, TOP_SEARCH_TERMS)
-    .map(({ term, searches }) => ({ term, searches }));
+async function shownTerms(
+  repo: HelpArticleAnalyticsRepository,
+  tenantId: string,
+  since: Date
+): Promise<Array<{ term: string; searches: number }>> {
+  const shown: Array<{ term: string; searches: number }> = [];
+  for (let page = 0; page < SEARCH_TERM_MAX_PAGES; page += 1) {
+    const batch = await repo.getNoResultSearchTerms(
+      tenantId,
+      since,
+      SEARCH_TERM_PAGE,
+      page * SEARCH_TERM_PAGE
+    );
+    for (const t of batch) {
+      if (t.readers >= MIN_TERM_READERS_SHOWN && normalizeSearchTerm(t.term) === t.term) {
+        shown.push({ term: t.term, searches: t.searches });
+        if (shown.length === TOP_SEARCH_TERMS) return shown;
+      }
+    }
+    if (batch.length < SEARCH_TERM_PAGE) break;
+  }
+  return shown;
 }

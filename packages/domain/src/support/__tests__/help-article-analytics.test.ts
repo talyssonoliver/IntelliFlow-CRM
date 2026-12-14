@@ -64,9 +64,9 @@ describe('rankByHelpfulness', () => {
     expect(top[0]).toMatchObject({ helpful: 3, notHelpful: 0, total: 3, helpfulPct: 100 });
   });
 
-  it('orders worst first, and keeps the better half out of the worst list', () => {
+  it('orders worst first and lists only articles that are mostly unhelpful', () => {
     const { bottom } = rankByHelpfulness(rows, 3);
-    expect(bottom.map((r) => r.articleId)).toEqual(['d', 'b']);
+    expect(bottom.map((r) => r.articleId)).toEqual(['d', 'b', 'e']);
     expect(bottom[0]).toMatchObject({ helpful: 0, notHelpful: 4, helpfulPct: 0 });
   });
 
@@ -95,21 +95,28 @@ describe('rankByHelpfulness', () => {
     expect(bottom.map((r) => r.articleId)).toEqual(['allbad2', 'allbad']);
   });
 
-  it('never lists an article in both lists when there are few rows', () => {
-    const { top, bottom } = rankByHelpfulness(rows.slice(0, 2), 5);
-    const topIds = top.map((r) => r.articleId);
-    expect(bottom.every((r) => !topIds.includes(r.articleId))).toBe(true);
-    expect(top.length + bottom.length).toBe(2);
+  it('keeps Most helpful filled when no article has a majority of helpful votes', () => {
+    const { top, bottom } = rankByHelpfulness(
+      [
+        { articleId: 'a', helpful: 4, total: 10 },
+        { articleId: 'b', helpful: 2, total: 10 },
+        { articleId: 'c', helpful: 0, total: 5 },
+      ],
+      5
+    );
+    // Ranked by share among the articles somebody found helpful; c has no helpful vote.
+    expect(top.map((r) => r.articleId)).toEqual(['a', 'b']);
+    expect(bottom.map((r) => r.articleId)).toEqual(['c', 'b', 'a']);
   });
 
-  it('puts a lone article with mostly negative feedback under least helpful, not hidden', () => {
+  it('lists a lone mostly negative article under both questions it answers', () => {
     const { top, bottom } = rankByHelpfulness([{ articleId: 'only', helpful: 1, total: 100 }], 3);
-    expect(top).toEqual([]);
+    expect(top.map((r) => r.articleId)).toEqual(['only']);
     expect(bottom.map((r) => r.articleId)).toEqual(['only']);
     expect(bottom[0]).toMatchObject({ helpful: 1, notHelpful: 99, helpfulPct: 1 });
   });
 
-  it('puts a lone article with mostly positive feedback under most helpful', () => {
+  it('keeps a lone mostly positive article out of Least helpful', () => {
     const { top, bottom } = rankByHelpfulness([{ articleId: 'only', helpful: 99, total: 100 }], 3);
     expect(top.map((r) => r.articleId)).toEqual(['only']);
     expect(bottom).toEqual([]);
@@ -187,6 +194,89 @@ describe('normalizeSearchTerm', () => {
   it('keeps short numbers that are not sensitive', () => {
     // "top 10" — a few digits are not a phone number
     expect(normalizeSearchTerm('top 10 articles')).toBe('top 10 articles');
+  });
+
+  it('catches the mask whatever its case, since case is folded before the check', () => {
+    expect(normalizeSearchTerm('maria lopes [REDACTED]')).toBe('');
+    expect(normalizeSearchTerm('maria lopes [ReDaCtEd]')).toBe('');
+  });
+
+  it('folds a character whose compatibility form is upper case to lower case', () => {
+    // U+210C (black-letter H) has no lower-case form but folds to "H" under NFKC.
+    expect(normalizeSearchTerm('\u210Celp')).toBe('help');
+  });
+
+  describe('is idempotent: normalizing a stored term changes nothing', () => {
+    const tricky = [
+      'Stra\u00DFe',
+      'STRASSE',
+      '\u0130stanbul',
+      'I\u0307stanbul',
+      '\uFF28\uFF25\uFF2C\uFF2C\uFF2F',
+      '\uFB01le \uFB02ow',
+      '\u210Celp \u212Aelvin',
+      '\u01C4 \u01C5 \u01C6',
+      '\u0391\u03A3 \u03A3\u0391',
+      'e\u0301cole',
+      '\u00A0 spaced\u2003 out \u3000 here',
+      '[REDACTED] x',
+      'a\uFF20b',
+      '\uD83D\uDE00'.repeat(70),
+      'a'.repeat(118) + '\uFB01\uFB01',
+      'a'.repeat(119) + '\u00DF',
+      'a'.repeat(119) + 'e\u0301',
+      ' '.repeat(5) + 'x'.repeat(119) + ' y',
+      '\u1E9E ',
+      '\u2126 \u212B',
+    ];
+
+    it.each(tricky.map((t, i) => [i, t]))('tricky input #%i', (_i, input) => {
+      const once = normalizeSearchTerm(input);
+      expect(normalizeSearchTerm(once)).toBe(once);
+      expect(Array.from(once).length).toBeLessThanOrEqual(SEARCH_TERM_MAX_LENGTH);
+    });
+
+    it('holds for many generated strings built from the troublesome characters', () => {
+      const alphabet = [
+        'a',
+        'B',
+        'z',
+        ' ',
+        '\u00A0',
+        '\u00DF',
+        '\u1E9E',
+        '\u0130',
+        '\u0307',
+        '\u0301',
+        '\uFB01',
+        '\uFB03',
+        '\u210C',
+        '\u212A',
+        '\u2126',
+        '\uFF21',
+        '\uFF41',
+        '\uFF20',
+        '\u01C4',
+        '\u01C5',
+        '\u03A3',
+        '\u03C2',
+        '\uD83D\uDE00',
+        '1',
+        '\uFF11',
+        '\u0661',
+        '[',
+        ']',
+      ];
+      let seed = 12345;
+      const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+      for (let n = 0; n < 3000; n += 1) {
+        const len = next() % 140;
+        let s = '';
+        for (let i = 0; i < len; i += 1) s += alphabet[next() % alphabet.length];
+        const once = normalizeSearchTerm(s);
+        expect(normalizeSearchTerm(once), JSON.stringify(s)).toBe(once);
+      }
+    });
   });
 
   it('truncates to the max length', () => {

@@ -16,7 +16,7 @@ function makeMock() {
     helpArticleViewDaily: { groupBy: vi.fn() },
     articleFeedback: { groupBy: vi.fn() },
     helpArticleSearchNoResultDaily: { groupBy: vi.fn(), aggregate: vi.fn() },
-    helpArticleAnalyticsDedup: { count: vi.fn().mockResolvedValue(0) },
+    helpArticleAnalyticsDedup: { findMany: vi.fn().mockResolvedValue([]) },
   };
   const repo = new PrismaHelpArticleAnalyticsRepository(prisma as unknown as PrismaClient);
   return { repo, prisma };

@@ -3,10 +3,13 @@
  *
  * A no-result term is only shown on the dashboard once several DIFFERENT readers
  * searched it, so one person repeating a name never reaches it. To count readers
- * without keeping who they are, the first search of a term by a reader writes one
- * guard row (in the existing dedup table): `reader:<hash of tenant+term>:<reader key>`.
- * The reader key is itself a one-way hash made by the API, so neither the term nor
- * the person can be read back from the key. Guards live exactly as long as stored terms.
+ * without keeping who they are, a reader's searches of a term write one guard row (in
+ * the existing dedup table): `reader:<hash of tenant+term>:<reader key>`. The reader key
+ * is a keyed hash made by the API (HMAC over tenant, term and user, with a subkey derived
+ * from a server-only secret), so it cannot be computed from a member id without that secret,
+ * and the same person has an unrelated key for every term: rows cannot be linked across terms.
+ * The row expires 90 days after the reader's LAST search, as stored terms do, and a later search
+ * moves it forward, so a reader counts in any window they searched in.
  */
 
 import { createHash } from 'node:crypto';

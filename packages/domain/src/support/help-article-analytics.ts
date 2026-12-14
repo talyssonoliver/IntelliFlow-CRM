@@ -47,8 +47,38 @@ function countDecimalDigits(text: string): number {
 const NUMERIC_PII_MIN_DIGITS = 6;
 
 /**
+ * One folding step: lower case, then NFKC (which folds full-width and other look-alike forms
+ * such as '０２０' and '＠' to the plain ones), lower case again (a compatibility form can be
+ * upper case, e.g. U+210C), then collapse whitespace (NFKC can introduce spaces).
+ */
+function foldOnce(text: string): string {
+  return text.toLowerCase().normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** Cut to the stored length by code point (never inside a surrogate pair) and trim the end. */
+function cutToMaxLength(text: string): string {
+  const points = Array.from(text);
+  if (points.length <= SEARCH_TERM_MAX_LENGTH) return text;
+  return points.slice(0, SEARCH_TERM_MAX_LENGTH).join('').trimEnd();
+}
+
+/** Fold until nothing changes, so folding a stored term never changes it again. */
+function foldToFixedPoint(text: string, cut = false): string {
+  let current = text;
+  for (let i = 0; i < 4; i += 1) {
+    let next = foldOnce(current);
+    if (cut) next = cutToMaxLength(next);
+    if (next === current) return next;
+    current = next;
+  }
+  return current;
+}
+
+/**
  * Normalize a raw search string into a safe aggregation key:
- * trim → collapse internal whitespace → lowercase → truncate.
+ * lower case → NFKC → whitespace collapse → checks → truncate. The checks run on the folded
+ * text, so `[REDACTED]`, a full-width `＠` or Arabic-Indic digits are caught whatever their case or
+ * script, and `normalize(normalize(x)) === normalize(x)` (a stored term is its own fixed point).
  *
  * A term that holds an email address or enough digits to be a phone, card or ID
  * number is dropped whole (returns `''`), not masked: masking left the name next
@@ -61,22 +91,15 @@ const NUMERIC_PII_MIN_DIGITS = 6;
 export function normalizeSearchTerm(raw: unknown): string {
   if (typeof raw !== 'string') return '';
 
-  // NFKC folds full-width and other look-alike forms ('０２０', '＠') to the plain ones.
-  let term = raw.normalize('NFKC').trim().replace(/\s+/g, ' ');
-  if (term.length === 0) return '';
+  const folded = foldToFixedPoint(raw);
+  if (folded.length === 0) return '';
 
   // Plain string ops and a single-character counter: no regex backtracking surface.
   // '[redacted]' is what the first version of this rule left behind next to a name: not stored again.
-  if (term.includes('@') || term.includes('[redacted]')) return '';
-  if (countDecimalDigits(term) >= NUMERIC_PII_MIN_DIGITS) return '';
+  if (folded.includes('@') || folded.includes('[redacted]')) return '';
+  if (countDecimalDigits(folded) >= NUMERIC_PII_MIN_DIGITS) return '';
 
-  term = term.toLowerCase();
-
-  if (term.length > SEARCH_TERM_MAX_LENGTH) {
-    term = term.slice(0, SEARCH_TERM_MAX_LENGTH).trimEnd();
-  }
-
-  return term;
+  return foldToFixedPoint(cutToMaxLength(folded), true);
 }
 
 /**
@@ -141,10 +164,16 @@ export interface RankedFeedback extends FeedbackTally {
 }
 
 /**
- * Split articles that have feedback into the better half (`top`, best first) and
- * the worse half (`bottom`, worst first), so one article never appears in both.
- * An article is only "top" if somebody found it helpful and only "bottom" if
- * somebody did not. Ties go to the article with more responses.
+ * Two independent lists, each answering its own question (an article with mixed feedback can
+ * appear in both):
+ *
+ *  - `top` ("Most helpful"): articles somebody found helpful, best share first. There is no
+ *    majority gate, so the list is never empty just because every article has more complaints
+ *    than praise; the percentage next to each article says how good it really is.
+ *  - `bottom` ("Least helpful"): articles with at least as many "not helpful" as "helpful"
+ *    votes, worst share first.
+ *
+ * Ties go to the article with more responses.
  */
 export function rankByHelpfulness(
   rows: readonly FeedbackTally[],
@@ -158,19 +187,13 @@ export function rankByHelpfulness(
       helpfulPct: Math.round((r.helpful / r.total) * 100),
     }));
 
-  const bestFirst = [...ranked].sort(
-    (a, b) => b.helpful / b.total - a.helpful / a.total || b.total - a.total
-  );
-  // "Top" needs more praise than complaints: a lone article with 1 helpful of 100 is a
-  // least-helpful article, not the better half of a list of one.
-  const topPool = bestFirst
-    .slice(0, Math.ceil(bestFirst.length / 2))
-    .filter((r) => r.helpful > 0 && r.helpful >= r.notHelpful);
-  const inTop = new Set(topPool.map((r) => r.articleId));
+  const top = ranked
+    .filter((r) => r.helpful > 0)
+    .sort((a, b) => b.helpful / b.total - a.helpful / a.total || b.total - a.total);
 
-  const bottom = bestFirst
-    .filter((r) => !inTop.has(r.articleId) && r.notHelpful > 0)
+  const bottom = ranked
+    .filter((r) => r.notHelpful > 0 && r.notHelpful >= r.helpful)
     .sort((a, b) => a.helpful / a.total - b.helpful / b.total || b.total - a.total);
 
-  return { top: topPool.slice(0, limit), bottom: bottom.slice(0, limit) };
+  return { top: top.slice(0, limit), bottom: bottom.slice(0, limit) };
 }

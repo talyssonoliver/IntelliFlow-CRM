@@ -7,8 +7,9 @@
  * integration test.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { helpArticleRouter } from '../help-article.router';
+import { helpAnalyticsReaderKey } from '../help-analytics-reader-key';
 import { prismaMock, createTestContext, TEST_UUIDS, generateTestUUID } from '../../../test/setup';
 
 // Return the same prismaMock instead of a real Prisma extension.
@@ -130,15 +131,34 @@ describe('helpArticleRouter.recordSearchNoResult (IFC-304)', () => {
     expect(prismaMock.helpArticleAnalyticsDedup.create).not.toHaveBeenCalled();
   });
 
-  it('records the reader as a one-way key, never the user id, so distinct readers can be counted', async () => {
-    const caller = helpArticleRouter.createCaller(createTestContext());
-    await caller.recordSearchNoResult({ term: 'reset password' });
+  describe('reader key', () => {
+    const SECRET = 'test-field-key-'.padEnd(44, 'x');
+    afterEach(() => vi.unstubAllEnvs());
 
-    const arg = (prismaMock.helpArticleAnalyticsDedup.createMany as ReturnType<typeof vi.fn>).mock
-      .calls[0][0];
-    expect(arg.skipDuplicates).toBe(true);
-    expect(arg.data[0].idempotencyKey).toMatch(/^reader:[0-9a-f]+:[0-9a-f]{32}$/);
-    expect(JSON.stringify(arg)).not.toContain(TEST_UUIDS.user1);
+    it('records the reader as a keyed hash, never the user id, so distinct readers can be counted', async () => {
+      vi.stubEnv('PRISMA_FIELD_ENCRYPTION_KEY', SECRET);
+      const caller = helpArticleRouter.createCaller(createTestContext());
+      await caller.recordSearchNoResult({ term: 'reset password' });
+
+      const arg = (prismaMock.helpArticleAnalyticsDedup.createMany as ReturnType<typeof vi.fn>).mock
+        .calls[0][0];
+      expect(arg.skipDuplicates).toBe(true);
+      expect(arg.data[0].idempotencyKey).toMatch(/^reader:[0-9a-f]{24}:[0-9a-f]{64}$/);
+      expect(arg.data[0].idempotencyKey.split(':')[2]).toBe(
+        helpAnalyticsReaderKey(TEST_UUIDS.tenant, 'reset password', TEST_UUIDS.user1)
+      );
+      expect(JSON.stringify(arg)).not.toContain(TEST_UUIDS.user1);
+    });
+
+    it('records no reader, so the term is never shown, when the server has no secret to key it with', async () => {
+      vi.stubEnv('PRISMA_FIELD_ENCRYPTION_KEY', '');
+      const caller = helpArticleRouter.createCaller(createTestContext());
+      const result = await caller.recordSearchNoResult({ term: 'reset password' });
+
+      expect(result).toEqual({ recorded: true, deduped: false });
+      expect(prismaMock.helpArticleSearchNoResultDaily.upsert).toHaveBeenCalled();
+      expect(prismaMock.helpArticleAnalyticsDedup.createMany).not.toHaveBeenCalled();
+    });
   });
 
   it('silently ignores a term that normalizes to empty', async () => {
