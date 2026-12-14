@@ -50,12 +50,13 @@ describe('valueMatches', () => {
     expect(valueMatches('sw1a1aa', 'SW1A 1AA', 'postcode')).toBe(true);
     expect(valueMatches('(07700) 900-123', '07700 900123', 'phone')).toBe(true);
   });
-  it('accepts a work answer equal to a listed answer once case, punctuation and spacing are folded', () => {
+  it('accepts a work answer equal to a listed answer once case, spacing and a final full stop are folded', () => {
     const accepted = [
       'full rewire and a new consumer unit',
       'a new consumer unit and a full rewire',
     ];
-    expect(valueMatches('Full rewire, and a new consumer unit.', accepted)).toBe(true);
+    expect(valueMatches('Full rewire and a new consumer unit.', accepted)).toBe(true);
+    expect(valueMatches('Full rewire, and a new consumer unit.', accepted)).toBe(false);
     expect(valueMatches('  a NEW consumer unit   and a full rewire ', accepted)).toBe(true);
     expect(valueMatches('Boiler repair', ['boiler repair'], 'work')).toBe(true);
     expect(valueMatches('Boiler repair', 'boiler repair', 'work')).toBe(true);
@@ -103,15 +104,18 @@ describe('valueMatches', () => {
   });
   it('keeps the punctuation inside a number, so a range is not a measurement (round 15)', () => {
     const wardrobe = ['fitted wardrobes roughly 2.4m wide'];
-    expect(valueMatches('Fitted wardrobes, roughly 2.4m wide.', wardrobe)).toBe(true);
+    expect(valueMatches('Fitted wardrobes roughly 2.4m wide.', wardrobe)).toBe(true);
+    expect(valueMatches('Fitted wardrobes, roughly 2.4m wide.', wardrobe)).toBe(false);
     expect(valueMatches('fitted wardrobes roughly 2-4m wide', wardrobe)).toBe(false);
     expect(valueMatches('fitted wardrobes roughly 24m wide', wardrobe)).toBe(false);
     expect(valueMatches('fitted wardrobes roughly 2 4m wide', wardrobe)).toBe(false);
     expect(valueMatches('call 07700 900102', ['call 07700-900102'])).toBe(false);
   });
-  it('reads every dash in a range alike and keeps an operator on a quantity (round 16)', () => {
-    expect(valueMatches('paint 2–4 rooms', ['paint 2-4 rooms'])).toBe(true);
-    expect(valueMatches('paint 2—4 rooms', ['paint 2-4 rooms'])).toBe(true);
+  it('compares the text itself: punctuation inside an answer must match a listed one (rounds 16 and 17)', () => {
+    expect(valueMatches('paint 2–4 rooms', ['paint 2-4 rooms'])).toBe(false);
+    expect(valueMatches('paint 2-4 rooms!', ['paint 2-4 rooms'])).toBe(true);
+    for (const op of ['>=7kW', '> 7kW', '≥7kW', '≤ 7kW', '<=7kW', '7kW+', '~7kW'])
+      expect(valueMatches(`fit a ${op} car charger`, ['fit a 7kW car charger'])).toBe(false);
     expect(valueMatches('fit a 7kW+ car charger', ['fit a 7kW car charger'])).toBe(false);
     expect(valueMatches('fit a 7kW+ car charger', ['fit a 7kW+ car charger'])).toBe(true);
     expect(valueMatches('cut it by 50% please', ['cut it by 50 please'])).toBe(false);

@@ -66,24 +66,24 @@ const ratio = (n: number, d: number): number | null => (d === 0 ? null : n / d);
 const squash = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
 
 /**
- * Case, punctuation and spacing folded: "Full rewire,  and a new unit." is "full rewire and a new unit".
- * Punctuation between two digits stays, so "2.4m" is not "2-4m" or "2 4m" (a range is not a size); every
- * dash reads as "-" ("2–4" is "2-4"), and an operator on a word stays ("7kw+", "50%", "~3m", "<3m").
+ * Case and spacing folded, and a full stop or similar at the very end dropped: "Boiler repair." is
+ * "boiler repair". Nothing else is folded, so a comma, dash, operator or unit inside the answer must
+ * match a listed answer as written ("2.4m" is not "2-4m", ">=7kw" is not "7kw").
  */
-const fold = (v: string): string =>
-  (
-    v
-      .toLowerCase()
-      .replaceAll(/[\u2010-\u2015\u2212]/g, '-')
-      .match(/[<>~]?[a-z0-9]+(?:[.,:/-][0-9][a-z0-9]*)*[+%]?/g) ?? []
-  ).join(' ');
+const SENTENCE_END = new Set(['.', ',', ';', ':', '!', '?', ' ']);
+const fold = (v: string): string => {
+  const s = v.toLowerCase().trim().replaceAll(/\s+/g, ' ');
+  let end = s.length;
+  while (end > 0 && SENTENCE_END.has(s[end - 1])) end -= 1;
+  return s.slice(0, end);
+};
 
 /**
  * A returned value matches the stated one. Phone and postcode must be equal once whitespace and
  * punctuation are removed and case is folded (a number that merely contains the stated one is
  * wrong). The work must equal one of the accepted answers listed for the mail (the email's own
- * phrase, then clear variants such as reordered jobs) once case, punctuation and spacing are
- * folded: nothing else is matched, so a dropped, added, swapped or re-quantified job is wrong.
+ * phrase, then clear variants such as reordered jobs) once case, spacing and a final full stop are
+ * folded (see fold): nothing else is matched, so a dropped, added, swapped or re-quantified job is wrong.
  */
 export function valueMatches(
   got: string | null | undefined,
