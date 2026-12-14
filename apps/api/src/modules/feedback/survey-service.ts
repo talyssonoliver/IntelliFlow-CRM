@@ -59,11 +59,12 @@ export type SurveyTrigger = 'MANUAL' | 'DEAL_WON' | 'TICKET_RESOLVED';
 export const SURVEY_THROTTLE_DAYS = 30;
 const MS_PER_DAY = 86_400_000;
 export const COMMENT_MAX_LENGTH = 2000;
-/** The claim transaction only waits on the per-contact and per-address locks. */
+/** The claim transaction only waits on the per-contact lock. */
 const SEND_TRANSACTION = { timeout: 15_000, maxWait: 10_000 } as const;
 /**
  * A claimed survey that the provider has not confirmed counts against the throttle only this long.
- * After it the claim is stale (a crash between the two steps): it is ignored and swept.
+ * After it the claim is stale (a crash between the two steps) and no longer counts. It is never
+ * expired: if the email did go out, its link keeps working until its own expiry.
  */
 export const SURVEY_CLAIM_MS = 10 * 60_000;
 
@@ -112,11 +113,6 @@ function isErasedAddress(email: string | null | undefined): boolean {
   return !!email && email.toLowerCase().endsWith(`@${ERASED_EMAIL_DOMAIN}`);
 }
 
-/** One lock per tenant and address: a send and an unsubscribe for it never overlap. */
-function surveyLockKey(tenantId: string, email: string): string {
-  return `feedback-survey:${tenantId}:${normalizeSubjectEmail(email)}`;
-}
-
 /**
  * A data subject who asked for processing to be restricted (or an erased record) gets no survey.
  * The same register the scoring, drafting and duplicate checks read. A failed check counts as
@@ -154,13 +150,11 @@ async function hasUnsubscribed(
 /**
  * Creates the survey row (token hash and expiry only) and emails the link.
  *
- * Two steps. First one short transaction, under a lock for the tenant and address, checks the
- * opt-out and the throttle and commits the row as SENT: an unsubscribe is serialized with that
- * check (a later send sees it) and is never held behind the mail provider. Then the email goes
- * out. The row is committed before the provider is called, so a link that was emailed always
- * resolves. Only when the provider refuses the message is the row put back to PENDING (link
- * expired, throttle released).
- */
+ * Two steps. First one short transaction, under a per-contact lock, checks the opt-out and the
+ * throttle and commits the row as a CLAIM (PENDING with sendingAt, no sentAt): a link that was
+ * emailed always resolves, and nothing counts as sent yet. Then the opt-out is read again, the
+ * email goes out, and only after the provider accepts is the row SENT. An unsubscribe takes no lock
+ * and is never held behind a send. */
 export async function createAndSendSurvey(
   db: SurveyDb,
   sender: SurveyEmailSender,
@@ -190,7 +184,6 @@ export async function createAndSendSurvey(
 
   const token = generateSurveyToken();
   const unsubscribeToken = generateSurveyToken();
-  const addressLock = surveyLockKey(input.tenantId, email);
   const contactLock = `feedback-survey:${input.tenantId}:contact:${contact.id}`;
 
   // Built before anything is written: a link that cannot be built (APP_URL missing in production)
@@ -205,15 +198,9 @@ export async function createAndSendSurvey(
   });
 
   const claim = await db.$transaction(async (tx) => {
-    // Always the same order (contact, then address), so two sends cannot deadlock.
+    // Only sends to one contact share this lock. An unsubscribe takes no lock at all.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${contactLock}, 0))`;
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${addressLock}, 0))`;
     if (await hasUnsubscribed(tx, input.tenantId, email)) return 'unsubscribed' as const;
-    // Claims nobody confirmed (a crash between claim and hand-off) stop counting and stop working.
-    await tx.feedbackSurvey.updateMany({
-      where: staleClaims(input.tenantId, contact.id, now),
-      data: { sendingAt: null, tokenExpiresAt: now },
-    });
     // Two triggers at the same moment (a ticket closed while a deal is won, two bulk calls) queue
     // on the lock, so the second sees the first's committed claim and is throttled.
     if (input.throttle && (await hasRecentSurvey(tx, input.tenantId, contact.id, now))) {
@@ -248,7 +235,6 @@ export async function createAndSendSurvey(
     claimId: claim.id,
     tenantId: input.tenantId,
     email,
-    addressLock,
     message,
     now,
   });
@@ -259,28 +245,25 @@ export async function createAndSendSurvey(
   return { ok: true, surveyId: claim.id, delivered: outcome === 'sent' };
 }
 
-/** Rows claimed for a send that nobody confirmed within SURVEY_CLAIM_MS. */
-function staleClaims(tenantId: string, contactId: string, now: Date) {
-  return {
-    tenantId,
-    contactId,
-    status: 'PENDING' as const,
-    tokenUsedAt: null,
-    sendingAt: { lt: new Date(now.getTime() - SURVEY_CLAIM_MS) },
-  };
-}
-
 /** Only a row still in the claimed state: never one that was answered or already confirmed. */
 function stillClaimed(id: string, tenantId: string) {
   return { id, tenantId, status: 'PENDING' as const, tokenUsedAt: null, sendingAt: { not: null } };
 }
 
+const CONFIRM_ATTEMPTS = 3;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
- * The hand-off to the mail provider, serialised with an unsubscribe for the same address: it takes
- * the address lock, re-checks the opt-out, and only then calls the provider, so an unsubscribe that
- * committed after the claim cancels the send and one that arrives later waits for it.
- * A provider refusal releases the claim with a compare-and-set on the claimed state, so an answer
- * that arrived meanwhile (the provider delivered, then reported a timeout) is never overwritten.
+ * The hand-off to the mail provider. The opt-out is read again just before the provider is called
+ * (an unsubscribe that committed after the claim cancels the send). It is saved at once and never
+ * waits on a send: an unsubscribe takes no lock, so one that lands after this check can still be
+ * followed by one email, and the next send is refused.
+ *
+ * Once the provider accepts, the confirm write is retried in fresh statements. A claim that is
+ * never confirmed is not swept: its link keeps working until its own expiry. A refusal releases the
+ * claim with a compare-and-set on the claimed state, so an answer that arrived meanwhile (the
+ * provider delivered, then reported a timeout) is never overwritten, and a survey that has been
+ * answered is reported as delivered.
  */
 async function handOff(
   db: SurveyDb,
@@ -289,51 +272,60 @@ async function handOff(
     claimId: string;
     tenantId: string;
     email: string;
-    addressLock: string;
     message: Parameters<SurveyEmailSender['sendEmail']>[0];
     now: Date;
   }
 ): Promise<'sent' | 'failed' | 'unsubscribed'> {
   const { claimId, tenantId, now } = args;
-  const confirm = (client: Pick<PrismaClient, 'feedbackSurvey'>) =>
-    client.feedbackSurvey.updateMany({
-      where: stillClaimed(claimId, tenantId),
-      data: { status: 'SENT', sentAt: now },
-    });
-  const release = (client: Pick<PrismaClient, 'feedbackSurvey'>) =>
-    client.feedbackSurvey.updateMany({
+  const release = () =>
+    db.feedbackSurvey.updateMany({
       where: stillClaimed(claimId, tenantId),
       data: { sendingAt: null, tokenExpiresAt: now },
     });
-  let accepted = false;
-  try {
-    return await db.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${args.addressLock}, 0))`;
-      if (await hasUnsubscribed(tx, tenantId, args.email)) {
-        await release(tx);
-        return 'unsubscribed' as const;
-      }
-      try {
-        accepted = !(await sender.sendEmail(args.message)).isFailure;
-      } catch {
-        accepted = false;
-      }
-      // The raw token is never logged.
-      await (accepted ? confirm(tx) : release(tx));
-      return accepted ? ('sent' as const) : ('failed' as const);
-    }, SEND_TRANSACTION);
-  } catch (err) {
-    // The transaction itself failed (lock wait, commit). If the provider already accepted the
-    // message the claimed link keeps working and the stale-claim sweep tidies the row later; if it
-    // did not, release the claim best-effort (a failure here is covered by the same sweep).
-    console.warn('[feedback-survey] Survey hand-off transaction failed', {
-      accepted,
-      error: err instanceof Error ? err.name : 'unknown',
-    });
-    if (accepted) return 'sent';
-    await release(db).catch(() => undefined);
-    return 'failed';
+  if (await hasUnsubscribed(db, tenantId, args.email)) {
+    await release().catch(() => undefined);
+    return 'unsubscribed';
   }
+  let accepted: boolean;
+  try {
+    accepted = !(await sender.sendEmail(args.message)).isFailure;
+  } catch {
+    accepted = false;
+  }
+  if (accepted) {
+    await confirmAccepted(db, claimId, tenantId, now);
+    return 'sent';
+  }
+  // The raw token is never logged.
+  const released = await release().catch(() => ({ count: 1 }));
+  if (released.count === 0 && (await wasAnswered(db, claimId, tenantId))) return 'sent';
+  return 'failed';
+}
+
+/** SENT with its sentAt, retried: the email is already out, so a blip must not lose the fact. */
+async function confirmAccepted(db: SurveyDb, claimId: string, tenantId: string, now: Date) {
+  for (let attempt = 1; attempt <= CONFIRM_ATTEMPTS; attempt++) {
+    try {
+      await db.feedbackSurvey.updateMany({
+        where: stillClaimed(claimId, tenantId),
+        data: { status: 'SENT', sentAt: now },
+      });
+      return;
+    } catch (err) {
+      console.warn('[feedback-survey] Could not confirm an accepted survey', {
+        attempt,
+        error: err instanceof Error ? err.name : 'unknown',
+      });
+      if (attempt < CONFIRM_ATTEMPTS) await wait(25 * attempt);
+    }
+  }
+}
+
+async function wasAnswered(db: SurveyDb, id: string, tenantId: string): Promise<boolean> {
+  const answered = await db.feedbackSurvey
+    .count({ where: { id, tenantId, tokenUsedAt: { not: null } } })
+    .catch(() => 0);
+  return answered > 0;
 }
 
 // --- Automatic triggers ------------------------------------------------------
@@ -647,15 +639,12 @@ export async function unsubscribeFromSurveys(
   if (!row?.contactEmail) return { status: 'invalid' };
   if (isErasedAddress(row.contactEmail)) return { status: 'invalid' };
   const email = normalizeSubjectEmail(row.contactEmail);
-  const lockKey = surveyLockKey(row.tenantId, email);
-  // Same lock as a send: the opt-out waits for a send in flight and the next send sees it.
-  await db.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
-    await tx.feedbackSurveyOptOut.upsert({
-      where: { tenantId_email: { tenantId: row.tenantId, email } },
-      create: { tenantId: row.tenantId, email },
-      update: {},
-    });
+  // Saved at once: no lock and no wait on a send in flight. The upsert is idempotent on the unique
+  // (tenant, address) key, and every send re-reads the opt-out just before the provider call.
+  await db.feedbackSurveyOptOut.upsert({
+    where: { tenantId_email: { tenantId: row.tenantId, email } },
+    create: { tenantId: row.tenantId, email },
+    update: {},
   });
   return { status: 'ok' };
 }

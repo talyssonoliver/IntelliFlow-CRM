@@ -95,7 +95,7 @@ describeDb('feedback survey send claim (MVP-012)', () => {
     await prisma.feedbackSurvey.deleteMany({ where: { tenantId: TENANT } });
   });
 
-  it('an unsubscribe during the hand-off waits for it, and the next send is refused', async () => {
+  it('an unsubscribe is saved at once even while a send is held open past five seconds', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     let message: Message = {};
@@ -108,19 +108,17 @@ describeDb('feedback survey send claim (MVP-012)', () => {
     };
     const sending = createAndSendSurvey(db(), slow, INPUT);
     await wait(500);
-    let unsubscribed = false;
-    const unsub = unsubscribeFromSurveys(db(), tokenIn(message, '\\?unsubscribe=1')).then((r) => {
-      unsubscribed = true;
-      return r;
+    // Held longer than Prisma's default 5 s transaction timeout: an opt-out that waited on the
+    // send (or on a lock) would fail here.
+    await wait(5500);
+    const started = Date.now();
+    expect(await unsubscribeFromSurveys(db(), tokenIn(message, '\\?unsubscribe=1'))).toEqual({
+      status: 'ok',
     });
-    await wait(500);
-    // The real advisory lock is held by the hand-off: the opt-out has not been written yet.
-    expect(unsubscribed).toBe(false);
-    expect(await prisma.feedbackSurveyOptOut.count({ where: { tenantId: TENANT } })).toBe(0);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(await prisma.feedbackSurveyOptOut.count({ where: { tenantId: TENANT } })).toBe(1);
     release();
     expect(await sending).toMatchObject({ ok: true, delivered: true });
-    expect(await unsub).toEqual({ status: 'ok' });
-    expect(await prisma.feedbackSurveyOptOut.count({ where: { tenantId: TENANT } })).toBe(1);
     const next = { sendEmail: async () => ({ isFailure: false }) };
     expect(await createAndSendSurvey(db(), next, INPUT)).toEqual({
       ok: false,
@@ -128,7 +126,7 @@ describeDb('feedback survey send claim (MVP-012)', () => {
     });
     await prisma.feedbackSurveyOptOut.deleteMany({ where: { tenantId: TENANT } });
     await prisma.feedbackSurvey.deleteMany({ where: { tenantId: TENANT } });
-  });
+  }, 30_000);
 
   it('a provider refusal never turns an answered survey back to PENDING', async () => {
     const refusing = {
@@ -142,7 +140,8 @@ describeDb('feedback survey send claim (MVP-012)', () => {
       },
     };
     const result = await createAndSendSurvey(db(), refusing, INPUT);
-    expect(result).toMatchObject({ ok: true, delivered: false });
+    // Answered, so it reached the customer: not reported as unsent.
+    expect(result).toMatchObject({ ok: true, delivered: true });
     const row = await prisma.feedbackSurvey.findFirstOrThrow({ where: { tenantId: TENANT } });
     expect(row).toMatchObject({ status: 'RESPONDED', score: 9 });
     expect(row.tokenUsedAt).toBeInstanceOf(Date);

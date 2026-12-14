@@ -429,8 +429,8 @@ describe('createAndSendSurvey', () => {
     expect(resolvedDuringSend).toMatchObject({ status: 'ok' });
   });
 
-  it('an unsubscribe that arrives during a slow send waits for the hand-off, then blocks the next send', async () => {
-    const { db, optOuts } = makeDb();
+  it('an unsubscribe during a slow send is saved at once, without a lock or a wait', async () => {
+    const { db, optOuts, raw } = makeDb();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     const slow = {
@@ -446,14 +446,15 @@ describe('createAndSendSurvey', () => {
       NOW
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // The hand-off holds the address lock: the opt-out is serialised with it, not interleaved.
-    const unsub = unsubscribeFromSurveys(db, unsubscribeTokenFrom(slow));
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(optOuts).toHaveLength(0);
+    const locksBefore = raw.$executeRaw.mock.calls.length;
+    const txBefore = raw.$transaction.mock.calls.length;
+    // The provider call is still out: the opt-out must not wait for it, nor take any lock.
+    expect(await unsubscribeFromSurveys(db, unsubscribeTokenFrom(slow))).toEqual({ status: 'ok' });
+    expect(optOuts).toHaveLength(1);
+    expect(raw.$executeRaw.mock.calls.length).toBe(locksBefore);
+    expect(raw.$transaction.mock.calls.length).toBe(txBefore);
     release();
     await sending;
-    expect(await unsub).toEqual({ status: 'ok' });
-    expect(optOuts).toHaveLength(1);
     const next = await createAndSendSurvey(
       db,
       okSender(),
@@ -463,7 +464,25 @@ describe('createAndSendSurvey', () => {
     expect(next).toEqual({ ok: false, reason: 'unsubscribed' });
   });
 
-  it('a failed write after the email was accepted cannot strand the link', async () => {
+  it('retries a failed confirm write after the provider accepted, so the survey is SENT', async () => {
+    const { db, surveys, raw } = makeDb();
+    const original = raw.feedbackSurvey.updateMany.getMockImplementation()!;
+    let failures = 2;
+    raw.feedbackSurvey.updateMany.mockImplementation(async (args: any) => {
+      if (args.where?.id && args.where.sendingAt && failures-- > 0) throw new Error('db blip');
+      return original(args);
+    });
+    const result = await createAndSendSurvey(
+      db,
+      okSender(),
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL' },
+      NOW
+    );
+    expect(result).toMatchObject({ ok: true, delivered: true });
+    expect(surveys[0]).toMatchObject({ status: 'SENT', sentAt: NOW });
+  });
+
+  it('an accepted email whose confirm kept failing still has a working link after a later send', async () => {
     const { db, surveys, raw } = makeDb();
     failHandOffWrites(raw);
     const sender = okSender();
@@ -475,7 +494,22 @@ describe('createAndSendSurvey', () => {
     );
     expect(result).toMatchObject({ ok: true, delivered: true });
     expect(surveys[0]).toMatchObject({ status: 'PENDING' });
-    expect(await lookupPublicSurvey(db, tokenFrom(sender), NOW)).toMatchObject({ status: 'ok' });
+    const link = tokenFrom(sender);
+    expect(await lookupPublicSurvey(db, link, NOW)).toMatchObject({ status: 'ok' });
+    // More than ten minutes later another send to the same contact must not touch the old link.
+    const later = new Date(NOW.getTime() + 30 * 60_000);
+    await createAndSendSurvey(
+      db,
+      okSender(),
+      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL', throttle: true },
+      later
+    );
+    expect(surveys[0].tokenExpiresAt.getTime()).toBe(NOW.getTime() + 14 * DAY);
+    expect(await submitPublicSurvey(db, { token: link, score: 9 }, later)).toEqual({
+      status: 'ok',
+    });
+    // The answer counts as a sent survey.
+    expect(surveys[0]).toMatchObject({ status: 'RESPONDED', sentAt: NOW });
   });
 
   it('never writes the raw token to the console', async () => {
@@ -566,16 +600,16 @@ describe('send claim: a survey counts as sent only after the provider accepted i
     expect(await queueAutoSurvey(db, okSender(), trigger, later)).toBe('queued');
   });
 
-  it('a stale unconfirmed claim is swept: its link expires so it cannot be answered later', async () => {
+  it('a stale unconfirmed claim stops counting against the throttle but is never expired', async () => {
     const { db, surveys, raw } = makeDb();
     const failing = { sendEmail: vi.fn(async () => ({ isFailure: true })) };
     const original = failHandOffWrites(raw);
     await createAndSendSurvey(db, failing, input, NOW);
     raw.feedbackSurvey.updateMany.mockImplementation(original);
     const later = new Date(NOW.getTime() + 3 * 60 * 60_000);
-    await createAndSendSurvey(db, okSender(), { ...input, throttle: true }, later);
-    expect(surveys[0].tokenExpiresAt.getTime()).toBeLessThanOrEqual(later.getTime());
-    expect(surveys[0].sendingAt ?? null).toBeNull();
+    const again = await createAndSendSurvey(db, okSender(), { ...input, throttle: true }, later);
+    expect(again).toMatchObject({ ok: true });
+    expect(surveys[0].tokenExpiresAt.getTime()).toBe(NOW.getTime() + 14 * DAY);
   });
 
   it('a provider refusal never overwrites an answer that arrived while the send was out', async () => {
@@ -592,7 +626,8 @@ describe('send claim: a survey counts as sent only after the provider accepted i
       }),
     };
     const result = await createAndSendSurvey(db, refusing, input, NOW);
-    expect(result).toMatchObject({ ok: true, delivered: false });
+    // The customer answered, so the survey reached them: staff must not be told to send it again.
+    expect(result).toMatchObject({ ok: true, delivered: true });
     expect(surveys[0]).toMatchObject({ status: 'RESPONDED', score: 9 });
     expect(surveys[0].tokenUsedAt).toBeTruthy();
     expect(surveys[0].tokenExpiresAt.getTime()).toBeGreaterThan(NOW.getTime());
@@ -601,13 +636,13 @@ describe('send claim: a survey counts as sent only after the provider accepted i
 
   it('an opt-out committed between the claim and the hand-off stops the send and frees the claim', async () => {
     const { db, surveys, optOuts, raw } = makeDb({ enabled: true });
-    const real = raw.$transaction.getMockImplementation()!;
-    let calls = 0;
-    raw.$transaction.mockImplementation((fn: any) => {
-      calls += 1;
-      // The claim is call 1; an older link unsubscribes right before the hand-off (call 2).
-      if (calls === 2) optOuts.push({ tenantId: TENANT_A, email: 'mara@example.invalid' });
-      return real(fn);
+    const realCheck = raw.feedbackSurveyOptOut.findFirst.getMockImplementation()!;
+    let checks = 0;
+    raw.feedbackSurveyOptOut.findFirst.mockImplementation(async (args: any) => {
+      checks += 1;
+      // Check 1 is the claim's; an older link unsubscribes right before the hand-off check (2).
+      if (checks === 2) optOuts.push({ tenantId: TENANT_A, email: 'mara@example.invalid' });
+      return realCheck(args);
     });
     const sender = okSender();
     const result = await createAndSendSurvey(db, sender, input, NOW);
