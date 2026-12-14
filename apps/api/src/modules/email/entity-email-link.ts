@@ -73,14 +73,20 @@ export async function linkSentToEntity(
     // As "Log to contact" refuses it: the mail stays sent, only the link is left out.
     const restriction = await restrictionReader(c as never).status(c.tenant.tenantId, address);
     if (restriction.restricted) return;
+    // The timeline dates the mail by when it was sent: the times the sender stored, not now.
+    const stored: { sentAt: Date | null; createdAt: Date } | null =
+      await c.prismaWithTenant.emailRecord.findFirst({
+        where: { id: result.id, tenantId: c.tenant.tenantId },
+        select: { sentAt: true, createdAt: true },
+      });
     const now = new Date();
     await linkParty(
       c,
       {
         id: result.id,
         subject: message.subject,
-        sentAt: now,
-        createdAt: now,
+        sentAt: stored?.sentAt ?? null,
+        createdAt: stored?.createdAt ?? now,
         userId: c.tenant.userId,
       },
       {

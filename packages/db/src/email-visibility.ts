@@ -123,10 +123,19 @@ export async function loggedPersonalMailIds(
   db: MailVisibilityDb,
   viewer: MailViewer,
   /** Only these mail ids matter (a single-mail read): keeps the lookup, and the list, to them. */
-  only?: readonly string[]
+  only?: readonly string[],
+  /**
+   * One lead's page: look up only the mail logged to that lead. Without it the newest
+   * LOGGED_PERSONAL_MAIL_ID_CAP of every lead the viewer can see share the cap, and a lead's own
+   * older mail could be left out of its own history.
+   */
+  scope?: { leadId?: string }
 ): Promise<string[]> {
   if (only && only.length === 0) return [];
   const among = only ? Prisma.sql`AND e.id IN (${Prisma.join([...only])})` : Prisma.empty;
+  const ofLead = scope?.leadId
+    ? Prisma.sql`AND e.metadata ->> 'leadId' = ${scope.leadId}`
+    : Prisma.empty;
   const logged = loggedToVisibleSql(viewer, Prisma.sql`e`);
   const rows = await db.$queryRaw<{ id: string }[]>(Prisma.sql`
     SELECT e.id
@@ -137,6 +146,7 @@ export async function loggedPersonalMailIds(
         OR (e."mailboxId" IS NULL
             AND (e."userId" IS NOT NULL OR e.metadata ->> 'mailboxOwnerId' IS NOT NULL)))
       ${among}
+      ${ofLead}
       AND ${logged}
     ORDER BY e."createdAt" DESC
     LIMIT ${LOGGED_PERSONAL_MAIL_ID_CAP}`);
@@ -266,9 +276,10 @@ export function isTeamVisibleEmail(row: TeamMailRow, ctx: TeamMailContext): bool
 export async function visibleEmailWhere(
   db: MailVisibilityDb,
   viewer: MailViewer,
-  only?: readonly string[]
+  only?: readonly string[],
+  scope?: { leadId?: string }
 ) {
-  return emailVisibilityWhere(viewer.userId, await loggedPersonalMailIds(db, viewer, only));
+  return emailVisibilityWhere(viewer.userId, await loggedPersonalMailIds(db, viewer, only, scope));
 }
 
 /**

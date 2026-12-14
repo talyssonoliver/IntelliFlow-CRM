@@ -95,6 +95,42 @@ describe('loggedPersonalMailIds bound', () => {
   });
 });
 
+describe('loggedPersonalMailIds scoped to one lead', () => {
+  const capture = () => {
+    const seen: { values: unknown[]; strings: string[] }[] = [];
+    const db = {
+      $queryRaw: async (query: { values: unknown[]; strings: string[] }) => {
+        seen.push(query);
+        return [{ id: 'm1' }];
+      },
+    };
+    return { seen, db };
+  };
+
+  it('looks up only the mail logged to that lead, so other leads cannot use up the cap', async () => {
+    const { seen, db } = capture();
+    await loggedPersonalMailIds(db as never, { tenantId: 'T', userId: 'U' }, undefined, {
+      leadId: 'lead-1',
+    });
+    expect(seen[0].values).toContain('lead-1');
+    expect(seen[0].strings.join(' ')).toContain("e.metadata ->> 'leadId' =");
+  });
+
+  it('adds no lead condition when no lead is named', async () => {
+    const { seen, db } = capture();
+    await loggedPersonalMailIds(db as never, { tenantId: 'T', userId: 'U' });
+    expect(seen[0].strings.join(' ')).not.toContain("e.metadata ->> 'leadId' =");
+  });
+
+  it('is passed through by visibleEmailWhere', async () => {
+    const { seen, db } = capture();
+    await visibleEmailWhere(db as never, { tenantId: 'T', userId: 'U' }, undefined, {
+      leadId: 'lead-2',
+    });
+    expect(seen[0].values).toContain('lead-2');
+  });
+});
+
 describe('visibleEmailWhere and the people scope', () => {
   it('looks the logged ids up and folds them into the where', async () => {
     const db = { $queryRaw: async () => [{ id: 'm1' }] };

@@ -520,7 +520,10 @@ export const inboundEmailRouter = createTRPCRouter({
 
       // Register #64: the rows AND the total only count mail this user may read. The logged-mail
       // id list this adds is capped (LOGGED_PERSONAL_MAIL_ID_CAP, newest first, fails closed).
-      where.AND = [...(where.AND ?? []), await visibleMail(ctx)];
+      where.AND = [
+        ...(where.AND ?? []),
+        await visibleMail(ctx, undefined, { leadId: input.leadId }),
+      ];
 
       const [emails, total] = await Promise.all([
         (ctx as any).prisma.emailRecord.findMany({

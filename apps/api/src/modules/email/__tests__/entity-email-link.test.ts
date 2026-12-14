@@ -54,6 +54,32 @@ describe('linkSentToEntity (PG-084)', () => {
     });
   });
 
+  it('dates the timeline entry with when the mail was sent, not when it was linked', async () => {
+    const sentAt = new Date('2026-12-14T09:00:00.000Z');
+    (prismaMock.emailRecord.findFirst as any).mockResolvedValue({
+      contactId: null,
+      metadata: {},
+      sentAt,
+      createdAt: new Date('2026-12-14T08:59:58.000Z'),
+    });
+    await linkSentToEntity(ctx(), { leadId: LEAD }, message, sent);
+    expect((prismaMock.leadActivity.create as any).mock.calls[0][0].data.timestamp).toEqual(sentAt);
+  });
+
+  it('falls back to the mail created time when it has no sent time yet', async () => {
+    const createdAt = new Date('2026-12-14T08:59:58.000Z');
+    (prismaMock.emailRecord.findFirst as any).mockResolvedValue({
+      contactId: null,
+      metadata: {},
+      sentAt: null,
+      createdAt,
+    });
+    await linkSentToEntity(ctx(), { leadId: LEAD }, message, sent);
+    expect((prismaMock.leadActivity.create as any).mock.calls[0][0].data.timestamp).toEqual(
+      createdAt
+    );
+  });
+
   it('links mail sent to the contact through the contact id', async () => {
     await linkSentToEntity(ctx(), { contactId: CONTACT }, message, sent);
 
