@@ -178,9 +178,9 @@ export default function FeedbackAnalyticsPage() {
           <button
             type="button"
             onClick={() => {
-              // Whichever request failed is asked again.
-              if (summaryFailed) summary.refetch();
-              if (comments.isError) comments.refetch();
+              // Whichever request failed is asked again; a new failure shows through the query state.
+              if (summaryFailed) summary.refetch().catch(() => undefined);
+              if (comments.isError) comments.refetch().catch(() => undefined);
             }}
             className="rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-accent"
           >
