@@ -3,14 +3,14 @@
  *
  * The Files card on the deal page: the deal's stored files, and an Upload action that sends the
  * chosen file to `opportunity.attachFile` (virus scan, storage and the tenant's document policies
- * run on the server). Each stored file links to its document page.
+ * run on the server). Each stored file opens through a deal-scoped link (opportunity.fileUrl), so it
+ * works on a plan with no LEGAL module, whose document page the file used to link to.
  */
 
 'use client';
 
 import * as React from 'react';
 import { useRef } from 'react';
-import Link from 'next/link';
 import { Card, Skeleton, EmptyState, toast } from '@intelliflow/ui';
 import { DEAL_FILE_MAX_BYTES } from '@intelliflow/validators/opportunity';
 import { api } from '@/lib/api';
@@ -49,7 +49,12 @@ type DealFileRow = {
 function DealFilesList({
   files,
   timezone,
-}: Readonly<{ files: readonly DealFileRow[]; timezone: string }>) {
+  onOpen,
+}: Readonly<{
+  files: readonly DealFileRow[];
+  timezone: string;
+  onOpen: (file: DealFileRow) => void;
+}>) {
   return (
     <ul className="space-y-3">
       {files.map((file) => (
@@ -64,15 +69,16 @@ function DealFilesList({
             </p>
           </div>
           {file.url?.startsWith('/') && (
-            <Link
-              href={file.url}
+            <button
+              type="button"
+              onClick={() => onOpen(file)}
               aria-label={`Open ${file.name}`}
               className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-ds-primary"
             >
               <span className="material-symbols-outlined text-xl" aria-hidden="true">
                 open_in_new
               </span>
-            </Link>
+            </button>
           )}
         </li>
       ))}
@@ -100,6 +106,22 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
       toast({ title: 'Upload failed', description: err.message, variant: 'destructive' });
     },
   });
+
+  const onOpen = async (file: DealFileRow) => {
+    try {
+      const { url } = await utils.opportunity.fileUrl.fetch({
+        opportunityId: dealId,
+        fileId: file.id,
+      });
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch {
+      toast({
+        title: 'Could not open the file',
+        description: 'Try again in a moment.',
+        variant: 'destructive',
+      });
+    }
+  };
 
   const onPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -165,8 +187,8 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
           <Skeleton className="h-10 w-full" />
         </div>
       )}
-      {!isLoading && isError && (!files || files.length === 0) && (
-        <div role="alert" className="flex items-center justify-between gap-3 text-sm">
+      {!isLoading && isError && (
+        <div role="alert" className="mb-3 flex items-center justify-between gap-3 text-sm">
           <p className="text-destructive">Could not load the files.</p>
           <button
             type="button"
@@ -178,7 +200,7 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
         </div>
       )}
       {!isLoading && files && files.length > 0 && (
-        <DealFilesList files={files} timezone={timezone} />
+        <DealFilesList files={files} timezone={timezone} onOpen={onOpen} />
       )}
       {!isLoading && !isError && (!files || files.length === 0) && (
         <EmptyState entity="files" showCta={false} className="py-2" />

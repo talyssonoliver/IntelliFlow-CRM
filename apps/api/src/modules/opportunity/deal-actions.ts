@@ -14,6 +14,7 @@ import {
   addDealProductSchema,
   dealLineAmounts,
   attachDealFileSchema,
+  dealFileLinkSchema,
   opportunityFilesQuerySchema,
   DEAL_FILE_MAX_BYTES,
 } from '@intelliflow/validators/opportunity';
@@ -21,6 +22,7 @@ import { tenantProcedure } from '../../trpc';
 import { getTenantContext } from '../../security/tenant-context';
 import { getAuditLogger } from '../../security/audit-logger';
 import type { Context } from '../../context';
+import type { Container } from '../../container';
 import { enqueueDocumentProcessing } from '../documents/upload.router';
 import { loadDocumentAutomation, normalizeFilename } from '../legal/document-automation';
 import {
@@ -30,6 +32,9 @@ import {
 } from '../legal/document-policies';
 
 const NAME_MAX = 200;
+const FILE_LINK_SECONDS = 3600;
+/** A deal file's stored link: the page of the document the upload went into. */
+const STORED_DOCUMENT_LINK = /^\/documents\/([A-Za-z0-9_-]+)$/;
 const COPY_SUFFIX = ' (copy)';
 
 type DealFileType = 'PDF' | 'DOC' | 'DOCX' | 'XLS' | 'XLSX' | 'IMAGE' | 'OTHER';
@@ -94,11 +99,21 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
     return { id, archivedAt: deal.archivedAt };
   }
 
+  // Only a deal still in the state this request read: when two requests race, one write matches
+  // and the other must not overwrite the first one's timestamp.
   const { count } = await prismaWithTenant.opportunity.updateMany({
-    where,
+    where: { ...where, archivedAt: archivedAt === null ? { not: null } : null },
     data: { archivedAt },
   });
-  if (count === 0) throw notFound(id);
+  if (count === 0) {
+    // Lost the race, or the deal was deleted: answer with what is stored now.
+    const current = await prismaWithTenant.opportunity.findFirst({
+      where,
+      select: { id: true, archivedAt: true },
+    });
+    if (!current) throw notFound(id);
+    return { id, archivedAt: current.archivedAt };
+  }
 
   logDealAction(ctx, tenant.tenantId, tenant.userId, id, archivedAt ? 'archive' : 'unarchive', {});
   return { id, archivedAt };
@@ -230,6 +245,34 @@ export const dealActionProcedures = {
       where: { opportunityId: input.opportunityId, tenantId: tenant.tenantId },
       orderBy: { uploadedAt: 'desc' },
     });
+  }),
+
+  /**
+   * A short-lived link to open or download one of the deal's files. It works on CORE_CRM alone:
+   * the document page behind the stored link needs the LEGAL module, which a Starter workspace
+   * does not have. The file must belong to this tenant and be attached to this deal, and its
+   * stored document must be in this tenant too.
+   */
+  fileUrl: tenantProcedure.input(dealFileLinkSchema).query(async ({ ctx, input }) => {
+    const { tenant, prismaWithTenant } = getTenantContext(ctx);
+    const missing = () => new TRPCError({ code: 'NOT_FOUND', message: 'File not found' });
+
+    const file = await prismaWithTenant.dealFile.findFirst({
+      where: { id: input.fileId, opportunityId: input.opportunityId, tenantId: tenant.tenantId },
+      select: { id: true, url: true },
+    });
+    const documentId = file?.url ? STORED_DOCUMENT_LINK.exec(file.url)?.[1] : undefined;
+    if (!documentId) throw missing();
+
+    const document = await prismaWithTenant.caseDocument.findFirst({
+      where: { id: documentId, tenantId: tenant.tenantId },
+      select: { id: true, storageKey: true },
+    });
+    if (!document) throw missing();
+
+    const { storageService } = ctx.container!.get<Container['adapters']>('adapters');
+    const url = await storageService.getSignedUrl(document.storageKey, FILE_LINK_SECONDS);
+    return { url, expiresAt: new Date(Date.now() + FILE_LINK_SECONDS * 1000).toISOString() };
   }),
 
   /**

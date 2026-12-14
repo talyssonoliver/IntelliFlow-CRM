@@ -215,6 +215,9 @@ export const DEAL_FILE_MAX_BYTES = 10 * 1024 * 1024;
 
 export const opportunityFilesQuerySchema = z.object({ opportunityId: idSchema });
 
+/** Open one stored file of a deal: the file must be attached to that deal. */
+export const dealFileLinkSchema = z.object({ opportunityId: idSchema, fileId: idSchema });
+
 export const attachDealFileSchema = z.object({
   opportunityId: idSchema,
   filename: z.string().trim().min(1).max(255),

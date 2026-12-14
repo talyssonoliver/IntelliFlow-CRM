@@ -4,6 +4,7 @@ import {
   dealLineAmounts,
   attachDealFileSchema,
   dealActionSchema,
+  dealFileLinkSchema,
   opportunityFilesQuerySchema,
   opportunityQuerySchema,
   DEAL_FILE_MAX_BYTES,
@@ -58,6 +59,11 @@ describe('deal action schemas (PG-074)', () => {
     it('the file limit is 10 MB and the files query takes a deal id', () => {
       expect(DEAL_FILE_MAX_BYTES).toBe(10 * 1024 * 1024);
       expect(opportunityFilesQuerySchema.safeParse({ opportunityId: ID }).success).toBe(true);
+    });
+
+    it('opening a file takes the deal id and the file id', () => {
+      expect(dealFileLinkSchema.safeParse({ opportunityId: ID, fileId: ID }).success).toBe(true);
+      expect(dealFileLinkSchema.safeParse({ opportunityId: ID }).success).toBe(false);
     });
   });
 

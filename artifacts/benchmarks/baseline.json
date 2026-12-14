@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-13T22:56:55.553Z",
+  "timestamp": "2026-12-14T00:21:18.652Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -3494,7 +3494,7 @@
   },
   "validators_inventory": {
     "total_validators": 76,
-    "total_schemas": 706,
+    "total_schemas": 707,
     "by_complexity": {
       "complex": 39,
       "moderate": 27,
@@ -3580,14 +3580,14 @@
         "complexity": "complex"
       },
       {
-        "name": "experiment",
-        "file": "experiment.ts",
-        "schemas": 17,
+        "name": "opportunity",
+        "file": "opportunity.ts",
+        "schemas": 18,
         "complexity": "complex"
       },
       {
-        "name": "opportunity",
-        "file": "opportunity.ts",
+        "name": "experiment",
+        "file": "experiment.ts",
         "schemas": 17,
         "complexity": "complex"
       },

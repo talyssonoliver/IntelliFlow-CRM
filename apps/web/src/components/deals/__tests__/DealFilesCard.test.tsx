@@ -9,6 +9,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 const mockMutate = vi.fn();
 const mockInvalidateFiles = vi.fn();
 const mockToast = vi.fn();
+const mockFetchFileUrl = vi.fn();
 let capturedConfig: {
   onSuccess?: () => unknown;
   onError?: (err: { message: string }) => void;
@@ -33,7 +34,12 @@ vi.mock('@/lib/api', () => ({
         },
       },
     },
-    useUtils: () => ({ opportunity: { listFiles: { invalidate: mockInvalidateFiles } } }),
+    useUtils: () => ({
+      opportunity: {
+        listFiles: { invalidate: mockInvalidateFiles },
+        fileUrl: { fetch: mockFetchFileUrl },
+      },
+    }),
   },
 }));
 
@@ -89,15 +95,17 @@ describe('DealFilesCard', () => {
     expect(screen.getAllByTestId('skeleton').length).toBeGreaterThan(0);
   });
 
-  it('lists each stored file with its size and a link to the document', () => {
+  const storedFile = {
+    id: 'f1',
+    name: 'proposal.pdf',
+    size: '2.4 MB',
+    url: '/documents/doc-1',
+    uploadedAt: '2026-12-01T10:00:00.000Z',
+  };
+
+  it('lists each stored file with its size and an Open button', () => {
     filesQuery.data = [
-      {
-        id: 'f1',
-        name: 'proposal.pdf',
-        size: '2.4 MB',
-        url: '/documents/doc-1',
-        uploadedAt: '2026-12-01T10:00:00.000Z',
-      },
+      storedFile,
       {
         id: 'f2',
         name: 'notes.txt',
@@ -109,13 +117,55 @@ describe('DealFilesCard', () => {
     render(<DealFilesCard dealId="deal-1" />);
     expect(screen.getByText('proposal.pdf')).toBeInTheDocument();
     expect(screen.getByText(/2\.4 MB/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Open proposal\.pdf/ })).toHaveAttribute(
-      'href',
-      '/documents/doc-1'
-    );
-    // A file with no stored address is listed but has no link to follow.
+    expect(screen.getByRole('button', { name: /Open proposal\.pdf/ })).toBeInTheDocument();
+    // A file with no stored address is listed but has nothing to open.
     expect(screen.getByText('notes.txt')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /Open notes\.txt/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Open notes\.txt/ })).toBeNull();
+  });
+
+  it('opens a file through the deal-scoped link, not the LEGAL document page', async () => {
+    filesQuery.data = [storedFile];
+    mockFetchFileUrl.mockResolvedValue({ url: 'https://storage.example.invalid/signed' });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    render(<DealFilesCard dealId="deal-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open proposal\.pdf/ }));
+
+    await waitFor(() => expect(open).toHaveBeenCalled());
+    expect(mockFetchFileUrl).toHaveBeenCalledWith({ opportunityId: 'deal-1', fileId: 'f1' });
+    expect(open).toHaveBeenCalledWith(
+      'https://storage.example.invalid/signed',
+      '_blank',
+      'noopener,noreferrer'
+    );
+    expect(screen.queryByRole('link')).toBeNull();
+    open.mockRestore();
+  });
+
+  it('says so when the file link cannot be made', async () => {
+    filesQuery.data = [storedFile];
+    mockFetchFileUrl.mockRejectedValue(new Error('File not found'));
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    render(<DealFilesCard dealId="deal-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open proposal\.pdf/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: 'destructive', title: 'Could not open the file' })
+    );
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it('keeps the cached files and shows the error with Try again when a refresh fails', () => {
+    filesQuery.data = [storedFile];
+    filesQuery.isError = true;
+    render(<DealFilesCard dealId="deal-1" />);
+    expect(screen.getByText('proposal.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load the files.');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mockRefetch).toHaveBeenCalled();
   });
 
   it('opens the file picker from the upload button', () => {
