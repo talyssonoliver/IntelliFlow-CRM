@@ -144,6 +144,24 @@ const RATE_LIMIT_REASONS = [
 /**
  * Google Calendar Service Adapter
  */
+/**
+ * Asked before every HTTP attempt of a write, a retry after a rate limit included. False means the
+ * caller no longer wants the write (its connection changed hands): nothing is sent.
+ */
+export type AttemptGuard = () => Promise<boolean>;
+
+/** The answer of a write that was not sent because its AttemptGuard said no. Never retried. */
+export class CalendarWriteAbandonedError extends DomainError {
+  readonly code = 'CALENDAR_WRITE_ABANDONED';
+  constructor() {
+    super('The calendar write was abandoned before it was sent');
+  }
+}
+
+async function abandoned(guard: AttemptGuard | undefined): Promise<boolean> {
+  return guard ? !(await guard()) : false;
+}
+
 export class GoogleCalendarAdapter implements CalendarServicePort {
   readonly provider: CalendarProvider = 'google';
 
@@ -314,7 +332,7 @@ export class GoogleCalendarAdapter implements CalendarServicePort {
     tokens: OAuthTokens,
     appointment: CalendarAppointmentLike,
     idempotencyKey: string,
-    options?: { eventId?: string }
+    options?: { eventId?: string; guard?: AttemptGuard }
   ): Promise<Result<ExternalCalendarEvent, DomainError>> {
     // Check for duplicate operation
     const duplicateCheck = await this.idempotencyManager.checkDuplicate(idempotencyKey);
@@ -330,6 +348,7 @@ export class GoogleCalendarAdapter implements CalendarServicePort {
     }
 
     return this.retryHandler.executeWithRetry(async () => {
+      if (await abandoned(options?.guard)) return Result.fail(new CalendarWriteAbandonedError());
       // Check rate limit
       if (!this.rateLimiter.canMakeRequest()) {
         const waitTime = this.rateLimiter.getTimeUntilAllowed();
@@ -424,9 +443,11 @@ export class GoogleCalendarAdapter implements CalendarServicePort {
     externalEventId: string,
     method: 'PUT' | 'PATCH',
     body: unknown,
-    etag?: string
+    etag?: string,
+    guard?: AttemptGuard
   ): Promise<Result<ExternalCalendarEvent, DomainError>> {
     return this.retryHandler.executeWithRetry(async () => {
+      if (await abandoned(guard)) return Result.fail(new CalendarWriteAbandonedError());
       if (!this.rateLimiter.canMakeRequest()) {
         const waitTime = this.rateLimiter.getTimeUntilAllowed();
         return Result.fail(new CalendarRateLimitError('google', Math.ceil(waitTime / 1000)));
@@ -476,7 +497,8 @@ export class GoogleCalendarAdapter implements CalendarServicePort {
     tokens: OAuthTokens,
     externalEventId: string,
     appointment: CalendarAppointmentLike,
-    etag?: string
+    etag?: string,
+    guard?: AttemptGuard
   ): Promise<Result<ExternalCalendarEvent, DomainError>> {
     return this.sendEventChange(
       tokens,
@@ -494,15 +516,18 @@ export class GoogleCalendarAdapter implements CalendarServicePort {
         // Only a cancellation sets the status: confirming would bring back an event deleted in Google.
         ...(appointment.isCancelled ? { status: 'cancelled' } : {}),
       },
-      etag
+      etag,
+      guard
     );
   }
 
   async deleteEvent(
     tokens: OAuthTokens,
-    externalEventId: string
+    externalEventId: string,
+    guard?: AttemptGuard
   ): Promise<Result<void, DomainError>> {
     return this.retryHandler.executeWithRetry(async () => {
+      if (await abandoned(guard)) return Result.fail(new CalendarWriteAbandonedError());
       if (!this.rateLimiter.canMakeRequest()) {
         const waitTime = this.rateLimiter.getTimeUntilAllowed();
         return Result.fail(new CalendarRateLimitError('google', Math.ceil(waitTime / 1000)));

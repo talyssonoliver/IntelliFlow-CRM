@@ -108,7 +108,11 @@ function asTransportMailbox(credential: SyncCredential): TransportMailbox {
 interface Claim {
   id: string;
   leaseUntil: Date;
-  /** The connection's ownership number, read in the same statement that took the lease. */
+  /**
+   * The connection's ownership number as this claim made it: every claim, a takeover of an expired lease
+   * included, moves it on in the same statement that takes the lease, so an earlier worker's writes and
+   * calls (which carry the number they read) stop at once.
+   */
   generation: number;
 }
 
@@ -135,7 +139,8 @@ async function claimNext(deps: CalendarSyncDeps, now: Date): Promise<Claim | nul
       LIMIT 1
       FOR UPDATE OF cc SKIP LOCKED
     )
-    UPDATE calendar_connections c SET "lockedUntil" = ${leaseUntil}
+    UPDATE calendar_connections c
+    SET "lockedUntil" = ${leaseUntil}, generation = c.generation + 1
     FROM picked
     WHERE c.id = picked.id
     RETURNING c.id, c."lockedUntil", c.generation`;
@@ -153,7 +158,7 @@ async function release(
   claim: Claim,
   credential: { id: string; tokenVersion: number },
   data: Record<string, unknown>
-): Promise<void> {
+): Promise<boolean> {
   try {
     // The credential is checked in the same statement: after a reconnect nothing of the old round lands.
     await deps.prisma.calendarConnection.update({
@@ -165,8 +170,10 @@ async function release(
       },
       data: { lockedUntil: null, ...data },
     });
+    return true;
   } catch (error) {
     if ((error as { code?: unknown })?.code !== 'P2025') throw error; // another worker holds it now
+    return false;
   }
 }
 
@@ -375,8 +382,7 @@ async function syncConnection(
       done = await round(access.accessToken);
     }
     const { pulled, pushed } = done;
-    report.mailboxesSynced += 1;
-    await release(
+    const released = await release(
       deps,
       claim,
       { id: credential.id, tokenVersion: version },
@@ -392,6 +398,8 @@ async function syncConnection(
             : new Date(deps.now().getTime() + (pulled.retryAfterMs ?? 0)),
       }
     );
+    // A round whose claim was taken over meanwhile wrote nothing: it is not counted as synced.
+    if (released) report.mailboxesSynced += 1;
   } catch (error) {
     await endRound(
       deps,

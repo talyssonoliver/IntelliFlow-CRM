@@ -33,15 +33,20 @@ export interface CalendarGateway {
     tokens: OAuthTokens,
     appointment: CalendarAppointmentLike,
     idempotencyKey: string,
-    options?: { eventId?: string }
+    options?: { eventId?: string; guard?: () => Promise<boolean> }
   ): Promise<Result<ExternalCalendarEvent, DomainError>>;
   patchEvent(
     tokens: OAuthTokens,
     eventId: string,
     appointment: CalendarAppointmentLike,
-    etag?: string
+    etag?: string,
+    guard?: () => Promise<boolean>
   ): Promise<Result<ExternalCalendarEvent, DomainError>>;
-  deleteEvent(tokens: OAuthTokens, eventId: string): Promise<Result<void, DomainError>>;
+  deleteEvent(
+    tokens: OAuthTokens,
+    eventId: string,
+    guard?: () => Promise<boolean>
+  ): Promise<Result<void, DomainError>>;
   /** One event by id; null when Google has no such event (deleted). */
   getEvent(
     tokens: OAuthTokens,
@@ -138,6 +143,28 @@ export async function stillOwned(ctx: SyncContext): Promise<void> {
     select: { id: true },
   });
   if (!row) throw new SyncOwnershipLost();
+}
+
+/** The same check as a yes or no, for the adapter to ask before each HTTP attempt (a retry included). */
+export function ownsConnection(ctx: SyncContext): () => Promise<boolean> {
+  return () =>
+    stillOwned(ctx).then(
+      () => true,
+      (error) => {
+        if (error instanceof SyncOwnershipLost) return false;
+        throw error;
+      }
+    );
+}
+
+/** A write the adapter abandoned because the connection changed hands is a lost round, not a failure. */
+export function throwIfAbandoned(result: { isFailure: boolean; error?: unknown }): void {
+  if (
+    result.isFailure &&
+    (result.error as { code?: unknown } | undefined)?.code === 'CALENDAR_WRITE_ABANDONED'
+  ) {
+    throw new SyncOwnershipLost();
+  }
 }
 
 /**

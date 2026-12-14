@@ -23,8 +23,14 @@ export const calendarOauthCompleteInputSchema = z
   .strict();
 export type CalendarOauthCompleteInput = z.infer<typeof calendarOauthCompleteInputSchema>;
 
-/** The prefix the calendar flow puts on its OAuth state, so the shared callback page can tell it from mail. */
-export const CALENDAR_STATE_PREFIX = 'cal_';
+/**
+ * The prefix the calendar flow puts on its OAuth state, so the shared callback page can tell it from
+ * mail. The dot is outside the base64url alphabet of the random part, so no mail state can start with it.
+ */
+export const CALENDAR_STATE_PREFIX = 'cal.';
+/** States issued before the dot: `cal_` plus 43 base64url characters. Still accepted while they are in flight. */
+export const LEGACY_CALENDAR_STATE_PREFIX = 'cal_';
+export const LEGACY_CALENDAR_STATE_LENGTH = 47;
 
 /**
  * What the settings page shows: ON (syncing), NEEDS_RECONNECT (Google refused the access, or the

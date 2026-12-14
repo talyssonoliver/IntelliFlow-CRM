@@ -31,6 +31,7 @@ import {
   CREDENTIAL_PUBLIC_FIELDS,
   TOKEN_UNREADABLE,
   lockCalendarUser,
+  assertGrantTokenLive,
   lockGoogleGrant,
   revokeGoogleGrantUnlessInUse,
   type GoogleAccountRef,
@@ -430,10 +431,13 @@ async function storeConnection(
     // replaced (two switches at once never leave a credential nothing points at). Then the account's
     // grant lock: a revoke of this account's grant cannot interleave with this activation.
     await lockCalendarUser(tx, tenantId, userId);
-    await lockGoogleGrant(tx, tenantId, {
+    await lockGoogleGrant(tx, {
       providerAccountId: grant.subject,
       accountAddress: grant.address,
     });
+    // Under the lock, before the token is stored as active: a revoke that ran between the code exchange
+    // and this lock leaves a token Google refuses, and that is never stored.
+    await assertGrantTokenLive(transportsOf(c).oauth('GMAIL'), grant.refreshToken);
     const existing = await tx.calendarConnection.findFirst({ where: mine(c) });
     // The old token, plain text, for the revoke after the commit; null when it cannot be decrypted.
     const old = existing

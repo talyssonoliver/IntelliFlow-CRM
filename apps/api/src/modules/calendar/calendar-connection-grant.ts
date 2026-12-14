@@ -5,6 +5,8 @@
  * revoke and giveBack on a Google token goes through this file.
  */
 
+import { TRPCError } from '@trpc/server';
+
 /**
  * What a nested `connection` include may load: never the token. The field encryption extension decrypts
  * top-level reads only, so a nested token would be ciphertext; the token is read with its own query.
@@ -26,18 +28,25 @@ export const TOKEN_UNREADABLE = 'TOKEN_UNREADABLE';
 
 /**
  * The Google account's grant is activated (a connect stores a token for it) and given back (a revoke)
- * under this one lock, so a revoke cannot take the grant of a connect that is landing, and a connect
- * cannot land between the check for other holders and the revoke. Per tenant and Google account; held
- * to the end of the transaction.
+ * under these locks, so a revoke cannot take the grant of a connect that is landing, and a connect
+ * cannot land between the check for other holders and the revoke. The OAuth client is shared by every
+ * tenant, so the grant is too: the keys name the Google account only (its immutable id, and its
+ * address, which a credential saved before the id existed is matched by), never a tenant. Every caller
+ * takes the keys it knows, in one fixed order, so two callers that know different keys still meet on
+ * the one they share. Held to the end of the transaction.
  */
 export async function lockGoogleGrant(
   tx: any,
-  tenantId: string,
   account: { providerAccountId?: string | null; accountAddress?: string | null }
 ): Promise<void> {
-  const who = account.providerAccountId || account.accountAddress?.trim().toLowerCase() || '';
-  const key = `google-grant:${tenantId}:${who}`;
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`;
+  const keys: string[] = [];
+  if (account.providerAccountId) keys.push(`google-grant:sub:${account.providerAccountId}`);
+  const address = account.accountAddress?.trim().toLowerCase();
+  if (address) keys.push(`google-grant:addr:${address}`);
+  if (keys.length === 0) throw new Error('A Google grant cannot be locked without an account');
+  for (const key of keys.sort()) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`;
+  }
 }
 
 /** One user's calendar connect, reconnect and disconnect run one at a time (held to the end of the transaction). */
@@ -153,8 +162,46 @@ async function otherTenantsHoldGrant(
   }
 }
 
-/** The revoke is one HTTP call; the transaction around it is held open only that long. */
-const REVOKE_TRANSACTION_MS = 20_000;
+/**
+ * The revoke is one HTTP call, held to this deadline inside the lock; the transaction around it is
+ * allowed longer, so the lock is never given up while the call is still the one we are waiting for.
+ * When the deadline passes the outcome is unknown: the transaction ends with nothing revoked as far
+ * as we know, and a connect that lands next re-checks its token with Google under the same lock
+ * (`assertGrantTokenLive`) before it stores it.
+ */
+const REVOKE_DEADLINE_MS = 10_000;
+const REVOKE_TRANSACTION_MS = 30_000;
+
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('revoke deadline passed')), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Called by a connect under the grant lock, before it stores a refresh token as active: Google must
+ * still accept the token. A grant revoked after the code was exchanged (by a disconnect that found no
+ * other holder) leaves a token Google refuses; storing it would show a connected account that cannot
+ * work. Nothing is stored then and the user connects again.
+ */
+export async function assertGrantTokenLive(
+  client: { refresh?: (refreshToken: string, now: Date) => Promise<unknown> } | null | undefined,
+  refreshToken: string,
+  now: Date = new Date()
+): Promise<void> {
+  if (!client?.refresh) return;
+  try {
+    await client.refresh(refreshToken, now);
+  } catch {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        'AUTH_FAILED: Google no longer accepts this sign-in (it may have been withdrawn while connecting). Connect again.',
+    });
+  }
+}
 
 /**
  * Best effort: runs `revoke` only when the grant is not in use. The check and the revoke run under the
@@ -171,12 +218,12 @@ export async function revokeGoogleGrantUnlessInUse(
   try {
     return await prisma.$transaction(
       async (tx: any) => {
-        await lockGoogleGrant(tx, tenantId, {
+        await lockGoogleGrant(tx, {
           providerAccountId: ref.providerAccountId,
           accountAddress: ref.accountAddress,
         });
         if (await googleGrantInUse(tx, tenantId, ref)) return false;
-        await revoke();
+        await withDeadline(Promise.resolve().then(revoke), REVOKE_DEADLINE_MS);
         return true;
       },
       { timeout: REVOKE_TRANSACTION_MS }

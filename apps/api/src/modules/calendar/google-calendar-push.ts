@@ -32,7 +32,9 @@ import {
   fenced,
   isPersonal,
   prismaCode,
+  ownsConnection,
   stillOwned,
+  throwIfAbandoned,
   SyncOwnershipLost,
   type SyncContext,
 } from './google-calendar-links';
@@ -118,6 +120,7 @@ async function item(ctx: SyncContext, id: string, work: () => Promise<void>): Pr
 }
 
 function must<T>(result: { isFailure: boolean; error?: unknown; value?: T }): T {
+  throwIfAbandoned(result);
   if (result.isFailure) throw result.error;
   return result.value as T;
 }
@@ -242,7 +245,7 @@ async function removeEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
     (link) => !link.pending || !qualifiesForCreate(link.appointment, ctx, cutoff),
     async (link) => {
       await stillOwned(ctx);
-      must(await ctx.gateway.deleteEvent(ctx.tokens, link.googleEventId));
+      must(await ctx.gateway.deleteEvent(ctx.tokens, link.googleEventId, ownsConnection(ctx)));
       // Its appointment is gone: nothing left to track. Otherwise keep the link, marked, so the
       // event is never made again (and a create that never finished is not finished later).
       const reassigned =
@@ -402,6 +405,7 @@ async function makeEvent(ctx: SyncContext, link: any, row: any): Promise<void> {
   const event = must(
     await ctx.gateway.createEvent(ctx.tokens, toCalendarAppointment(row), `${row.id}:create`, {
       eventId: link.googleEventId,
+      guard: ownsConnection(ctx),
     })
   );
   // An event Google answers 409 for that is cancelled there (deleted by the user after an earlier
@@ -528,8 +532,10 @@ async function patchOne(
     ctx.tokens,
     link.googleEventId,
     toCalendarAppointment(appointment),
-    etag
+    etag,
+    ownsConnection(ctx)
   );
+  throwIfAbandoned(result);
   if (result.isFailure) {
     // Google no longer has the event. A deletion there reaches us as a cancelled event in the next
     // read, which cancels the appointment: doing it here too could cancel appointments of a calendar

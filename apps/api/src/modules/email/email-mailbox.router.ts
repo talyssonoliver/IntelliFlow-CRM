@@ -60,6 +60,7 @@ import { errorCause } from './mail-sync-report';
 import { hasGoogleCalendar } from './mail-sync-scopes';
 import {
   lockCalendarUser,
+  assertGrantTokenLive,
   lockGoogleGrant,
   revokeGoogleGrantUnlessInUse,
 } from '../calendar/calendar-connection-grant';
@@ -150,7 +151,7 @@ async function adoptCalendarGrant(
     // Same locks, same order, as the calendar connect: the user's connects one at a time, then the
     // account's grant. What was counted above is counted again under the lock.
     await lockCalendarUser(tx, tenantId, userId);
-    await lockGoogleGrant(tx, tenantId, {
+    await lockGoogleGrant(tx, {
       providerAccountId: grant.subject,
       accountAddress: grant.address,
     });
@@ -217,14 +218,24 @@ async function writeMailbox(
   }
   try {
     // A Google mailbox activates a grant: it is stored under the account's grant lock, the one every
-    // revoke takes, so a revoke's check and its revoke never straddle this write.
-    const google = data.kind === 'GMAIL' && data.oauthAccountId ? data : null;
+    // revoke takes, so a revoke's check and its revoke never straddle this write. The lock is taken
+    // with whatever identifies the account (its id when Google gave one, always its address), so a
+    // connect without an id is serialised with a revoke too. Under it, Google must still accept the
+    // token: one revoked while this connect waited is never stored as active.
+    const google =
+      data.kind === 'GMAIL' && data.status === 'ACTIVE' && typeof data.refreshToken === 'string'
+        ? data
+        : null;
     if (google) {
       return await ctx.prismaWithTenant.$transaction(async (tx: any) => {
-        await lockGoogleGrant(tx, owner.tenantId, {
-          providerAccountId: google.oauthAccountId as string,
+        await lockGoogleGrant(tx, {
+          providerAccountId: google.oauthAccountId as string | null,
           accountAddress: google.accountAddress as string | null,
         });
+        await assertGrantTokenLive(
+          emailRuntimeDeps(ctx).transports.oauth('GMAIL'),
+          google.refreshToken as string
+        );
         return persistMailbox(tx, existing, owner, data);
       });
     }

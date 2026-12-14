@@ -18,8 +18,22 @@ import { PERSONAL_MAILBOX_NOTICE, parsePersonalRefusal } from '../personal-mailb
 
 const SETTINGS_PATH = '/email/email-settings';
 /** INT-02: the calendar's own sign-in returns here too (one redirect address), tagged by its state. */
-// Mirrors CALENDAR_STATE_PREFIX in @intelliflow/validators (not imported: this page stays light).
-const CALENDAR_STATE_PREFIX = 'cal_';
+// Mirrors CALENDAR_STATE_PREFIX in @intelliflow/validators (not imported: this page stays light). The dot
+// is outside the base64url alphabet of a mailbox state, so none can start with it. States issued before
+// it (`cal_` and 43 characters) are still recognised while in flight: no mailbox state has that length
+// with that start (Gmail states start `gm.` or `rc.`, the others are 43 characters).
+const CALENDAR_STATE_PREFIX = 'cal.';
+const LEGACY_CALENDAR_STATE_PREFIX = 'cal_';
+const LEGACY_CALENDAR_STATE_LENGTH = 47;
+
+function isCalendarState(state: string | null): state is string {
+  if (!state) return false;
+  return (
+    state.startsWith(CALENDAR_STATE_PREFIX) ||
+    (state.startsWith(LEGACY_CALENDAR_STATE_PREFIX) &&
+      state.length === LEGACY_CALENDAR_STATE_LENGTH)
+  );
+}
 const CALENDAR_SETTINGS_PATH = '/calendar/calendar-settings';
 const RETURN_NAME = { GMAIL: 'google', MICROSOFT: 'microsoft', ZOHO: 'zoho' } as const;
 
@@ -40,13 +54,19 @@ type CalendarComplete = {
 
 /** INT-02: the calendar's own sign-in returns here; it ends on Calendar settings, never on Email Settings. */
 function finishCalendarSignIn(
-  result: { code: string | null; state: string; denied: boolean },
+  result: { code: string | null; state: string; error: string | null },
   router: { replace: (url: string) => void },
   completeCalendar: CalendarComplete
 ): void {
-  const { code, state, denied } = result;
-  if (denied || !code) {
+  const { code, state, error: oauthError } = result;
+  // Only `access_denied` is the user saying no. Any other error from Google (server_error,
+  // temporarily_unavailable, ...) or a return without a code is a failed sign-in, not a cancellation.
+  if (oauthError === 'access_denied') {
     router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=denied`);
+    return;
+  }
+  if (oauthError || !code) {
+    router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=failed`);
     return;
   }
   completeCalendar
@@ -95,12 +115,8 @@ export default function OAuthCallbackContent() {
 
     const code = params.get('code');
     const state = params.get('state');
-    if (state?.startsWith(CALENDAR_STATE_PREFIX)) {
-      finishCalendarSignIn(
-        { code, state, denied: Boolean(params.get('error')) },
-        router,
-        completeCalendar
-      );
+    if (isCalendarState(state)) {
+      finishCalendarSignIn({ code, state, error: params.get('error') }, router, completeCalendar);
       return;
     }
     if (params.get('error')) {
