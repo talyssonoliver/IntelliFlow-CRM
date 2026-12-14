@@ -166,6 +166,26 @@ describe('feedbackSurvey.recentComments contact scope', () => {
   });
 });
 
+/** Evaluates the Prisma filters recentComments uses against one stored row. */
+function matchesWhere(row: Record<string, any>, where: Record<string, any>): boolean {
+  const same = (a: any, b: any) =>
+    a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+  return Object.entries(where).every(([key, cond]) => {
+    if (key === 'OR') return (cond as any[]).some((branch) => matchesWhere(row, branch));
+    if (key === 'NOT') return !matchesWhere(row, cond);
+    const value = row[key];
+    if (cond === null || typeof cond !== 'object' || cond instanceof Date) return same(value, cond);
+    return Object.entries(cond).every(([op, arg]: [string, any]) => {
+      if (op === 'in') return arg.includes(value);
+      if (op === 'not') return arg === null ? value != null : !same(value, arg);
+      if (op === 'lt') return value != null && value < arg;
+      if (op === 'gte') return value != null && value >= arg;
+      if (op === 'lte') return value != null && value <= arg;
+      throw new Error(`operator not modelled: ${op}`);
+    });
+  });
+}
+
 describe('feedbackSurvey.recentComments for a scoped user with many other answers', () => {
   it('keeps looking past the first batches until it finds their own contact comments', async () => {
     const ctx = staffCtx({
@@ -184,54 +204,59 @@ describe('feedbackSurvey.recentComments for a scoped user with many other answer
         canAccessAllTenantData: false,
       },
     });
-    // 700 answers, all answered at the same instant (ties); the one from the contact u1 owns is
-    // row 200, the last of the first batch.
+    // 700 answers, all answered at the same instant (ties). u1 owns two contacts: one answer is the
+    // last row of the first batch of 200, the other is beyond the second and third batches.
     const tie = new Date('2026-11-01T00:00:00Z');
     const mk = (id: string, contactId: string, at: Date) => ({
       id,
       contactId,
+      tenantId: TENANT,
+      status: 'RESPONDED',
       type: 'NPS',
       score: 5,
       comment: 'x',
       sentiment: 'NEUTRAL',
       contactName: id,
       respondedAt: at,
+      createdAt: at,
     });
     // Newest id first on a tie (the order the query asks for): o0699 ... o0500 are the first 200.
-    const store = Array.from({ length: 700 }, (_, i) =>
-      mk(`o${String(i).padStart(4, '0')}`, i === 500 ? 'cmine' : `x${i}`, tie)
-    );
-    let calls = 0;
-    const rank = (r: any) => [r.respondedAt.getTime(), r.id] as const;
+    const mine = new Set(['o0500', 'o0050']);
+    const store = Array.from({ length: 700 }, (_, i) => {
+      const id = `o${String(i).padStart(4, '0')}`;
+      return mk(id, mine.has(id) ? `cmine-${id}` : `x${i}`, tie);
+    });
+    const reads: any[] = [];
     ctx.prismaWithTenant.feedbackSurvey.findMany = vi.fn(
       async ({ where, orderBy, skip = 0, take }: any) => {
-        calls += 1;
+        reads.push(where);
         // A newer answer arrives from someone else between the first and the second read.
-        if (calls === 2) store.unshift(mk('zz-new', 'x-new', new Date('2026-12-01T00:00:00Z')));
+        if (reads.length === 2) {
+          store.unshift(mk('zz-new', 'x-new', new Date('2026-12-01T00:00:00Z')));
+        }
         expect(orderBy).toEqual([{ respondedAt: 'desc' }, { id: 'desc' }]);
-        const after = where.OR?.[0]?.respondedAt?.lt as Date | undefined;
-        const afterId = where.OR?.[1]?.id?.lt as string | undefined;
-        const ordered = [...store].sort((x, y) => {
-          const [xt, xi] = rank(x);
-          const [yt, yi] = rank(y);
-          return yt - xt || yi.localeCompare(xi);
-        });
-        const rows = after
-          ? ordered.filter((r) => {
-              const [t, i] = rank(r);
-              return t < after.getTime() || (t === after.getTime() && i < (afterId as string));
-            })
-          : ordered;
-        return rows.slice(skip, skip + take);
+        // The whole predicate is evaluated, so a wrong timestamp or id in the cursor drops rows.
+        return [...store]
+          .filter((row) => matchesWhere(row, where))
+          .sort(
+            (x, y) => y.respondedAt.getTime() - x.respondedAt.getTime() || y.id.localeCompare(x.id)
+          )
+          .slice(skip, skip + take);
       }
     );
     ctx.prismaWithTenant.contact.findMany = vi.fn(async ({ where }: any) =>
-      where.id.in.filter((id: string) => id === 'cmine').map((id: string) => ({ id }))
+      where.id.in.filter((id: string) => id.startsWith('cmine-')).map((id: string) => ({ id }))
     );
     const rows = await feedbackSurveyRouter.createCaller(ctx).recentComments({});
-    expect(calls).toBeGreaterThanOrEqual(2);
-    // Exactly once: a newer answer arriving between pages neither repeats nor skips a visible one.
-    expect(rows.map((r: any) => r.id)).toEqual(['o0500']);
+    // Both visible answers, once each, in order: nothing repeated or skipped by the newer answer.
+    expect(rows.map((r: any) => r.id)).toEqual(['o0500', 'o0050']);
+    // The second read starts strictly after the last row of the first (o0500), tie-break included.
+    expect(reads[0]).not.toHaveProperty('OR');
+    expect(reads[1].OR).toEqual([
+      { respondedAt: { lt: tie } },
+      { respondedAt: tie, id: { lt: 'o0500' } },
+    ]);
+    expect(reads.length).toBeGreaterThanOrEqual(4);
   });
 });
 
