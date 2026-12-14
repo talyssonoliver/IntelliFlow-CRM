@@ -147,6 +147,21 @@
       "requireSeries": false,
       "runbook": "docs/operations/runbooks/embedding-outage.md",
       "summary": "The ai-worker has been running on the {{ $labels.fallback }} fallback for over 1 hour (embedding calls fail, search answers from full-text). The failing embedding model is in the llm.embed.failed_handled span events and the ai-worker warn logs. Runbook: docs/operations/runbooks/embedding-outage.md"
+    },
+    {
+      "uid": "ifc204-activity-feed-p95",
+      "title": "Activity feed p95 latency above 500 ms",
+      "why": "IFC-204. apps/api logs one activity_feed.procedure record per successful getUnifiedFeed, getEntityFeed, getStats and search call (tenantId, procedure, queryDurationMs in ms, itemCount, slow; no personal data). The pino fields are exported over OTLP, where Loki keeps them as structured metadata (the same way ifc074-error-logs-direct reads detected_level), so the rule unwraps queryDurationMs directly; confirm in Explore after the first deploy. The api logs as OTEL_SERVICE_NAME (default intelliflow-api, span-metric name api), so the stream matches both. The record exists only after the first deploy of IFC-204, hence requireSeries false and noData OK. The window is 5 m and the rule waits 10 m, so a single slow cold call does not page.",
+      "datasourceUid": "grafanacloud-logs",
+      "expr": "quantile_over_time(0.95, {service_name=~\"api|intelliflow-api\"} | event=\"activity_feed.procedure\" | unwrap queryDurationMs [5m]) by (service_name)",
+      "selector": "{service_name=~\"api|intelliflow-api\"}",
+      "operator": "gt",
+      "threshold": 500,
+      "for": "10m",
+      "noData": "OK",
+      "severity": "medium",
+      "requireSeries": false,
+      "summary": "p95 of the activity feed queryDurationMs is above 500 ms over the last 5 minutes (target: p95 under 500 ms for 100+ items). Per-source timings are in the activity_feed.source_query log records of the same minutes."
     }
   ],
   "deliveryTest": {

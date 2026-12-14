@@ -10,6 +10,7 @@ import { TaskDetail, type TaskDetailData } from '@/components/tasks/TaskDetail';
 import { TaskForm, type TaskFormData } from '@/components/tasks/TaskForm';
 import { ActivityFeed } from '@/components/shared/activity-feed';
 import { revalidateTasksCache } from '@/lib/tasks/revalidate-tasks-cache';
+import { reminderFormValueToMinutes, reminderMinutesToFormValue } from '@/lib/tasks/task-reminder';
 
 function getEntityName(task: TaskDetailData): string {
   if (task.lead) return `${task.lead.firstName} ${task.lead.lastName}`;
@@ -41,6 +42,7 @@ function buildEditInitialData(task: TaskDetailData) {
     entityType: getEntityType(task),
     entityId: task.lead?.id ?? task.contact?.id ?? task.opportunity?.id ?? '',
     entityName: getEntityName(task),
+    reminder: reminderMinutesToFormValue(task.reminderMinutesBefore),
   };
 }
 
@@ -219,6 +221,7 @@ export default function TaskDetailPage() {
         dueDate: formData.dueDate ? new Date(formData.dueDate) : undefined,
         priority: formData.priority,
         status: formData.status,
+        reminderMinutesBefore: reminderFormValueToMinutes(formData.reminder),
         ...entityIds,
       });
     },

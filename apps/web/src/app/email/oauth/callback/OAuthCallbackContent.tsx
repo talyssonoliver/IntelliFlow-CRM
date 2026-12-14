@@ -132,13 +132,16 @@ export default function OAuthCallbackContent() {
         sessionStorage.removeItem(oauthProviderKey(state));
         sessionStorage.removeItem(oauthSendOnlyKey(state));
         sessionStorage.removeItem(oauthReadCheckKey(state));
-        const refusal = parsePersonalRefusal((error as { message?: unknown } | null)?.message);
+        const message = (error as { message?: unknown } | null)?.message;
+        const refusal = parsePersonalRefusal(message);
         if (refusal) {
           setPersonal({ provider, scope: refusal.scope, sendOnly });
           return;
         }
         setFailure(
-          'The mailbox could not be connected. The sign-in may have expired or already been used.'
+          typeof message === 'string' && message.startsWith('DIFFERENT_ACCOUNT:')
+            ? 'Check again could not confirm the connected Google account, so nothing was changed. Review the mailbox in Email Settings.'
+            : 'The mailbox could not be connected. The sign-in may have expired or already been used.'
         );
       });
   }, [authLoading, isAuthenticated, params, router, complete, completeCalendar]);

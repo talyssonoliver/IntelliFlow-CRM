@@ -313,7 +313,8 @@ describe('connect completes for a user of any mail provider', () => {
 
     await expect(complete()).rejects.toThrow(/MISSING_PERMISSIONS/);
 
-    expect(google.revoke).toHaveBeenCalled();
+    // #1654: Google's revoke would end the whole grant, so an unused token is only dropped.
+    expect(google.revoke).not.toHaveBeenCalled();
     expect(prismaMock.providerConnection.create).not.toHaveBeenCalled();
   });
 
@@ -322,7 +323,8 @@ describe('connect completes for a user of any mail provider', () => {
 
     await expect(complete()).rejects.toThrow(/AUTH_FAILED/);
 
-    expect(google.revoke).toHaveBeenCalled();
+    // #1654: Google's revoke would end the whole grant, so an unused token is only dropped.
+    expect(google.revoke).not.toHaveBeenCalled();
     expect(prismaMock.providerConnection.create).not.toHaveBeenCalled();
   });
 
@@ -332,7 +334,8 @@ describe('connect completes for a user of any mail provider', () => {
 
     await expect(complete()).rejects.toThrow(/MAILBOX_NOT_ALLOWED/);
 
-    expect(google.revoke).toHaveBeenCalled();
+    // #1654: Google's revoke would end the whole grant, so an unused token is only dropped.
+    expect(google.revoke).not.toHaveBeenCalled();
     expect(prismaMock.providerConnection.create).not.toHaveBeenCalled();
     expect(prismaMock.calendarConnection.create).not.toHaveBeenCalled();
   });
@@ -522,7 +525,8 @@ describe('the Google grant is shared: it is given back only when nothing else ho
       provider: 'GOOGLE',
       status: { not: 'DISCONNECTED' },
     });
-    expect(google.revoke).toHaveBeenCalled();
+    // #1654: Google's revoke would end the whole grant, so an unused token is only dropped.
+    expect(google.revoke).not.toHaveBeenCalled();
   });
 
   it('a connect that cannot be stored keeps the grant when a racing completion stored it', async () => {

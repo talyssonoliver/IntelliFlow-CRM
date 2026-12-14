@@ -230,6 +230,8 @@ export class OAuthMailboxClient {
     sendOnly?: boolean;
     calendarOnly?: boolean;
     readCheck?: boolean;
+    /** With `readCheck`: the connected address, so Google offers that account. */
+    loginHint?: string;
   }): string {
     const readCheck =
       this.provider === 'GMAIL' && args.readCheck === true && !args.sendOnly && !args.calendarOnly;
@@ -251,6 +253,7 @@ export class OAuthMailboxClient {
       params.set('access_type', 'offline');
       params.set('prompt', 'consent');
       if (readCheck) params.set('include_granted_scopes', 'true');
+      if (readCheck && args.loginHint) params.set('login_hint', args.loginHint);
       return `${googleEndpoints().authorize}?${params.toString()}`;
     }
     params.set('response_mode', 'query');

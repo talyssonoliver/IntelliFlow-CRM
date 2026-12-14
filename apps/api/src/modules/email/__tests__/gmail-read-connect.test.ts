@@ -101,7 +101,11 @@ beforeEach(() => {
 });
 
 const complete = (t = transports()) =>
-  caller(t).oauthComplete({ provider: 'GMAIL', code: 'c'.repeat(20), state: 's'.repeat(43) });
+  caller(t).oauthComplete({
+    provider: 'GMAIL',
+    code: 'c'.repeat(20),
+    state: `gm.${'s'.repeat(43)}`,
+  });
 
 describe('connecting Google asks for read as well as send (MVP-011)', () => {
   it('starts with reading by default, and for sending only when asked', async () => {
@@ -132,7 +136,7 @@ describe('connecting Google asks for read as well as send (MVP-011)', () => {
   it('still refuses a grant that cannot even send', async () => {
     google = googleClient([READ]);
     await expect(complete()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(google.revoke).toHaveBeenCalledWith(REFRESH);
+    expect(google.revoke).not.toHaveBeenCalled();
     expect(prismaMock.emailMailbox.create).not.toHaveBeenCalled();
   });
 

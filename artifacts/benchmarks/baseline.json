@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-14T12:31:15.147Z",
+  "timestamp": "2026-12-14T12:54:03.265Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1545,16 +1545,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 227,
-    "total_fields": 3424,
-    "total_indexes": 996,
-    "total_relations": 337,
+    "total_tables": 229,
+    "total_fields": 3459,
+    "total_indexes": 1004,
+    "total_relations": 344,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 204,
+        "fields": 205,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1575,9 +1575,9 @@
       },
       {
         "name": "User",
-        "fields": 56,
+        "fields": 58,
         "indexes": 7,
-        "relations": 14,
+        "relations": 16,
         "hasEmbedding": false
       },
       {
@@ -1589,7 +1589,7 @@
       },
       {
         "name": "DsarRequest",
-        "fields": 40,
+        "fields": 41,
         "indexes": 6,
         "relations": 3,
         "hasEmbedding": false
@@ -1714,6 +1714,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "Task",
+        "fields": 24,
+        "indexes": 13,
+        "relations": 7,
+        "hasEmbedding": false
+      },
+      {
         "name": "Case",
         "fields": 24,
         "indexes": 8,
@@ -1725,13 +1732,6 @@
         "fields": 24,
         "indexes": 6,
         "relations": 1,
-        "hasEmbedding": false
-      },
-      {
-        "name": "Task",
-        "fields": 23,
-        "indexes": 13,
-        "relations": 7,
         "hasEmbedding": false
       },
       {
@@ -1886,6 +1886,13 @@
         "fields": 17,
         "indexes": 3,
         "relations": 2,
+        "hasEmbedding": false
+      },
+      {
+        "name": "DsarTransfer",
+        "fields": 17,
+        "indexes": 5,
+        "relations": 3,
         "hasEmbedding": false
       },
       {
@@ -2207,6 +2214,13 @@
         "name": "AuditLog",
         "fields": 13,
         "indexes": 5,
+        "relations": 2,
+        "hasEmbedding": false
+      },
+      {
+        "name": "DsarTransferEvent",
+        "fields": 13,
+        "indexes": 3,
         "relations": 2,
         "hasEmbedding": false
       },
@@ -3507,7 +3521,7 @@
   },
   "validators_inventory": {
     "total_validators": 77,
-    "total_schemas": 700,
+    "total_schemas": 703,
     "by_complexity": {
       "complex": 39,
       "moderate": 27,
@@ -3631,7 +3645,7 @@
       {
         "name": "task",
         "file": "task.ts",
-        "schemas": 14,
+        "schemas": 15,
         "complexity": "complex"
       },
       {
@@ -3649,6 +3663,12 @@
       {
         "name": "case-settings",
         "file": "case-settings.ts",
+        "schemas": 12,
+        "complexity": "complex"
+      },
+      {
+        "name": "dsar",
+        "file": "dsar.ts",
         "schemas": 12,
         "complexity": "complex"
       },
@@ -3673,12 +3693,6 @@
       {
         "name": "contact-settings",
         "file": "contact-settings.ts",
-        "schemas": 10,
-        "complexity": "complex"
-      },
-      {
-        "name": "dsar",
-        "file": "dsar.ts",
         "schemas": 10,
         "complexity": "complex"
       },

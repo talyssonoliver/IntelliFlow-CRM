@@ -530,7 +530,7 @@ describe('emailMailbox OAuth connect', () => {
   });
 
   it('completes: consumes the state once, binds the verified address and stores the refresh token', async () => {
-    const state = 's'.repeat(43);
+    const state = `gm.${'s'.repeat(43)}`;
     (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue({
       id: 'st1',
       scope: 'USER',
@@ -571,7 +571,7 @@ describe('emailMailbox OAuth connect', () => {
   it('refuses an unknown, foreign, expired or replayed state (nothing exchanged)', async () => {
     (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(null);
     await expect(
-      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: 's'.repeat(43) })
+      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: `gm.${'s'.repeat(43)}` })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue({
       id: 'st1',
@@ -581,7 +581,7 @@ describe('emailMailbox OAuth connect', () => {
     });
     (prismaMock.emailOAuthState.deleteMany as any).mockResolvedValue({ count: 1 });
     await expect(
-      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: 's'.repeat(43) })
+      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: `gm.${'s'.repeat(43)}` })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue({
       id: 'st1',
@@ -591,12 +591,12 @@ describe('emailMailbox OAuth connect', () => {
     });
     (prismaMock.emailOAuthState.deleteMany as any).mockResolvedValue({ count: 0 });
     await expect(
-      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: 's'.repeat(43) })
+      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: `gm.${'s'.repeat(43)}` })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(t.oauthClient.exchangeCode).not.toHaveBeenCalled();
   });
 
-  it('refuses (and revokes) a grant missing the send permission', async () => {
+  it('refuses a grant missing the send permission, without revoking it at Google', async () => {
     (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue({
       id: 'st1',
       scope: 'USER',
@@ -612,12 +612,16 @@ describe('emailMailbox OAuth connect', () => {
       scopes: ['openid', 'email'],
     });
     await expect(
-      member().oauthComplete({ provider: 'GMAIL', code: 'c'.repeat(20), state: 's'.repeat(43) })
+      member().oauthComplete({
+        provider: 'GMAIL',
+        code: 'c'.repeat(20),
+        state: `gm.${'s'.repeat(43)}`,
+      })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: expect.stringMatching(/^MISSING_PERMISSIONS/),
     });
-    expect(t.oauthClient.revoke).toHaveBeenCalledWith(secret);
+    expect(t.oauthClient.revoke).not.toHaveBeenCalled();
     expect(prismaMock.emailMailbox.create).not.toHaveBeenCalled();
     expect(prismaMock.emailMailbox.update).not.toHaveBeenCalled();
   });
@@ -636,7 +640,7 @@ describe('emailMailbox OAuth connect', () => {
     await member().oauthComplete({
       provider: 'GMAIL',
       code: 'c'.repeat(20),
-      state: 's'.repeat(43),
+      state: `gm.${'s'.repeat(43)}`,
     });
     const data = (prismaMock.emailMailbox.update as any).mock.calls[0][0].data;
     expect(data.tokenVersion).toEqual({ increment: 1 });
@@ -672,7 +676,7 @@ describe('emailMailbox OAuth connect', () => {
       await member().oauthComplete({
         provider: 'GMAIL',
         code: 'c'.repeat(20),
-        state: 's'.repeat(43),
+        state: `gm.${'s'.repeat(43)}`,
       });
     };
 
@@ -721,7 +725,7 @@ describe('emailMailbox OAuth connect', () => {
     });
   });
 
-  it('gives the new grant back when a racing save wins the reconnect (CONFLICT)', async () => {
+  it('drops the new grant when a racing save wins the reconnect (CONFLICT)', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
       smtpRow({ kind: 'GMAIL', smtpPassword: null, refreshToken: 'old', tokenVersion: 4 })
     );
@@ -736,10 +740,13 @@ describe('emailMailbox OAuth connect', () => {
       Object.assign(new Error('not found'), { code: 'P2025' })
     );
     await expect(
-      member().oauthComplete({ provider: 'GMAIL', code: 'c'.repeat(20), state: 's'.repeat(43) })
+      member().oauthComplete({
+        provider: 'GMAIL',
+        code: 'c'.repeat(20),
+        state: `gm.${'s'.repeat(43)}`,
+      })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
-    expect(t.oauthClient.revoke).toHaveBeenCalledWith(secret);
-    expect(t.oauthClient.revoke).not.toHaveBeenCalledWith('old');
+    expect(t.oauthClient.revoke).not.toHaveBeenCalled();
   });
 
   it('maps a provider failure during completion to a coded BAD_REQUEST', async () => {
@@ -752,7 +759,7 @@ describe('emailMailbox OAuth connect', () => {
     (prismaMock.emailOAuthState.deleteMany as any).mockResolvedValue({ count: 1 });
     t.oauthClient.accountAddress.mockRejectedValueOnce(new MailboxTransportError('AUTH_FAILED'));
     await expect(
-      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: 's'.repeat(43) })
+      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: `gm.${'s'.repeat(43)}` })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: expect.stringContaining('AUTH_FAILED'),
@@ -769,7 +776,7 @@ describe('emailMailbox OAuth connect', () => {
     });
     (prismaMock.emailOAuthState.deleteMany as any).mockResolvedValue({ count: 1 });
     await expect(
-      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: 's'.repeat(43) })
+      member().oauthComplete({ provider: 'GMAIL', code: 'c', state: `gm.${'s'.repeat(43)}` })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
@@ -955,7 +962,11 @@ describe('mailbox connect policy (allowlist and personal mailbox)', () => {
     expiresAt: new Date(Date.now() + 60_000),
   });
   const complete = () =>
-    member().oauthComplete({ provider: 'GMAIL', code: 'c'.repeat(20), state: 's'.repeat(43) });
+    member().oauthComplete({
+      provider: 'GMAIL',
+      code: 'c'.repeat(20),
+      state: `gm.${'s'.repeat(43)}`,
+    });
 
   beforeEach(() => {
     (prismaMock.emailOAuthState.deleteMany as any).mockResolvedValue({ count: 1 });
@@ -982,14 +993,14 @@ describe('mailbox connect policy (allowlist and personal mailbox)', () => {
     expect(prismaMock.emailMailbox.create).toHaveBeenCalled();
   });
 
-  it('refuses a sign-in whose account is not on the allowlist, gives the grant back and stores nothing', async () => {
+  it('refuses a sign-in whose account is not on the allowlist, stores nothing', async () => {
     vi.stubEnv(allowlistVar, 'talysson@leangency.com');
     (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(savedState(true));
     await expect(complete()).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: expect.stringMatching(/^MAILBOX_NOT_ALLOWED/),
     });
-    expect(t.oauthClient.revoke).toHaveBeenCalledWith(secret);
+    expect(t.oauthClient.revoke).not.toHaveBeenCalled();
     expect(prismaMock.emailMailbox.create).not.toHaveBeenCalled();
     expect(prismaMock.emailMailbox.update).not.toHaveBeenCalled();
   });
@@ -1007,7 +1018,7 @@ describe('mailbox connect policy (allowlist and personal mailbox)', () => {
       code: 'PRECONDITION_FAILED',
       message: expect.stringMatching(/^PERSONAL_MAILBOX:USER: This looks like a personal mailbox/),
     });
-    expect(t.oauthClient.revoke).toHaveBeenCalledWith(secret);
+    expect(t.oauthClient.revoke).not.toHaveBeenCalled();
     expect(prismaMock.emailMailbox.create).not.toHaveBeenCalled();
 
     (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(savedState(true));

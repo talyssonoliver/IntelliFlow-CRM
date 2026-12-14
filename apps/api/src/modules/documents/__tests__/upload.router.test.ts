@@ -14,10 +14,10 @@ const mockRepository = {
 
 const mockContainer = {
   get: vi.fn((key: string) => {
-    if (key === 'IngestionOrchestrator') return mockOrchestrator;
-    if (key === 'CaseDocumentRepository') return mockRepository;
+    if (key === 'ingestionOrchestrator') return mockOrchestrator;
     return null;
   }),
+  adapters: { caseDocumentRepository: mockRepository },
 };
 
 vi.mock('@intelliflow/application', () => ({

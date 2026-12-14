@@ -11,7 +11,15 @@ unset RESEND_API_KEY SENDGRID_API_KEY || true
 WEB_LOG=tmp/pg203-local/web.log
 pnpm --filter @intelliflow/web exec next start -p 3400 > "$WEB_LOG" 2>&1 &
 WEB_PID=$!
-cleanup() { taskkill //PID "$WEB_PID" //T //F > /dev/null 2>&1 || kill "$WEB_PID" 2> /dev/null || true; }
+# $! is an MSYS pid on Git Bash, so read the Windows pid. Never a /T tree kill: Windows reuses pids.
+cleanup() {
+  local win_pid
+  win_pid=$(cat "/proc/$WEB_PID/winpid" 2> /dev/null || true)
+  if [ -n "$win_pid" ]; then
+    node --input-type=module -e "import { killTree } from './scripts/preship-process.mjs'; killTree(Number(process.argv[1]));" "$win_pid" || true
+  fi
+  kill "$WEB_PID" 2> /dev/null || true
+}
 trap cleanup EXIT
 for _ in $(seq 1 90); do
   if curl -s -o /dev/null -w '%{http_code}' http://localhost:3400/robots.txt | grep -q 200; then break; fi

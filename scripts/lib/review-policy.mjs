@@ -14,6 +14,7 @@
  */
 
 import { claudeReviewModel } from './review-commands.mjs';
+import { FALLBACK_MODEL } from './review-tier.mjs';
 
 export const DEFAULT_MAX_WAIT_MIN = 20;
 /** Minutes added to Codex's stated reset time before retrying. */
@@ -33,6 +34,30 @@ const MODEL_UNAVAILABLE_RE =
 export function codexErrorText(output) {
   const errors = output.split('\n').filter((line) => line.startsWith('ERROR:'));
   return errors.length > 0 ? errors.join('\n') : output;
+}
+
+/**
+ * The model and reasoning effort Codex says it ran, from the header it prints on stderr between the
+ * first two "--------" lines. The echoed prompt comes after it, so a diff cannot fake either. Null
+ * when there is no header: the requested values are never recorded as used. A "model rerouted" line
+ * later in stderr makes both unknown: stderr also carries command output, so it can be neither
+ * believed nor ignored.
+ */
+export function parseCodexHeader(stderr) {
+  const lines = String(stderr || '')
+    .split('\n')
+    .map((line) => line.trimEnd());
+  const open = lines.indexOf('--------');
+  const close = open < 0 ? -1 : lines.indexOf('--------', open + 1);
+  const header = close < 0 ? [] : lines.slice(open + 1, close);
+  const value = (key) =>
+    header.find((line) => line.startsWith(`${key}: `))?.slice(key.length + 2) ?? null;
+  const model = value('model');
+  const rerouted = lines
+    .slice(close + 1)
+    .some((line) => /^model rerouted: \S+ -> \S+$/.test(line) && line.includes(` ${model} -> `));
+  if (close >= 0 && rerouted) return { model: null, effort: null };
+  return { model, effort: value('reasoning effort') };
 }
 
 /**
@@ -122,8 +147,6 @@ export function deferredMessage({ reason, resetAt, risky, claudeUsable }) {
  * @param {{out: Function, err: Function}} deps.log
  * @param {(ms: number) => void} deps.sleep
  * @param {() => Date} deps.now
- * @param {() => ({model: string, effort: string|null, reason: string}|null)} [deps.catalogFallback]
- *   the tier's first catalog-listed model, asked only when the codex config model is missing too
  * @param {{strongModel: {model: string|null, effort: string|null}}} deps.models
  */
 export function makeReviewer({
@@ -138,7 +161,6 @@ export function makeReviewer({
   now = () => new Date(),
   models,
   env = process.env,
-  catalogFallback = () => null,
 }) {
   const state = {
     codexDown: !codexUsable,
@@ -147,27 +169,34 @@ export function makeReviewer({
     waited: false,
     modelFallback: null,
     fallbackOpts: null,
+    strongRejected: false,
   };
   const allowClaude = claudeAllowed({ risky: plan.risky, env });
 
+  const isStrong = (o) => o.model === models.strong.model && o.effort === models.strong.effort;
+
   function tryCodex(prompt, opts, why) {
-    log.out(
-      `[codex-review] Codex review (${opts.model ?? 'config model'}, effort ${opts.effort ?? 'config'}; ${why})\n`
-    );
+    log.out(`[codex-review] asking Codex for ${opts.model}, effort ${opts.effort} (${why})\n`);
     const r = runCodex(prompt, opts);
     const raw = r.raw || '';
     const parsed = extract(raw);
+    const used = parseCodexHeader(r.stderr);
+    if (parsed) {
+      log.out(
+        `[codex-review] codex ran: model ${used.model ?? 'not reported'}, effort ${used.effort ?? 'not reported'}\n`
+      );
+    }
     const said = codexErrorText(`${r.stderr || ''}\n${r.stdout || ''}\n${raw}`);
-    return { r, raw, parsed, said };
+    return { r, raw, parsed, said, used };
   }
 
   /** The result of a Codex run that produced parseable findings. */
-  function codexSuccess(a, opts, attempts, modelFallback) {
+  function codexSuccess(a, attempts, modelFallback) {
     return {
       parsed: a.parsed,
       reviewer: 'codex',
       raw: a.raw,
-      ...opts,
+      ...a.used,
       tokens: a.r.tokens ?? null,
       attempts,
       ...(modelFallback ? { modelFallback } : {}),
@@ -190,52 +219,40 @@ export function makeReviewer({
     if (!state.codexDown) {
       let opts = state.fallbackOpts ?? { model: plan.model, effort: plan.effort };
       let a = tryCodex(prompt, opts, plan.why);
-      if (a.parsed) return codexSuccess(a, opts, attempts);
+      if (a.parsed) return codexSuccess(a, attempts);
       let failText = recordFailure(a, opts, attempts);
-      // The chosen model or effort is not on the plan (a stale models_cache.json, or a plan
-      // change): retry ONCE with no -m and no effort flag, so codex uses the user's configured
-      // ones, and record why. Only a failed retry (a cap or anything else) makes Codex unavailable.
-      let fellBack = false;
-      if ((opts.model || opts.effort) && isModelUnavailable(failText)) {
-        fellBack = true;
-        state.modelFallback = {
-          from: { model: opts.model, effort: opts.effort },
-          reason: `${opts.model ?? 'config model'}/${opts.effort ?? 'config effort'} is not available on the plan (codex exit ${a.r.status ?? -1}); retried with the codex config model and effort`,
-        };
-        log.err(`[codex-review] WARN: ${state.modelFallback.reason}.\n`);
-        opts = { model: null, effort: null };
-        state.fallbackOpts = opts;
-        a = tryCodex(prompt, opts, 'retry without -m after a model-not-on-plan error');
-        if (a.parsed) return codexSuccess(a, opts, attempts, state.modelFallback);
-        failText = recordFailure(a, opts, attempts);
-        // The retry on the codex config model was rejected as not on the plan too: the first model of the tier's
-        // preference list that the plan's catalog lists, or the usual deferral when none is.
-        const alt = isModelUnavailable(failText) ? catalogFallback() : null;
-        if (alt) {
-          state.modelFallback = {
-            ...state.modelFallback,
-            catalog: { model: alt.model, effort: alt.effort },
-            reason: `${state.modelFallback.reason}; ${alt.reason}, retried with the catalog preference ${alt.model}/${alt.effort ?? 'config effort'}`,
-          };
-          log.err(`[codex-review] WARN: ${state.modelFallback.reason}.\n`);
-          opts = { model: alt.model, effort: alt.effort };
-          // Kept before the attempt: a capped attempt that succeeds after the reset below must
-          // still be the model the next chunks start on.
-          state.fallbackOpts = opts;
-          a = tryCodex(prompt, opts, 'retry on the first catalog-listed preferred model');
-          if (a.parsed) return codexSuccess(a, opts, attempts, state.modelFallback);
-          failText = recordFailure(a, opts, attempts);
-        }
-      }
-      if (!fellBack && !isCapped(failText) && plan.tier === 'light') {
+      // Model AND effort: a rejected light effort says nothing about the strong one.
+      const canEscalate = plan.tier === 'light' && !isStrong(opts) && !state.strongRejected;
+      if (canEscalate && !isCapped(failText) && !isModelUnavailable(failText)) {
         // A light model that errors (not a cap) may be unknown to this CLI: one escalation to the strong model.
         opts = { model: models.strong.model, effort: models.strong.effort };
         log.err(
           '[codex-review] WARN: light Codex model gave no findings; trying the strong model once.\n'
         );
         a = tryCodex(prompt, opts, 'escalated after a light-model failure');
-        if (a.parsed) return codexSuccess(a, opts, attempts);
-        attempts.push({ reviewer: 'codex', ...opts, status: a.r.status ?? -1, capped: false });
+        if (a.parsed) return codexSuccess(a, attempts);
+        failText = recordFailure(a, opts, attempts);
+      }
+      // The model is not on the plan: ONE retry on the pinned fallback, model and effort both
+      // explicit. Never the codex config, whose effort may be low.
+      const onFallback =
+        opts.model === FALLBACK_MODEL.model && opts.effort === FALLBACK_MODEL.effort;
+      if (isStrong(opts) && isModelUnavailable(failText)) {
+        state.strongRejected = true;
+      }
+      if (!onFallback && isModelUnavailable(failText)) {
+        state.modelFallback = {
+          from: { model: opts.model, effort: opts.effort },
+          reason: `${opts.model}/${opts.effort} is not available on the plan (codex exit ${a.r.status ?? -1}); retried with ${FALLBACK_MODEL.model}/${FALLBACK_MODEL.effort}`,
+        };
+        log.err(`[codex-review] WARN: ${state.modelFallback.reason}.\n`);
+        opts = { ...FALLBACK_MODEL };
+        // Kept before the attempt: a capped attempt that succeeds after the reset below must
+        // still be the model the next chunks start on.
+        state.fallbackOpts = opts;
+        a = tryCodex(prompt, opts, 'retry after a model-not-on-plan error');
+        if (a.parsed) return codexSuccess(a, attempts, state.modelFallback);
+        recordFailure(a, opts, attempts);
       }
       if (isCapped(a.said)) {
         state.resetAt = parseResetAt(a.said, now());
@@ -250,7 +267,7 @@ export function makeReviewer({
           );
           sleep(Math.max(wait, 0));
           const b = tryCodex(prompt, opts, 'retry at the reset');
-          if (b.parsed) return codexSuccess(b, opts, attempts, state.modelFallback);
+          if (b.parsed) return codexSuccess(b, attempts, state.modelFallback);
           attempts.push({
             reviewer: 'codex',
             ...opts,

@@ -64,7 +64,7 @@ export const emailInboundRouter = createTRPCRouter({
     const caseId = extractCaseId(input.to);
 
     // Process each attachment
-    const orchestrator = ctx.container!.get<IngestionOrchestrator>('IngestionOrchestrator');
+    const orchestrator = ctx.container!.get<IngestionOrchestrator>('ingestionOrchestrator');
     const results: Array<{ filename: string; documentId?: string; error?: string }> = [];
 
     for (const attachment of input.attachments) {

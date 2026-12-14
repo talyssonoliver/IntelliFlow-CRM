@@ -98,7 +98,11 @@ beforeEach(() => {
 });
 
 const complete = () =>
-  caller().oauthComplete({ provider: 'GMAIL', code: 'c'.repeat(20), state: 's'.repeat(43) });
+  caller().oauthComplete({
+    provider: 'GMAIL',
+    code: 'c'.repeat(20),
+    state: `gm.${'s'.repeat(43)}`,
+  });
 
 const credentialCreate = () => prismaMock.providerConnection.create as any;
 const calendarCreate = () => prismaMock.calendarConnection.create as any;

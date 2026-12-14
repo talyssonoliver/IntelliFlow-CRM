@@ -94,7 +94,7 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
 
   /** Starts a mailbox connect for `userId` and returns the call's promise. */
   async function connectMailbox(userId: string, google: ReturnType<typeof googleFor>, db: unknown) {
-    const state = randomBytes(32).toString('base64url');
+    const state = `gm.${randomBytes(32).toString('base64url')}`;
     await encrypted.emailOAuthState.create({
       data: {
         tenantId,

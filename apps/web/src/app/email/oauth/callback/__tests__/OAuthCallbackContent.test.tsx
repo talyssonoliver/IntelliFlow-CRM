@@ -204,6 +204,20 @@ describe('OAuthCallbackContent', () => {
     expect(complete.mutateAsync).not.toHaveBeenCalled();
   });
 
+  it('says a Check again that could not confirm the account changed nothing', async () => {
+    sessionStorage.setItem(oauthProviderKey(STATE), 'GMAIL');
+    complete.mutateAsync.mockRejectedValue(
+      new Error(
+        'DIFFERENT_ACCOUNT: Could not confirm the connected Google account. Nothing was changed.'
+      )
+    );
+    renderAt(`code=${CODE}&state=${STATE}`);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'could not confirm the connected Google account, so nothing was changed.'
+    );
+  });
+
   it('shows a failure as an alert that receives focus', async () => {
     sessionStorage.setItem(oauthProviderKey(STATE), 'GMAIL');
     complete.mutateAsync.mockRejectedValue(new Error('This sign-in has expired.'));
