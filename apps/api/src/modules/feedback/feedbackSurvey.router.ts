@@ -62,21 +62,48 @@ function withoutContactId<T extends { contactId: string }>(rows: T[]): Array<Omi
   return rows.map(({ contactId: _contactId, ...row }) => row);
 }
 
+/** Position of the last answer read: the next page starts strictly after it. */
+interface CommentCursor {
+  respondedAt: Date;
+  id: string;
+}
+
+/** Newest first; the id breaks ties so two answers at the same instant keep a fixed order. */
+const COMMENT_ORDER = [{ respondedAt: 'desc' as const }, { id: 'desc' as const }];
+
+/** Rows strictly after the cursor in COMMENT_ORDER. */
+function afterCursor(cursor: CommentCursor | null) {
+  if (!cursor) return {};
+  return {
+    OR: [
+      { respondedAt: { lt: cursor.respondedAt } },
+      { respondedAt: cursor.respondedAt, id: { lt: cursor.id } },
+    ],
+  };
+}
+
 /**
- * A scoped caller: walks the newest answers in batches and keeps those whose contact they can
- * see, up to the limit (a contact outside their owner / team scope never shows). It scans until
- * the limit is filled or the answers run out, so a long run of other owners' answers hides nothing.
+ * A scoped caller: walks the newest answers in keyset batches (respondedAt, id) and keeps those
+ * whose contact they can see, up to the limit (a contact outside their owner / team scope never
+ * shows). It scans until the limit is filled or the answers run out, so a long run of other
+ * owners' answers hides nothing. A keyset cursor, unlike an offset, cannot repeat or skip a row
+ * when a newer answer arrives between two batches.
  */
-async function collectVisibleComments<T extends { contactId: string }>(
-  fetchBatch: (skip: number, take: number) => Promise<T[]>,
+async function collectVisibleComments<
+  T extends { contactId: string; id: string; respondedAt: Date | null },
+>(
+  fetchBatch: (cursor: CommentCursor | null, take: number) => Promise<T[]>,
   allowedContacts: (ids: string[]) => Promise<Set<string>>
 ): Promise<Array<Omit<T, 'contactId'>>> {
   const visible: T[] = [];
-  for (let batch = 0; visible.length < COMMENT_LIMIT; batch++) {
-    const rows = await fetchBatch(batch * COMMENT_BATCH, COMMENT_BATCH);
+  let cursor: CommentCursor | null = null;
+  while (visible.length < COMMENT_LIMIT) {
+    const rows: T[] = await fetchBatch(cursor, COMMENT_BATCH);
     const allowed = await allowedContacts([...new Set(rows.map((r) => r.contactId))]);
     visible.push(...rows.filter((r) => allowed.has(r.contactId)));
-    if (rows.length < COMMENT_BATCH) break;
+    const last = rows.at(-1);
+    if (rows.length < COMMENT_BATCH || !last?.respondedAt) break;
+    cursor = { respondedAt: last.respondedAt, id: last.id };
   }
   return withoutContactId(visible.slice(0, COMMENT_LIMIT));
 }
@@ -134,6 +161,7 @@ export const feedbackSurveyRouter = createTRPCRouter({
         tenantId,
         status: { in: [...COMMENT_STATUSES] },
         comment: { not: null },
+        respondedAt: { not: null },
         NOT: { comment: '' },
         ...(input.surveyType && { type: input.surveyType }),
         ...((input.dateFrom || input.dateTo) && {
@@ -154,17 +182,16 @@ export const feedbackSurveyRouter = createTRPCRouter({
         respondedAt: true,
       } as const;
       const db = typedCtx.prismaWithTenant;
-      const fetchBatch = (skip: number, take: number) =>
+      const fetchBatch = (cursor: CommentCursor | null, take: number) =>
         db.feedbackSurvey.findMany({
-          where,
-          orderBy: { respondedAt: 'desc' },
-          skip,
+          where: { ...where, ...afterCursor(cursor) },
+          orderBy: COMMENT_ORDER,
           take,
           select,
         });
 
       if (createTenantWhereClause(typedCtx.tenant).ownerId === undefined) {
-        return withoutContactId(await fetchBatch(0, COMMENT_LIMIT));
+        return withoutContactId(await fetchBatch(null, COMMENT_LIMIT));
       }
       return collectVisibleComments(fetchBatch, async (ids) => {
         const allowed = await db.contact.findMany({

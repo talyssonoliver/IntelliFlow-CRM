@@ -122,8 +122,9 @@ describe('feedbackSurvey.recentComments', () => {
       // The same cohort the scores use (createdAt), so comments and cards never disagree.
       createdAt: { gte: from, lte: to },
     });
-    expect(args.where).not.toHaveProperty('respondedAt');
-    expect(args.orderBy).toEqual({ respondedAt: 'desc' });
+    // respondedAt only orders the list; the period is never applied to it.
+    expect(args.where.respondedAt).toEqual({ not: null });
+    expect(args.orderBy).toEqual([{ respondedAt: 'desc' }, { id: 'desc' }]);
     expect(args.take).toBe(20);
     expect(args.select).not.toHaveProperty('contactEmail');
     expect(args.select).not.toHaveProperty('tokenHash');
@@ -183,27 +184,54 @@ describe('feedbackSurvey.recentComments for a scoped user with many other answer
         canAccessAllTenantData: false,
       },
     });
-    // 700 answers from contacts nobody here owns, then one from a contact u1 owns.
-    const others = Array.from({ length: 700 }, (_, i) => ({
-      id: `o${i}`,
-      contactId: `x${i}`,
+    // 700 answers, all answered at the same instant (ties); the one from the contact u1 owns is
+    // row 200, the last of the first batch.
+    const tie = new Date('2026-11-01T00:00:00Z');
+    const mk = (id: string, contactId: string, at: Date) => ({
+      id,
+      contactId,
       type: 'NPS',
       score: 5,
       comment: 'x',
       sentiment: 'NEUTRAL',
-      contactName: 'Other',
-      respondedAt: new Date('2026-11-01T00:00:00Z'),
-    }));
-    const mine = { ...others[0], id: 'mine', contactId: 'cmine', contactName: 'Mine' };
-    const all = [...others, mine];
-    ctx.prismaWithTenant.feedbackSurvey.findMany = vi.fn(async ({ skip = 0, take }: any) =>
-      all.slice(skip, skip + take)
+      contactName: id,
+      respondedAt: at,
+    });
+    // Newest id first on a tie (the order the query asks for): o0699 ... o0500 are the first 200.
+    const store = Array.from({ length: 700 }, (_, i) =>
+      mk(`o${String(i).padStart(4, '0')}`, i === 500 ? 'cmine' : `x${i}`, tie)
+    );
+    let calls = 0;
+    const rank = (r: any) => [r.respondedAt.getTime(), r.id] as const;
+    ctx.prismaWithTenant.feedbackSurvey.findMany = vi.fn(
+      async ({ where, orderBy, skip = 0, take }: any) => {
+        calls += 1;
+        // A newer answer arrives from someone else between the first and the second read.
+        if (calls === 2) store.unshift(mk('zz-new', 'x-new', new Date('2026-12-01T00:00:00Z')));
+        expect(orderBy).toEqual([{ respondedAt: 'desc' }, { id: 'desc' }]);
+        const after = where.OR?.[0]?.respondedAt?.lt as Date | undefined;
+        const afterId = where.OR?.[1]?.id?.lt as string | undefined;
+        const ordered = [...store].sort((x, y) => {
+          const [xt, xi] = rank(x);
+          const [yt, yi] = rank(y);
+          return yt - xt || yi.localeCompare(xi);
+        });
+        const rows = after
+          ? ordered.filter((r) => {
+              const [t, i] = rank(r);
+              return t < after.getTime() || (t === after.getTime() && i < (afterId as string));
+            })
+          : ordered;
+        return rows.slice(skip, skip + take);
+      }
     );
     ctx.prismaWithTenant.contact.findMany = vi.fn(async ({ where }: any) =>
       where.id.in.filter((id: string) => id === 'cmine').map((id: string) => ({ id }))
     );
     const rows = await feedbackSurveyRouter.createCaller(ctx).recentComments({});
-    expect(rows.map((r: any) => r.id)).toEqual(['mine']);
+    expect(calls).toBeGreaterThanOrEqual(2);
+    // Exactly once: a newer answer arriving between pages neither repeats nor skips a visible one.
+    expect(rows.map((r: any) => r.id)).toEqual(['o0500']);
   });
 });
 
