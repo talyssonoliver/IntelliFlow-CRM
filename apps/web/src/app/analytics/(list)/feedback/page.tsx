@@ -7,7 +7,7 @@
  * sentiment analysis, and export capabilities.
  */
 
-import { Suspense, lazy, useState, useCallback, useEffect, useMemo } from 'react';
+import { Suspense, lazy, useState, useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { EmptyState } from '@intelliflow/ui';
 import { PageHeader, type PageAction } from '@/components/shared/page-header';
 import { SendSurveyDialog } from '@/components/feedback-analytics/SendSurveyDialog';
@@ -77,7 +77,7 @@ export default function FeedbackAnalyticsPage() {
     [period, surveyTab, now]
   );
 
-  const { data, isLoading } = useFeedbackSurveyDashboard(filters);
+  const { data, isLoading, isError: summaryFailed } = useFeedbackSurveyDashboard(filters);
   // The written answers have their own query (the same one RecentComments reads, so one request).
   // The page-wide empty message waits for both: an answer with a comment is never hidden because the
   // score summary has nothing to chart.
@@ -144,7 +144,7 @@ export default function FeedbackAnalyticsPage() {
     </PageHeader>
   );
 
-  if (isLoading || (!data?.hasData && comments.isLoading && !hasComments)) {
+  if (isLoading) {
     return (
       <div className="space-y-6">
         {header}
@@ -160,20 +160,46 @@ export default function FeedbackAnalyticsPage() {
   }
 
   if (!data?.hasData) {
+    // "No responses" is only said once both requests resolved for these filters. While the comments
+    // are still loading (or only the previous filters' result is on screen) a skeleton shows, and
+    // a failed request shows a retry instead of a false empty page.
+    const failed = summaryFailed || comments.isError;
+    const settled = comments.isSuccess && !comments.isPlaceholderData;
+    let body: ReactNode;
+    if (hasComments) {
+      body = <RecentComments filters={filters} />;
+    } else if (failed) {
+      body = (
+        <div role="alert" className="rounded-lg border bg-card p-6 text-center">
+          <p className="mb-3 text-sm text-muted-foreground">
+            The survey responses could not be loaded.
+          </p>
+          <button
+            type="button"
+            onClick={() => comments.refetch()}
+            className="rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-accent"
+          >
+            Try again
+          </button>
+        </div>
+      );
+    } else if (settled) {
+      body = (
+        <EmptyState
+          entity="insights"
+          title="No survey responses yet"
+          description="Send a short NPS or CSAT question to a customer. Their answers fill this page."
+          ctaLabel="Send a survey"
+          onCtaClick={() => setSendOpen(true)}
+        />
+      );
+    } else {
+      body = <ChartSkeleton />;
+    }
     return (
       <div className="space-y-6">
         {header}
-        {hasComments ? (
-          <RecentComments filters={filters} />
-        ) : (
-          <EmptyState
-            entity="insights"
-            title="No survey responses yet"
-            description="Send a short NPS or CSAT question to a customer. Their answers fill this page."
-            ctaLabel="Send a survey"
-            onCtaClick={() => setSendOpen(true)}
-          />
-        )}
+        {body}
         <AutoSurveySettings />
         <SendSurveyDialog open={sendOpen} onOpenChange={setSendOpen} />
       </div>

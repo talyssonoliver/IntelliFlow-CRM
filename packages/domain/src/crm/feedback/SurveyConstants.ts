@@ -56,7 +56,8 @@ export function calculateNPS(scores: number[]): number {
  */
 export function npsFromCounts(promoters: number, detractors: number, total: number): number {
   if (total === 0) return 0;
-  return Math.round(((promoters - detractors) / total) * 100);
+  // Integer numerator times 100 first: (23 / 40) * 100 is 57.49999999999999 in floating point.
+  return Math.round(((promoters - detractors) * 100) / total);
 }
 
 /**
@@ -71,7 +72,7 @@ export function calculateCSAT(scores: number[]): number {
 /** The CSAT of a bucket from its counts; shared with the trend chart like npsFromCounts. */
 export function csatFromCounts(satisfied: number, total: number): number {
   if (total === 0) return 0;
-  return Math.round((satisfied / total) * 100);
+  return Math.round((satisfied * 100) / total);
 }
 
 /**

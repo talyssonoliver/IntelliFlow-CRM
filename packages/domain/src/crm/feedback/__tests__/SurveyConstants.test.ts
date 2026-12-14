@@ -20,11 +20,13 @@ import {
 
 describe('SurveyConstants', () => {
   describe('score from bucket counts', () => {
-    it('rounds counts exactly like the score arrays (23 of 40 is 57, not 58)', () => {
+    it('rounds counts exactly like the score arrays (23 of 40 is 58)', () => {
       expect(npsFromCounts(23, 0, 40)).toBe(
         calculateNPS([...Array(23).fill(10), ...Array(17).fill(7)])
       );
-      expect(npsFromCounts(23, 0, 40)).toBe(57);
+      // 23 net promoters of 40 is exactly 57.5, which rounds to 58 (not 57.49999999999999).
+      expect(npsFromCounts(23, 0, 40)).toBe(58);
+      expect(csatFromCounts(23, 40)).toBe(58);
       expect(csatFromCounts(23, 40)).toBe(
         calculateCSAT([...Array(23).fill(5), ...Array(17).fill(2)])
       );

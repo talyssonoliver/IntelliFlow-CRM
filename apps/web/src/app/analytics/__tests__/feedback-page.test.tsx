@@ -51,7 +51,14 @@ vi.mock('@/lib/feedback-survey/hooks', () => ({
   },
 }));
 // The written answers come from their own query; the page asks it too, to decide on the empty page.
-const mockComments = { data: [] as unknown[] | undefined, isLoading: false };
+const mockComments = {
+  data: [] as unknown[] | undefined,
+  isLoading: false,
+  isSuccess: true,
+  isError: false,
+  isPlaceholderData: false,
+  refetch: () => {},
+};
 vi.mock('@/lib/api', () => ({
   api: { feedbackSurvey: { recentComments: { useQuery: () => mockComments } } },
 }));
@@ -83,6 +90,9 @@ describe('FeedbackAnalyticsPage', () => {
     mockDashboardData.isLoading = false;
     mockComments.data = [];
     mockComments.isLoading = false;
+    mockComments.isSuccess = true;
+    mockComments.isError = false;
+    mockComments.isPlaceholderData = false;
   });
 
   it('keeps the same query filters across re-renders, so the stats do not refetch in a loop', () => {
@@ -168,14 +178,34 @@ describe('FeedbackAnalyticsPage', () => {
   it('shows the page-wide empty message only once both the summary and the comments are empty', () => {
     mockDashboardData.data = NO_SUMMARY;
     mockComments.isLoading = true;
+    mockComments.isSuccess = false;
     mockComments.data = undefined;
     const { rerender } = render(<FeedbackAnalyticsPage />);
     expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
     mockComments.isLoading = false;
+    mockComments.isSuccess = true;
     mockComments.data = [];
     rerender(<FeedbackAnalyticsPage />);
     expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
     expect(screen.queryByTestId('recent-comments')).not.toBeInTheDocument();
+  });
+
+  it('does not say there are no responses while the comments are placeholder data for old filters', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    // TanStack reports success with the previous (empty) result while the new filters load.
+    mockComments.isPlaceholderData = true;
+    render(<FeedbackAnalyticsPage />);
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+  });
+
+  it('shows an error with a retry, not the empty message, when the comments request failed', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockComments.isError = true;
+    mockComments.isSuccess = false;
+    mockComments.data = undefined;
+    render(<FeedbackAnalyticsPage />);
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
   });
 
   it('shows the shared hero with breadcrumbs, and the empty state offers "Send a survey"', () => {

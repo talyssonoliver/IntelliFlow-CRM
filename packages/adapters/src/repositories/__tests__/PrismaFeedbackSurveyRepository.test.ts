@@ -243,10 +243,11 @@ describe('PrismaFeedbackSurveyRepository', () => {
       const [point] = await repository.getTrendData(tenantId, from, to, 'month');
       const nps = [...Array(23).fill(10), ...Array(17).fill(7)];
       const csat = [...Array(23).fill(5), ...Array(17).fill(2)];
-      // Exactly the value the cards show for the same responses (57, not the 58 SQL would round to).
+      // Exactly the value the cards show for the same responses (58: 57.5 rounds up on both).
       expect(point.nps).toBe(calculateNPS(nps));
       expect(point.csat).toBe(calculateCSAT(csat));
-      expect(point.nps).toBe(57);
+      expect(point.nps).toBe(58);
+      expect(point.csat).toBe(58);
     });
 
     it('computes NPS and CSAT per period the way the score cards do', async () => {
