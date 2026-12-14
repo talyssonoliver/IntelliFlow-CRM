@@ -101,10 +101,11 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
     return { id, archivedAt: deal.archivedAt };
   }
 
-  // Only a deal still in the state this request read: when two requests race, one write matches
-  // and the other must not overwrite the first one's timestamp.
+  // Only a deal still carrying the exact archive this request read (null, or that timestamp): when
+  // requests race, one write matches and the others must not overwrite it, not even a newer
+  // archive made after this request read the deal.
   const { count } = await prismaWithTenant.opportunity.updateMany({
-    where: { ...where, archivedAt: archivedAt === null ? { not: null } : null },
+    where: { ...where, archivedAt: deal.archivedAt },
     data: { archivedAt },
   });
   if (count === 0) {
@@ -284,7 +285,8 @@ export const dealActionProcedures = {
       documentId,
       tenant.tenantId
     );
-    if (!document) throw missing();
+    // A soft-deleted document is gone, as the document detail answers it: no access check, no link.
+    if (!document || document.isDeleted) throw missing();
     // The same per-document check as the legal download: VIEW on the access list, or the creator.
     assertDocumentAccess(document, tenant.userId, AccessLevel.VIEW);
 

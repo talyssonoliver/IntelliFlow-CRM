@@ -277,8 +277,8 @@ describe('opportunity deal actions (PG-074)', () => {
 
     it('answers CONFLICT when an unarchive finds the deal archived again after the race', async () => {
       db.opportunity.findFirst
-        .mockResolvedValueOnce(dealRow({ archivedAt: new Date() }))
-        .mockResolvedValueOnce(dealRow({ archivedAt: new Date() }));
+        .mockResolvedValueOnce(dealRow({ archivedAt: new Date('2026-12-01T10:00:00Z') })) // A
+        .mockResolvedValueOnce(dealRow({ archivedAt: new Date('2026-12-02T10:00:00Z') })); // B
       db.opportunity.updateMany.mockResolvedValue({ count: 0 });
       await expect(caller.unarchive({ id: OPP })).rejects.toMatchObject({ code: 'CONFLICT' });
     });
@@ -304,10 +304,12 @@ describe('opportunity deal actions (PG-074)', () => {
     });
 
     it('unarchive clears archivedAt, scoped by tenant', async () => {
-      db.opportunity.findFirst.mockResolvedValue(dealRow({ archivedAt: new Date() }));
+      const at = new Date('2026-12-01T10:00:00Z');
+      db.opportunity.findFirst.mockResolvedValue(dealRow({ archivedAt: at }));
       const result = await caller.unarchive({ id: OPP });
+      // the exact archive it read, so a newer archive made meanwhile is not cleared by this request
       expect(db.opportunity.updateMany).toHaveBeenCalledWith({
-        where: { id: OPP, tenantId: TENANT, deletedAt: null, archivedAt: { not: null } },
+        where: { id: OPP, tenantId: TENANT, deletedAt: null, archivedAt: at },
         data: { archivedAt: null },
       });
       expect(result).toEqual({ id: OPP, archivedAt: null });
@@ -550,7 +552,11 @@ describe('opportunity deal actions (PG-074)', () => {
         });
 
       // A stored document row as the repository reads it: who made it and who holds an access entry.
-      const stored = (createdBy = OTHER, acl: Record<string, unknown>[] = [viewGrant()]) => {
+      const stored = (
+        createdBy = OTHER,
+        acl: Record<string, unknown>[] = [viewGrant()],
+        deletedAt: Date | null = null
+      ) => {
         db.caseDocument = {
           findFirst: vi.fn().mockResolvedValue({
             id: DOC,
@@ -572,6 +578,7 @@ describe('opportunity deal actions (PG-074)', () => {
             createdAt: new Date(),
             updatedBy: createdBy,
             updatedAt: new Date(),
+            deletedAt,
             acl,
           }),
         };
@@ -629,6 +636,15 @@ describe('opportunity deal actions (PG-074)', () => {
         await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).resolves.toMatchObject({
           url: 'https://storage.example.invalid/signed',
         });
+      });
+
+      it('answers NOT_FOUND for a soft-deleted document, even to its creator, and signs nothing', async () => {
+        starterPlan();
+        stored(USER, [viewGrant()], new Date('2026-12-10T09:00:00Z'));
+        await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+        });
+        expect(getSignedUrl).not.toHaveBeenCalled();
       });
 
       it.each([
