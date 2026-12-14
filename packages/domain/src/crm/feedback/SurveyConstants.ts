@@ -45,10 +45,18 @@ export function canTransitionSurveyTo(from: SurveyStatus, to: SurveyStatus): boo
  * Returns 0 for empty arrays (not NaN).
  */
 export function calculateNPS(scores: number[]): number {
-  if (scores.length === 0) return 0;
   const promoters = scores.filter((s) => s >= 9).length;
   const detractors = scores.filter((s) => s <= 6).length;
-  return Math.round(((promoters - detractors) / scores.length) * 100);
+  return npsFromCounts(promoters, detractors, scores.length);
+}
+
+/**
+ * The NPS of a bucket from its counts. The one rounding rule for the score cards and the trend
+ * chart, so the same responses never show two different numbers.
+ */
+export function npsFromCounts(promoters: number, detractors: number, total: number): number {
+  if (total === 0) return 0;
+  return Math.round(((promoters - detractors) / total) * 100);
 }
 
 /**
@@ -57,9 +65,13 @@ export function calculateNPS(scores: number[]): number {
  * Returns 0 for empty arrays.
  */
 export function calculateCSAT(scores: number[]): number {
-  if (scores.length === 0) return 0;
-  const satisfied = scores.filter((s) => s >= 4).length;
-  return Math.round((satisfied / scores.length) * 100);
+  return csatFromCounts(scores.filter((s) => s >= 4).length, scores.length);
+}
+
+/** The CSAT of a bucket from its counts; shared with the trend chart like npsFromCounts. */
+export function csatFromCounts(satisfied: number, total: number): number {
+  if (total === 0) return 0;
+  return Math.round((satisfied / total) * 100);
 }
 
 /**

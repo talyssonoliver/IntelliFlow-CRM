@@ -16,7 +16,7 @@ import type {
   SentimentBreakdown,
   ResponseRate,
 } from '@intelliflow/application';
-import type { SurveyType } from '@intelliflow/domain';
+import { npsFromCounts, csatFromCounts, type SurveyType } from '@intelliflow/domain';
 
 // Responded statuses for analytics queries
 const RESPONDED_STATUSES: FeedbackStatus[] = ['RESPONDED', 'FOLLOWED_UP', 'CLOSED'];
@@ -141,21 +141,24 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
     const result = await this.prisma.$queryRawUnsafe<
       Array<{
         period: string;
-        nps_score: number | string | null;
-        csat_score: number | string | null;
+        nps_promoters: bigint | number;
+        nps_detractors: bigint | number;
+        nps_total: bigint | number;
+        csat_satisfied: bigint | number;
+        csat_total: bigint | number;
         avg_ces: number | string | null;
         response_count: bigint;
       }>
     >(
       `SELECT
         date_trunc('${granularity}', "createdAt")::text AS period,
-        -- The same scores as the cards above the chart (domain calculateNPS / calculateCSAT):
-        -- NPS = % promoters (9-10) minus % detractors (0-6); CSAT = % of answers scoring 4-5.
-        100.0 * (COUNT(*) FILTER (WHERE type = 'NPS' AND score >= 9)
-          - COUNT(*) FILTER (WHERE type = 'NPS' AND score <= 6))
-          / NULLIF(COUNT(*) FILTER (WHERE type = 'NPS'), 0) AS nps_score,
-        100.0 * COUNT(*) FILTER (WHERE type = 'CSAT' AND score >= 4)
-          / NULLIF(COUNT(*) FILTER (WHERE type = 'CSAT'), 0) AS csat_score,
+        -- Counts only: the scores are worked out in code with the same functions as the cards above
+        -- the chart (domain npsFromCounts / csatFromCounts), so a bucket and its card round alike.
+        COUNT(*) FILTER (WHERE type = 'NPS' AND score >= 9) AS nps_promoters,
+        COUNT(*) FILTER (WHERE type = 'NPS' AND score <= 6) AS nps_detractors,
+        COUNT(*) FILTER (WHERE type = 'NPS') AS nps_total,
+        COUNT(*) FILTER (WHERE type = 'CSAT' AND score >= 4) AS csat_satisfied,
+        COUNT(*) FILTER (WHERE type = 'CSAT') AS csat_total,
         AVG(CASE WHEN type = 'CES' THEN score END) AS avg_ces,
         COUNT(*) AS response_count
       FROM "feedback_surveys"
@@ -173,9 +176,20 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
 
     return result.map((row) => ({
       period: row.period,
-      // Postgres numeric can arrive as a string, so every value goes through Number().
-      nps: row.nps_score === null ? null : Math.round(Number(row.nps_score)),
-      csat: row.csat_score === null ? null : Math.round(Number(row.csat_score)),
+      // COUNT arrives as a BigInt, so every value goes through Number(). No answers of a type in the
+      // bucket: no score for it (null), not a zero.
+      nps:
+        Number(row.nps_total) === 0
+          ? null
+          : npsFromCounts(
+              Number(row.nps_promoters),
+              Number(row.nps_detractors),
+              Number(row.nps_total)
+            ),
+      csat:
+        Number(row.csat_total) === 0
+          ? null
+          : csatFromCounts(Number(row.csat_satisfied), Number(row.csat_total)),
       ces: row.avg_ces === null ? null : Number(Number(row.avg_ces).toFixed(2)),
       responseCount: Number(row.response_count),
     }));

@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { calculateNPS, calculateCSAT } from '@intelliflow/domain';
 import { PrismaFeedbackSurveyRepository } from '../PrismaFeedbackSurveyRepository';
 
 const createMockPrismaClient = () => ({
@@ -164,8 +165,11 @@ describe('PrismaFeedbackSurveyRepository', () => {
         // Postgres numeric arrives as text: the NPS and CSAT percentages.
         {
           period: '2025-01-01',
-          nps_score: '24.5',
-          csat_score: '70.0',
+          nps_promoters: 5n,
+          nps_detractors: 4n,
+          nps_total: 40n,
+          csat_satisfied: 7n,
+          csat_total: 10n,
           avg_ces: 3.14,
           response_count: 50n,
         },
@@ -175,7 +179,7 @@ describe('PrismaFeedbackSurveyRepository', () => {
 
       expect(result).toHaveLength(1);
       expect(result[0].period).toBe('2025-01-01');
-      expect(result[0].nps).toBe(25); // the NPS, rounded, as on the NPS card
+      expect(result[0].nps).toBe(3); // (5 - 4) / 40, rounded, as on the NPS card
       expect(result[0].csat).toBe(70); // % satisfied, as on the CSAT card
       expect(result[0].ces).toBe(3.14); // toFixed(2)
       expect(result[0].responseCount).toBe(50);
@@ -185,8 +189,11 @@ describe('PrismaFeedbackSurveyRepository', () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
         {
           period: '2025-01-01',
-          nps_score: null,
-          csat_score: null,
+          nps_promoters: 0n,
+          nps_detractors: 0n,
+          nps_total: 0n,
+          csat_satisfied: 0n,
+          csat_total: 0n,
           avg_ces: null,
           response_count: 0n,
         },
@@ -204,8 +211,11 @@ describe('PrismaFeedbackSurveyRepository', () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([
         {
           period: '2025-01-01',
-          nps_score: -10,
-          csat_score: null,
+          nps_promoters: 0n,
+          nps_detractors: 0n,
+          nps_total: 0n,
+          csat_satisfied: 0n,
+          csat_total: 0n,
           avg_ces: null,
           response_count: 42n,
         },
@@ -217,6 +227,28 @@ describe('PrismaFeedbackSurveyRepository', () => {
       expect(result[0].responseCount).toBe(42);
     });
 
+    it('a bucket and its score card round the same counts the same way (23 of 40 satisfied)', async () => {
+      mockPrisma.$queryRawUnsafe.mockResolvedValue([
+        {
+          period: '2025-01-01',
+          nps_promoters: 23n,
+          nps_detractors: 0n,
+          nps_total: 40n,
+          csat_satisfied: 23n,
+          csat_total: 40n,
+          avg_ces: null,
+          response_count: 80n,
+        },
+      ]);
+      const [point] = await repository.getTrendData(tenantId, from, to, 'month');
+      const nps = [...Array(23).fill(10), ...Array(17).fill(7)];
+      const csat = [...Array(23).fill(5), ...Array(17).fill(2)];
+      // Exactly the value the cards show for the same responses (57, not the 58 SQL would round to).
+      expect(point.nps).toBe(calculateNPS(nps));
+      expect(point.csat).toBe(calculateCSAT(csat));
+      expect(point.nps).toBe(57);
+    });
+
     it('computes NPS and CSAT per period the way the score cards do', async () => {
       mockPrisma.$queryRawUnsafe.mockResolvedValue([]);
 
@@ -226,6 +258,8 @@ describe('PrismaFeedbackSurveyRepository', () => {
       expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'NPS' AND score >= 9)");
       expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'NPS' AND score <= 6)");
       expect(sql).toContain("COUNT(*) FILTER (WHERE type = 'CSAT' AND score >= 4)");
+      // Counts only: no percentage is worked out in SQL.
+      expect(sql).not.toContain('100.0');
       expect(sql).not.toContain("AVG(CASE WHEN type = 'NPS'");
     });
 
