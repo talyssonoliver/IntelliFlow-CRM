@@ -75,7 +75,11 @@ describeDb('archive and unarchive under a race (real database)', () => {
   const stored = async (id: string) =>
     (await prisma.opportunity.findUniqueOrThrow({ where: { id } })).archivedAt;
   const setArchivedAt = (id: string, archivedAt: Date | null) => async () => {
-    await prisma.opportunity.update({ where: { id }, data: { archivedAt } });
+    // like a real archive or unarchive, it bumps the revision
+    await prisma.opportunity.update({
+      where: { id },
+      data: { archivedAt, archiveRevision: { increment: 1 } },
+    });
   };
 
   beforeAll(async () => {
@@ -122,6 +126,25 @@ describeDb('archive and unarchive under a race (real database)', () => {
     expect(await stored(id)).toEqual(B);
   });
 
+  it('a stale unarchive does not clear a newer archive that carries the same timestamp', async () => {
+    const id = await newDeal(A);
+    // Two archive requests can stamp the same millisecond: the request read archive A, others then
+    // unarchive and archive again and the new archive is stamped A too.
+    const request = callerWith(async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(A);
+        await callerWith().unarchive({ id });
+        await callerWith().archive({ id });
+      } finally {
+        vi.useRealTimers();
+      }
+    }).unarchive({ id });
+
+    await expect(request).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await stored(id)).toEqual(A);
+  });
+
   it('an archive that lost to another archive answers with the winner timestamp, unchanged', async () => {
     const id = await newDeal(null);
     const request = callerWith(setArchivedAt(id, A)).archive({ id });
@@ -130,17 +153,16 @@ describeDb('archive and unarchive under a race (real database)', () => {
     expect(await stored(id)).toEqual(A);
   });
 
-  it('an archive whose deal was archived and unarchived meanwhile archives it, as it read it', async () => {
+  it('an archive whose deal was archived and unarchived meanwhile is a CONFLICT, nothing is written', async () => {
     const id = await newDeal(null);
     const request = callerWith(async () => {
       await setArchivedAt(id, A)();
       await setArchivedAt(id, null)();
     }).archive({ id });
 
-    // the deal is back in the state the request read (not archived), so its archive applies
-    const result = await request;
-    expect(result.archivedAt).toBeInstanceOf(Date);
-    expect(await stored(id)).toEqual(result.archivedAt);
+    // the deal looks as the request read it, but it changed twice since: the revision tells
+    await expect(request).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await stored(id)).toBeNull();
   });
 
   it('an unarchive that lost to another unarchive answers with the stored state', async () => {

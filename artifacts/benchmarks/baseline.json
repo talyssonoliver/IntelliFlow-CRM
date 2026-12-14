@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-14T00:21:18.652Z",
+  "timestamp": "2026-12-14T01:26:39.514Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1540,7 +1540,7 @@
   },
   "database_inventory": {
     "total_tables": 226,
-    "total_fields": 3404,
+    "total_fields": 3405,
     "total_indexes": 991,
     "total_relations": 337,
     "tables_with_embeddings": 4,
@@ -1617,6 +1617,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "Opportunity",
+        "fields": 33,
+        "indexes": 15,
+        "relations": 4,
+        "hasEmbedding": false
+      },
+      {
         "name": "ToolCallRecord",
         "fields": 33,
         "indexes": 8,
@@ -1628,13 +1635,6 @@
         "fields": 32,
         "indexes": 7,
         "relations": 5,
-        "hasEmbedding": false
-      },
-      {
-        "name": "Opportunity",
-        "fields": 32,
-        "indexes": 15,
-        "relations": 4,
         "hasEmbedding": false
       },
       {

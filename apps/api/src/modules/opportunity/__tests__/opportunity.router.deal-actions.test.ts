@@ -53,6 +53,7 @@ const dealRow = (overrides: Record<string, unknown> = {}) => ({
   ownerId: TEST_UUIDS.user2,
   deletedAt: null,
   archivedAt: null,
+  archiveRevision: 0,
   ...overrides,
 });
 
@@ -240,8 +241,8 @@ describe('opportunity deal actions (PG-074)', () => {
 
       // only a deal that is not archived yet: a concurrent second archive must not restamp it
       expect(db.opportunity.updateMany).toHaveBeenCalledWith({
-        where: { id: OPP, tenantId: TENANT, deletedAt: null, archivedAt: null },
-        data: { archivedAt: expect.any(Date) },
+        where: { id: OPP, tenantId: TENANT, deletedAt: null, archiveRevision: 0 },
+        data: { archivedAt: expect.any(Date), archiveRevision: { increment: 1 } },
       });
       expect(result.id).toBe(OPP);
       expect(result.archivedAt).toBeInstanceOf(Date);
@@ -305,12 +306,13 @@ describe('opportunity deal actions (PG-074)', () => {
 
     it('unarchive clears archivedAt, scoped by tenant', async () => {
       const at = new Date('2026-12-01T10:00:00Z');
-      db.opportunity.findFirst.mockResolvedValue(dealRow({ archivedAt: at }));
+      db.opportunity.findFirst.mockResolvedValue(dealRow({ archivedAt: at, archiveRevision: 4 }));
       const result = await caller.unarchive({ id: OPP });
-      // the exact archive it read, so a newer archive made meanwhile is not cleared by this request
+      // the exact revision it read, so a newer archive made meanwhile is not cleared by this request,
+      // even when it carries the same timestamp
       expect(db.opportunity.updateMany).toHaveBeenCalledWith({
-        where: { id: OPP, tenantId: TENANT, deletedAt: null, archivedAt: at },
-        data: { archivedAt: null },
+        where: { id: OPP, tenantId: TENANT, deletedAt: null, archiveRevision: 4 },
+        data: { archivedAt: null, archiveRevision: { increment: 1 } },
       });
       expect(result).toEqual({ id: OPP, archivedAt: null });
     });

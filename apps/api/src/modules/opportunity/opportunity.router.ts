@@ -1226,7 +1226,11 @@ export const opportunityRouter = createTRPCRouter({
         (sum, p) => sum + BigInt(new Decimal(p.totalPrice).toFixed(2).replace('.', '')),
         0n
       );
-      const totalValue = `${totalCents / 100n}.${(totalCents % 100n).toString().padStart(2, '0')}`;
+      // Format the absolute value: % and / keep the sign on both parts of a negative total.
+      const absCents = totalCents < 0n ? -totalCents : totalCents;
+      const totalValue = `${totalCents < 0n ? '-' : ''}${absCents / 100n}.${(absCents % 100n)
+        .toString()
+        .padStart(2, '0')}`;
 
       return { products, totalValue };
     }),

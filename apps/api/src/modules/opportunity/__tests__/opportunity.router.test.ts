@@ -1533,6 +1533,28 @@ describe('Opportunity Router', () => {
     });
   });
 
+  describe('getProducts total below zero', () => {
+    // deal_products.totalPrice is a signed DECIMAL(15,2), so a negative line can be stored
+    it.each([
+      [['-1.05'], '-1.05'],
+      [['-0.05'], '-0.05'],
+      [['-10.00', '0.05'], '-9.95'],
+      [['10.00', '-10.05'], '-0.05'],
+      [['-3.00', '3.00'], '0.00'],
+      [['-1234567.89'], '-1234567.89'],
+    ])('adds %j to %s', async (totals, expected) => {
+      (prismaMock.dealProduct as any).findMany.mockResolvedValue(
+        totals.map((total, i) => ({
+          id: `n${i}`,
+          totalPrice: new Prisma.Decimal(total),
+          createdAt: new Date(),
+        }))
+      );
+      const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
+      expect(result.totalValue).toBe(expected);
+    });
+  });
+
   describe('getProducts total beyond 20 significant digits', () => {
     it('adds in whole cents, so a sum past Decimal precision keeps every cent', async () => {
       // 100,001 lines of 9,999,999,999,909.99: the exact total has 22 digits, which a Decimal

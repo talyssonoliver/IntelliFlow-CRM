@@ -1389,6 +1389,9 @@ model Opportunity {
   deletedAt     DateTime?
   // PG-074: Archive hides the deal from lists and pipeline totals without trashing it; null = live.
   archivedAt    DateTime?
+  // PG-074: counts archive state changes; the archive and unarchive updates match the revision they
+  // read, so a timestamp reused by two archives cannot make a stale request look current.
+  archiveRevision Int @default(0)
 
   // Multi-tenancy
   tenantId      String

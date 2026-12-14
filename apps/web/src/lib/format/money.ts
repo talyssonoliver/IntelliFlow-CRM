@@ -49,7 +49,31 @@ export interface FormatMoneyOptions {
   readonly fractionDigits?: number;
 }
 
-const DECIMAL_STRING = /^(-)?(\d+)(?:\.(\d+))?$/;
+/** A decimal string: optional sign, digits with an optional point, optional exponent. */
+const DECIMAL_STRING = /^([+-])?(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
+const MAX_EXPONENT = 1000;
+
+/**
+ * The sign, whole digits and fraction digits of a decimal string, in fixed-point form and without
+ * going through a Number ("+9.000000000000001e13" is 90000000000000.01). Null when it is not a
+ * decimal string.
+ */
+function parseDecimalString(
+  amount: string
+): { negative: boolean; whole: string; fraction: string } | null {
+  const match = DECIMAL_STRING.exec(amount.trim());
+  if (!match) return null;
+  const [, sign, intDigits = '', fracDigits = '', exponent = '0'] = match;
+  if (intDigits === '' && fracDigits === '') return null;
+  const shift = Number(exponent);
+  if (!Number.isInteger(shift) || Math.abs(shift) > MAX_EXPONENT) return null;
+  const digits = intDigits + fracDigits;
+  const point = intDigits.length + shift;
+  const padded = point > digits.length ? digits.padEnd(point, '0') : digits;
+  const whole = point <= 0 ? '' : padded.slice(0, point);
+  const fraction = point <= 0 ? '0'.repeat(-point) + digits : padded.slice(point);
+  return { negative: sign === '-', whole: whole.replace(/^0+(?=\d)/, '') || '0', fraction };
+}
 
 /**
  * Whether Intl.NumberFormat.format keeps a decimal string exact (ES2023 NumberFormat v3: Chrome
@@ -88,13 +112,13 @@ function formatDecimalString(
   formatter: Intl.NumberFormat,
   digits: number
 ): string | null {
-  const match = DECIMAL_STRING.exec(amount.trim());
-  if (!match) return null;
-  const [, minus, whole, fraction = ''] = match;
+  const parsed = parseDecimalString(amount);
+  if (!parsed) return null;
+  const { negative, whole, fraction } = parsed;
   const rounded = roundFraction(fraction, digits);
   const integer = BigInt(whole) + (rounded.carry ? 1n : 0n);
   const grouped = new Intl.NumberFormat('en-GB').format(integer);
-  const template = formatter.formatToParts(minus ? -1234.5 : 1234.5);
+  const template = formatter.formatToParts(negative ? -1234.5 : 1234.5);
   let integerWritten = false;
   return template
     .map((part) => {
@@ -106,6 +130,11 @@ function formatDecimalString(
       return part.type === 'fraction' ? rounded.digits : part.value;
     })
     .join('');
+}
+
+/** The fraction digits Intl will print: it truncates a non-integer option, so ask it. */
+function resolvedDigits(formatter: Intl.NumberFormat): number {
+  return formatter.resolvedOptions().maximumFractionDigits ?? 0;
 }
 
 /**
@@ -132,14 +161,16 @@ export function formatMoney(
       ...base,
     });
     if (exactByHand) {
-      const text = formatDecimalString(amount, formatter, digits);
+      const text = formatDecimalString(amount, formatter, resolvedDigits(formatter));
       if (text !== null) return text;
     }
     // Intl takes a decimal string where it can; the lib typings only know numbers.
     return formatter.format(amount as number);
   } catch {
     const formatter = new Intl.NumberFormat('en-GB', base);
-    const text = exactByHand ? formatDecimalString(amount, formatter, digits) : null;
+    const text = exactByHand
+      ? formatDecimalString(amount, formatter, resolvedDigits(formatter))
+      : null;
     return `${currency} ${text ?? formatter.format(amount as number)}`;
   }
 }

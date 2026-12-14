@@ -92,6 +92,14 @@ describe('formatMoney on an engine that turns a decimal string into a number (Fi
     ['0.005', 2, '£0.01'],
     ['999.999', 2, '£1,000.00'],
     ['-1234.50', 2, '-£1,234.50'],
+    ['+90000000000000.01', 2, '£90,000,000,000,000.01'],
+    ['9.000000000000001e13', 2, '£90,000,000,000,000.01'],
+    ['9000000000000001E-2', 2, '£90,000,000,000,000.01'],
+    ['1.5e-1', 2, '£0.15'],
+    ['-1.25E+3', 2, '-£1,250.00'],
+    ['.5', 2, '£0.50'],
+    ['1234.50', 2.5, '£1,234.50'],
+    ['1234.505', 2.9, '£1,234.51'],
   ])('formats %s with %i decimals as %s', (amount, fractionDigits, expected) => {
     coerceStringsToNumbers();
     expect(formatMoney(amount, 'GBP', { fractionDigits })).toBe(expected);

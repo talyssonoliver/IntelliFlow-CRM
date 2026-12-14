@@ -712,6 +712,37 @@ describe('DealDetailPage', () => {
       expect(screen.getByText('£90,000,000,000,000.01')).toBeTruthy();
     });
 
+    it('shows the exact total on an engine whose Intl turns a string into a Number', async () => {
+      const original = Object.getOwnPropertyDescriptor(Intl.NumberFormat.prototype, 'format')!;
+      Object.defineProperty(Intl.NumberFormat.prototype, 'format', {
+        configurable: true,
+        get(this: Intl.NumberFormat) {
+          const bound = original.get!.call(this) as (value: unknown) => string;
+          return (value: unknown) => bound(typeof value === 'string' ? Number(value) : value);
+        },
+      });
+      try {
+        mockProductsQueryState.data = {
+          products: [
+            {
+              id: 'p1',
+              name: 'Six lines',
+              description: null,
+              totalPrice: '9999999999909.99',
+              quantity: 1,
+              unitPrice: '9999999999909.99',
+            },
+          ],
+          totalValue: '59999999999459.94',
+        };
+        const { default: DealDetailPage } = await import('../page');
+        render(<DealDetailPage />);
+        expect(screen.getByText('£59,999,999,999,459.94')).toBeTruthy();
+      } finally {
+        Object.defineProperty(Intl.NumberFormat.prototype, 'format', original);
+      }
+    });
+
     it('shows empty state when no products', async () => {
       mockProductsQueryState.data = { products: [], totalValue: '0.00' };
       const { default: DealDetailPage } = await import('../page');

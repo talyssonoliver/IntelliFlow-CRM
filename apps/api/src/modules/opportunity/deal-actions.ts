@@ -92,7 +92,7 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
 
   const deal = await prismaWithTenant.opportunity.findFirst({
     where,
-    select: { id: true, archivedAt: true },
+    select: { id: true, archivedAt: true, archiveRevision: true },
   });
   if (!deal) throw notFound(id);
 
@@ -101,18 +101,18 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
     return { id, archivedAt: deal.archivedAt };
   }
 
-  // Only a deal still carrying the exact archive this request read (null, or that timestamp): when
-  // requests race, one write matches and the others must not overwrite it, not even a newer
-  // archive made after this request read the deal.
+  // Only a deal still at the archive revision this request read: every archive or unarchive bumps
+  // it, so when requests race one write matches and the others must not overwrite it, not even a
+  // newer archive that was stamped with the same millisecond.
   const { count } = await prismaWithTenant.opportunity.updateMany({
-    where: { ...where, archivedAt: deal.archivedAt },
-    data: { archivedAt },
+    where: { ...where, archiveRevision: deal.archiveRevision },
+    data: { archivedAt, archiveRevision: { increment: 1 } },
   });
   if (count === 0) {
     // Lost the race, or the deal was deleted: look at what is stored now.
     const current = await prismaWithTenant.opportunity.findFirst({
       where,
-      select: { id: true, archivedAt: true },
+      select: { id: true, archivedAt: true, archiveRevision: true },
     });
     if (!current) throw notFound(id);
     // Success only when the stored state is the one asked for. If other requests changed it
