@@ -69,6 +69,7 @@ export function connectionRow(over: Row = {}): Row {
     nextSyncAt: null,
     lockedUntil: null,
     failureCount: 0,
+    generation: 0,
     ...own,
     connection: credential,
   };
@@ -334,7 +335,7 @@ export function fakeDb(seed: Partial<Record<Table, Row[]>> = {}): FakeDb {
         .sort((a, b) => (a.nextSyncAt?.getTime() ?? 0) - (b.nextSyncAt?.getTime() ?? 0))[0];
       if (!row) return [];
       row.lockedUntil = leaseUntil;
-      return [{ id: row.id, lockedUntil: leaseUntil }];
+      return [{ id: row.id, lockedUntil: leaseUntil, generation: row.generation ?? 0 }];
     }),
     // A transaction that throws leaves nothing behind.
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {

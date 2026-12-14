@@ -16,8 +16,11 @@ import {
   ACTIVE_STATUSES,
   activeAccountLinks,
   appointmentFields,
+  fenced,
   isPersonal,
   prismaCode,
+  stillOwned,
+  SyncOwnershipLost,
   type SyncContext,
 } from './google-calendar-links';
 import { errorCause } from '../email/mail-sync-report';
@@ -169,6 +172,8 @@ export async function pullChanges(ctx: SyncContext, saved: string | null): Promi
   let restarted = false;
 
   for (let pages = 0; pages < MAX_PAGES && ctx.hasTime(); pages++) {
+    // Before every page, so a page is never asked for with the credential of an account that has gone.
+    await stillOwned(ctx);
     const result = await ctx.gateway.fetchChanges(
       ctx.tokens,
       cur.token ?? undefined,
@@ -216,10 +221,12 @@ async function forgetOtherAccount(ctx: SyncContext, saved: string | null): Promi
   // Saved before anything is imported, naming the new account: a retry after a failure starts from it.
   // The first sync is a replacement.
   const reset = encodeState(ctx, { t: null, r: 1, h: ctx.now.toISOString() });
-  await ctx.prisma.calendarConnection.updateMany({
-    where: { id: ctx.connection.id, tenantId: ctx.connection.tenantId },
-    data: { syncToken: reset },
-  });
+  await fenced(ctx, (tx) =>
+    tx.calendarConnection.updateMany({
+      where: { id: ctx.connection.id, tenantId: ctx.connection.tenantId },
+      data: { syncToken: reset },
+    })
+  );
   ctx.rememberState?.(reset);
   return reset;
 }
@@ -280,7 +287,9 @@ async function item(ctx: SyncContext, id: string, work: () => Promise<void>): Pr
     ctx.failed.delete(id);
   } catch (error) {
     const stops =
-      error instanceof CalendarAuthenticationError || error instanceof CalendarRateLimitError;
+      error instanceof CalendarAuthenticationError ||
+      error instanceof CalendarRateLimitError ||
+      error instanceof SyncOwnershipLost;
     const failing = [...ctx.failed.values()].filter((n) => n > 0).length;
     if (stops || (failing >= MAX_FAILED_ITEMS && !ctx.failed.get(id))) throw error;
     const attempts = (ctx.failed.get(id) ?? 0) + 1;
@@ -304,6 +313,7 @@ async function retryFailed(ctx: SyncContext): Promise<void> {
 
 /** One event by id: gone or cancelled cancels its appointment, otherwise it is applied. */
 async function refetch(ctx: SyncContext, googleEventId: string): Promise<void> {
+  await stillOwned(ctx);
   const result = await ctx.gateway.getEvent(ctx.tokens, googleEventId);
   if (result.isFailure) throw result.error;
   const event = result.value;
@@ -388,7 +398,7 @@ async function updateBoth(
   linkData: Record<string, unknown>
 ): Promise<boolean> {
   const { tenantId } = ctx.connection;
-  return ctx.prisma.$transaction(async (tx: any) => {
+  return fenced(ctx, async (tx: any) => {
     const where = { id: appointment.id, tenantId, updatedAt: appointment.updatedAt };
     const { count } = await tx.appointment.updateMany({ where, data: appointmentData });
     if (count === 0) return false;
@@ -460,16 +470,18 @@ async function adoptOwnEvent(ctx: SyncContext, event: ExternalCalendarEvent) {
   });
   if (linked) return null;
   try {
-    return await ctx.prisma.calendarEventLink.create({
-      data: {
-        tenantId,
-        calendarConnectionId,
-        googleAccount: ctx.connection.account,
-        appointmentId: appointment.id,
-        googleEventId: event.externalId,
-        origin: 'AURORA',
-      },
-    });
+    return await fenced(ctx, (tx) =>
+      tx.calendarEventLink.create({
+        data: {
+          tenantId,
+          calendarConnectionId,
+          googleAccount: ctx.connection.account,
+          appointmentId: appointment.id,
+          googleEventId: event.externalId,
+          origin: 'AURORA',
+        },
+      })
+    );
   } catch (error) {
     if (prismaCode(error) !== 'P2002') throw error;
     return null;
@@ -483,7 +495,7 @@ async function importEvent(ctx: SyncContext, event: ExternalCalendarEvent): Prom
   }
   const { tenantId, id: calendarConnectionId, userId } = ctx.connection;
   try {
-    await ctx.prisma.$transaction(async (tx: any) => {
+    await fenced(ctx, async (tx: any) => {
       const appointment = await tx.appointment.create({
         data: {
           ...appointmentFields(event),
@@ -592,10 +604,12 @@ async function redactAppointment(
     remoteCancelledAt: ctx.now,
   };
   if (link.origin !== 'GOOGLE' || !isActive(appointment)) {
-    await ctx.prisma.calendarEventLink.update({
-      where: { id: link.id, tenantId: ctx.connection.tenantId },
-      data: linkData,
-    });
+    await fenced(ctx, (tx) =>
+      tx.calendarEventLink.update({
+        where: { id: link.id, tenantId: ctx.connection.tenantId },
+        data: linkData,
+      })
+    );
     ctx.report.skipped += 1;
     return;
   }
@@ -640,8 +654,10 @@ export async function applyCancelled(
     }
     return;
   }
-  await ctx.prisma.calendarEventLink.update({
-    where: { id: link.id, tenantId },
-    data: { remoteCancelledAt: ctx.now, etag: null },
-  });
+  await fenced(ctx, (tx) =>
+    tx.calendarEventLink.update({
+      where: { id: link.id, tenantId },
+      data: { remoteCancelledAt: ctx.now, etag: null },
+    })
+  );
 }

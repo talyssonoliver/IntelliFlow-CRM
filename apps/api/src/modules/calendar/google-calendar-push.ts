@@ -29,8 +29,11 @@ import {
   ACTIVE_STATUSES,
   activeAccountLinks,
   appointmentFields,
+  fenced,
   isPersonal,
   prismaCode,
+  stillOwned,
+  SyncOwnershipLost,
   type SyncContext,
 } from './google-calendar-links';
 
@@ -92,7 +95,11 @@ export interface PushResult {
 
 /** An error that ends the round rather than one item. */
 function endsRound(error: unknown): boolean {
-  return error instanceof CalendarAuthenticationError || error instanceof CalendarRateLimitError;
+  return (
+    error instanceof CalendarAuthenticationError ||
+    error instanceof CalendarRateLimitError ||
+    error instanceof SyncOwnershipLost
+  );
 }
 
 /**
@@ -234,6 +241,7 @@ async function removeEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
     budget,
     (link) => !link.pending || !qualifiesForCreate(link.appointment, ctx, cutoff),
     async (link) => {
+      await stillOwned(ctx);
       must(await ctx.gateway.deleteEvent(ctx.tokens, link.googleEventId));
       // Its appointment is gone: nothing left to track. Otherwise keep the link, marked, so the
       // event is never made again (and a create that never finished is not finished later).
@@ -242,18 +250,22 @@ async function removeEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
         link.appointment.organizerId !== userId &&
         link.appointment.status !== 'CANCELLED';
       if (link.appointmentId === null) {
-        await ctx.prisma.calendarEventLink.delete({ where: { id: link.id, tenantId } });
+        await fenced(ctx, (tx) =>
+          tx.calendarEventLink.delete({ where: { id: link.id, tenantId } })
+        );
       } else {
         // A reassigned appointment lets go of its link (the tombstone stays for the old event), so if it
         // comes back to this user it is made again as a new event.
-        await ctx.prisma.calendarEventLink.update({
-          where: { id: link.id, tenantId },
-          data: {
-            remoteCancelledAt: ctx.now,
-            pending: false,
-            ...(reassigned ? { appointmentId: null } : {}),
-          },
-        });
+        await fenced(ctx, (tx) =>
+          tx.calendarEventLink.update({
+            where: { id: link.id, tenantId },
+            data: {
+              remoteCancelledAt: ctx.now,
+              pending: false,
+              ...(reassigned ? { appointmentId: null } : {}),
+            },
+          })
+        );
       }
       ctx.report.pushedDeleted += 1;
     }
@@ -264,10 +276,12 @@ async function failedAttempt(ctx: SyncContext, link: any, error: unknown): Promi
   if (endsRound(error)) return; // a rate limit or a lost permission is not this item's fault
   const attempts = link.pushAttempts ?? 0;
   const wait = Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_MAX_MS);
-  await ctx.prisma.calendarEventLink.update({
-    where: { id: link.id, tenantId: ctx.connection.tenantId },
-    data: { pushAttempts: attempts + 1, nextPushAt: new Date(ctx.now.getTime() + wait) },
-  });
+  await fenced(ctx, (tx) =>
+    tx.calendarEventLink.update({
+      where: { id: link.id, tenantId: ctx.connection.tenantId },
+      data: { pushAttempts: attempts + 1, nextPushAt: new Date(ctx.now.getTime() + wait) },
+    })
+  );
 }
 
 /** Does the event Google has hold what the appointment says? */
@@ -345,17 +359,19 @@ async function createEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
 async function startLink(ctx: SyncContext, row: any): Promise<any | null> {
   const { tenantId, id: calendarConnectionId } = ctx.connection;
   const make = (googleEventId: string) =>
-    ctx.prisma.calendarEventLink.create({
-      data: {
-        tenantId,
-        calendarConnectionId,
-        googleAccount: ctx.connection.account,
-        appointmentId: row.id,
-        googleEventId,
-        origin: 'AURORA',
-        pending: true,
-      },
-    });
+    fenced(ctx, (tx) =>
+      tx.calendarEventLink.create({
+        data: {
+          tenantId,
+          calendarConnectionId,
+          googleAccount: ctx.connection.account,
+          appointmentId: row.id,
+          googleEventId,
+          origin: 'AURORA',
+          pending: true,
+        },
+      })
+    );
   try {
     return await make(eventIdFor(calendarConnectionId, row.id));
   } catch (error) {
@@ -374,11 +390,15 @@ async function makeEvent(ctx: SyncContext, link: any, row: any): Promise<void> {
   // answer is lost, it tells an edit made here since from one made in Google.
   const sent: Date = link.localSyncedAt ?? row.updatedAt;
   if (!link.localSyncedAt) {
-    await ctx.prisma.calendarEventLink.update({
-      where: { id: link.id, tenantId: ctx.connection.tenantId },
-      data: { localSyncedAt: sent },
-    });
+    await fenced(ctx, (tx) =>
+      tx.calendarEventLink.update({
+        where: { id: link.id, tenantId: ctx.connection.tenantId },
+        data: { localSyncedAt: sent },
+      })
+    );
   }
+  // Immediately before the call: a connection that changed hands during the update above is not written to.
+  await stillOwned(ctx);
   const event = must(
     await ctx.gateway.createEvent(ctx.tokens, toCalendarAppointment(row), `${row.id}:create`, {
       eventId: link.googleEventId,
@@ -403,7 +423,7 @@ async function makeEvent(ctx: SyncContext, link: any, row: any): Promise<void> {
   };
   // The event was deleted in Google: the appointment is cancelled, as when the pull hears of a
   // deletion, and the link settled with it.
-  await ctx.prisma.$transaction(async (tx: any) => {
+  await fenced(ctx, async (tx: any) => {
     if (gone) {
       await tx.appointment.updateMany({
         where: { id: row.id, tenantId, status: { in: [...ACTIVE_STATUSES] } },
@@ -503,6 +523,7 @@ async function patchOne(
   const appointment = link.appointment;
   // The etag the link holds goes as If-Match: Google refuses (412) when the event changed since, and an
   // edit made there between the pull and now is never overwritten.
+  await stillOwned(ctx);
   const result = await ctx.gateway.patchEvent(
     ctx.tokens,
     link.googleEventId,
@@ -515,10 +536,12 @@ async function patchOne(
     // that is not the one these links were made for (another Google account). Marked as seen, so it
     // is tried again only when the appointment changes.
     if (result.error instanceof CalendarEventNotFoundError) {
-      await ctx.prisma.calendarEventLink.update({
-        where: { id: link.id, tenantId: ctx.connection.tenantId },
-        data: { localSyncedAt: appointment.updatedAt },
-      });
+      await fenced(ctx, (tx) =>
+        tx.calendarEventLink.update({
+          where: { id: link.id, tenantId: ctx.connection.tenantId },
+          data: { localSyncedAt: appointment.updatedAt },
+        })
+      );
       ctx.report.skipped += 1;
       return;
     }
@@ -526,16 +549,19 @@ async function patchOne(
     throw result.error;
   }
   const event = result.value;
-  await ctx.prisma.calendarEventLink.update({
-    where: { id: link.id, tenantId: ctx.connection.tenantId },
-    data: {
-      etag: event.etag ?? null,
-      remoteUpdatedAt: event.lastModified,
-      localSyncedAt: appointment.updatedAt,
-      pushAttempts: 0,
-      nextPushAt: null,
-    },
-  });
+  // The answer is written only if the connection is still the one the call was made for.
+  await fenced(ctx, (tx) =>
+    tx.calendarEventLink.update({
+      where: { id: link.id, tenantId: ctx.connection.tenantId },
+      data: {
+        etag: event.etag ?? null,
+        remoteUpdatedAt: event.lastModified,
+        localSyncedAt: appointment.updatedAt,
+        pushAttempts: 0,
+        nextPushAt: null,
+      },
+    })
+  );
   ctx.report.pushedUpdated += 1;
 }
 
@@ -545,6 +571,7 @@ async function patchOne(
  */
 async function resolveConflict(ctx: SyncContext, link: any): Promise<void> {
   const appointment = link.appointment;
+  await stillOwned(ctx);
   const current = must(await ctx.gateway.getEvent(ctx.tokens, link.googleEventId));
   // Gone, cancelled or private there: the pull deals with it when Google reports it. Not this round.
   if (!current || current.status === 'cancelled' || isPersonal(current)) {
@@ -555,7 +582,7 @@ async function resolveConflict(ctx: SyncContext, link: any): Promise<void> {
     return patchOne(ctx, link, current.etag ?? undefined, false);
   }
   const { tenantId } = ctx.connection;
-  await ctx.prisma.$transaction(async (tx: any) => {
+  await fenced(ctx, async (tx: any) => {
     const adopted = await tx.appointment.updateMany({
       where: { id: appointment.id, tenantId, updatedAt: appointment.updatedAt },
       data: appointmentFields(current),

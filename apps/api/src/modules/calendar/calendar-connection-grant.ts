@@ -18,7 +18,33 @@ export const CREDENTIAL_PUBLIC_FIELDS = {
   providerAccountId: true,
   grantedScopes: true,
   tokenVersion: true,
+  lastErrorCode: true,
 } as const;
+
+/** The code on a credential whose stored token could not be decrypted: the status line must not say ON. */
+export const TOKEN_UNREADABLE = 'TOKEN_UNREADABLE';
+
+/**
+ * The Google account's grant is activated (a connect stores a token for it) and given back (a revoke)
+ * under this one lock, so a revoke cannot take the grant of a connect that is landing, and a connect
+ * cannot land between the check for other holders and the revoke. Per tenant and Google account; held
+ * to the end of the transaction.
+ */
+export async function lockGoogleGrant(
+  tx: any,
+  tenantId: string,
+  account: { providerAccountId?: string | null; accountAddress?: string | null }
+): Promise<void> {
+  const who = account.providerAccountId || account.accountAddress?.trim().toLowerCase() || '';
+  const key = `google-grant:${tenantId}:${who}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`;
+}
+
+/** One user's calendar connect, reconnect and disconnect run one at a time (held to the end of the transaction). */
+export async function lockCalendarUser(tx: any, tenantId: string, userId: string): Promise<void> {
+  const key = `calendar-connection:${tenantId}:${userId}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`;
+}
 
 export interface GoogleAccountRef {
   /** Google's immutable account id (`sub`), when known. */
@@ -29,6 +55,11 @@ export interface GoogleAccountRef {
   excludeConnectionId?: string;
   /** A mailbox that is being disconnected and must not count. */
   excludeMailboxId?: string;
+  /**
+   * The calendar connection a disconnect ended, and the generation it ended: when that row has since
+   * been connected again (a newer generation, not disconnected) on this same account, the grant is in use.
+   */
+  endedGeneration?: { calendarConnectionId: string; generation: number };
 }
 
 /**
@@ -86,6 +117,18 @@ export async function googleGrantInUse(
     },
   });
   if ((connections ?? 0) > 0) return true;
+  if (ref.endedGeneration && ref.providerAccountId) {
+    const reconnected = await prisma.calendarConnection.count({
+      where: {
+        id: ref.endedGeneration.calendarConnectionId,
+        tenantId,
+        status: { not: 'DISCONNECTED' },
+        generation: { gt: ref.endedGeneration.generation },
+        connection: { providerAccountId: ref.providerAccountId },
+      },
+    });
+    if ((reconnected ?? 0) > 0) return true;
+  }
   return otherTenantsHoldGrant(prisma, tenantId, ref);
 }
 
@@ -110,9 +153,14 @@ async function otherTenantsHoldGrant(
   }
 }
 
+/** The revoke is one HTTP call; the transaction around it is held open only that long. */
+const REVOKE_TRANSACTION_MS = 20_000;
+
 /**
- * Best effort: runs `revoke` only when the grant is not in use. A failed check or a failed revoke is
- * swallowed (the check failing means unsure, so nothing is revoked). Returns whether it was revoked.
+ * Best effort: runs `revoke` only when the grant is not in use. The check and the revoke run under the
+ * account's grant lock, the same one a connect takes before it activates a token for the account, so
+ * the two never interleave. A failed check or a failed revoke is swallowed (the check failing means
+ * unsure, so nothing is revoked). Returns whether it was revoked.
  */
 export async function revokeGoogleGrantUnlessInUse(
   prisma: any,
@@ -121,9 +169,18 @@ export async function revokeGoogleGrantUnlessInUse(
   revoke: () => Promise<unknown>
 ): Promise<boolean> {
   try {
-    if (await googleGrantInUse(prisma, tenantId, ref)) return false;
-    await revoke();
-    return true;
+    return await prisma.$transaction(
+      async (tx: any) => {
+        await lockGoogleGrant(tx, tenantId, {
+          providerAccountId: ref.providerAccountId,
+          accountAddress: ref.accountAddress,
+        });
+        if (await googleGrantInUse(tx, tenantId, ref)) return false;
+        await revoke();
+        return true;
+      },
+      { timeout: REVOKE_TRANSACTION_MS }
+    );
   } catch {
     return false;
   }

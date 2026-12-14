@@ -28,6 +28,7 @@ import { NO_SMTP_ACCOUNT, NO_SMTP_ENDPOINT } from '@intelliflow/validators';
 import { errorCause, logNoClient } from '../email/mail-sync-report';
 import {
   newReport,
+  SyncOwnershipLost,
   type CalendarGateway,
   type CalendarSyncReport,
   type SyncContext,
@@ -74,6 +75,7 @@ interface SyncCredential {
   /** Google's immutable account id, captured at connect. */
   providerAccountId: string | null;
   grantedScopes: string[];
+  lastErrorCode: string | null;
 }
 
 /** The calendar connection row, with its credential. */
@@ -85,6 +87,8 @@ interface SyncConnectionRow {
   status: string;
   syncToken: string | null;
   failureCount: number;
+  /** The ownership number (see google-calendar-links.ts `fenced`). */
+  generation: number;
   connection: SyncCredential;
 }
 
@@ -104,7 +108,12 @@ function asTransportMailbox(credential: SyncCredential): TransportMailbox {
 interface Claim {
   id: string;
   leaseUntil: Date;
+  /** The connection's ownership number, read in the same statement that took the lease. */
+  generation: number;
 }
+
+/** The code on a credential whose stored token could not be read: the status line must not say ON. */
+export const TOKEN_UNREADABLE = 'TOKEN_UNREADABLE';
 
 async function claimNext(deps: CalendarSyncDeps, now: Date): Promise<Claim | null> {
   const leaseUntil = new Date(now.getTime() + LEASE_MS);
@@ -112,7 +121,8 @@ async function claimNext(deps: CalendarSyncDeps, now: Date): Promise<Claim | nul
   // `WHERE id IN (SELECT ... LIMIT 1 FOR UPDATE SKIP LOCKED)` form is run by Postgres as a join on
   // some plans, and then updates (locks) every due mailbox while the caller uses only the first:
   // the others would sit locked, unsynced, until their lease ran out.
-  const rows: Array<{ id: string; lockedUntil: Date }> = await deps.prisma.$queryRaw`
+  const rows: Array<{ id: string; lockedUntil: Date; generation: number }> = await deps.prisma
+    .$queryRaw`
     WITH picked AS MATERIALIZED (
       SELECT cc.id FROM calendar_connections cc
       JOIN provider_connections pc ON pc."tenantId" = cc."tenantId" AND pc.id = cc."connectionId"
@@ -128,15 +138,15 @@ async function claimNext(deps: CalendarSyncDeps, now: Date): Promise<Claim | nul
     UPDATE calendar_connections c SET "lockedUntil" = ${leaseUntil}
     FROM picked
     WHERE c.id = picked.id
-    RETURNING c.id, c."lockedUntil"`;
+    RETURNING c.id, c."lockedUntil", c.generation`;
   const row = rows[0];
-  return row ? { id: row.id, leaseUntil: row.lockedUntil } : null;
+  return row ? { id: row.id, leaseUntil: row.lockedUntil, generation: row.generation } : null;
 }
 
 /**
- * Writes the round's outcome only while this worker still holds the lease AND the credentials it read
- * are still the connection's: after a reconnect (tokenVersion moved on) nothing of the old round is
- * written back, and the lease simply runs out.
+ * Writes the round's outcome only while this worker still holds the lease, the generation it claimed is
+ * still the connection's and the credentials it read are still its: after a connect, reconnect or
+ * disconnect nothing of the old round is written back.
  */
 async function release(
   deps: CalendarSyncDeps,
@@ -150,6 +160,7 @@ async function release(
       where: {
         id: claim.id,
         lockedUntil: claim.leaseUntil,
+        generation: claim.generation,
         connection: { id: credential.id, tokenVersion: credential.tokenVersion },
       },
       data: { lockedUntil: null, ...data },
@@ -187,6 +198,7 @@ export function accountKey(credential: { providerAccountId?: string | null }): s
 
 function roundContext(
   deps: CalendarSyncDeps,
+  claim: Claim,
   row: SyncConnectionRow,
   accessToken: string,
   now: Date,
@@ -195,6 +207,7 @@ function roundContext(
 ): SyncContext {
   return {
     prisma: deps.prisma,
+    generation: claim.generation,
     gateway: deps.gatewayFor ? deps.gatewayFor({ id: row.id }) : defaultGateway(),
     tokens: tokensFor(accessToken, row.connection.grantedScopes, now),
     connection: {
@@ -212,14 +225,16 @@ function roundContext(
 
 /**
  * The credential, read with a top-level query. #1627: a token that cannot be decrypted costs only this
- * connection its round, never the tick; nothing is marked, since a wrong key would otherwise disconnect
- * every customer.
+ * connection its round, never the tick. The connection stays ACTIVE (a wrong key would otherwise
+ * disconnect every customer, and a fixed key heals it), the failure goes through the ordinary failure
+ * path (counted, backed off, logged), and the credential is flagged so the status line asks for a
+ * reconnect instead of saying ON. A reconnect or a disconnect replaces the credential without decrypting it.
  */
 async function readCredential(
   deps: CalendarSyncDeps,
   claim: Claim,
   row: SyncConnectionRow,
-  nextRound: Date
+  report: CalendarSyncReport
 ): Promise<SyncCredential | null> {
   try {
     return await deps.prisma.providerConnection.findFirst({
@@ -227,13 +242,49 @@ async function readCredential(
     });
   } catch (error) {
     if (!isDecryptFailure(error)) throw error;
-    console.error('[calendar-sync] connection token cannot be decrypted: round skipped', {
+    console.error('[calendar-sync] connection token cannot be decrypted: round failed', {
       connectionId: row.id,
       cause: (error as Error).name,
     });
-    await release(deps, claim, row.connection, { nextSyncAt: nextRound });
+    report.failures += 1;
+    // Only these credentials: a reconnect meanwhile moved tokenVersion on.
+    await deps.prisma.providerConnection.updateMany({
+      where: {
+        id: row.connection.id,
+        tenantId: row.tenantId,
+        tokenVersion: row.connection.tokenVersion,
+      },
+      data: { lastErrorCode: TOKEN_UNREADABLE },
+    });
+    const failures = row.failureCount + 1;
+    await release(deps, claim, row.connection, {
+      failureCount: failures,
+      nextSyncAt: new Date(deps.now().getTime() + backoffMs(failures)),
+    });
     return null;
   }
+}
+
+/** The wait after the n-th failure in a row: doubling from the interval, capped. */
+function backoffMs(failures: number): number {
+  return Math.min(CALENDAR_SYNC_INTERVAL_MS * 2 ** failures, MAX_BACKOFF_MS);
+}
+
+/** The token reads again (the key was fixed): the unreadable flag no longer holds. */
+async function clearUnreadableFlag(
+  deps: CalendarSyncDeps,
+  credential: SyncCredential
+): Promise<void> {
+  if (credential.lastErrorCode !== TOKEN_UNREADABLE) return;
+  await deps.prisma.providerConnection.updateMany({
+    where: {
+      id: credential.id,
+      tenantId: credential.tenantId,
+      tokenVersion: credential.tokenVersion,
+      lastErrorCode: TOKEN_UNREADABLE,
+    },
+    data: { lastErrorCode: null },
+  });
 }
 
 async function syncConnection(
@@ -246,12 +297,14 @@ async function syncConnection(
     where: { id: claim.id },
     include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
   });
-  if (!row) return;
+  // Changed hands between the claim and this read: the new owner starts its own round.
+  if (!row || row.generation !== claim.generation) return;
   const nextRound = new Date(now.getTime() + CALENDAR_SYNC_INTERVAL_MS);
   // The token is read with a top-level query: the field encryption extension decrypts only those, so
   // the row's own `connection` include would hand Google the ciphertext.
-  const credential = await readCredential(deps, claim, row, nextRound);
+  const credential = await readCredential(deps, claim, row, report);
   if (!credential) return;
+  await clearUnreadableFlag(deps, credential);
   // The row can change between the claim and this read: check again what the claim looked for.
   if (
     row.status !== 'ACTIVE' ||
@@ -294,7 +347,7 @@ async function syncConnection(
     // Where a retry in this run resumes: the latest saved state, not the one the run began with.
     let saved = row.syncToken;
     const round = async (accessToken: string) => {
-      const ctx = roundContext(deps, row, accessToken, now, report, deadline);
+      const ctx = roundContext(deps, claim, row, accessToken, now, report, deadline);
       ctx.rememberState = (state) => {
         saved = state;
       };
@@ -340,25 +393,46 @@ async function syncConnection(
       }
     );
   } catch (error) {
-    const current = { id: credential.id, tokenVersion: version };
-    // Google says the permission is not there (never granted or withdrawn): stop until reconnected.
-    if (error instanceof CalendarAuthenticationError) {
-      report.reconnects += 1;
-      await release(deps, claim, current, { ...progress, status: 'NEEDS_RECONNECT' });
-      return;
-    }
-    report.failures += 1;
-    const failures = row.failureCount + 1;
-    // Google's own wait, when it gave one, is a minimum on top of the (capped) backoff.
-    const asked = error instanceof CalendarRateLimitError ? error.retryAfterSeconds * 1000 : 0;
-    const backoff = Math.min(CALENDAR_SYNC_INTERVAL_MS * 2 ** failures, MAX_BACKOFF_MS);
-    await release(deps, claim, current, {
-      ...progress,
-      failureCount: failures,
-      nextSyncAt: new Date(deps.now().getTime() + Math.max(backoff, asked)),
-    });
-    logFailure(claim.id, error);
+    await endRound(
+      deps,
+      claim,
+      row,
+      { id: credential.id, tokenVersion: version },
+      progress,
+      report,
+      error
+    );
   }
+}
+
+/** What a failed round does: nothing if the connection changed hands, else reconnect or back off. */
+async function endRound(
+  deps: CalendarSyncDeps,
+  claim: Claim,
+  row: SyncConnectionRow,
+  current: { id: string; tokenVersion: number },
+  progress: Record<string, unknown>,
+  report: CalendarSyncReport,
+  error: unknown
+): Promise<void> {
+  // The connection changed hands during the round: nothing more is written, and it is not a failure.
+  if (error instanceof SyncOwnershipLost) return;
+  // Google says the permission is not there (never granted or withdrawn): stop until reconnected.
+  if (error instanceof CalendarAuthenticationError) {
+    report.reconnects += 1;
+    await release(deps, claim, current, { ...progress, status: 'NEEDS_RECONNECT' });
+    return;
+  }
+  report.failures += 1;
+  const failures = row.failureCount + 1;
+  // Google's own wait, when it gave one, is a minimum on top of the (capped) backoff.
+  const asked = error instanceof CalendarRateLimitError ? error.retryAfterSeconds * 1000 : 0;
+  await release(deps, claim, current, {
+    ...progress,
+    failureCount: failures,
+    nextSyncAt: new Date(deps.now().getTime() + Math.max(backoffMs(failures), asked)),
+  });
+  logFailure(claim.id, error);
 }
 
 /** Class name and codes only: never an event title, an address or a token. */

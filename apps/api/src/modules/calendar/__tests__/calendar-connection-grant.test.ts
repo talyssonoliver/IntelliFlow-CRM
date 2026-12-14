@@ -6,14 +6,21 @@ import { describe, expect, it, vi } from 'vitest';
 import { googleGrantInUse, revokeGoogleGrantUnlessInUse } from '../calendar-connection-grant';
 
 /** `elsewhere` is what the cross-tenant SQL function answers; 'throws' makes the call fail. */
-const db = (mail = 0, calendar = 0, elsewhere: boolean | null | 'throws' = false) => ({
-  emailMailbox: { count: vi.fn(async () => mail) },
-  providerConnection: { count: vi.fn(async () => calendar) },
-  $queryRaw: vi.fn(async () => {
-    if (elsewhere === 'throws') throw new Error('function missing');
-    return [{ in_use: elsewhere }];
-  }),
-});
+const db = (mail = 0, calendar = 0, elsewhere: boolean | null | 'throws' = false) => {
+  const prisma: any = {
+    emailMailbox: { count: vi.fn(async () => mail) },
+    providerConnection: { count: vi.fn(async () => calendar) },
+    calendarConnection: { count: vi.fn(async () => 0) },
+    $queryRaw: vi.fn(async () => {
+      if (elsewhere === 'throws') throw new Error('function missing');
+      return [{ in_use: elsewhere }];
+    }),
+    $executeRaw: vi.fn(async () => 1),
+  };
+  // The check and the revoke run in one transaction, under the account's grant lock.
+  prisma.$transaction = vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work(prisma));
+  return prisma;
+};
 
 describe('googleGrantInUse', () => {
   it('is true, without asking, when the account has neither an id nor an address', async () => {
@@ -114,6 +121,43 @@ describe('revokeGoogleGrantUnlessInUse', () => {
 
     expect(await revokeGoogleGrantUnlessInUse(db(), 't1', ref, revoke)).toBe(true);
     expect(revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes the account lock before it checks, and holds it through the revoke', async () => {
+    const prisma = db();
+    const order: string[] = [];
+    prisma.$executeRaw.mockImplementation(async () => void order.push('lock'));
+    prisma.emailMailbox.count.mockImplementation(async () => {
+      order.push('check');
+      return 0;
+    });
+
+    await revokeGoogleGrantUnlessInUse(prisma, 't1', ref, async () => void order.push('revoke'));
+
+    expect(order).toEqual(['lock', 'check', 'revoke']);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the grant when the calendar that was disconnected has been connected again since', async () => {
+    const prisma = db();
+    prisma.calendarConnection.count.mockResolvedValue(1);
+    const revoke = vi.fn(async () => undefined);
+
+    const done = await revokeGoogleGrantUnlessInUse(
+      prisma,
+      't1',
+      { ...ref, endedGeneration: { calendarConnectionId: 'cc1', generation: 2 } },
+      revoke
+    );
+
+    expect(done).toBe(false);
+    expect(revoke).not.toHaveBeenCalled();
+    expect(prisma.calendarConnection.count.mock.calls[0][0].where).toMatchObject({
+      id: 'cc1',
+      status: { not: 'DISCONNECTED' },
+      generation: { gt: 2 },
+      connection: { providerAccountId: 'sub' },
+    });
   });
 
   it('keeps a grant something holds', async () => {

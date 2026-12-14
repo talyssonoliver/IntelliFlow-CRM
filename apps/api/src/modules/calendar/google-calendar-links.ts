@@ -96,6 +96,12 @@ export interface SyncConnection {
 
 export interface SyncContext {
   prisma: any;
+  /**
+   * The connection's ownership number as it was when the round claimed it. Every write the round makes
+   * (appointments, links, the cursor) happens only while the number is still this one (`fenced`), and
+   * every call to Google is preceded by a check (`stillOwned`).
+   */
+  generation: number;
   gateway: CalendarGateway;
   tokens: OAuthTokens;
   connection: SyncConnection;
@@ -108,6 +114,48 @@ export interface SyncContext {
   failed: Map<string, number>;
   /** Called with the state saved when the account changed, so a retry in the same run starts from it. */
   rememberState?: (state: string) => void;
+}
+
+/**
+ * The connection changed hands (connect, reconnect, disconnect or account switch) after the round
+ * claimed it. Not a failure: the round stops with no further writes, and the new owner starts its own.
+ */
+export class SyncOwnershipLost extends Error {
+  constructor() {
+    super('calendar connection generation moved on: the round no longer owns it');
+    this.name = 'SyncOwnershipLost';
+  }
+}
+
+/**
+ * A cheap read before a call to Google: throws SyncOwnershipLost when the generation moved on. A check
+ * only; what a call returns is written through `fenced`, which decides.
+ */
+export async function stillOwned(ctx: SyncContext): Promise<void> {
+  const { id, tenantId } = ctx.connection;
+  const row = await ctx.prisma.calendarConnection.findFirst({
+    where: { id, tenantId, generation: ctx.generation },
+    select: { id: true },
+  });
+  if (!row) throw new SyncOwnershipLost();
+}
+
+/**
+ * Runs `work` in a transaction that first takes the connection row with a conditional update
+ * (`generation = the one read at the claim`), so a connect or disconnect that changes the number waits for
+ * this transaction or is seen by it: either the whole of `work` commits under the number the round read,
+ * or none of it does (SyncOwnershipLost). Every write of a round goes through here.
+ */
+export async function fenced<T>(ctx: SyncContext, work: (tx: any) => Promise<T>): Promise<T> {
+  const { id, tenantId } = ctx.connection;
+  return ctx.prisma.$transaction(async (tx: any) => {
+    const held = await tx.calendarConnection.updateMany({
+      where: { id, tenantId, generation: ctx.generation },
+      data: { generation: ctx.generation },
+    });
+    if (held.count !== 1) throw new SyncOwnershipLost();
+    return work(tx);
+  });
 }
 
 /** The mailbox links that belong to the active Google account: only those are used in a round. */

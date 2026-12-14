@@ -4962,6 +4962,9 @@ model CalendarConnection {
   nextSyncAt         DateTime?
   lockedUntil        DateTime?
   failureCount       Int                @default(0)
+  /// The ownership number: moves on every connect, reconnect, disconnect and account switch. A sync round
+  /// reads it when it claims the connection and writes only while it is unchanged.
+  generation         Int                @default(0)
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 

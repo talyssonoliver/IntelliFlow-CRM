@@ -342,3 +342,108 @@ describe('the shared tick (MVP-013)', () => {
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain('hunter2');
   });
 });
+
+describe('the ownership number (generation): a round that lost the connection writes nothing', () => {
+  /** Runs `change` once, the first time the round asks Google for a page. */
+  function onFirstPage(change: () => void) {
+    const real = h.google.fetchChanges.bind(h.google);
+    let armed = true;
+    h.google.fetchChanges = (async (...args: Parameters<typeof real>) => {
+      if (armed) {
+        armed = false;
+        change();
+      }
+      return real(...args);
+    }) as typeof real;
+  }
+  // A connect or disconnect: the number moves on (the new owner's own round is not what these look at).
+  const moveOn = () => {
+    h.connection().generation += 1;
+  };
+
+  it('imports nothing when the connection changed hands while the page was in flight, and counts no failure', async () => {
+    const sync = h.setup({ calendarConnection: [connectionRow()] });
+    h.google.put('evt-1', { title: 'Lunch' });
+    onFirstPage(moveOn);
+
+    const report = await runCalendarSync(sync);
+
+    expect(h.appointments()).toHaveLength(0);
+    expect(h.links()).toHaveLength(0);
+    expect(report).toMatchObject({ failures: 0, itemFailures: 0, mailboxesSynced: 0 });
+    // Not even the outcome is written: the new owner's state stands.
+    expect(h.connection().syncToken).toBeNull();
+    expect(h.connection().failureCount).toBe(0);
+  });
+
+  it('asks for no further page once it lost the connection (the next page would use the old account)', async () => {
+    const sync = h.setup({ calendarConnection: [connectionRow()] });
+    h.google.pageSize = 1;
+    h.google.put('evt-1', { title: 'One' });
+    h.google.put('evt-2', { title: 'Two' });
+    const real = h.google.fetchChanges.bind(h.google);
+    h.google.fetchChanges = (async (...args: Parameters<typeof real>) => {
+      const result = await real(...args);
+      moveOn(); // lost during the first request
+      return result;
+    }) as typeof real;
+
+    await runCalendarSync(sync);
+
+    expect(h.google.log.filter((l) => l.startsWith('fetchChanges'))).toHaveLength(1);
+  });
+
+  it('creates no event in Google, and writes no link, once it lost the connection during the pull', async () => {
+    const sync = h.setup({
+      calendarConnection: [connectionRow()],
+      appointment: [appointmentRow()],
+    });
+    onFirstPage(moveOn);
+
+    await runCalendarSync(sync);
+
+    expect(h.google.log.filter((l) => l.startsWith('createEvent'))).toEqual([]);
+    expect(h.links()).toHaveLength(0);
+  });
+
+  it('does not write the answer of a create that was in flight when the connection changed hands', async () => {
+    const sync = h.setup({
+      calendarConnection: [connectionRow()],
+      appointment: [appointmentRow()],
+    });
+    const real = h.google.createEvent.bind(h.google);
+    h.google.createEvent = (async (...args: Parameters<typeof real>) => {
+      const result = await real(...args);
+      moveOn();
+      return result;
+    }) as typeof real;
+
+    const report = await runCalendarSync(sync);
+
+    // Google has the event; nothing of the answer was kept, and it is not a failed item.
+    expect(h.links().every((l: any) => l.pending === true && l.etag === null)).toBe(true);
+    expect(report.itemFailures).toBe(0);
+    expect(report.pushedCreated).toBe(0);
+  });
+
+  it('a failed token read is a failed round: backed off, flagged on the credential, still ACTIVE', async () => {
+    const sync = h.setup({ calendarConnection: [connectionRow()] });
+    const flagged = vi.fn(async () => ({ count: 1 }));
+    Object.assign(h.db.providerConnection, {
+      findFirst: vi.fn(async () => {
+        throw new Error('[field-encryption] cannot decrypt');
+      }),
+      updateMany: flagged,
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const report = await runCalendarSync(sync);
+
+    expect(report.failures).toBe(1);
+    expect(h.connection()).toMatchObject({ status: 'ACTIVE', failureCount: 1, lockedUntil: null });
+    expect(h.connection().nextSyncAt.getTime()).toBeGreaterThan(NOW.getTime());
+    expect((flagged.mock.calls[0] as any)[0].data).toEqual({ lastErrorCode: 'TOKEN_UNREADABLE' });
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('stored-refresh');
+    errors.mockRestore();
+  });
+});

@@ -26,9 +26,14 @@ import { requireEncryptionKey } from '../email/encryption-guard';
 import { connectAccount, connectStartUrl } from '../email/oauth-connect';
 import { forgetAccessToken, type MailboxTransports } from '../email/mailbox-transport';
 import { hasGoogleCalendar } from '../email/mail-sync-scopes';
+import { isDecryptFailure } from '../email/mailbox-undecryptable';
 import {
   CREDENTIAL_PUBLIC_FIELDS,
+  TOKEN_UNREADABLE,
+  lockCalendarUser,
+  lockGoogleGrant,
   revokeGoogleGrantUnlessInUse,
+  type GoogleAccountRef,
 } from './calendar-connection-grant';
 
 interface Ctx {
@@ -81,6 +86,7 @@ export function toOverview(
       provider: string;
       accountAddress: string | null;
       grantedScopes: string[];
+      lastErrorCode?: string | null;
     };
   } | null,
   googleAvailable: boolean
@@ -93,9 +99,12 @@ export function toOverview(
   }
   // A credential without the calendar permission is never synced (the claim needs the scope), so it
   // must ask for a reconnect rather than look ON.
+  // A token that cannot be decrypted fails every round (the connection stays ACTIVE, so a fixed key
+  // heals it): until a round reads it again the line asks for a reconnect, which replaces it.
   const needs =
     row.status === 'NEEDS_RECONNECT' ||
     row.connection.status !== 'ACTIVE' ||
+    row.connection.lastErrorCode === TOKEN_UNREADABLE ||
     !hasGoogleCalendar(row.connection.grantedScopes ?? []);
   return {
     connection: {
@@ -108,16 +117,20 @@ export function toOverview(
   };
 }
 
-/** Best effort: gives a token back, unless anything else in the tenant still holds this account. */
+/**
+ * Best effort: gives a token back, unless anything else in the tenant still holds this account. Nothing
+ * is excluded: a credential this call just retired is DISCONNECTED already, and one that was connected
+ * again meanwhile (the same row, active once more) is exactly what must keep the grant.
+ */
 async function revokeUnlessInUse(
   ctx: Ctx,
   transports: MailboxTransports,
   credential: {
-    id?: string;
     refreshToken: string | null;
     providerAccountId: string | null;
     accountAddress: string | null;
-  }
+  },
+  ended?: GoogleAccountRef['endedGeneration']
 ): Promise<void> {
   const token = credential.refreshToken;
   const client = transports.oauth('GMAIL');
@@ -128,11 +141,49 @@ async function revokeUnlessInUse(
     {
       providerAccountId: credential.providerAccountId,
       accountAddress: credential.accountAddress,
-      excludeConnectionId: credential.id,
+      endedGeneration: ended,
     },
     () => client.revoke(token)
   );
 }
+
+interface OldCredential {
+  id: string;
+  refreshToken: string | null;
+  providerAccountId: string | null;
+  accountAddress: string | null;
+}
+
+/**
+ * The credential as it was, for the revoke after a commit. When its token cannot be decrypted the rest
+ * of the row is still read (without the token) and the token is null: there is nothing to give back,
+ * and the replacement or removal goes ahead. Logged by id only, never the token.
+ */
+async function readCredentialForRevoke(
+  tx: any,
+  tenantId: string,
+  id: string
+): Promise<OldCredential | null> {
+  try {
+    return await tx.providerConnection.findFirst({ where: { id, tenantId } });
+  } catch (error) {
+    if (!isDecryptFailure(error)) throw error;
+    console.warn('[calendar] stored token cannot be decrypted: its grant cannot be revoked', {
+      credentialId: id,
+    });
+    const rest = await tx.providerConnection.findFirst({
+      where: { id, tenantId },
+      select: { id: true, providerAccountId: true, accountAddress: true },
+    });
+    return rest ? { ...rest, refreshToken: null } : null;
+  }
+}
+
+const conflict = () =>
+  new TRPCError({
+    code: 'CONFLICT',
+    message: 'This calendar was just changed. Reload and try again.',
+  });
 
 export const calendarConnectionRouter = createTRPCRouter({
   getMine: tenantProcedure.query(async ({ ctx }): Promise<CalendarConnectionOverviewDto> => {
@@ -297,49 +348,53 @@ export const calendarConnectionRouter = createTRPCRouter({
     if (!row || row.status === 'DISCONNECTED') {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'No calendar is connected.' });
     }
-    // Top-level read: the encryption extension decrypts the token here, never through the include.
-    const credential = await c.prismaWithTenant.providerConnection.findFirst({
-      where: { id: row.connectionId, tenantId: row.tenantId },
-    });
-    if (!credential) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'No calendar is connected.' });
-    }
-    // Cleared first, and only if these are still the credentials read: a reconnect made meanwhile
-    // stands (CONFLICT), and only the grant actually disconnected is revoked. The row stays, marked
-    // DISCONNECTED, so its event links survive a later reconnect and a mail connect does not recreate it.
-    // Both writes commit together, and the calendar row is changed only while it still points at the
-    // credential read, so a reconnect that lands meanwhile is never overwritten.
-    await c.prismaWithTenant
-      .$transaction(async (tx: any) => {
-        await tx.providerConnection.update({
-          where: {
-            id: credential.id,
-            tenantId: credential.tenantId,
-            tokenVersion: credential.tokenVersion,
-          },
-          data: {
-            status: 'DISCONNECTED',
-            lastErrorCode: null,
-            refreshToken: null,
-            tokenVersion: { increment: 1 },
-          },
-        });
-        await tx.calendarConnection.update({
-          where: { id: row.id, tenantId: row.tenantId, connectionId: credential.id },
-          data: { status: 'DISCONNECTED', lockedUntil: null, nextSyncAt: null },
-        });
-      })
-      .catch((err: unknown) => {
-        if ((err as { code?: unknown })?.code === 'P2025') {
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: 'This calendar was just changed. Reload and try again.',
-          });
-        }
-        throw err;
+    // One transaction, under the user's lock, and only while the calendar row is still the one read
+    // (its generation and its credential's token version): a connect, reconnect or switch made since
+    // stands (CONFLICT). The credential is emptied without decrypting its token; the token is read
+    // in here, when it can be, for the revoke after the commit. The row stays, marked DISCONNECTED, so
+    // its event links survive a later reconnect and a mail connect does not recreate it.
+    const ended = await c.prismaWithTenant.$transaction(async (tx: any) => {
+      await lockCalendarUser(tx, row.tenantId, row.userId);
+      const moved = await tx.calendarConnection.updateMany({
+        where: {
+          id: row.id,
+          tenantId: row.tenantId,
+          connectionId: row.connectionId,
+          generation: row.generation,
+          status: { not: 'DISCONNECTED' },
+        },
+        data: {
+          status: 'DISCONNECTED',
+          lockedUntil: null,
+          nextSyncAt: null,
+          generation: { increment: 1 },
+        },
       });
-    forgetAccessToken(credential.id, 'providerConnection');
-    await revokeUnlessInUse(c, transports, credential);
+      if (moved.count !== 1) throw conflict();
+      const credential = await readCredentialForRevoke(tx, row.tenantId, row.connectionId);
+      const retired = await tx.providerConnection.updateMany({
+        where: {
+          id: row.connectionId,
+          tenantId: row.tenantId,
+          tokenVersion: row.connection.tokenVersion,
+        },
+        data: {
+          status: 'DISCONNECTED',
+          lastErrorCode: null,
+          refreshToken: null,
+          tokenVersion: { increment: 1 },
+        },
+      });
+      if (retired.count !== 1) throw conflict();
+      return credential;
+    });
+    forgetAccessToken(row.connectionId, 'providerConnection');
+    if (ended) {
+      await revokeUnlessInUse(c, transports, ended, {
+        calendarConnectionId: row.id,
+        generation: row.generation,
+      });
+    }
     audit(c, 'UPDATE', row.id, { disconnected: true });
     return { disconnected: true };
   }),
@@ -359,12 +414,7 @@ async function storeConnection(
   id: string;
   created: boolean;
   overview: any;
-  retired: {
-    id: string;
-    refreshToken: string | null;
-    providerAccountId: string | null;
-    accountAddress: string | null;
-  } | null;
+  retired: OldCredential | null;
 }> {
   const db = c.prismaWithTenant;
   const { tenantId, userId } = c.tenant;
@@ -376,13 +426,23 @@ async function storeConnection(
     lastErrorCode: null,
   };
   const result = await db.$transaction(async (tx: any) => {
+    // The user's connects and disconnects run one at a time, so what is read below is what is
+    // replaced (two switches at once never leave a credential nothing points at). Then the account's
+    // grant lock: a revoke of this account's grant cannot interleave with this activation.
+    await lockCalendarUser(tx, tenantId, userId);
+    await lockGoogleGrant(tx, tenantId, {
+      providerAccountId: grant.subject,
+      accountAddress: grant.address,
+    });
     const existing = await tx.calendarConnection.findFirst({ where: mine(c) });
-    // Top-level read, so the old token is plain text for the revoke after the commit.
+    // The old token, plain text, for the revoke after the commit; null when it cannot be decrypted.
     const old = existing
-      ? await tx.providerConnection.findFirst({ where: { id: existing.connectionId, tenantId } })
+      ? await readCredentialForRevoke(tx, tenantId, existing.connectionId)
       : null;
+    // Only the id: the same-account row is replaced, never decrypted.
     const sameAccount = await tx.providerConnection.findFirst({
       where: { tenantId, userId, provider: 'GOOGLE', providerAccountId: grant.subject },
+      select: { id: true },
     });
     const credential = sameAccount
       ? await tx.providerConnection.update({
@@ -400,6 +460,8 @@ async function storeConnection(
             ...credentialData,
           },
         });
+    // Moves the ownership number on in this same transaction: a sync round that read the old number
+    // writes nothing from here on. A new account starts without the old one's last-sync time.
     const fresh = {
       connectionId: credential.id,
       status: 'ACTIVE',
@@ -412,7 +474,11 @@ async function storeConnection(
     if (existing) {
       calendar = await tx.calendarConnection.update({
         where: { id: existing.id, tenantId },
-        data: fresh,
+        data: {
+          ...fresh,
+          generation: { increment: 1 },
+          ...(existing.connectionId !== credential.id ? { syncedAt: null } : {}),
+        },
         include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
       });
       // The user moved to another Google account: the old credential is retired.
