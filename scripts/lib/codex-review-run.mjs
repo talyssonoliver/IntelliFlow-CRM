@@ -19,12 +19,7 @@ import {
 import { collectScopedDiff } from './codex-diff.mjs';
 import { applyVerdicts, extractVerdicts, needsRecheck, recheckPrompt } from './codex-recheck.mjs';
 import { makeReviewIo } from './codex-review-cache.mjs';
-import {
-  catalogFallbackFor,
-  classifyDiff,
-  modelForTier,
-  parseModelCatalog,
-} from './review-tier.mjs';
+import { classifyDiff, modelForTier } from './review-tier.mjs';
 import { deferredMessage, makeReviewer } from './review-policy.mjs';
 import { assignReviewer } from './review-assign.mjs';
 import {
@@ -61,7 +56,7 @@ export function summarizeRuns(runs) {
   return {
     reviewer: reviewers.length ? reviewers.join('+') : 'none',
     model: models.join('+') || null,
-    effort: runs.find((r) => r.effort)?.effort ?? null,
+    effort: [...new Set(runs.map((r) => r.effort).filter(Boolean))].join('+') || null,
     fallback: runs.find((r) => r.modelFallback)?.modelFallback?.reason ?? null,
     tokens: total > 0 ? { total } : null,
     costUsd: runs.some((r) => typeof r.costUsd === 'number') ? cost : null,
@@ -126,17 +121,6 @@ export function createGate(d) {
     if (env.CODEX_REVIEW_BRANCH) return env.CODEX_REVIEW_BRANCH;
     const b = gitOut(['rev-parse', '--abbrev-ref', 'HEAD']);
     return b && b !== 'HEAD' ? b : `detached@${gitOut(['rev-parse', '--short', 'HEAD'])}`;
-  }
-
-  /** The model slugs the ChatGPT plan lists (codex's own cache), or null when unreadable. */
-  function planModels() {
-    try {
-      const file =
-        env.CODEX_REVIEW_MODELS_CACHE || path.join(d.homedir(), '.codex', 'models_cache.json');
-      return parseModelCatalog(fs.readFileSync(file, 'utf8'));
-    } catch {
-      return null;
-    }
   }
 
   /** The metrics record for this run; written exactly once per run. */
@@ -377,8 +361,7 @@ export function createGate(d) {
 
     const forceFallback = env.CODEX_REVIEW_FORCE_FALLBACK === '1';
     const codexUsable = !forceFallback && d.commandAvailable('codex') && d.codexLoggedIn();
-    const available = planModels();
-    const strong = modelForTier('strong', env, available);
+    const strong = modelForTier('strong', env);
     const log = { out, err };
     const runCodex = makeCodexRunner({
       lastMsgPath: path.join(outDir, 'codex-last-message.txt'),
@@ -407,13 +390,6 @@ export function createGate(d) {
         now,
         models: { strong },
         env,
-        // Asked only after the retry on the codex config model was rejected as "not on the plan" too.
-        // Reads the plan catalog (plain JSON) only; the codex config is never read.
-        catalogFallback: () => {
-          const listed = planModels();
-          const alt = listed ? catalogFallbackFor(plan.tier, listed, env) : null;
-          return alt ? { ...alt, reason: 'codex rejected its config model too' } : null;
-        },
       });
 
     // The reviewer is named before the first model call (release binding): the same session as the
@@ -531,7 +507,14 @@ export function createGate(d) {
           round: recheckAnswered ? prev.rounds + 1 : 0,
           tier: 'skip',
           why: deltaSizing.reason,
-          ...(asked ? { reviewer: asked.reviewer, model: asked.model, tokens: asked.tokens } : {}),
+          ...(asked
+            ? {
+                reviewer: asked.reviewer,
+                model: asked.model,
+                effort: asked.effort,
+                tokens: asked.tokens,
+              }
+            : {}),
           note: recheckNote || `skipped: ${deltaSizing.reason}`,
         },
       });
@@ -539,7 +522,7 @@ export function createGate(d) {
 
     // 6. Pick the reviewer: Codex on the tier's model; Claude only for a risky diff Codex cannot review.
     const claudeUsable = d.commandAvailable('claude');
-    const chosen = modelForTier(deltaSizing.tier, env, available);
+    const chosen = modelForTier(deltaSizing.tier, env);
     const plan = {
       tier: deltaSizing.tier,
       risky: sizing.risky,
@@ -548,7 +531,7 @@ export function createGate(d) {
       why: `${deltaSizing.reason}; ${deltaSizing.tier} tier${chosen.note ? `; ${chosen.note}` : ''}`,
     };
     out(
-      `[codex-review] reviewer : codex ${chosen.model ?? '(config model)'} / effort ${chosen.effort}` +
+      `[codex-review] asking   : codex ${chosen.model} / effort ${chosen.effort}` +
         `${sizing.risky ? '; Claude only if Codex cannot review (risky diff)' : '; no Claude for this diff'}\n`
     );
 
@@ -590,8 +573,8 @@ export function createGate(d) {
         mode: 'deferred',
         tier: plan.tier,
         reviewer: used.reviewer,
-        model: plan.model,
-        effort: plan.effort,
+        model: used.model,
+        effort: used.effort,
         why: withFallback(plan.why, used.fallback),
         verdict: 'DEFERRED',
         findings: carried,
@@ -607,7 +590,7 @@ export function createGate(d) {
         tier: plan.tier,
         reviewer: used.reviewer,
         model: used.model,
-        effort: plan.effort,
+        effort: used.effort,
         why: withFallback(plan.why, used.fallback),
         tokens: used.tokens,
         costUsd: used.costUsd,
@@ -617,7 +600,10 @@ export function createGate(d) {
       stopGate(result.message, scopedFiles, result.findings);
     }
 
-    out(`[codex-review] reviewer : ${result.reviewerUsed}\n`);
+    // Only the new hunks' runs: the re-check's model did not review them.
+    const own = summarizeRuns(result.runs ?? []);
+    const ran = own.model ? ` (${own.model} / ${own.effort ?? 'effort not reported'})` : '';
+    out(`[codex-review] reviewer : ${result.reviewerUsed}${ran}\n`);
     finish({
       scopedFiles,
       findings: [...carried, ...result.findings],
@@ -635,7 +621,7 @@ export function createGate(d) {
         tier: plan.tier,
         reviewer: used.reviewer,
         model: used.model,
-        effort: used.effort ?? plan.effort,
+        effort: used.effort,
         why: withFallback(plan.why, used.fallback),
         tokens: used.tokens,
         costUsd: used.costUsd,

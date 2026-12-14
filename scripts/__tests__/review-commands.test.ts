@@ -12,6 +12,8 @@ import {
   claudeReviewModel,
   claudeReviewText,
   codexExecArgs,
+  killOrphansOf,
+  spawnReviewer,
   reviewerSpawnOptions,
   runClaudeReviewer,
   runCodexReviewer,
@@ -76,7 +78,7 @@ describe('reviewer command lines', () => {
 });
 
 describe('starting the reviewers', () => {
-  it('gives each reviewer the prompt on stdin, the repo as cwd and a 5-minute limit', () => {
+  it('gives each reviewer the prompt on stdin, the repo as cwd and a 10-minute limit', () => {
     const options = reviewerSpawnOptions('PROMPT', '/repo', 'linux', { A: '1' });
     expect(options).toMatchObject({
       encoding: 'utf8',
@@ -84,7 +86,7 @@ describe('starting the reviewers', () => {
       cwd: '/repo',
       shell: false,
       env: { A: '1' },
-      timeout: 5 * 60 * 1000,
+      timeout: 10 * 60 * 1000,
     });
     expect(reviewerSpawnOptions('P', '/repo', 'win32').shell).toBe(true);
     expect(reviewerSpawnOptions('P', '/repo').env).toEqual({ ...process.env });
@@ -142,5 +144,56 @@ describe('starting the reviewers', () => {
       "spawn('git'",
       "spawn('git'",
     ]);
+  });
+});
+
+describe('a reviewer that hits the time limit', () => {
+  const EPOCH_TICKS = 621355968000000000;
+  const ticks = (ms: number) => EPOCH_TICKS + ms * 10000;
+
+  it('stops what the dead shell left running, children first, one pid at a time', () => {
+    const run = vi.fn();
+    const procs = new Map([
+      [20, { ppid: 10, t: ticks(2000) }],
+      [30, { ppid: 20, t: ticks(3000) }],
+      // older than the reviewer: a stale parent pid, not ours
+      [40, { ppid: 10, t: ticks(1) }],
+    ]);
+    killOrphansOf(10, 1000, { run, processes: () => procs });
+    expect(run.mock.calls.map(([, args]) => args)).toEqual([
+      ['/F', '/PID', '30'],
+      ['/F', '/PID', '20'],
+    ]);
+  });
+
+  it('leaves the children of a process that reused the dead shell pid alone', () => {
+    const run = vi.fn();
+    const later = 1000 + 10 * 60 * 1000;
+    const procs = new Map([
+      [20, { ppid: 10, t: ticks(2000) }],
+      [10, { ppid: 1, t: ticks(later) }],
+      [50, { ppid: 10, t: ticks(later + 5) }],
+    ]);
+    killOrphansOf(10, 1000, { run, processes: () => procs });
+    expect(run.mock.calls.map(([, args]) => args)).toEqual([['/F', '/PID', '20']]);
+  });
+
+  it('does it only after a timeout on Windows', () => {
+    const cleanup = vi.fn();
+    const timedOut = { pid: 10, error: { code: 'ETIMEDOUT' } };
+    const spawn = vi.fn(() => timedOut);
+    const deps = { platform: 'win32', cleanup, now: () => 1000 };
+    expect(spawnReviewer(spawn, 'codex', [], {}, deps)).toBe(timedOut);
+    expect(cleanup).toHaveBeenCalledWith(10, 1000);
+    cleanup.mockClear();
+    spawnReviewer(spawn, 'codex', [], {}, { ...deps, platform: 'linux' });
+    spawnReviewer(
+      vi.fn(() => ({ pid: 10, status: 0 })),
+      'codex',
+      [],
+      {},
+      deps
+    );
+    expect(cleanup).not.toHaveBeenCalled();
   });
 });
