@@ -9,6 +9,7 @@ import {
   isCapped,
   makeReviewer,
   maxWaitMs,
+  parseCodexHeader,
   parseResetAt,
 } from '../lib/review-policy.mjs';
 
@@ -24,14 +25,34 @@ const extract = (raw: string) => {
 const log = { out: vi.fn(), err: vi.fn() };
 const CAP = "You've hit your usage limit. Try again at 10:57 PM.";
 const strong = { model: 'strong-m', effort: 'high' };
+const PINNED = { model: 'gpt-6.1-sol', effort: 'high' };
+
+/** The header `codex exec` prints on stderr before it echoes the prompt. */
+const header = (model: string, effort: string) =>
+  [
+    'OpenAI Codex v0.177.4',
+    '--------',
+    'workdir: /repo',
+    `model: ${model}`,
+    'provider: openai',
+    'sandbox: read-only',
+    `reasoning effort: ${effort}`,
+    '--------',
+    'user',
+    '+ model: not-the-header',
+    '+ reasoning effort: ultra',
+  ].join('\n');
+
+/** A Codex that runs exactly what it was asked for and says so in its header. */
+const ran = (opts: { model: string; effort: string }) => ({
+  raw: GOOD,
+  status: 0,
+  stderr: header(opts.model, opts.effort),
+  stdout: '',
+});
 
 function setup(over: Record<string, unknown> = {}) {
-  const runCodex = vi.fn((_p: string, _o: unknown) => ({
-    raw: GOOD,
-    status: 0,
-    stderr: '',
-    stdout: '',
-  }));
+  const runCodex = vi.fn((_p: string, o: unknown) => ran(o as never));
   const runClaude = vi.fn((_p: string, _o?: unknown) => ({
     text: GOOD,
     tokens: { total: 9 },
@@ -111,7 +132,7 @@ describe('makeReviewer', () => {
     const runCodex = vi
       .fn()
       .mockReturnValueOnce({ raw: 'boom', status: 1, stderr: 'boom', stdout: '' })
-      .mockReturnValueOnce({ raw: GOOD, status: 0, stderr: '', stdout: '' });
+      .mockImplementationOnce((_p: string, o: never) => ran(o));
     const { review, runClaude } = setup({ runCodex });
     const r = review('P');
     expect(r).toMatchObject({ reviewer: 'codex', model: 'strong-m' });
@@ -119,17 +140,25 @@ describe('makeReviewer', () => {
     expect(runClaude).not.toHaveBeenCalled();
   });
 
-  it('a model not on the plan retries once with no model and no effort, then passes and says why', () => {
+  it('a model not on the plan retries once on gpt-6.1-sol at HIGH, never low, and says why', () => {
     const runCodex = vi
       .fn()
       .mockReturnValueOnce({ raw: '', status: 1, stderr: 'model_not_found', stdout: '' })
-      .mockReturnValueOnce({ raw: GOOD, status: 0, stderr: '', stdout: '' });
-    const { review, runClaude } = setup({ runCodex });
+      .mockImplementationOnce((_p: string, o: never) => ran(o));
+    const { review, runClaude } = setup({
+      runCodex,
+      plan: { tier: 'strong', risky: false, model: 'strong-m', effort: 'high', why: 'x' },
+    });
     const r = review('P');
-    expect(runCodex).toHaveBeenNthCalledWith(2, 'P', { model: null, effort: null });
-    expect(r).toMatchObject({ reviewer: 'codex', model: null, effort: null });
-    expect(r.modelFallback.reason).toMatch(/light-m\/medium is not available on the plan/);
+    expect(runCodex).toHaveBeenNthCalledWith(2, 'P', PINNED);
+    expect(runCodex.mock.calls[1][1].effort).not.toBe('low');
+    expect(r).toMatchObject({ reviewer: 'codex', ...PINNED });
+    expect(r.modelFallback.reason).toMatch(/strong-m\/high is not available on the plan/);
     expect(runClaude).not.toHaveBeenCalled();
+    // the next chunk starts on the fallback
+    runCodex.mockImplementationOnce((_p: string, o: never) => ran(o));
+    review('Q');
+    expect(runCodex).toHaveBeenNthCalledWith(3, 'Q', PINNED);
   });
 
   it('reads the error Codex printed, not the echoed prompt, so a diff about rate limits is no cap', () => {
@@ -141,11 +170,11 @@ describe('makeReviewer', () => {
     const runCodex = vi
       .fn()
       .mockReturnValueOnce({ raw: '', status: 1, stderr, stdout: '' })
-      .mockReturnValueOnce({ raw: GOOD, status: 0, stderr: '', stdout: '' });
+      .mockImplementationOnce((_p: string, o: never) => ran(o));
     const { review } = setup({ runCodex });
     const r = review('P');
-    expect(runCodex).toHaveBeenNthCalledWith(2, 'P', { model: null, effort: null });
-    expect(r).toMatchObject({ reviewer: 'codex', model: null });
+    expect(runCodex).toHaveBeenNthCalledWith(2, 'P', PINNED);
+    expect(r).toMatchObject({ reviewer: 'codex', ...PINNED });
   });
 
   it('does not escalate a strong tier failure to another strong run', () => {
@@ -302,33 +331,43 @@ describe('deferredMessage', () => {
   });
 });
 
-describe('makeReviewer: the codex config model is missing from the plan too', () => {
-  const NOT_ON_PLAN = { raw: '', status: 1, stderr: 'model_not_found', stdout: '' };
-  const ok = { raw: GOOD, status: 0, stderr: '', stdout: '' };
-  const alt = {
-    model: 'gpt-6.1-sol',
-    effort: 'high',
-    reason: 'codex rejected its config model too',
-  };
-
-  it('retries on the catalog preference after the config retry fails, and says so', () => {
-    const runCodex = vi
-      .fn()
-      .mockReturnValueOnce(NOT_ON_PLAN)
-      .mockReturnValueOnce(NOT_ON_PLAN)
-      .mockReturnValue(ok);
-    const { review } = setup({ runCodex, catalogFallback: () => alt });
-    const r = review('P');
-    expect(runCodex).toHaveBeenNthCalledWith(3, 'P', { model: 'gpt-6.1-sol', effort: 'high' });
-    expect(r).toMatchObject({ reviewer: 'codex', model: 'gpt-6.1-sol' });
-    expect(r.modelFallback.reason).toMatch(
-      /codex rejected its config model too, retried with the catalog preference gpt-6\.1-sol/
-    );
-    review('Q');
-    expect(runCodex).toHaveBeenNthCalledWith(4, 'Q', { model: 'gpt-6.1-sol', effort: 'high' });
+describe('the recorded model and effort are the ones Codex ran, not the ones asked for', () => {
+  it('reads them from the header only, never from the echoed prompt', () => {
+    expect(parseCodexHeader(header('gpt-6.2-sol', 'high'))).toEqual({
+      model: 'gpt-6.2-sol',
+      effort: 'high',
+    });
+    expect(parseCodexHeader('model: x\nreasoning effort: low')).toEqual({
+      model: null,
+      effort: null,
+    });
+    expect(parseCodexHeader('')).toEqual({ model: null, effort: null });
   });
 
-  it('keeps the catalog model for the next chunk when its first try was capped and the reset retry worked', () => {
+  it('reports the effort Codex says it ran, when that is not the one asked for', () => {
+    const runCodex = vi.fn(() => ran({ model: 'other-m', effort: 'low' }));
+    const { review } = setup({ runCodex });
+    expect(review('P')).toMatchObject({ model: 'other-m', effort: 'low' });
+  });
+
+  it('records nothing when Codex printed no header, instead of repeating the request', () => {
+    const runCodex = vi.fn(() => ({ raw: GOOD, status: 0, stderr: '', stdout: '' }));
+    const { review } = setup({ runCodex });
+    expect(review('P')).toMatchObject({ model: null, effort: null });
+  });
+
+  it('a light-model escalation that is not on the plan lands on the pinned fallback', () => {
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce({ raw: 'boom', status: 1, stderr: 'boom', stdout: '' })
+      .mockReturnValueOnce({ raw: '', status: 1, stderr: 'model_not_found', stdout: '' })
+      .mockImplementationOnce((_p: string, o: never) => ran(o));
+    const { review } = setup({ runCodex });
+    expect(review('P')).toMatchObject(PINNED);
+    expect(runCodex).toHaveBeenNthCalledWith(3, 'P', PINNED);
+  });
+
+  it('keeps the fallback for the reset retry and later chunks when its first try was capped', () => {
     const capped = {
       raw: '',
       status: 1,
@@ -337,33 +376,108 @@ describe('makeReviewer: the codex config model is missing from the plan too', ()
     };
     const runCodex = vi
       .fn()
-      .mockReturnValueOnce(NOT_ON_PLAN) // the tier model
-      .mockReturnValueOnce(NOT_ON_PLAN) // the codex config model
-      .mockReturnValueOnce(capped) // the catalog model, capped
-      .mockReturnValue(ok); // the reset retry, then every later chunk
-    const { review, sleep } = setup({ runCodex, catalogFallback: () => alt });
-    const first = review('P');
+      .mockReturnValueOnce({ raw: '', status: 1, stderr: 'model_not_found', stdout: '' })
+      .mockReturnValueOnce(capped)
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const { review, sleep } = setup({
+      runCodex,
+      plan: { tier: 'strong', risky: false, model: 'strong-m', effort: 'high', why: 'x' },
+    });
+    expect(review('P')).toMatchObject(PINNED);
     expect(sleep).toHaveBeenCalledTimes(1);
-    expect(runCodex).toHaveBeenNthCalledWith(4, 'P', { model: 'gpt-6.1-sol', effort: 'high' });
-    expect(first).toMatchObject({ reviewer: 'codex', model: 'gpt-6.1-sol' });
-    expect(first.modelFallback.reason).toMatch(/retried with the catalog preference/);
-    const second = review('Q');
-    expect(runCodex).toHaveBeenNthCalledWith(5, 'Q', { model: 'gpt-6.1-sol', effort: 'high' });
-    expect(second).toMatchObject({ reviewer: 'codex', model: 'gpt-6.1-sol' });
-    expect(runCodex).toHaveBeenCalledTimes(5);
+    review('Q');
+    expect(runCodex).toHaveBeenNthCalledWith(4, 'Q', PINNED);
   });
 
-  it('defers as before when no catalog model is available', () => {
-    const runCodex = vi.fn(() => NOT_ON_PLAN);
-    const { review, runClaude } = setup({
-      runCodex,
-      catalogFallback: () => null,
-      claudeUsable: false,
-    });
+  it('defers, with no third try, when the fallback is not on the plan either', () => {
+    const runCodex = vi.fn(() => ({
+      raw: '',
+      status: 1,
+      stderr: 'model_not_found',
+      stdout: '',
+    }));
+    const { review, runClaude } = setup({ runCodex, claudeUsable: false });
     const r = review('P');
     expect(runCodex).toHaveBeenCalledTimes(2);
     expect(r.parsed).toBeNull();
     expect(r.deferred).toBeTruthy();
     expect(runClaude).not.toHaveBeenCalled();
+  });
+});
+
+describe('review findings of 13/12 on the gate itself', () => {
+  const failed = (stderr: string) => ({ raw: '', status: 1, stderr, stdout: '' });
+
+  it('records no model or effort once a reroute line appears: tool output can forge one', () => {
+    const moved = header('gpt-6.2-sol', 'high') + '\nmodel rerouted: gpt-6.2-sol -> gpt-6-luna\n';
+    expect(parseCodexHeader(moved)).toEqual({ model: null, effort: null });
+    // the echoed diff cannot fake one: its lines carry a diff prefix
+    const echoed = header('gpt-6.2-sol', 'high') + '\n+model rerouted: gpt-6.2-sol -> x\n';
+    expect(parseCodexHeader(echoed)).toEqual({ model: 'gpt-6.2-sol', effort: 'high' });
+  });
+
+  it('retries on the pinned effort when only the effort of the fallback model was wrong', () => {
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce(
+        failed("ERROR: Unsupported value: 'none' is not supported with the model.")
+      )
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const plan = { tier: 'light', risky: false, model: PINNED.model, effort: 'none', why: 'small' };
+    const { review } = setup({ runCodex, plan });
+    expect(review('P')).toMatchObject({ reviewer: 'codex', ...PINNED });
+    expect(runCodex).toHaveBeenLastCalledWith('P', PINNED);
+  });
+
+  it('does not escalate back to a rejected model on a later chunk', () => {
+    const gone =
+      "ERROR: The 'strong-m' model is not supported when using Codex with a ChatGPT account.";
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce(failed('boom'))
+      .mockReturnValueOnce(failed(gone))
+      .mockImplementationOnce((_p: string, o: never) => ran(o))
+      .mockReturnValueOnce(failed('boom'))
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const { review } = setup({ runCodex });
+    review('chunk 1');
+    review('chunk 2');
+    const asked = runCodex.mock.calls.map(([, o]) => (o as { model: string }).model);
+    expect(asked.filter((m) => m === 'strong-m')).toHaveLength(1);
+  });
+});
+
+describe('review findings of 13/12, second round', () => {
+  it('still tries the strong model on a later chunk when only the light model was rejected', () => {
+    const failed = (stderr: string) => ({ raw: '', status: 1, stderr, stdout: '' });
+    const gone =
+      "ERROR: The 'light-m' model is not supported when using Codex with a ChatGPT account.";
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce(failed(gone))
+      .mockImplementationOnce((_p: string, o: never) => ran(o))
+      .mockReturnValueOnce(failed('boom'))
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const { review } = setup({ runCodex });
+    review('chunk 1');
+    expect(review('chunk 2')).toMatchObject({ reviewer: 'codex', ...strong });
+  });
+});
+
+describe('review findings of 13/12, third round', () => {
+  it('still tries the strong effort when only a light effort of that model was rejected', () => {
+    const failed = (stderr: string) => ({ raw: '', status: 1, stderr, stdout: '' });
+    const runCodex = vi
+      .fn()
+      .mockReturnValueOnce(
+        failed("ERROR: Unsupported value: 'none' is not supported with the model.")
+      )
+      .mockImplementationOnce((_p: string, o: never) => ran(o))
+      .mockReturnValueOnce(failed('boom'))
+      .mockImplementation((_p: string, o: never) => ran(o));
+    const plan = { tier: 'light', risky: false, model: strong.model, effort: 'none', why: 'small' };
+    const { review } = setup({ runCodex, plan });
+    review('chunk 1');
+    expect(review('chunk 2')).toMatchObject({ reviewer: 'codex', ...strong });
   });
 });

@@ -12,9 +12,11 @@
  * prisma schema, or a diff over RISKY_LINES changed lines. Only a risky diff may ever be reviewed
  * by Claude (see review-policy.mjs).
  *
- * The model slugs are the ones the ChatGPT plan lists in ~/.codex/models_cache.json (checked
- * 2026-11-27); they are passed as `-m` / `-c model_reasoning_effort=` flags per run and the user's
- * global config is never edited. CODEX_REVIEW_{LIGHT,STRONG}_{MODEL,EFFORT} override them.
+ * The strong tier is pinned to gpt-6.2-sol at high, with gpt-6.1-sol at high as the only retry
+ * (owner 13/12/2026): no cache file, codex config or env var can lower it. ~/.codex/models_cache.json
+ * is rewritten by any Codex app on the machine, so the gate does not read it. The flags are passed
+ * per run and the user's global config is never edited. CODEX_REVIEW_LIGHT_{MODEL,EFFORT} override
+ * the light tier.
  */
 
 /** Changed lines (added + deleted, reviewable files) up to which a diff is "small". */
@@ -27,16 +29,8 @@ export const DEFAULT_MODELS = Object.freeze({
   strong: Object.freeze({ model: 'gpt-6.2-sol', effort: 'high' }),
 });
 
-/**
- * Models to fall back to, best first, when neither the tier's model nor the user's codex config
- * model is on the ChatGPT plan (28/11/2026: the config named a model missing from models_cache.json,
- * so every review deferred). The first one the plan's catalog lists is used; none listed = defer.
- * CODEX_REVIEW_{LIGHT,STRONG}_FALLBACKS (comma separated) override them.
- */
-export const PREFERRED_MODELS = Object.freeze({
-  light: Object.freeze(['gpt-6-luna', 'gpt-5.6-luna']),
-  strong: Object.freeze(['gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol']),
-});
+/** The one retry when a tier's model is not on the plan. Always explicit, never the codex config. */
+export const FALLBACK_MODEL = Object.freeze({ model: 'gpt-6.1-sol', effort: 'high' });
 
 const normalize = (file) => file.replace(/\\/g, '/');
 
@@ -228,102 +222,23 @@ export function classifyDiff(stats, sections = [], options = {}) {
 }
 
 /**
- * The Codex model and effort for a tier, from the defaults and CODEX_REVIEW_* overrides. When the
- * plan's model list is known (slugs from models_cache.json) and the chosen model is not on it, the
- * model is left unset so codex uses the user's own configured one, and `note` says so.
+ * The Codex model and effort for a tier. The strong tier is pinned; only the light tier takes the
+ * CODEX_REVIEW_LIGHT_* overrides.
  */
-export function modelForTier(tier, env = process.env, available = null) {
+export function modelForTier(tier, env = process.env) {
   if (tier === 'skip') return { model: null, effort: null, note: 'no model' };
-  const key = tier === 'light' ? 'LIGHT' : 'STRONG';
-  const def = DEFAULT_MODELS[tier];
-  const model = env[`CODEX_REVIEW_${key}_MODEL`] || def.model;
-  const effort = env[`CODEX_REVIEW_${key}_EFFORT`] || def.effort;
-  if (available && available.length > 0) {
-    // `available` is a list of slugs or of { slug, efforts } (parseModelCatalog).
-    const entry = available.find((m) => (typeof m === 'string' ? m : m.slug) === model);
-    if (!entry) {
-      return {
-        model: null,
-        effort,
-        note: `${model} is not on the plan; using the codex config model`,
-      };
-    }
-    const efforts = typeof entry === 'string' ? null : entry.efforts;
-    if (efforts && efforts.length > 0 && !efforts.includes(effort)) {
-      return {
-        model,
-        effort: null,
-        note: `${model} does not support effort ${effort}; using the codex config effort`,
-      };
-    }
+  if (tier === 'light') {
+    return {
+      model: env.CODEX_REVIEW_LIGHT_MODEL || DEFAULT_MODELS.light.model,
+      effort: env.CODEX_REVIEW_LIGHT_EFFORT || DEFAULT_MODELS.light.effort,
+      note: '',
+    };
   }
-  return { model, effort, note: '' };
-}
-
-/**
- * The first model of the tier's preference list that the plan's catalog lists, with the tier's
- * effort (or, when that model's cached efforts lack it, the best one it lists), or null when none
- * is available.
- * `available` is parseModelCatalog output (or slugs).
- */
-const EFFORT_ORDER = ['high', 'medium', 'low', 'minimal'];
-
-export function catalogFallbackFor(tier, available, env = process.env) {
-  if (tier === 'skip' || !available || available.length === 0) return null;
-  const key = tier === 'light' ? 'LIGHT' : 'STRONG';
-  const override = (env[`CODEX_REVIEW_${key}_FALLBACKS`] || '')
-    .split(',')
-    .map((x) => x.trim())
-    .filter(Boolean);
-  const wanted = override.length > 0 ? override : PREFERRED_MODELS[tier];
-  const effort = env[`CODEX_REVIEW_${key}_EFFORT`] || DEFAULT_MODELS[tier].effort;
-  for (const slug of wanted) {
-    const entry = available.find((m) => (typeof m === 'string' ? m : m.slug) === slug);
-    if (!entry) continue;
-    const efforts = typeof entry === 'string' ? null : entry.efforts;
-    if (!efforts || efforts.length === 0 || efforts.includes(effort))
-      return { model: slug, effort };
-    // An explicit supported effort: null would inherit the config effort, which may be unsupported.
-    const best = EFFORT_ORDER.find((e) => efforts.includes(e)) ?? efforts[0];
-    return { model: slug, effort: best };
-  }
-  return null;
-}
-
-/** Model slugs from the text of ~/.codex/models_cache.json, or null when unreadable. */
-export function parseModelCache(text) {
-  try {
-    const parsed = JSON.parse(text);
-    const list = Array.isArray(parsed) ? parsed : parsed.models;
-    if (!Array.isArray(list)) return null;
-    const slugs = list.map((m) => m.slug || m.id).filter(Boolean);
-    return slugs.length > 0 ? slugs : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Models from the text of ~/.codex/models_cache.json with the reasoning efforts each supports:
- * { slug, efforts: string[] | null }[], or null when unreadable. Read-only; the cache is codex's own.
- */
-export function parseModelCatalog(text) {
-  try {
-    const parsed = JSON.parse(text);
-    const list = Array.isArray(parsed) ? parsed : parsed.models;
-    if (!Array.isArray(list)) return null;
-    const out = list
-      .map((m) => ({
-        slug: m.slug || m.id,
-        efforts: Array.isArray(m.supported_reasoning_levels)
-          ? m.supported_reasoning_levels.map((l) => l.effort || l).filter(Boolean)
-          : null,
-      }))
-      .filter((m) => m.slug);
-    return out.length > 0 ? out : null;
-  } catch {
-    return null;
-  }
+  const ignored = env.CODEX_REVIEW_STRONG_MODEL || env.CODEX_REVIEW_STRONG_EFFORT;
+  return {
+    ...DEFAULT_MODELS.strong,
+    note: ignored ? 'CODEX_REVIEW_STRONG_* ignored: the strong tier is pinned' : '',
+  };
 }
 
 /** Parses `git diff --numstat` output into { file, added, deleted }[]. Binary files count 0. */
