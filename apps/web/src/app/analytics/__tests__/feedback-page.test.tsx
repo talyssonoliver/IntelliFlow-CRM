@@ -210,6 +210,37 @@ describe('FeedbackAnalyticsPage', () => {
     expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
   });
 
+  it('keeps the survey-type tabs on a tab with no answers, so the user can go back to All', () => {
+    mockDashboardData.data = { ...NO_SUMMARY, hasData: true };
+    const { rerender } = render(<FeedbackAnalyticsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'CES' }));
+    mockDashboardData.data = NO_SUMMARY;
+    rerender(<FeedbackAnalyticsPage />);
+
+    expect(screen.getByText('No CES responses in this period')).toBeInTheDocument();
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+    dashboardFilters.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    const filters = dashboardFilters.at(-1) as { surveyType?: string };
+    expect(filters.surveyType).toBeUndefined();
+  });
+
+  it('keeps the empty message while a clock tick refetches the same period and tab', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    const { rerender } = render(<FeedbackAnalyticsPage />);
+    expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
+
+    // The minute tick gives the queries a new key; TanStack serves the last result as placeholder.
+    mockComments.isPlaceholderData = true;
+    mockDashboardData.isPlaceholderData = true;
+    rerender(<FeedbackAnalyticsPage />);
+    expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
+
+    // A new period is a real change: the old empty result is not shown as the answer for it.
+    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '30d' } });
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+  });
+
   it('Try again refetches the summary when only the summary failed', () => {
     mockDashboardData.data = NO_SUMMARY;
     mockDashboardData.isError = true;

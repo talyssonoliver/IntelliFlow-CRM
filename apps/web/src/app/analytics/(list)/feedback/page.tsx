@@ -48,6 +48,35 @@ function ChartSkeleton() {
   return <div className="h-64 animate-pulse rounded-lg border bg-muted" />;
 }
 
+/** The empty page names the survey type picked, so an empty CES tab does not read as no answers at all. */
+function emptyCopy(tab: SurveyTab): { title: string; description: string } {
+  if (tab === 'All') {
+    return {
+      title: 'No survey responses yet',
+      description: 'Send a short NPS or CSAT question to a customer. Their answers fill this page.',
+    };
+  }
+  return {
+    title: `No ${tab} responses in this period`,
+    description: 'Pick another survey type or period, or send a survey to a customer.',
+  };
+}
+
+/**
+ * True once both requests answered the current period and tab, and kept true while the minute tick
+ * refetches the same period and tab (the tick only moves the window). A new period or tab starts
+ * again, so an old result is never shown as the answer for it.
+ */
+function useSettledForFilters(filterKey: string, freshlySettled: boolean): boolean {
+  const [settledFor, setSettledFor] = useState({ key: filterKey, settled: freshlySettled });
+  if (settledFor.key !== filterKey) {
+    setSettledFor({ key: filterKey, settled: freshlySettled });
+  } else if (freshlySettled && !settledFor.settled) {
+    setSettledFor({ key: filterKey, settled: true });
+  }
+  return freshlySettled || (settledFor.key === filterKey && settledFor.settled);
+}
+
 export default function FeedbackAnalyticsPage() {
   const [period, setPeriod] = useState<PeriodKey>('90d');
   const [surveyTab, setSurveyTab] = useState<SurveyTab>('All');
@@ -86,6 +115,13 @@ export default function FeedbackAnalyticsPage() {
     placeholderData: (prev: unknown) => prev as never,
   });
   const hasComments = (comments.data?.length ?? 0) > 0;
+  // The minute tick only moves the window, so a result already settled for this period and tab
+  // still answers it while the refetch runs: no skeleton flicker once a minute. A new period or tab
+  // forgets it and waits for its own answer.
+  const filterKey = `${period}|${surveyTab}`;
+  const freshlySettled =
+    comments.isSuccess && !comments.isPlaceholderData && !summary.isPlaceholderData;
+  const settled = useSettledForFilters(filterKey, freshlySettled);
 
   const handleExportCSV = useCallback(() => {
     if (!data) return;
@@ -145,6 +181,24 @@ export default function FeedbackAnalyticsPage() {
     </PageHeader>
   );
 
+  const surveyTabs = (
+    <div className="flex flex-wrap gap-2">
+      {(['All', 'NPS', 'CSAT', 'CES', 'CUSTOM'] as const).map((tab) => (
+        <button
+          key={tab}
+          onClick={() => setSurveyTab(tab)}
+          className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+            surveyTab === tab
+              ? 'bg-primary text-primary-foreground'
+              : 'border bg-card hover:bg-accent'
+          }`}
+        >
+          {tab}
+        </button>
+      ))}
+    </div>
+  );
+
   if (isLoading) {
     return (
       <div className="space-y-6">
@@ -165,7 +219,6 @@ export default function FeedbackAnalyticsPage() {
     // are still loading (or only the previous filters' result is on screen) a skeleton shows, and
     // a failed request shows a retry instead of a false empty page.
     const failed = summaryFailed || comments.isError;
-    const settled = comments.isSuccess && !comments.isPlaceholderData && !summary.isPlaceholderData;
     let body: ReactNode;
     if (hasComments) {
       body = <RecentComments filters={filters} />;
@@ -192,8 +245,8 @@ export default function FeedbackAnalyticsPage() {
       body = (
         <EmptyState
           entity="insights"
-          title="No survey responses yet"
-          description="Send a short NPS or CSAT question to a customer. Their answers fill this page."
+          title={emptyCopy(surveyTab).title}
+          description={emptyCopy(surveyTab).description}
           ctaLabel="Send a survey"
           onCtaClick={() => setSendOpen(true)}
         />
@@ -204,6 +257,7 @@ export default function FeedbackAnalyticsPage() {
     return (
       <div className="space-y-6">
         {header}
+        {surveyTab === 'All' ? null : surveyTabs}
         {body}
         <AutoSurveySettings />
         <SendSurveyDialog open={sendOpen} onOpenChange={setSendOpen} />
@@ -215,22 +269,7 @@ export default function FeedbackAnalyticsPage() {
     <div className="space-y-6">
       {header}
 
-      {/* Survey Type Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {(['All', 'NPS', 'CSAT', 'CES', 'CUSTOM'] as const).map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setSurveyTab(tab)}
-            className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-              surveyTab === tab
-                ? 'bg-primary text-primary-foreground'
-                : 'border bg-card hover:bg-accent'
-            }`}
-          >
-            {tab}
-          </button>
-        ))}
-      </div>
+      {surveyTabs}
 
       {/* Score Cards */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
