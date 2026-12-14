@@ -6,8 +6,10 @@ import {
   analyticsRetentionCutoff,
   SEARCH_TERM_MAX_LENGTH,
   ANALYTICS_RETENTION_DAYS,
+  SEARCH_TERM_RETENTION_DAYS,
+  MIN_TERM_SEARCHES_SHOWN,
+  searchTermRetentionCutoff,
   DEDUP_TTL_MS,
-  REDACTION_TOKEN,
   ANALYTICS_WINDOWS,
   analyticsWindowStart,
   helpfulnessPercent,
@@ -136,21 +138,21 @@ describe('normalizeSearchTerm', () => {
     expect(normalizeSearchTerm('Billing FAQ')).toBe(normalizeSearchTerm('  billing   faq '));
   });
 
-  it('redacts email addresses', () => {
-    const out = normalizeSearchTerm('contact john.doe@example.com about refund');
-    expect(out).toContain(REDACTION_TOKEN);
-    expect(out).not.toContain('john.doe@example.com');
-    expect(out).toContain('refund');
+  it('drops a term that holds an email address, keeping nothing of it', () => {
+    expect(normalizeSearchTerm('contact john.doe@example.com about refund')).toBe('');
   });
 
-  it('redacts long digit runs (phone / card / ssn)', () => {
-    expect(normalizeSearchTerm('call 020 7946 0958')).not.toMatch(/\d{4}/);
-    expect(normalizeSearchTerm('card 4111 1111 1111 1111')).toContain(REDACTION_TOKEN);
-    expect(normalizeSearchTerm('4111111111111111')).toBe(REDACTION_TOKEN);
+  it('drops a term that holds a phone or card number, however it is separated', () => {
+    expect(normalizeSearchTerm('call 020 7946 0958')).toBe('');
+    expect(normalizeSearchTerm('card 4111 1111 1111 1111')).toBe('');
+    expect(normalizeSearchTerm('4111111111111111')).toBe('');
+    expect(normalizeSearchTerm('john smith 020/7946/0018')).toBe('');
+    expect(normalizeSearchTerm('maria lopes 07700 900123')).toBe('');
+    expect(normalizeSearchTerm('0207946x0018 smith')).toBe('');
   });
 
   it('keeps short numbers that are not sensitive', () => {
-    // "top 10" — a 2-digit number is below the 7-digit redaction threshold
+    // "top 10" — a few digits are not a phone number
     expect(normalizeSearchTerm('top 10 articles')).toBe('top 10 articles');
   });
 
@@ -190,5 +192,21 @@ describe('analyticsRetentionCutoff', () => {
     );
     expect(cutoff.getTime()).toBe(expected.getTime());
     expect(cutoff.toISOString().endsWith('T00:00:00.000Z')).toBe(true);
+  });
+});
+
+describe('search term retention (personal-data minimisation)', () => {
+  it('keeps terms no longer than the widest dashboard window', () => {
+    expect(SEARCH_TERM_RETENTION_DAYS).toBe(Math.max(...ANALYTICS_WINDOWS));
+    expect(SEARCH_TERM_RETENTION_DAYS).toBeLessThan(ANALYTICS_RETENTION_DAYS);
+  });
+
+  it('cuts off at the term retention before today (UTC)', () => {
+    const cutoff = searchTermRetentionCutoff(new Date('2026-12-14T10:00:00Z'));
+    expect(cutoff.toISOString()).toBe('2026-09-15T00:00:00.000Z');
+  });
+
+  it('only shows a term that was searched more than once or twice', () => {
+    expect(MIN_TERM_SEARCHES_SHOWN).toBe(3);
   });
 });

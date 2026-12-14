@@ -169,7 +169,7 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
         ],
         terms: [
           { term: 'refunds', sum: 5 },
-          { term: 'sso', sum: 2 },
+          { term: 'sso', sum: 3 },
         ],
         searchTotal: 9,
         articles: [
@@ -216,8 +216,28 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       ]);
       expect(res.noResultSearches).toEqual([
         { term: 'refunds', searches: 5 },
-        { term: 'sso', searches: 2 },
+        { term: 'sso', searches: 3 },
       ]);
+    });
+
+    it('does not show a term searched fewer than 3 times, so one person typing a name never appears', async () => {
+      arm({
+        terms: [
+          { term: 'refunds', sum: 5 },
+          { term: 'john smith', sum: 2 },
+          { term: 'maria lopes', sum: 1 },
+        ],
+        searchTotal: 8,
+      });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 30 });
+
+      expect(res.noResultSearches).toEqual([{ term: 'refunds', searches: 5 }]);
+      expect(JSON.stringify(res)).not.toContain('john smith');
+      expect(JSON.stringify(res)).not.toContain('maria');
+      // The count of searches stays whole: it carries no text.
+      expect(res.totals.searchesWithNoResult).toBe(8);
     });
 
     it('returns nulls and empty lists, never invented zeros, when nothing was recorded', async () => {

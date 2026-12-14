@@ -11,6 +11,7 @@
 import {
   analyticsWindowStart,
   helpfulnessPercent,
+  MIN_TERM_SEARCHES_SHOWN,
   rankByHelpfulness,
   type AnalyticsWindowDays,
 } from '@intelliflow/domain';
@@ -106,6 +107,7 @@ export async function getArticleAnalytics(
     topViewed,
     mostHelpful: top.map(withArticle),
     leastHelpful: bottom.map(withArticle),
-    noResultSearches: terms,
+    // A term searched once or twice may be one reader's typed name: never shown.
+    noResultSearches: terms.filter((t) => t.searches >= MIN_TERM_SEARCHES_SHOWN),
   };
 }

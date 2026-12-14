@@ -113,15 +113,21 @@ describe('helpArticleRouter.recordSearchNoResult (IFC-304)', () => {
     expect(arg.where.tenantId_normalizedTerm_day.tenantId).toBe(TEST_UUIDS.tenant);
   });
 
-  it('redacts PII (email) from the stored term', async () => {
+  it('stores nothing at all for a term holding an email address', async () => {
     const caller = helpArticleRouter.createCaller(createTestContext());
-    await caller.recordSearchNoResult({ term: 'refund for jane.doe@example.com' });
+    const result = await caller.recordSearchNoResult({ term: 'refund for jane.doe@example.com' });
 
-    const arg = (prismaMock.helpArticleSearchNoResultDaily.upsert as ReturnType<typeof vi.fn>).mock
-      .calls[0][0];
-    const stored = arg.where.tenantId_normalizedTerm_day.normalizedTerm as string;
-    expect(stored).not.toContain('jane.doe@example.com');
-    expect(stored).toContain('[redacted]');
+    expect(result).toEqual({ recorded: false, deduped: false });
+    expect(prismaMock.helpArticleSearchNoResultDaily.upsert).not.toHaveBeenCalled();
+  });
+
+  it('stores nothing for a name with a slash-separated phone number', async () => {
+    const caller = helpArticleRouter.createCaller(createTestContext());
+    const result = await caller.recordSearchNoResult({ term: 'john smith 020/7946/0018' });
+
+    expect(result).toEqual({ recorded: false, deduped: false });
+    expect(prismaMock.helpArticleSearchNoResultDaily.upsert).not.toHaveBeenCalled();
+    expect(prismaMock.helpArticleAnalyticsDedup.create).not.toHaveBeenCalled();
   });
 
   it('silently ignores a term that normalizes to empty', async () => {

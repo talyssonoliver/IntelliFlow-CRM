@@ -8,7 +8,7 @@
  *
  * Exercises PrismaHelpArticleAnalyticsRepository against the real test DB:
  * atomic increment, genuine transaction-rollback idempotency, two-tenant
- * isolation, PII-redacted term storage, and batched retention purge. The test
+ * isolation, term storage, and batched retention purge. The test
  * DB connects as `postgres` (BYPASSRLS) so isolation here is proven by the
  * repository's explicit `tenantId` filtering — the primary app-level guarantee;
  * DB-level RLS is exercised separately by `rls-tenant-isolation.test.ts`.
@@ -170,11 +170,11 @@ describeDb('HelpArticleAnalytics integration (real DB)', () => {
   it('records a no-result search term and isolates it per tenant', async () => {
     await repo.recordSearchNoResult({
       tenantId: TENANT_A,
-      normalizedTerm: 'ifc304 refund [redacted]',
+      normalizedTerm: 'ifc304 refund policy',
       occurredAt: OCCURRED,
     });
-    expect(await repo.getSearchNoResultTotal(TENANT_A, 'ifc304 refund [redacted]')).toBe(1);
-    expect(await repo.getSearchNoResultTotal(TENANT_B, 'ifc304 refund [redacted]')).toBe(0);
+    expect(await repo.getSearchNoResultTotal(TENANT_A, 'ifc304 refund policy')).toBe(1);
+    expect(await repo.getSearchNoResultTotal(TENANT_B, 'ifc304 refund policy')).toBe(0);
   });
 
   it('purges expired dedup guards and out-of-retention aggregates', async () => {

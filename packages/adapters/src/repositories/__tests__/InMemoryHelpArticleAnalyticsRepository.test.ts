@@ -176,5 +176,28 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
       expect(res.totalPurged).toBe(1);
       expect(await repo.getArticleViewTotal('t1', 'a1')).toBe(1);
     });
+
+    it('purges search terms after the short term retention, but keeps view counts longer', async () => {
+      const now = new Date('2026-12-13T00:00:00Z');
+      const old = new Date('2026-08-01T00:00:00Z'); // 134 days ago: past 90, inside 400
+      await repo.recordSearchNoResult({
+        tenantId: 't1',
+        normalizedTerm: 'refund policy',
+        occurredAt: old,
+      });
+      await repo.recordSearchNoResult({
+        tenantId: 't1',
+        normalizedTerm: 'refund policy',
+        occurredAt: IN_WINDOW,
+      });
+      await repo.recordArticleView({ tenantId: 't1', articleId: 'a1', occurredAt: old });
+
+      const res = await repo.purgeExpired(now);
+
+      expect(res.searchNoResultPurged).toBe(1);
+      expect(res.viewDailyPurged).toBe(0);
+      expect(await repo.getSearchNoResultTotal('t1', 'refund policy')).toBe(1);
+      expect(await repo.getArticleViewTotal('t1', 'a1')).toBe(1);
+    });
   });
 });

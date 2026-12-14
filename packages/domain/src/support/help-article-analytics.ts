@@ -12,31 +12,42 @@ export const SEARCH_TERM_MAX_LENGTH = 120;
 /** Max accepted length of a caller-supplied idempotency key. */
 export const IDEMPOTENCY_KEY_MAX_LENGTH = 100;
 
-/** How long analytics daily aggregates are retained before purge. */
+/** How long view/feedback aggregates (which hold no free text) are retained before purge. */
 export const ANALYTICS_RETENTION_DAYS = 400;
 
 /** How long an idempotency-guard row lives before it is eligible for purge. */
 export const DEDUP_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours
 
-/** Token substituted for any detected sensitive value. */
-export const REDACTION_TOKEN = '[redacted]';
+/**
+ * How long a stored search term is kept. Search text is free text typed by a
+ * reader, so it can hold a name or a number whatever we filter. The dashboard's
+ * widest window is 90 days and nothing older is ever shown, so keeping terms
+ * longer would be personal data kept with no purpose. Counts of views, which hold
+ * no text, keep the longer ANALYTICS_RETENTION_DAYS.
+ */
+export const SEARCH_TERM_RETENTION_DAYS = 90;
 
 /**
- * A run of digits and phone-style separators. Deliberately a single character
- * class with a simple `{7,}` quantifier — linear, with no nested/overlapping
- * quantifiers, so it is not vulnerable to catastrophic backtracking (ReDoS).
- * The digit-count guard in the callback decides whether it is actually PII.
+ * A term is shown on the dashboard only once it was searched this many times in
+ * the window. One reader typing a person's name is a single search and never
+ * appears; a real help topic recurs.
  */
-const NUMERIC_RUN = /[\d\s()+.-]{7,}/g;
+export const MIN_TERM_SEARCHES_SHOWN = 3;
 
-/** Minimum digits in a run for it to count as sensitive (phone/card/SSN-like). */
-const NUMERIC_PII_MIN_DIGITS = 7;
+/** Total digits in a term from which it is treated as a phone/card/ID number. */
+const NUMERIC_PII_MIN_DIGITS = 6;
 
 /**
  * Normalize a raw search string into a safe aggregation key:
- * trim → collapse internal whitespace → redact PII → lowercase → truncate.
+ * trim → collapse internal whitespace → lowercase → truncate.
  *
- * Returns `''` when nothing meaningful remains (caller should skip recording).
+ * A term that holds an email address or enough digits to be a phone, card or ID
+ * number is dropped whole (returns `''`), not masked: masking left the name next
+ * to it in the store. Digits are counted across the whole term whatever separates
+ * them, so `020/7946/0018` and `07700 900123` are both caught. Short numbers like
+ * "top 10" are kept.
+ *
+ * Returns `''` when nothing safe remains (caller should skip recording).
  */
 export function normalizeSearchTerm(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -44,21 +55,15 @@ export function normalizeSearchTerm(raw: unknown): string {
   let term = raw.trim().replace(/\s+/g, ' ');
   if (term.length === 0) return '';
 
-  // Redact email-like tokens (any whitespace-delimited token containing '@')
-  // first, using plain string ops — no regex, so no ReDoS surface.
-  term = term
-    .split(' ')
-    .map((token) => (token.includes('@') ? REDACTION_TOKEN : token))
-    .join(' ');
+  // Plain string ops and a single-character counter: no regex backtracking surface.
+  if (term.includes('@')) return '';
+  let digits = 0;
+  for (const ch of term) {
+    if (ch >= '0' && ch <= '9') digits += 1;
+  }
+  if (digits >= NUMERIC_PII_MIN_DIGITS) return '';
 
-  // Redact long numeric sequences (phone/card/SSN-like): only when the run
-  // actually contains enough digits — short numbers like "top 10" are kept.
-  term = term.replace(NUMERIC_RUN, (match) => {
-    const digits = (match.match(/\d/g) ?? []).length;
-    return digits >= NUMERIC_PII_MIN_DIGITS ? ` ${REDACTION_TOKEN} ` : match;
-  });
-
-  term = term.replace(/\s+/g, ' ').trim().toLowerCase();
+  term = term.toLowerCase();
 
   if (term.length > SEARCH_TERM_MAX_LENGTH) {
     term = term.slice(0, SEARCH_TERM_MAX_LENGTH).trimEnd();
@@ -88,6 +93,12 @@ export function dedupExpiry(now: Date): Date {
 export function analyticsRetentionCutoff(now: Date): Date {
   const today = toUtcDay(now);
   return new Date(today.getTime() - ANALYTICS_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+}
+
+/** Oldest UTC day a stored search term may have; terms with a `day` before it are purged. */
+export function searchTermRetentionCutoff(now: Date): Date {
+  const today = toUtcDay(now);
+  return new Date(today.getTime() - SEARCH_TERM_RETENTION_DAYS * 24 * 60 * 60 * 1000);
 }
 
 // ─── Read side (IFC-304 PR B) ────────────────────────────────────────────────

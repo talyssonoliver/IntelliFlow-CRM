@@ -12,7 +12,12 @@
  */
 
 import { Prisma, type PrismaClient } from '@intelliflow/db';
-import { analyticsRetentionCutoff, dedupExpiry, toUtcDay } from '@intelliflow/domain';
+import {
+  analyticsRetentionCutoff,
+  dedupExpiry,
+  searchTermRetentionCutoff,
+  toUtcDay,
+} from '@intelliflow/domain';
 import type {
   AnalyticsPurgeResult,
   ArticleFeedbackTotal,
@@ -198,6 +203,7 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
 
   async purgeExpired(now: Date = new Date(), batchSize = 100): Promise<AnalyticsPurgeResult> {
     const cutoff = analyticsRetentionCutoff(now);
+    const termCutoff = searchTermRetentionCutoff(now);
 
     const dedupPurged = await this.batchDelete(batchSize, async (take) => {
       const rows = await this.prisma.helpArticleAnalyticsDedup.findMany({
@@ -227,7 +233,7 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
 
     const searchNoResultPurged = await this.batchDelete(batchSize, async (take) => {
       const rows = await this.prisma.helpArticleSearchNoResultDaily.findMany({
-        where: { day: { lt: cutoff } },
+        where: { day: { lt: termCutoff } },
         select: { id: true },
         take,
       });

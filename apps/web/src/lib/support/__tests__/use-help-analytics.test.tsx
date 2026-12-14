@@ -227,7 +227,7 @@ describe('useRecordNoResultSearch', () => {
     expect(recordSearchMutate).not.toHaveBeenCalled();
   });
 
-  it('redacts the whole query before cutting it, so no part of an email address is sent', async () => {
+  it('sends nothing for a query holding an email address, even one straddling the old cut', async () => {
     // Built at runtime. The address starts just before the old 200-character cut,
     // so a cut-then-redact order leaves a fragment of it with no "@" to detect.
     const digits = '1'.repeat(182);
@@ -239,13 +239,14 @@ describe('useRecordNoResultSearch', () => {
     renderHook(() => useRecordNoResultSearch(query, 0));
     await vi.advanceTimersByTimeAsync(SEARCH_SETTLE_MS);
 
-    expect(recordSearchMutate).toHaveBeenCalledTimes(1);
-    const { term } = recordSearchMutate.mock.calls[0][0];
-    expect(term).toContain('[redacted]');
-    for (const fragment of ['employee', 'name.', 'example', 'person', 'corp', 'invalid', '@']) {
-      expect(term).not.toContain(fragment);
-    }
-    expect(term).not.toMatch(/\d{7}/);
+    expect(recordSearchMutate).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing for a name with a slash-separated phone number', async () => {
+    renderHook(() => useRecordNoResultSearch('john smith 020/7946/0018', 0));
+    await vi.advanceTimersByTimeAsync(SEARCH_SETTLE_MS);
+
+    expect(recordSearchMutate).not.toHaveBeenCalled();
   });
 
   it('counts two different long queries that share the stored prefix as two searches', () => {

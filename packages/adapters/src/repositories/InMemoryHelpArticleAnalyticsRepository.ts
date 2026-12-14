@@ -7,7 +7,12 @@
  * owned by the feedback feature, so tests seed them with `seedFeedback`.
  */
 
-import { analyticsRetentionCutoff, dedupExpiry, toUtcDay } from '@intelliflow/domain';
+import {
+  analyticsRetentionCutoff,
+  dedupExpiry,
+  searchTermRetentionCutoff,
+  toUtcDay,
+} from '@intelliflow/domain';
 import type {
   AnalyticsPurgeResult,
   ArticleFeedbackTotal,
@@ -153,6 +158,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
 
   async purgeExpired(now: Date = new Date()): Promise<AnalyticsPurgeResult> {
     const cutoff = analyticsRetentionCutoff(now);
+    const termCutoff = searchTermRetentionCutoff(now);
 
     let dedupPurged = 0;
     for (const [key, expiresAt] of this.dedup) {
@@ -172,7 +178,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
 
     let searchNoResultPurged = 0;
     for (const [key, b] of this.searches) {
-      if (b.day < cutoff) {
+      if (b.day < termCutoff) {
         this.searches.delete(key);
         searchNoResultPurged += 1;
       }

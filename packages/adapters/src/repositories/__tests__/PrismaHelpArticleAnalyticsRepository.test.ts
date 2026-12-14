@@ -289,6 +289,25 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
       });
     });
 
+    it('purges search terms on the 90-day cutoff, views on the 400-day cutoff', async () => {
+      const searchFind = m.prisma.helpArticleSearchNoResultDaily.findMany as ReturnType<
+        typeof vi.fn
+      >;
+      const viewFind = m.prisma.helpArticleViewDaily.findMany as ReturnType<typeof vi.fn>;
+      (m.prisma.helpArticleAnalyticsDedup.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(
+        []
+      );
+      searchFind.mockResolvedValue([]);
+      viewFind.mockResolvedValue([]);
+
+      await m.repo.purgeExpired(new Date('2026-12-14T10:00:00Z'), 100);
+
+      expect(searchFind.mock.calls[0][0].where.day.lt.toISOString()).toBe(
+        '2026-09-15T00:00:00.000Z'
+      );
+      expect(viewFind.mock.calls[0][0].where.day.lt.toISOString()).toBe('2025-11-09T00:00:00.000Z');
+    });
+
     it('deletes in multiple batches when rows exceed the batch size', async () => {
       // 3 dedup rows, batchSize 2 → first full batch (2) continues, then 1 stops.
       let rows = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
