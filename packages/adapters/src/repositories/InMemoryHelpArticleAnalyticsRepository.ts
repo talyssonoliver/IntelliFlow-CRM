@@ -53,12 +53,23 @@ function compareTerms(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
+/**
+ * Delete the entries of `map` for which `drop` says so, then return how many are left. Lets a
+ * nested map be pruned level by level without a pyramid of loops.
+ */
+function pruneMap<K, V>(map: Map<K, V>, drop: (value: V, key: K) => boolean): number {
+  for (const [key, value] of map) {
+    if (drop(value, key)) map.delete(key);
+  }
+  return map.size;
+}
+
 export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyticsRepository {
   private readonly views = new Map<string, ViewBucket>();
   private readonly searches = new Map<string, SearchBucket>();
   private readonly dedup = new Map<string, Date>();
-  /** `tenant|term|key id` -> reader key -> the UTC day that reader last searched it. */
-  private readonly readers = new Map<string, Map<string, Date>>();
+  /** tenant -> term -> key id -> reader key -> the UTC day that reader last searched it. */
+  private readonly readers = new Map<string, Map<string, Map<string, Map<string, Date>>>>();
   private readonly feedback: SeededFeedback[] = [];
 
   /** Test helper: add one articleFeedback row. */
@@ -96,13 +107,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
       };
       bucket.count += 1;
       this.searches.set(key, bucket);
-      if (input.readerKey) {
-        const termKey = `${input.tenantId}|${input.normalizedTerm}|${input.readerKeyId ?? '-'}`;
-        const seen = this.readers.get(termKey) ?? new Map<string, Date>();
-        const last = seen.get(input.readerKey);
-        if (!last || last < day) seen.set(input.readerKey, day);
-        this.readers.set(termKey, seen);
-      }
+      if (input.readerKey) this.noteReader(input, day);
     });
   }
 
@@ -153,7 +158,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
     limit: number,
     options: NoResultTermsOptions = {}
   ): Promise<NoResultSearchTerm[]> {
-    const { after, readerKeyId } = options;
+    const { readerKeyId } = options;
     const byTerm = new Map<string, number>();
     for (const b of this.searches.values()) {
       if (b.tenantId === tenantId && b.day >= since) {
@@ -162,9 +167,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
     }
     const readersOf = (term: string): number => {
       let total = 0;
-      for (const [key, seen] of this.readers) {
-        const [t, name, keyId] = key.split('|');
-        if (t !== tenantId || name !== term) continue;
+      for (const [keyId, seen] of this.readers.get(tenantId)?.get(term) ?? []) {
         if (readerKeyId !== undefined && keyId !== readerKeyId) continue;
         total += [...seen.values()].filter((lastDay) => lastDay >= since).length;
       }
@@ -174,12 +177,6 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
       .map(([term, searches]) => ({ term, searches, readers: 0 }))
       .filter((r) => r.searches > 0)
       .sort((a, b) => b.searches - a.searches || compareTerms(a.term, b.term))
-      .filter(
-        (r) =>
-          !after ||
-          r.searches < after.searches ||
-          (r.searches === after.searches && r.term > after.term)
-      )
       .slice(0, limit)
       .map((r) => ({ ...r, readers: readersOf(r.term) }));
   }
@@ -227,10 +224,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
         searchNoResultPurged += 1;
       }
     }
-    for (const [termKey] of this.readers) {
-      const term = termKey.slice(termKey.indexOf('|') + 1);
-      if (![...this.searches.values()].some((b) => b.term === term)) this.readers.delete(termKey);
-    }
+    this.purgeReaders(termCutoff);
 
     return {
       viewDailyPurged,
@@ -238,6 +232,38 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
       dedupPurged,
       totalPurged: viewDailyPurged + searchNoResultPurged + dedupPurged,
     };
+  }
+
+  /** Remember that a reader searched a term on `day` (the latest day wins). */
+  private noteReader(input: RecordSearchNoResultInput, day: Date): void {
+    const terms = this.readers.get(input.tenantId) ?? new Map();
+    const keyIds = terms.get(input.normalizedTerm) ?? new Map();
+    const seen = keyIds.get(input.readerKeyId ?? '-') ?? new Map<string, Date>();
+    const last = seen.get(input.readerKey as string);
+    if (!last || last < day) seen.set(input.readerKey as string, day);
+    keyIds.set(input.readerKeyId ?? '-', seen);
+    terms.set(input.normalizedTerm, keyIds);
+    this.readers.set(input.tenantId, terms);
+  }
+
+  /**
+   * Expire readers by their LAST search day, as the database expires a guard 90 days after the
+   * reader's latest search: a reader inside the window stays, whatever else is purged. Readers of
+   * a term the current rule would no longer store go too.
+   */
+  private purgeReaders(termCutoff: Date): void {
+    pruneMap(
+      this.readers,
+      (terms) =>
+        pruneMap(terms, (keyIds, term) => {
+          const unsafe = normalizeSearchTerm(term) !== term;
+          pruneMap(
+            keyIds,
+            (seen) => pruneMap(seen, (lastDay) => unsafe || lastDay < termCutoff) === 0
+          );
+          return keyIds.size === 0;
+        }) === 0
+    );
   }
 
   /** Run `increment` unless this (tenant, namespaced key) was already seen. */

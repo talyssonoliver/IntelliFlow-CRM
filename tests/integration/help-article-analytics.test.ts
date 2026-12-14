@@ -258,8 +258,8 @@ describeDb('HelpArticleAnalytics integration (real DB)', () => {
     expect(await readers('neverkey')).toBe(0);
   });
 
-  it('pages terms by keyset, across ties, with a write between two pages', async () => {
-    const prefix = `ifc304 keyset ${RUN}`;
+  it('reads the candidate terms once: ties by term, a hard ceiling, and a concurrent search cannot drop a term', async () => {
+    const prefix = `ifc304 single ${RUN}`;
     const counts: Array<[string, number]> = [
       [`${prefix} a`, 3],
       [`${prefix} b`, 3],
@@ -272,37 +272,40 @@ describeDb('HelpArticleAnalytics integration (real DB)', () => {
           tenantId: TENANT_B,
           normalizedTerm: term,
           occurredAt: OCCURRED,
+          readerKey: `r${i}`,
+          readerKeyId: 'single01',
         });
       }
     }
     const since = new Date('2026-07-01T00:00:00Z');
-    const mine = (rows: Array<{ term: string; searches: number }>) =>
-      rows.filter((r) => r.term.startsWith(prefix));
-    // Read the whole ranking once so the page size can be chosen to cut through the tie.
-    const all = await repo.getNoResultSearchTerms(TENANT_B, since, 500);
-    const firstIndex = all.findIndex((r) => r.term === `${prefix} a`);
-    const pageOne = all.slice(0, firstIndex + 2);
-    const cursor = pageOne[pageOne.length - 1];
-    expect(cursor.term).toBe(`${prefix} b`);
-    // A write between the pages: 'd' overtakes everything behind the cursor, but not the cursor.
-    await repo.recordSearchNoResult({
-      tenantId: TENANT_B,
-      normalizedTerm: `${prefix} d`,
-      occurredAt: OCCURRED,
+    const mine = (rows: Array<{ term: string }>) =>
+      rows.map((r) => r.term).filter((t) => t.startsWith(prefix));
+
+    // Most searched first, ties by term, and the limit is a hard ceiling on the terms read.
+    const all = await repo.getNoResultSearchTerms(TENANT_B, since, 500, {
+      readerKeyId: 'single01',
     });
-    const pageTwo = await repo.getNoResultSearchTerms(TENANT_B, since, 500, {
-      after: { searches: cursor.searches, term: cursor.term },
+    expect(mine(all)).toEqual([`${prefix} a`, `${prefix} b`, `${prefix} c`, `${prefix} d`]);
+    const ceiling = all.findIndex((r) => r.term === `${prefix} b`) + 1;
+    const cut = await repo.getNoResultSearchTerms(TENANT_B, since, ceiling, {
+      readerKeyId: 'single01',
     });
-    const names = mine(pageTwo).map((r) => r.term);
-    expect(names).toContain(`${prefix} c`);
-    expect(names).toContain(`${prefix} d`);
-    // Nothing already read is read again.
-    expect(names).not.toContain(`${prefix} a`);
-    expect(names).not.toContain(`${prefix} b`);
-    // And the order is still (searches DESC, term ASC).
-    expect(pageTwo.map((r) => r.searches)).toEqual(
-      [...pageTwo.map((r) => r.searches)].sort((x, y) => y - x)
-    );
+    expect(cut).toHaveLength(ceiling);
+    expect(mine(cut)).toEqual([`${prefix} a`, `${prefix} b`]);
+    expect(cut.find((r) => r.term === `${prefix} a`)?.readers).toBe(3);
+
+    // Searches landing WHILE the terms are read: every term that qualified before is still there.
+    const [during] = await Promise.all([
+      repo.getNoResultSearchTerms(TENANT_B, since, 500, { readerKeyId: 'single01' }),
+      ...Array.from({ length: 6 }, () =>
+        repo.recordSearchNoResult({
+          tenantId: TENANT_B,
+          normalizedTerm: `${prefix} d`,
+          occurredAt: OCCURRED,
+        })
+      ),
+    ]);
+    expect(mine(during)).toEqual(expect.arrayContaining(mine(all)));
   });
 
   it('purges expired dedup guards and out-of-retention aggregates', async () => {

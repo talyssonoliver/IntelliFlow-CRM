@@ -37,6 +37,9 @@ import type {
 } from '@intelliflow/application';
 
 /** A reader guard lives as long as the stored terms: 90 days after the reader's last search. */
+/** Reader-guard prefixes looked up per statement. */
+const READER_PREFIX_CHUNK = 250;
+
 const GUARD_TTL_MS = SEARCH_TERM_RETENTION_DAYS * 24 * 3600 * 1000;
 
 /** Minimal transaction-client shape used by the increment callbacks. */
@@ -213,53 +216,50 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
     limit: number,
     options: NoResultTermsOptions = {}
   ): Promise<NoResultSearchTerm[]> {
-    const { after, readerKeyId } = options;
-    const groups = await this.prisma.helpArticleSearchNoResultDaily.groupBy({
-      by: ['normalizedTerm'],
-      where: { tenantId, day: { gte: since } },
-      _sum: { searchCount: true },
-      // Keyset: strictly behind the cursor in (sum DESC, term ASC), so a count that changes between
-      // two pages cannot repeat or skip a term as an offset would.
-      ...(after
-        ? {
-            having: {
-              OR: [
-                { searchCount: { _sum: { lt: after.searches } } },
-                {
-                  AND: [
-                    { searchCount: { _sum: { equals: after.searches } } },
-                    { normalizedTerm: { gt: after.term } },
-                  ],
-                },
-              ],
-            },
-          }
-        : {}),
-      orderBy: [{ _sum: { searchCount: 'desc' } }, { normalizedTerm: 'asc' }],
-      take: limit,
-    });
-    const terms = groups
-      .map((g) => ({ term: g.normalizedTerm, searches: g._sum.searchCount ?? 0 }))
-      .filter((g) => g.searches > 0);
-    if (terms.length === 0) return [];
+    const { readerKeyId } = options;
+    // The terms and their readers are read in ONE repeatable-read snapshot, so a search that lands
+    // meanwhile cannot change the set the caller filters.
+    return this.prisma.$transaction(
+      async (tx): Promise<NoResultSearchTerm[]> => {
+        const groups = await tx.helpArticleSearchNoResultDaily.groupBy({
+          by: ['normalizedTerm'],
+          where: { tenantId, day: { gte: since } },
+          _sum: { searchCount: true },
+          orderBy: [{ _sum: { searchCount: 'desc' } }, { normalizedTerm: 'asc' }],
+          take: limit,
+        });
+        const terms = groups
+          .map((g) => ({ term: g.normalizedTerm, searches: g._sum.searchCount ?? 0 }))
+          .filter((g) => g.searches > 0);
+        if (terms.length === 0) return [];
 
-    // Distinct readers of each term in the window, from ONE read of their guard rows. A guard
-    // expires 90 days after the reader's latest search, so "searched on or after `since`" is
-    // "expires on or after since + 90 days". Only guards under the CURRENT key id count, so a
-    // key rotation restarts the counts instead of adding old readers to new ones.
-    const prefixes = terms.map((t) => readerGuardPrefix(tenantId, t.term, readerKeyId));
-    const guards = await this.prisma.helpArticleAnalyticsDedup.findMany({
-      where: {
-        tenantId,
-        expiresAt: { gte: new Date(since.getTime() + GUARD_TTL_MS) },
-        OR: prefixes.map((prefix) => ({ idempotencyKey: { startsWith: prefix } })),
+        // Distinct readers of each term in the window, from the guard rows. A guard expires 90 days
+        // after the reader's latest search, so "searched on or after `since`" is "expires on or
+        // after since + 90 days". Only guards under the CURRENT key id count, so a key rotation
+        // restarts the counts instead of adding old readers to new ones. The prefixes go in
+        // chunks to keep each statement's parameter list small.
+        const prefixes = terms.map((t) => readerGuardPrefix(tenantId, t.term, readerKeyId));
+        const guardKeys: string[] = [];
+        for (let i = 0; i < prefixes.length; i += READER_PREFIX_CHUNK) {
+          const guards = await tx.helpArticleAnalyticsDedup.findMany({
+            where: {
+              tenantId,
+              expiresAt: { gte: new Date(since.getTime() + GUARD_TTL_MS) },
+              OR: prefixes
+                .slice(i, i + READER_PREFIX_CHUNK)
+                .map((prefix) => ({ idempotencyKey: { startsWith: prefix } })),
+            },
+            select: { idempotencyKey: true },
+          });
+          guardKeys.push(...guards.map((g) => g.idempotencyKey));
+        }
+        return terms.map((t, i) => ({
+          ...t,
+          readers: guardKeys.filter((k) => k.startsWith(prefixes[i])).length,
+        }));
       },
-      select: { idempotencyKey: true },
-    });
-    return terms.map((t, i) => ({
-      ...t,
-      readers: guards.filter((g) => g.idempotencyKey.startsWith(prefixes[i])).length,
-    }));
+      { isolationLevel: 'RepeatableRead' }
+    );
   }
 
   async countNoResultSearches(tenantId: string, since: Date): Promise<number> {
@@ -280,13 +280,15 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
         select: { id: true },
         take,
       });
-      if (rows.length === 0) return 0;
+      if (rows.length === 0) return { deleted: 0, done: true };
       const { count } = await this.prisma.helpArticleAnalyticsDedup.deleteMany({
         // Only rows that are STILL expired: a reader guard refreshed since the read (a later search
         // moved its expiry forward) is kept.
         where: { id: { in: rows.map((r) => r.id) }, expiresAt: { lt: now } },
       });
-      return rows.length < take ? -count : count;
+      // A full selection means there may be more to scan, even when every row of it was kept (a
+      // refreshed guard) or already gone: only a short selection ends the scan.
+      return { deleted: count, done: rows.length < take };
     });
 
     const viewDailyPurged = await this.batchDelete(batchSize, async (take) => {
@@ -295,11 +297,13 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
         select: { id: true },
         take,
       });
-      if (rows.length === 0) return 0;
+      if (rows.length === 0) return { deleted: 0, done: true };
       const { count } = await this.prisma.helpArticleViewDaily.deleteMany({
         where: { id: { in: rows.map((r) => r.id) } },
       });
-      return rows.length < take ? -count : count;
+      // A full selection means there may be more to scan, even when every row of it was kept (a
+      // refreshed guard) or already gone: only a short selection ends the scan.
+      return { deleted: count, done: rows.length < take };
     });
 
     const searchNoResultPurged = await this.batchDelete(batchSize, async (take) => {
@@ -308,11 +312,13 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
         select: { id: true },
         take,
       });
-      if (rows.length === 0) return 0;
+      if (rows.length === 0) return { deleted: 0, done: true };
       const { count } = await this.prisma.helpArticleSearchNoResultDaily.deleteMany({
         where: { id: { in: rows.map((r) => r.id) } },
       });
-      return rows.length < take ? -count : count;
+      // A full selection means there may be more to scan, even when every row of it was kept (a
+      // refreshed guard) or already gone: only a short selection ends the scan.
+      return { deleted: count, done: rows.length < take };
     });
 
     const unsafeTermsPurged = await this.purgeUnsafeTerms(batchSize);
@@ -394,22 +400,19 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
   }
 
   /**
-   * Batch-delete driver. `step(take)` returns the number deleted this batch, or
-   * a negative value to signal "this was the final (partial) batch, stop after".
+   * Batch-delete driver. `step(take)` returns how many rows it deleted and whether the scan is
+   * complete (a short selection). A full selection that deleted nothing does NOT end the scan:
+   * its rows were kept or already gone, and the next selection moves on.
    */
   private async batchDelete(
     batchSize: number,
-    step: (take: number) => Promise<number>
+    step: (take: number) => Promise<{ deleted: number; done: boolean }>
   ): Promise<number> {
     let total = 0;
     for (;;) {
-      const result = await step(batchSize);
-      if (result === 0) break;
-      if (result < 0) {
-        total += -result;
-        break;
-      }
-      total += result;
+      const { deleted, done } = await step(batchSize);
+      total += deleted;
+      if (done) break;
     }
     return total;
   }

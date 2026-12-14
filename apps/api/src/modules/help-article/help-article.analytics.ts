@@ -23,10 +23,11 @@ const TOP_SEARCH_TERMS = 10;
 /** A key id no guard row carries: with it every term has zero readers, so none is shown. */
 export const NO_READER_KEY_ID = 'none';
 
-/** Terms read per page while looking for ones that may be shown. */
-const SEARCH_TERM_PAGE = 50;
-/** Safety ceiling on pages (5,000 candidate terms); far beyond what a help centre produces. */
-const SEARCH_TERM_MAX_PAGES = 100;
+/**
+ * The hard ceiling on candidate terms read, most searched first. Far beyond what a help centre
+ * produces; past it the least searched terms are not considered (and could not outrank 10 shown).
+ */
+export const SEARCH_TERM_CANDIDATES = 2000;
 
 export interface ArticleRef {
   id: string;
@@ -125,9 +126,9 @@ export async function getArticleAnalytics(
  * typed by one person is never shown), and unchanged by today's normalization, so a bucket stored
  * before the rule tightened (a phone number, an address, a look-alike) is never shown either.
  *
- * Terms are read a page at a time (by keyset cursor, never an offset), most searched first, until 10 that may be shown are found or
- * the terms run out: a run of busy terms that may not be shown (one reader typing a name over and
- * over) can never push a real topic off the list.
+ * The candidates are read ONCE, most searched first, up to a hard ceiling, and filtered here:
+ * a run of busy terms that may not be shown (one reader typing a name over and over) can never push
+ * a real topic off the list, and nothing moves between reads because there is only one.
  */
 async function shownTerms(
   repo: HelpArticleAnalyticsRepository,
@@ -135,23 +136,13 @@ async function shownTerms(
   since: Date,
   readerKeyId?: string
 ): Promise<Array<{ term: string; searches: number }>> {
-  const shown: Array<{ term: string; searches: number }> = [];
-  let after: { searches: number; term: string } | undefined;
-  for (let page = 0; page < SEARCH_TERM_MAX_PAGES; page += 1) {
-    const batch = await repo.getNoResultSearchTerms(tenantId, since, SEARCH_TERM_PAGE, {
-      after,
-      readerKeyId,
-    });
-    for (const t of batch) {
-      if (t.readers >= MIN_TERM_READERS_SHOWN && normalizeSearchTerm(t.term) === t.term) {
-        shown.push({ term: t.term, searches: t.searches });
-        if (shown.length === TOP_SEARCH_TERMS) return shown;
-      }
-    }
-    if (batch.length < SEARCH_TERM_PAGE) break;
-    // Keyset: the next page starts strictly behind the last term read, whatever changed meanwhile.
-    const last = batch[batch.length - 1];
-    after = { searches: last.searches, term: last.term };
-  }
-  return shown;
+  // ONE bounded read (at most SEARCH_TERM_CANDIDATES terms, most searched first) from one
+  // snapshot, filtered here: a search that lands meanwhile cannot move a qualifying term out of it.
+  const candidates = await repo.getNoResultSearchTerms(tenantId, since, SEARCH_TERM_CANDIDATES, {
+    readerKeyId,
+  });
+  return candidates
+    .filter((t) => t.readers >= MIN_TERM_READERS_SHOWN && normalizeSearchTerm(t.term) === t.term)
+    .slice(0, TOP_SEARCH_TERMS)
+    .map((t) => ({ term: t.term, searches: t.searches }));
 }

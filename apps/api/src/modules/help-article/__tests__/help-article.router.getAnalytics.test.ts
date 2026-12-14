@@ -8,6 +8,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { helpArticleRouter } from '../help-article.router';
+import { SEARCH_TERM_CANDIDATES } from '../help-article.analytics';
 import { prismaMock, createTestContext, createAdminContext, TEST_UUIDS } from '../../../test/setup';
 
 // Return the same prismaMock instead of a real Prisma extension.
@@ -55,40 +56,31 @@ function arm({
   m.articleFeedback.groupBy.mockResolvedValue(
     feedback.map((f) => ({ articleId: f.articleId, helpful: f.helpful, _count: { _all: f.n } }))
   );
-  // The repository pages the terms by keyset: `having` holds the cursor (sum, term) and the page is
-  // the terms strictly behind it in (sum DESC, term ASC) order.
+  // The repository reads the candidate terms ONCE (most searched first, cut at `take`) in one
+  // transaction, then their readers in chunks of prefixes.
   let page: typeof terms = [];
+  let consumed = 0;
+  m.$transaction.mockReset();
+  m.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(m));
   m.helpArticleSearchNoResultDaily.groupBy.mockReset();
-  m.helpArticleSearchNoResultDaily.groupBy.mockImplementation(
-    async (args: { having?: any; take: number }) => {
-      const ordered = [...terms].sort(
-        (a, b) => (b.sum ?? 0) - (a.sum ?? 0) || Number(a.term > b.term) - Number(a.term < b.term)
-      );
-      const cursor = args.having?.OR
-        ? {
-            sum: args.having.OR[0].searchCount._sum.lt as number,
-            term: args.having.OR[1].AND[1].normalizedTerm.gt as string,
-          }
-        : undefined;
-      const behind = cursor
-        ? ordered.filter(
-            (t) =>
-              (t.sum ?? 0) < cursor.sum || ((t.sum ?? 0) === cursor.sum && t.term > cursor.term)
-          )
-        : ordered;
-      const batch = behind.slice(0, args.take);
-      page = batch.filter((t) => (t.sum ?? 0) > 0);
-      return batch.map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }));
-    }
-  );
+  m.helpArticleSearchNoResultDaily.groupBy.mockImplementation(async (args: { take: number }) => {
+    const ordered = [...terms].sort(
+      (a, b) => (b.sum ?? 0) - (a.sum ?? 0) || Number(a.term > b.term) - Number(a.term < b.term)
+    );
+    const batch = ordered.slice(0, args.take);
+    page = batch.filter((t) => (t.sum ?? 0) > 0);
+    consumed = 0;
+    return batch.map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }));
+  });
   m.helpArticleAnalyticsDedup.findMany.mockReset();
   m.helpArticleAnalyticsDedup.findMany.mockImplementation(
     async (args: { where: { OR: Array<{ idempotencyKey: { startsWith: string } }> } }) =>
-      args.where.OR.flatMap((o, i) =>
-        Array.from({ length: page[i].readers ?? 3 }, (_, n) => ({
+      args.where.OR.flatMap((o) => {
+        const readers = page[consumed++].readers ?? 3;
+        return Array.from({ length: readers }, (_, n) => ({
           idempotencyKey: `${o.idempotencyKey.startsWith}r${n}`,
-        }))
-      )
+        }));
+      })
   );
   m.helpArticleSearchNoResultDaily.aggregate.mockResolvedValue({
     _sum: { searchCount: searchTotal },
@@ -378,18 +370,16 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       expect(res.noResultSearches.map((t) => t.term)).toEqual(
         topics.slice(0, 10).map((t) => t.term)
       );
+      // ONE bounded read, no cursor and no skip.
       const calls = m.helpArticleSearchNoResultDaily.groupBy.mock.calls.map((c: any[]) => c[0]);
-      expect(calls).toHaveLength(2);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].take).toBe(SEARCH_TERM_CANDIDATES);
+      expect(calls[0].skip).toBeUndefined();
       expect(calls[0].having).toBeUndefined();
-      // The second page starts behind the LAST term of the first (person 49), by cursor, no skip.
-      expect(calls[1].skip).toBeUndefined();
-      expect(calls[1].having.OR[0].searchCount._sum.lt).toBe(500 - 49);
-      expect(calls[1].having.OR[1].AND[1].normalizedTerm.gt).toBe('person 49');
     });
 
-    it('does not repeat or skip a term when the ranking changes between two pages', async () => {
-      // Page 1 is read, then a term climbs above the cursor before page 2 is read.
-      const unshown = Array.from({ length: 50 }, (_, i) => ({
+    it('a search that lands during the read cannot drop a term that qualifies', async () => {
+      const unshown = Array.from({ length: 80 }, (_, i) => ({
         term: `person ${String(i).padStart(2, '0')}`,
         sum: 500 - i,
         readers: 1,
@@ -400,26 +390,39 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       ];
       arm({ terms: [...unshown, ...topics] });
       const original = m.helpArticleSearchNoResultDaily.groupBy.getMockImplementation();
-      const read: string[] = [];
-      let calls = 0;
       m.helpArticleSearchNoResultDaily.groupBy.mockImplementation(async (args: any) => {
-        calls += 1;
         const out = await original(args);
-        read.push(...out.map((r: any) => r.normalizedTerm));
-        // A concurrent write after page 1: 'topic b' now outranks every term already read.
-        if (calls === 1) topics[1].sum = 9999;
+        // A concurrent search right after the snapshot: 'topic b' now outranks everything.
+        topics[1].sum = 9999;
         return out;
       });
       const caller = helpArticleRouter.createCaller(createAdminContext());
 
       const res = await caller.getAnalytics({ days: 30 });
 
-      // No term is read twice across the pages (an offset would read person 49 again).
-      expect(new Set(read).size).toBe(read.length);
-      expect(res.noResultSearches.map((t) => t.term)).toContain('topic a');
+      expect(res.noResultSearches.map((t) => t.term)).toEqual(['topic a', 'topic b']);
+      expect(m.helpArticleSearchNoResultDaily.groupBy).toHaveBeenCalledTimes(1);
     });
 
-    it('stops paging when the candidates run out, showing what it found', async () => {
+    it('applies the hard ceiling: terms beyond SEARCH_TERM_CANDIDATES are not considered', async () => {
+      const busy = Array.from({ length: SEARCH_TERM_CANDIDATES }, (_, i) => ({
+        term: `person ${String(i).padStart(4, '0')}`,
+        sum: 100000 - i,
+        readers: 1,
+      }));
+      arm({ terms: [...busy, { term: 'topic late', sum: 1, readers: 5 }] });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 30 });
+
+      expect(m.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0].take).toBe(2000);
+      // 'topic late' ranks 2001st: past the ceiling, so it is not read and not shown.
+      expect(res.noResultSearches).toEqual([]);
+      // The readers of 2000 terms are read in several small statements, not one.
+      expect(m.helpArticleAnalyticsDedup.findMany.mock.calls.length).toBeGreaterThan(1);
+    });
+
+    it('shows what it found when there are fewer candidates than the ceiling', async () => {
       arm({
         terms: [
           { term: 'topic a', sum: 9, readers: 3 },
@@ -440,7 +443,6 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       arm({ terms });
       const caller = helpArticleRouter.createCaller(createAdminContext());
       const res = await caller.getAnalytics({ days: 30 });
-      expect(m.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0].take).toBe(50);
       expect(res.noResultSearches).toHaveLength(10);
     });
   });

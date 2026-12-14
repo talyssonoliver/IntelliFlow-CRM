@@ -64,7 +64,21 @@ function makeMock() {
     },
   };
 
-  const $transaction = vi.fn((fn: (t: typeof tx) => Promise<unknown>) => fn(tx));
+  // The write transactions see only the write methods; the read transaction (the no-result terms)
+  // sees the model reads too, so each model is the writes merged over the client's own reads.
+  const $transaction = vi.fn((fn: (t: unknown) => Promise<unknown>) =>
+    fn({
+      helpArticleViewDaily: { ...prisma.helpArticleViewDaily, ...tx.helpArticleViewDaily },
+      helpArticleSearchNoResultDaily: {
+        ...prisma.helpArticleSearchNoResultDaily,
+        ...tx.helpArticleSearchNoResultDaily,
+      },
+      helpArticleAnalyticsDedup: {
+        ...prisma.helpArticleAnalyticsDedup,
+        ...tx.helpArticleAnalyticsDedup,
+      },
+    })
+  );
 
   const prisma = {
     $transaction,
@@ -345,22 +359,31 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
       expect(old.startsWith(prefix)).toBe(false);
     });
 
-    it('pages by keyset (behind the last term and its count), never by offset', async () => {
+    it('reads the candidate terms ONCE in one repeatable-read snapshot, cut at the limit, with no cursor', async () => {
       m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([]);
-      await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 50, {
-        after: { searches: 7, term: 'refunds' },
-      });
+      await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 2000);
+      expect(m.prisma.helpArticleSearchNoResultDaily.groupBy).toHaveBeenCalledTimes(1);
       const arg = m.prisma.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0];
+      expect(arg.take).toBe(2000);
       expect(arg.skip).toBeUndefined();
-      expect(arg.take).toBe(50);
-      expect(arg.having).toEqual({
-        OR: [
-          { searchCount: { _sum: { lt: 7 } } },
-          {
-            AND: [{ searchCount: { _sum: { equals: 7 } } }, { normalizedTerm: { gt: 'refunds' } }],
-          },
-        ],
+      expect(arg.having).toBeUndefined();
+      expect(m.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'RepeatableRead',
       });
+    });
+
+    it('reads the readers of many candidate terms in chunks of prefixes, inside the same snapshot', async () => {
+      const groups = Array.from({ length: 600 }, (_, i) => ({
+        normalizedTerm: `term ${i}`,
+        _sum: { searchCount: 10 },
+      }));
+      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue(groups);
+      m.prisma.helpArticleAnalyticsDedup.findMany.mockResolvedValue([]);
+      const out = await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 2000);
+      expect(out).toHaveLength(600);
+      const calls = m.prisma.helpArticleAnalyticsDedup.findMany.mock.calls;
+      expect(calls).toHaveLength(3);
+      expect(calls.map((c: any[]) => c[0].where.OR.length)).toEqual([250, 250, 100]);
     });
 
     it('writes no key id segment other than "-" when the caller gives none', async () => {
@@ -414,6 +437,30 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
       expect(m.prisma.helpArticleAnalyticsDedup.deleteMany).toHaveBeenCalledWith({
         where: { id: { in: ['g1'] }, expiresAt: { lt: now } },
       });
+    });
+
+    it('keeps scanning after a full batch in which every guard was refreshed (zero deleted)', async () => {
+      const now = new Date('2026-12-14T10:00:00Z');
+      // Batch size 1: the first selected guard is refreshed before the delete (count 0), the second
+      // is still expired. The scan must go on past the empty delete and remove the second.
+      const selections = [[{ id: 'g1' }], [{ id: 'g2' }], []];
+      (m.prisma.helpArticleAnalyticsDedup.findMany as ReturnType<typeof vi.fn>).mockImplementation(
+        () => Promise.resolve(selections.shift() ?? [])
+      );
+      (
+        m.prisma.helpArticleAnalyticsDedup.deleteMany as ReturnType<typeof vi.fn>
+      ).mockImplementation(({ where }: { where: { id: { in: string[] } } }) =>
+        Promise.resolve({ count: where.id.in[0] === 'g1' ? 0 : 1 })
+      );
+      (m.prisma.helpArticleViewDaily.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+      (
+        m.prisma.helpArticleSearchNoResultDaily.findMany as ReturnType<typeof vi.fn>
+      ).mockResolvedValue([]);
+
+      const res = await m.repo.purgeExpired(now, 1);
+
+      expect(res.dedupPurged).toBe(1);
+      expect(m.prisma.helpArticleAnalyticsDedup.deleteMany).toHaveBeenCalledTimes(2);
     });
 
     it('batch-deletes expired dedup + out-of-retention aggregates and totals them', async () => {

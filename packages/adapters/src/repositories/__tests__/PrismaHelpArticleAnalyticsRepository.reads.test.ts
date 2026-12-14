@@ -13,11 +13,13 @@ import { PrismaHelpArticleAnalyticsRepository } from '../PrismaHelpArticleAnalyt
 
 function makeMock() {
   const prisma = {
+    $transaction: vi.fn(),
     helpArticleViewDaily: { groupBy: vi.fn() },
     articleFeedback: { groupBy: vi.fn() },
     helpArticleSearchNoResultDaily: { groupBy: vi.fn(), aggregate: vi.fn() },
     helpArticleAnalyticsDedup: { findMany: vi.fn().mockResolvedValue([]) },
   };
+  prisma.$transaction.mockImplementation((fn: (tx: unknown) => Promise<unknown>) => fn(prisma));
   const repo = new PrismaHelpArticleAnalyticsRepository(prisma as unknown as PrismaClient);
   return { repo, prisma };
 }

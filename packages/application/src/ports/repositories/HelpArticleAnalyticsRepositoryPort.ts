@@ -82,14 +82,7 @@ export interface NoResultSearchTerm {
   readers: number;
 }
 
-/** Where the next page of no-result terms starts: strictly behind this term and its count. */
-export interface NoResultTermCursor {
-  searches: number;
-  term: string;
-}
-
 export interface NoResultTermsOptions {
-  after?: NoResultTermCursor;
   readerKeyId?: string;
 }
 
@@ -120,12 +113,10 @@ export interface HelpArticleAnalyticsRepository {
 
   /**
    * The most frequent no-result search terms of a tenant from `since` on, most frequent first
-   * (ties alphabetical), at most `limit` of them, each with the number of distinct readers whose
-   * latest search of it is in the window.
-   *
-   * Pages by KEYSET, not by offset: pass the last term of the previous page as `after` and the
-   * next page starts strictly behind it in the (searches DESC, term ASC) order. A count that
-   * changes between two pages therefore cannot repeat or skip a term the way an offset can.
+   * (ties alphabetical), at most `limit` of them (a hard ceiling), each with the number of distinct
+   * readers whose latest search of it is in the window. ONE bounded read in ONE snapshot: the terms
+   * and their readers come from the same moment, so a search arriving meanwhile cannot move a term
+   * out of the set the caller filters.
    *
    * `readerKeyId` is the fingerprint of the key the current reader keys are made with: only
    * guards written under it count, so after a key rotation the counts restart from zero and

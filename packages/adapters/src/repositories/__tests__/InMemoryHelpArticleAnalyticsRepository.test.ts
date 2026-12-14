@@ -154,32 +154,11 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
       ]);
     });
 
-    it('pages by keyset: the next page starts strictly behind the last term read', async () => {
-      const first = await repo.getNoResultSearchTerms('t1', SINCE, 1);
-      expect(first.map((t) => t.term)).toEqual(['refunds']);
-      const second = await repo.getNoResultSearchTerms('t1', SINCE, 1, {
-        after: { searches: first[0].searches, term: first[0].term },
-      });
-      expect(second.map((t) => t.term)).toEqual(['sso']);
-      expect(
-        await repo.getNoResultSearchTerms('t1', SINCE, 5, { after: { searches: 0, term: '' } })
-      ).toEqual([]);
-    });
-
-    it('does not repeat or skip a term when counts change between two pages', async () => {
-      const first = await repo.getNoResultSearchTerms('t1', SINCE, 1);
-      // Between the pages a lower term overtakes: offset paging would now repeat 'refunds'.
-      for (let i = 0; i < 5; i += 1) {
-        await repo.recordSearchNoResult({
-          tenantId: 't1',
-          normalizedTerm: 'sso',
-          occurredAt: IN_WINDOW,
-        });
-      }
-      const second = await repo.getNoResultSearchTerms('t1', SINCE, 5, {
-        after: { searches: first[0].searches, term: first[0].term },
-      });
-      expect(second.map((t) => t.term)).not.toContain('refunds');
+    it('applies the limit as a hard ceiling on the terms read', async () => {
+      expect((await repo.getNoResultSearchTerms('t1', SINCE, 1)).map((t) => t.term)).toEqual([
+        'refunds',
+      ]);
+      expect(await repo.getNoResultSearchTerms('t1', SINCE, 0)).toEqual([]);
     });
 
     it('counts every no-result search in the window for the tenant', async () => {
@@ -313,6 +292,61 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
         expect(await readersUnder('newkey01')).toBe(1);
         expect(await readersUnder('oldkey01')).toBe(3);
         expect(await readersUnder('unknown1')).toBe(0);
+      });
+
+      it('counts the readers of a term that contains the old delimiter characters', async () => {
+        for (const readerKey of ['a', 'b', 'c']) {
+          await repo.recordSearchNoResult({
+            tenantId: 't1',
+            normalizedTerm: 'sso|saml',
+            occurredAt: at,
+            readerKey,
+            readerKeyId: 'key00001',
+          });
+        }
+        expect(
+          (await repo.getNoResultSearchTerms('t1', SINCE, 10, { readerKeyId: 'key00001' })).find(
+            (t) => t.term === 'sso|saml'
+          )
+        ).toMatchObject({ searches: 3, readers: 3 });
+      });
+
+      it('keeps the readers of an in-window term when the retention job runs, and expires them by their last search', async () => {
+        const now = new Date('2026-12-13T00:00:00Z');
+        for (const readerKey of ['a', 'b', 'c']) {
+          await repo.recordSearchNoResult({
+            tenantId: 't1',
+            normalizedTerm: 'refunds',
+            occurredAt: at,
+            readerKey,
+            readerKeyId: 'key00001',
+          });
+        }
+        // One reader searched long ago only: expires; the others stay.
+        await repo.recordSearchNoResult({
+          tenantId: 't1',
+          normalizedTerm: 'refunds',
+          occurredAt: new Date('2026-01-01T00:00:00Z'),
+          readerKey: 'ancient',
+          readerKeyId: 'key00001',
+        });
+        const before = await repo.getNoResultSearchTerms(
+          't1',
+          new Date('2025-12-01T00:00:00Z'),
+          10,
+          {
+            readerKeyId: 'key00001',
+          }
+        );
+        expect(before[0].readers).toBe(4);
+
+        const res = await repo.purgeExpired(now, 100);
+        expect(res.searchNoResultPurged).toBeGreaterThan(0); // the ancient bucket only
+
+        const after = await repo.getNoResultSearchTerms('t1', SINCE, 10, {
+          readerKeyId: 'key00001',
+        });
+        expect(after.find((t) => t.term === 'refunds')).toMatchObject({ readers: 3 });
       });
 
       it('gives a bucket recorded without a reader key (stored before the fix) zero readers', async () => {
