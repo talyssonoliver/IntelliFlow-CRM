@@ -27,6 +27,11 @@ export interface RecordSearchNoResultInput {
   occurredAt?: Date;
   /** Opaque caller-supplied nonce for idempotent retries. */
   idempotencyKey?: string;
+  /**
+   * One-way key of the reader (a hash the caller makes; never the user id). Lets the
+   * repository count DISTINCT readers of a term. Absent = the search counts, the reader does not.
+   */
+  readerKey?: string;
 }
 
 export interface RecordAnalyticsResult {
@@ -60,6 +65,8 @@ export interface ArticleFeedbackTotal {
 export interface NoResultSearchTerm {
   term: string;
   searches: number;
+  /** Different readers who searched it in the window; 0 for a bucket stored without reader keys. */
+  readers: number;
 }
 
 export interface HelpArticleAnalyticsRepository {
@@ -89,7 +96,8 @@ export interface HelpArticleAnalyticsRepository {
 
   /**
    * The most frequent no-result search terms of a tenant from `since` on, most
-   * frequent first (ties alphabetical), at most `limit` of them.
+   * frequent first (ties alphabetical), at most `limit` of them, each with the
+   * number of distinct readers who searched it.
    */
   getNoResultSearchTerms(
     tenantId: string,

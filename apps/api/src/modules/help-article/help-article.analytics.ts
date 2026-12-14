@@ -11,7 +11,8 @@
 import {
   analyticsWindowStart,
   helpfulnessPercent,
-  MIN_TERM_SEARCHES_SHOWN,
+  MIN_TERM_READERS_SHOWN,
+  normalizeSearchTerm,
   rankByHelpfulness,
   type AnalyticsWindowDays,
 } from '@intelliflow/domain';
@@ -19,6 +20,8 @@ import type { HelpArticleAnalyticsRepository } from '@intelliflow/application';
 
 const TOP_ARTICLES = 5;
 const TOP_SEARCH_TERMS = 10;
+/** Candidates read so terms that are not shown cannot crowd out the ones that are. */
+const SEARCH_TERM_CANDIDATES = TOP_SEARCH_TERMS * 5;
 
 export interface ArticleRef {
   id: string;
@@ -66,7 +69,7 @@ export async function getArticleAnalytics(
   const [views, feedback, terms, searchesWithNoResult] = await Promise.all([
     repo.getViewTotalsByArticle(tenantId, since),
     repo.getFeedbackTotalsByArticle(tenantId, since),
-    repo.getNoResultSearchTerms(tenantId, since, TOP_SEARCH_TERMS),
+    repo.getNoResultSearchTerms(tenantId, since, SEARCH_TERM_CANDIDATES),
     repo.countNoResultSearches(tenantId, since),
   ]);
 
@@ -107,7 +110,20 @@ export async function getArticleAnalytics(
     topViewed,
     mostHelpful: top.map(withArticle),
     leastHelpful: bottom.map(withArticle),
-    // A term searched once or twice may be one reader's typed name: never shown.
-    noResultSearches: terms.filter((t) => t.searches >= MIN_TERM_SEARCHES_SHOWN),
+    noResultSearches: shownTerms(terms),
   };
+}
+
+/**
+ * The terms safe to show: searched by several different readers (a name typed by one person is
+ * never shown), and unchanged by today's normalization, so a bucket stored before the rule
+ * tightened (a phone number, an address, a look-alike) is never shown either.
+ */
+function shownTerms(
+  terms: ReadonlyArray<{ term: string; searches: number; readers: number }>
+): Array<{ term: string; searches: number }> {
+  return terms
+    .filter((t) => t.readers >= MIN_TERM_READERS_SHOWN && normalizeSearchTerm(t.term) === t.term)
+    .slice(0, TOP_SEARCH_TERMS)
+    .map(({ term, searches }) => ({ term, searches }));
 }

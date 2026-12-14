@@ -130,6 +130,17 @@ describe('helpArticleRouter.recordSearchNoResult (IFC-304)', () => {
     expect(prismaMock.helpArticleAnalyticsDedup.create).not.toHaveBeenCalled();
   });
 
+  it('records the reader as a one-way key, never the user id, so distinct readers can be counted', async () => {
+    const caller = helpArticleRouter.createCaller(createTestContext());
+    await caller.recordSearchNoResult({ term: 'reset password' });
+
+    const arg = (prismaMock.helpArticleAnalyticsDedup.createMany as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    expect(arg.skipDuplicates).toBe(true);
+    expect(arg.data[0].idempotencyKey).toMatch(/^reader:[0-9a-f]+:[0-9a-f]{32}$/);
+    expect(JSON.stringify(arg)).not.toContain(TEST_UUIDS.user1);
+  });
+
   it('silently ignores a term that normalizes to empty', async () => {
     const caller = helpArticleRouter.createCaller(createTestContext());
     const result = await caller.recordSearchNoResult({ term: '   ' });

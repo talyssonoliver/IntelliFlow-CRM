@@ -64,9 +64,10 @@ export function useRecordNoResultSearch(query: string, resultCount: number | und
     // Redact the whole query before anything is cut: the same normalizer the server
     // runs, so an address straddling a cut can never leave a fragment behind.
     const term = normalizeSearchTerm(query);
-    // Page-local dedup key from the whole query: two queries that only differ past the
-    // stored length are still two searches. It stays in memory and is never sent.
-    const seenKey = query.trim().replaceAll(/\s+/g, ' ').toLowerCase();
+    // Page-local dedup key from the whole query, spacing kept as the search matcher keeps it:
+    // two queries that only differ past the stored length, or in inner spacing, are two searches.
+    // It stays in memory and is never sent.
+    const seenKey = query.trim().toLowerCase();
     if (!term || resultCount !== 0 || recorded.current.has(seenKey)) return;
 
     const timer = setTimeout(() => {

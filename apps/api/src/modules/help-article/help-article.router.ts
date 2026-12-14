@@ -9,6 +9,7 @@
  * Write operations require ADMIN or MANAGER role.
  */
 
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { Prisma, type ArticleSection, type HelpArticle, type PrismaClient } from '@intelliflow/db';
 import { PrismaHelpArticleAnalyticsRepository } from '@intelliflow/adapters';
@@ -681,6 +682,11 @@ export const helpArticleRouter = createTRPCRouter({
         tenantId,
         normalizedTerm,
         idempotencyKey: input.idempotencyKey,
+        // One-way: lets distinct readers of a term be counted without storing who they are.
+        readerKey: createHash('sha256')
+          .update(`${tenantId}:${ctx.tenant.userId}`)
+          .digest('hex')
+          .slice(0, 32),
       });
     }),
 

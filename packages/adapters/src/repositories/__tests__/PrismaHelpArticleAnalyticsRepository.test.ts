@@ -50,11 +50,12 @@ function makeMock() {
   const viewUpsert = vi.fn().mockResolvedValue({});
   const searchUpsert = vi.fn().mockResolvedValue({});
   const dedupCreate = vi.fn().mockResolvedValue({});
+  const dedupCreateMany = vi.fn().mockResolvedValue({ count: 1 });
 
   const tx = {
     helpArticleViewDaily: { upsert: viewUpsert },
     helpArticleSearchNoResultDaily: { upsert: searchUpsert },
-    helpArticleAnalyticsDedup: { create: dedupCreate },
+    helpArticleAnalyticsDedup: { create: dedupCreate, createMany: dedupCreateMany },
   };
 
   const $transaction = vi.fn((fn: (t: typeof tx) => Promise<unknown>) => fn(tx));
@@ -66,12 +67,13 @@ function makeMock() {
       aggregate: vi.fn(),
       findMany: vi.fn(),
       deleteMany: vi.fn(),
+      groupBy: vi.fn(),
     },
-    helpArticleAnalyticsDedup: { findMany: vi.fn(), deleteMany: vi.fn() },
+    helpArticleAnalyticsDedup: { findMany: vi.fn(), deleteMany: vi.fn(), count: vi.fn() },
   };
 
   const repo = new PrismaHelpArticleAnalyticsRepository(prisma as unknown as PrismaClient);
-  return { repo, prisma, viewUpsert, searchUpsert, dedupCreate };
+  return { repo, prisma, viewUpsert, searchUpsert, dedupCreate, dedupCreateMany };
 }
 
 describe('PrismaHelpArticleAnalyticsRepository', () => {
@@ -247,6 +249,71 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
     });
   });
 
+  describe('distinct readers of a no-result term', () => {
+    it('writes a one-way reader guard in the same transaction, kept as long as the term is', async () => {
+      await m.repo.recordSearchNoResult({
+        tenantId: 't1',
+        normalizedTerm: 'refunds',
+        occurredAt,
+        readerKey: 'abc123',
+      });
+      const arg = m.dedupCreateMany.mock.calls[0][0];
+      expect(arg.skipDuplicates).toBe(true);
+      expect(arg.data).toHaveLength(1);
+      expect(arg.data[0].tenantId).toBe('t1');
+      expect(arg.data[0].idempotencyKey).toMatch(/^reader:[0-9a-f]+:abc123$/);
+      expect(arg.data[0].idempotencyKey).not.toContain('refunds');
+      // Expires with the stored term: 90 days, not the 48 h of an idempotency guard.
+      expect(arg.data[0].expiresAt.getTime()).toBeGreaterThan(Date.now() + 80 * 24 * 3600 * 1000);
+    });
+
+    it('writes no reader guard when no reader key is given', async () => {
+      await m.repo.recordSearchNoResult({ tenantId: 't1', normalizedTerm: 'refunds', occurredAt });
+      expect(m.dedupCreateMany).not.toHaveBeenCalled();
+    });
+
+    it('reads the distinct readers of each candidate term from its reader guards', async () => {
+      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([
+        { normalizedTerm: 'refunds', _sum: { searchCount: 9 } },
+        { normalizedTerm: 'old', _sum: { searchCount: 4 } },
+      ]);
+      m.prisma.helpArticleAnalyticsDedup.count.mockResolvedValueOnce(3).mockResolvedValueOnce(0);
+      const since = new Date('2026-12-01T00:00:00Z');
+
+      const out = await m.repo.getNoResultSearchTerms('t1', since, 50);
+
+      expect(out).toEqual([
+        { term: 'refunds', searches: 9, readers: 3 },
+        { term: 'old', searches: 4, readers: 0 },
+      ]);
+      const where = m.prisma.helpArticleAnalyticsDedup.count.mock.calls[0][0].where;
+      expect(where.tenantId).toBe('t1');
+      expect(where.idempotencyKey.startsWith).toMatch(/^reader:[0-9a-f]+:$/);
+      expect(where.createdAt).toEqual({ gte: since });
+    });
+  });
+
+  describe('purge of stored text that is no longer safe', () => {
+    it('deletes buckets whose term the current rule would not store, and only those', async () => {
+      const search = m.prisma.helpArticleSearchNoResultDaily;
+      search.findMany
+        .mockResolvedValueOnce([]) // out-of-retention batch
+        .mockResolvedValueOnce([
+          { id: 'x', normalizedTerm: 'john smith 020/7946/0018' },
+          { id: 'y', normalizedTerm: 'refunds' },
+        ])
+        .mockResolvedValue([]);
+      search.deleteMany.mockResolvedValue({ count: 1 });
+      m.prisma.helpArticleAnalyticsDedup.findMany.mockResolvedValue([]);
+      m.prisma.helpArticleViewDaily.findMany.mockResolvedValue([]);
+
+      const res = await m.repo.purgeExpired(new Date('2026-12-14T10:00:00Z'), 100);
+
+      expect(search.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['x'] } } });
+      expect(res.searchNoResultPurged).toBe(1);
+    });
+  });
+
   describe('purgeExpired', () => {
     it('batch-deletes expired dedup + out-of-retention aggregates and totals them', async () => {
       // dedup: 2 rows in one batch
@@ -303,7 +370,7 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
       await m.repo.purgeExpired(new Date('2026-12-14T10:00:00Z'), 100);
 
       expect(searchFind.mock.calls[0][0].where.day.lt.toISOString()).toBe(
-        '2026-09-15T00:00:00.000Z'
+        '2026-09-16T00:00:00.000Z'
       );
       expect(viewFind.mock.calls[0][0].where.day.lt.toISOString()).toBe('2025-11-09T00:00:00.000Z');
     });

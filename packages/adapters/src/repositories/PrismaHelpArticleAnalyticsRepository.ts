@@ -12,9 +12,12 @@
  */
 
 import { Prisma, type PrismaClient } from '@intelliflow/db';
+import { readerGuardKey, readerGuardPrefix } from './help-analytics-reader-key';
 import {
   analyticsRetentionCutoff,
   dedupExpiry,
+  normalizeSearchTerm,
+  SEARCH_TERM_RETENTION_DAYS,
   searchTermRetentionCutoff,
   toUtcDay,
 } from '@intelliflow/domain';
@@ -112,8 +115,8 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
     return this.recordWithDedup(
       input.tenantId,
       input.idempotencyKey ? `search:${input.idempotencyKey}` : undefined,
-      (tx) =>
-        tx.helpArticleSearchNoResultDaily.upsert({
+      async (tx) => {
+        await tx.helpArticleSearchNoResultDaily.upsert({
           where: {
             tenantId_normalizedTerm_day: {
               tenantId: input.tenantId,
@@ -128,7 +131,25 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
             searchCount: 1,
           },
           update: { searchCount: { increment: 1 } },
-        })
+        });
+        if (input.readerKey) {
+          // First search of this term by this reader: one guard row; a repeat is skipped.
+          await tx.helpArticleAnalyticsDedup.createMany({
+            data: [
+              {
+                tenantId: input.tenantId,
+                idempotencyKey: readerGuardKey(
+                  input.tenantId,
+                  input.normalizedTerm,
+                  input.readerKey
+                ),
+                expiresAt: new Date(Date.now() + SEARCH_TERM_RETENTION_DAYS * 24 * 3600 * 1000),
+              },
+            ],
+            skipDuplicates: true,
+          });
+        }
+      }
     );
   }
 
@@ -188,9 +209,22 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
       orderBy: [{ _sum: { searchCount: 'desc' } }, { normalizedTerm: 'asc' }],
       take: limit,
     });
-    return groups
+    const terms = groups
       .map((g) => ({ term: g.normalizedTerm, searches: g._sum.searchCount ?? 0 }))
       .filter((g) => g.searches > 0);
+    // Distinct readers of each term: its reader guards created inside the window.
+    return Promise.all(
+      terms.map(async (t) => ({
+        ...t,
+        readers: await this.prisma.helpArticleAnalyticsDedup.count({
+          where: {
+            tenantId,
+            idempotencyKey: { startsWith: readerGuardPrefix(tenantId, t.term) },
+            createdAt: { gte: since },
+          },
+        }),
+      }))
+    );
   }
 
   async countNoResultSearches(tenantId: string, since: Date): Promise<number> {
@@ -244,12 +278,46 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
       return rows.length < take ? -count : count;
     });
 
+    const unsafeTermsPurged = await this.purgeUnsafeTerms(batchSize);
+
     return {
       viewDailyPurged,
-      searchNoResultPurged,
+      searchNoResultPurged: searchNoResultPurged + unsafeTermsPurged,
       dedupPurged,
-      totalPurged: viewDailyPurged + searchNoResultPurged + dedupPurged,
+      totalPurged: viewDailyPurged + searchNoResultPurged + unsafeTermsPurged + dedupPurged,
     };
+  }
+
+  /**
+   * Delete stored terms the current rule would no longer store (a phone number kept by an older,
+   * weaker rule, an address, a look-alike), whatever their age. Scans by id in batches.
+   */
+  private async purgeUnsafeTerms(batchSize: number): Promise<number> {
+    let purged = 0;
+    let after: string | undefined;
+    for (;;) {
+      const rows: Array<{ id: string; normalizedTerm: string }> =
+        await this.prisma.helpArticleSearchNoResultDaily.findMany({
+          where: after ? { id: { gt: after } } : {},
+          select: { id: true, normalizedTerm: true },
+          orderBy: { id: 'asc' },
+          take: batchSize,
+        });
+      if (rows.length === 0) break;
+      const unsafe = rows
+        .filter((r) => typeof r.normalizedTerm === 'string')
+        .filter((r) => normalizeSearchTerm(r.normalizedTerm) !== r.normalizedTerm)
+        .map((r) => r.id);
+      if (unsafe.length > 0) {
+        const { count } = await this.prisma.helpArticleSearchNoResultDaily.deleteMany({
+          where: { id: { in: unsafe } },
+        });
+        purged += count;
+      }
+      if (rows.length < batchSize) break;
+      after = rows[rows.length - 1].id;
+    }
+    return purged;
   }
 
   /**

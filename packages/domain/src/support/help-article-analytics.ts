@@ -28,11 +28,20 @@ export const DEDUP_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours
 export const SEARCH_TERM_RETENTION_DAYS = 90;
 
 /**
- * A term is shown on the dashboard only once it was searched this many times in
- * the window. One reader typing a person's name is a single search and never
- * appears; a real help topic recurs.
+ * A term is shown on the dashboard only once this many different readers searched
+ * it in the window. One reader typing a person's name, however often, is one
+ * reader and never appears; a real help topic is searched by several people.
  */
-export const MIN_TERM_SEARCHES_SHOWN = 3;
+export const MIN_TERM_READERS_SHOWN = 3;
+
+/** Decimal digits of any script (Arabic-Indic, Devanagari, ...), not only 0-9. */
+function countDecimalDigits(text: string): number {
+  let digits = 0;
+  for (const ch of text) {
+    if (/\p{Nd}/u.test(ch)) digits += 1;
+  }
+  return digits;
+}
 
 /** Total digits in a term from which it is treated as a phone/card/ID number. */
 const NUMERIC_PII_MIN_DIGITS = 6;
@@ -52,16 +61,14 @@ const NUMERIC_PII_MIN_DIGITS = 6;
 export function normalizeSearchTerm(raw: unknown): string {
   if (typeof raw !== 'string') return '';
 
-  let term = raw.trim().replace(/\s+/g, ' ');
+  // NFKC folds full-width and other look-alike forms ('０２０', '＠') to the plain ones.
+  let term = raw.normalize('NFKC').trim().replace(/\s+/g, ' ');
   if (term.length === 0) return '';
 
   // Plain string ops and a single-character counter: no regex backtracking surface.
-  if (term.includes('@')) return '';
-  let digits = 0;
-  for (const ch of term) {
-    if (ch >= '0' && ch <= '9') digits += 1;
-  }
-  if (digits >= NUMERIC_PII_MIN_DIGITS) return '';
+  // '[redacted]' is what the first version of this rule left behind next to a name: not stored again.
+  if (term.includes('@') || term.includes('[redacted]')) return '';
+  if (countDecimalDigits(term) >= NUMERIC_PII_MIN_DIGITS) return '';
 
   term = term.toLowerCase();
 
@@ -95,10 +102,13 @@ export function analyticsRetentionCutoff(now: Date): Date {
   return new Date(today.getTime() - ANALYTICS_RETENTION_DAYS * 24 * 60 * 60 * 1000);
 }
 
-/** Oldest UTC day a stored search term may have; terms with a `day` before it are purged. */
+/**
+ * Oldest UTC day a stored search term may have; terms with a `day` before it are purged. It is
+ * the first day of the widest dashboard window (which includes today), so no day is kept that
+ * the dashboard could not read.
+ */
 export function searchTermRetentionCutoff(now: Date): Date {
-  const today = toUtcDay(now);
-  return new Date(today.getTime() - SEARCH_TERM_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  return analyticsWindowStart(now, SEARCH_TERM_RETENTION_DAYS);
 }
 
 // ─── Read side (IFC-304 PR B) ────────────────────────────────────────────────
@@ -151,7 +161,11 @@ export function rankByHelpfulness(
   const bestFirst = [...ranked].sort(
     (a, b) => b.helpful / b.total - a.helpful / a.total || b.total - a.total
   );
-  const topPool = bestFirst.slice(0, Math.ceil(bestFirst.length / 2)).filter((r) => r.helpful > 0);
+  // "Top" needs more praise than complaints: a lone article with 1 helpful of 100 is a
+  // least-helpful article, not the better half of a list of one.
+  const topPool = bestFirst
+    .slice(0, Math.ceil(bestFirst.length / 2))
+    .filter((r) => r.helpful > 0 && r.helpful >= r.notHelpful);
   const inTop = new Set(topPool.map((r) => r.articleId));
 
   const bottom = bestFirst

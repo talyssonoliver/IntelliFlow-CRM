@@ -7,7 +7,7 @@ import {
   SEARCH_TERM_MAX_LENGTH,
   ANALYTICS_RETENTION_DAYS,
   SEARCH_TERM_RETENTION_DAYS,
-  MIN_TERM_SEARCHES_SHOWN,
+  MIN_TERM_READERS_SHOWN,
   searchTermRetentionCutoff,
   DEDUP_TTL_MS,
   ANALYTICS_WINDOWS,
@@ -102,6 +102,19 @@ describe('rankByHelpfulness', () => {
     expect(top.length + bottom.length).toBe(2);
   });
 
+  it('puts a lone article with mostly negative feedback under least helpful, not hidden', () => {
+    const { top, bottom } = rankByHelpfulness([{ articleId: 'only', helpful: 1, total: 100 }], 3);
+    expect(top).toEqual([]);
+    expect(bottom.map((r) => r.articleId)).toEqual(['only']);
+    expect(bottom[0]).toMatchObject({ helpful: 1, notHelpful: 99, helpfulPct: 1 });
+  });
+
+  it('puts a lone article with mostly positive feedback under most helpful', () => {
+    const { top, bottom } = rankByHelpfulness([{ articleId: 'only', helpful: 99, total: 100 }], 3);
+    expect(top.map((r) => r.articleId)).toEqual(['only']);
+    expect(bottom).toEqual([]);
+  });
+
   it('ignores rows with no feedback and returns empty lists for none', () => {
     expect(rankByHelpfulness([{ articleId: 'x', helpful: 0, total: 0 }], 5)).toEqual({
       top: [],
@@ -149,6 +162,26 @@ describe('normalizeSearchTerm', () => {
     expect(normalizeSearchTerm('john smith 020/7946/0018')).toBe('');
     expect(normalizeSearchTerm('maria lopes 07700 900123')).toBe('');
     expect(normalizeSearchTerm('0207946x0018 smith')).toBe('');
+  });
+
+  it('drops a phone number written in other Unicode digits, full-width or Arabic-Indic', () => {
+    expect(
+      normalizeSearchTerm(
+        'call \u0660\u0662\u0660 \u0667\u0669\u0664\u0666 \u0660\u0669\u0665\u0668'
+      )
+    ).toBe('');
+    expect(
+      normalizeSearchTerm('\uFF10\uFF12\uFF10\uFF17\uFF19\uFF14\uFF16\uFF10\uFF10\uFF11\uFF18 john')
+    ).toBe('');
+    expect(normalizeSearchTerm('john 020 \u0667\u0669\u0664\u0666 0018')).toBe('');
+  });
+
+  it('drops a term carrying the mask an older version of the rule left next to a name', () => {
+    expect(normalizeSearchTerm('maria lopes [redacted]')).toBe('');
+  });
+
+  it('folds look-alike characters to one stored form', () => {
+    expect(normalizeSearchTerm('\uFF32\uFF45\uFF46\uFF55\uFF4E\uFF44')).toBe('refund');
   });
 
   it('keeps short numbers that are not sensitive', () => {
@@ -201,12 +234,14 @@ describe('search term retention (personal-data minimisation)', () => {
     expect(SEARCH_TERM_RETENTION_DAYS).toBeLessThan(ANALYTICS_RETENTION_DAYS);
   });
 
-  it('cuts off at the term retention before today (UTC)', () => {
-    const cutoff = searchTermRetentionCutoff(new Date('2026-12-14T10:00:00Z'));
-    expect(cutoff.toISOString()).toBe('2026-09-15T00:00:00.000Z');
+  it('keeps exactly the days the widest dashboard window can read, no extra day', () => {
+    const now = new Date('2026-12-14T10:00:00Z');
+    const cutoff = searchTermRetentionCutoff(now);
+    expect(cutoff.toISOString()).toBe('2026-09-16T00:00:00.000Z');
+    expect(cutoff.getTime()).toBe(analyticsWindowStart(now, 90).getTime());
   });
 
-  it('only shows a term that was searched more than once or twice', () => {
-    expect(MIN_TERM_SEARCHES_SHOWN).toBe(3);
+  it('only shows a term that 3 different readers searched', () => {
+    expect(MIN_TERM_READERS_SHOWN).toBe(3);
   });
 });

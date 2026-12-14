@@ -16,6 +16,7 @@ function makeMock() {
     helpArticleViewDaily: { groupBy: vi.fn() },
     articleFeedback: { groupBy: vi.fn() },
     helpArticleSearchNoResultDaily: { groupBy: vi.fn(), aggregate: vi.fn() },
+    helpArticleAnalyticsDedup: { count: vi.fn().mockResolvedValue(0) },
   };
   const repo = new PrismaHelpArticleAnalyticsRepository(prisma as unknown as PrismaClient);
   return { repo, prisma };
@@ -111,8 +112,8 @@ describe('PrismaHelpArticleAnalyticsRepository reads (IFC-304 PR B)', () => {
         take: 10,
       });
       expect(rows).toEqual([
-        { term: 'refunds', searches: 7 },
-        { term: 'sso', searches: 3 },
+        { term: 'refunds', searches: 7, readers: 0 },
+        { term: 'sso', searches: 3, readers: 0 },
       ]);
     });
 
@@ -122,7 +123,7 @@ describe('PrismaHelpArticleAnalyticsRepository reads (IFC-304 PR B)', () => {
         { normalizedTerm: 'b', _sum: { searchCount: 1 } },
       ]);
       expect(await m.repo.getNoResultSearchTerms('t1', SINCE, 5)).toEqual([
-        { term: 'b', searches: 1 },
+        { term: 'b', searches: 1, readers: 0 },
       ]);
     });
   });

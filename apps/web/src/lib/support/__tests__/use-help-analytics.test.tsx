@@ -228,9 +228,10 @@ describe('useRecordNoResultSearch', () => {
   });
 
   it('sends nothing for a query holding an email address, even one straddling the old cut', async () => {
-    // Built at runtime. The address starts just before the old 200-character cut,
-    // so a cut-then-redact order leaves a fragment of it with no "@" to detect.
-    const digits = '1'.repeat(182);
+    // Built at runtime. The address starts just before the old 200-character cut, so a
+    // cut-then-redact order leaves a fragment of it with no "@" to detect. The padding holds
+    // no digit, so the digit rule cannot be what drops the term.
+    const digits = 'x'.repeat(182);
     const local = ['employee', 'name', 'example', 'person'].join('.');
     const email = `${local}@${['corp', 'example', 'invalid'].join('.')}`;
     const query = `${digits} ${email}`;
@@ -247,6 +248,18 @@ describe('useRecordNoResultSearch', () => {
     await vi.advanceTimersByTimeAsync(SEARCH_SETTLE_MS);
 
     expect(recordSearchMutate).not.toHaveBeenCalled();
+  });
+
+  it('counts two queries that differ only in inner spacing as two searches', () => {
+    const prefix = 'x'.repeat(120);
+    const { rerender } = renderHook(({ q }) => useRecordNoResultSearch(q, 0), {
+      initialProps: { q: `${prefix} alpha beta` },
+    });
+    vi.advanceTimersByTime(SEARCH_SETTLE_MS);
+    rerender({ q: `${prefix} alpha  beta` });
+    vi.advanceTimersByTime(SEARCH_SETTLE_MS);
+
+    expect(recordSearchMutate).toHaveBeenCalledTimes(2);
   });
 
   it('counts two different long queries that share the stored prefix as two searches', () => {

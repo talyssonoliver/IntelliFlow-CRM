@@ -177,6 +177,29 @@ describeDb('HelpArticleAnalytics integration (real DB)', () => {
     expect(await repo.getSearchNoResultTotal(TENANT_B, 'ifc304 refund policy')).toBe(0);
   });
 
+  it('counts distinct readers of a term: a repeat adds a search, not a reader', async () => {
+    const term = 'ifc304 readers topic';
+    for (const readerKey of ['r1', 'r1', 'r1', 'r2']) {
+      await repo.recordSearchNoResult({
+        tenantId: TENANT_A,
+        normalizedTerm: term,
+        occurredAt: OCCURRED,
+        readerKey,
+      });
+    }
+    await repo.recordSearchNoResult({
+      tenantId: TENANT_B,
+      normalizedTerm: term,
+      occurredAt: OCCURRED,
+      readerKey: 'r9',
+    });
+    const since = new Date('2026-07-01T00:00:00Z');
+    const a = (await repo.getNoResultSearchTerms(TENANT_A, since, 50)).find((t) => t.term === term);
+    const b = (await repo.getNoResultSearchTerms(TENANT_B, since, 50)).find((t) => t.term === term);
+    expect(a).toEqual({ term, searches: 4, readers: 2 });
+    expect(b).toEqual({ term, searches: 1, readers: 1 });
+  });
+
   it('purges expired dedup guards and out-of-retention aggregates', async () => {
     const now = new Date('2026-07-26T00:00:00Z');
 

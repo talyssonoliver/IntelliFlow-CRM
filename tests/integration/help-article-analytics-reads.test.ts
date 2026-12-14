@@ -153,9 +153,9 @@ describeDb('HelpArticleAnalytics dashboard reads (real DB)', () => {
 
   it('lists the most frequent no-result terms, capped, inside the window', async () => {
     expect(await repo.getNoResultSearchTerms(TENANT_A, SINCE, 10)).toEqual([
-      { term: 'refunds', searches: 5 },
-      { term: 'sso', searches: 5 },
-      { term: 'api', searches: 2 },
+      { term: 'refunds', searches: 5, readers: 0 },
+      { term: 'sso', searches: 5, readers: 0 },
+      { term: 'api', searches: 2, readers: 0 },
     ]);
     expect(await repo.getNoResultSearchTerms(TENANT_A, SINCE, 2)).toHaveLength(2);
   });

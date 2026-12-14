@@ -10,6 +10,7 @@
 import {
   analyticsRetentionCutoff,
   dedupExpiry,
+  normalizeSearchTerm,
   searchTermRetentionCutoff,
   toUtcDay,
 } from '@intelliflow/domain';
@@ -49,6 +50,8 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
   private readonly views = new Map<string, ViewBucket>();
   private readonly searches = new Map<string, SearchBucket>();
   private readonly dedup = new Map<string, Date>();
+  /** `tenant|term` -> reader key -> the UTC day that reader first searched it. */
+  private readonly readers = new Map<string, Map<string, Date>>();
   private readonly feedback: SeededFeedback[] = [];
 
   /** Test helper: add one articleFeedback row. */
@@ -86,6 +89,12 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
       };
       bucket.count += 1;
       this.searches.set(key, bucket);
+      if (input.readerKey) {
+        const termKey = `${input.tenantId}|${input.normalizedTerm}`;
+        const seen = this.readers.get(termKey) ?? new Map<string, Date>();
+        if (!seen.has(input.readerKey)) seen.set(input.readerKey, day);
+        this.readers.set(termKey, seen);
+      }
     });
   }
 
@@ -141,8 +150,13 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
         byTerm.set(b.term, (byTerm.get(b.term) ?? 0) + b.count);
       }
     }
+    const readersOf = (term: string): number => {
+      const seen = this.readers.get(`${tenantId}|${term}`);
+      if (!seen) return 0;
+      return [...seen.values()].filter((firstDay) => firstDay >= since).length;
+    };
     return [...byTerm.entries()]
-      .map(([term, searches]) => ({ term, searches }))
+      .map(([term, searches]) => ({ term, searches, readers: readersOf(term) }))
       .filter((r) => r.searches > 0)
       .sort((a, b) => b.searches - a.searches || a.term.localeCompare(b.term))
       .slice(0, limit);
@@ -182,6 +196,18 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
         this.searches.delete(key);
         searchNoResultPurged += 1;
       }
+    }
+
+    // Stored text the current rule would no longer store, whatever its age.
+    for (const [key, b] of this.searches) {
+      if (normalizeSearchTerm(b.term) !== b.term) {
+        this.searches.delete(key);
+        searchNoResultPurged += 1;
+      }
+    }
+    for (const [termKey] of this.readers) {
+      const term = termKey.slice(termKey.indexOf('|') + 1);
+      if (![...this.searches.values()].some((b) => b.term === term)) this.readers.delete(termKey);
     }
 
     return {

@@ -45,7 +45,7 @@ const m = prismaMock as any;
 function arm({
   views = [] as Array<{ articleId: string; sum: number | null }>,
   feedback = [] as Array<{ articleId: string; helpful: boolean; n: number }>,
-  terms = [] as Array<{ term: string; sum: number | null }>,
+  terms = [] as Array<{ term: string; sum: number | null; readers?: number }>,
   searchTotal = 0 as number | null,
   articles = [] as Array<{ id: string; title: string; slug: string }>,
 } = {}) {
@@ -58,6 +58,9 @@ function arm({
   m.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue(
     terms.map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }))
   );
+  // Distinct readers per candidate term, asked in the order the terms come back.
+  m.helpArticleAnalyticsDedup.count.mockReset();
+  for (const t of terms) m.helpArticleAnalyticsDedup.count.mockResolvedValueOnce(t.readers ?? 3);
   m.helpArticleSearchNoResultDaily.aggregate.mockResolvedValue({
     _sum: { searchCount: searchTotal },
   });
@@ -220,14 +223,14 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       ]);
     });
 
-    it('does not show a term searched fewer than 3 times, so one person typing a name never appears', async () => {
+    it('does not show a term fewer than 3 different readers searched, however often it was searched', async () => {
       arm({
         terms: [
-          { term: 'refunds', sum: 5 },
-          { term: 'john smith', sum: 2 },
-          { term: 'maria lopes', sum: 1 },
+          { term: 'refunds', sum: 5, readers: 4 },
+          { term: 'john smith', sum: 40, readers: 1 },
+          { term: 'maria lopes', sum: 2, readers: 2 },
         ],
-        searchTotal: 8,
+        searchTotal: 47,
       });
       const caller = helpArticleRouter.createCaller(createAdminContext());
 
@@ -237,7 +240,33 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       expect(JSON.stringify(res)).not.toContain('john smith');
       expect(JSON.stringify(res)).not.toContain('maria');
       // The count of searches stays whole: it carries no text.
-      expect(res.totals.searchesWithNoResult).toBe(8);
+      expect(res.totals.searchesWithNoResult).toBe(47);
+    });
+
+    it('never shows a bucket stored before the fix that still holds a phone number or a look-alike', async () => {
+      arm({
+        terms: [
+          { term: 'john smith 020/7946/0018', sum: 9, readers: 5 },
+          {
+            term: 'call \u0660\u0662\u0660 \u0667\u0669\u0664\u0666 \u0660\u0669\u0665\u0668',
+            sum: 9,
+            readers: 5,
+          },
+          { term: 'maria lopes [redacted]', sum: 9, readers: 5 },
+          { term: 'refunds', sum: 4, readers: 3 },
+        ],
+      });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 30 });
+
+      expect(res.noResultSearches).toEqual([{ term: 'refunds', searches: 4 }]);
+    });
+
+    it('never shows a term of a bucket that has no reader record, such as one stored before the fix', async () => {
+      arm({ terms: [{ term: 'old bucket', sum: 30, readers: 0 }] });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+      expect((await caller.getAnalytics({ days: 30 })).noResultSearches).toEqual([]);
     });
 
     it('returns nulls and empty lists, never invented zeros, when nothing was recorded', async () => {
@@ -289,11 +318,16 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       expect(res.totals.views).toBe(10);
     });
 
-    it('asks for at most 10 search terms', async () => {
-      arm();
+    it('shows at most 10 search terms, reading extra candidates so unshown ones do not crowd them out', async () => {
+      const terms = Array.from({ length: 14 }, (_, i) => ({
+        term: `topic ${String.fromCharCode(97 + i)}`,
+        sum: 100 - i,
+      }));
+      arm({ terms });
       const caller = helpArticleRouter.createCaller(createAdminContext());
-      await caller.getAnalytics({ days: 30 });
-      expect(m.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0].take).toBe(10);
+      const res = await caller.getAnalytics({ days: 30 });
+      expect(m.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0].take).toBe(50);
+      expect(res.noResultSearches).toHaveLength(10);
     });
   });
 });

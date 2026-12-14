@@ -149,8 +149,8 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
 
     it('lists the most frequent terms, ties alphabetical, capped by the limit', async () => {
       expect(await repo.getNoResultSearchTerms('t1', SINCE, 2)).toEqual([
-        { term: 'refunds', searches: 3 },
-        { term: 'sso', searches: 3 },
+        { term: 'refunds', searches: 3, readers: 0 },
+        { term: 'sso', searches: 3, readers: 0 },
       ]);
     });
 
@@ -198,6 +198,75 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
       expect(res.viewDailyPurged).toBe(0);
       expect(await repo.getSearchNoResultTotal('t1', 'refund policy')).toBe(1);
       expect(await repo.getArticleViewTotal('t1', 'a1')).toBe(1);
+    });
+
+    describe('distinct readers of a no-result term', () => {
+      const SINCE = new Date('2026-12-01T00:00:00Z');
+      const at = IN_WINDOW;
+
+      it('counts a reader once however often they repeat the term', async () => {
+        for (let i = 0; i < 5; i += 1) {
+          await repo.recordSearchNoResult({
+            tenantId: 't1',
+            normalizedTerm: 'john smith',
+            occurredAt: at,
+            readerKey: 'reader-a',
+          });
+        }
+        expect(await repo.getNoResultSearchTerms('t1', SINCE, 10)).toEqual([
+          { term: 'john smith', searches: 5, readers: 1 },
+        ]);
+      });
+
+      it('counts different readers separately, and keeps tenants apart', async () => {
+        for (const readerKey of ['a', 'b', 'c']) {
+          await repo.recordSearchNoResult({
+            tenantId: 't1',
+            normalizedTerm: 'refunds',
+            occurredAt: at,
+            readerKey,
+          });
+        }
+        await repo.recordSearchNoResult({
+          tenantId: 't2',
+          normalizedTerm: 'refunds',
+          occurredAt: at,
+          readerKey: 'z',
+        });
+        expect((await repo.getNoResultSearchTerms('t1', SINCE, 10))[0]).toMatchObject({
+          readers: 3,
+        });
+        expect((await repo.getNoResultSearchTerms('t2', SINCE, 10))[0]).toMatchObject({
+          readers: 1,
+        });
+      });
+
+      it('gives a bucket recorded without a reader key (stored before the fix) zero readers', async () => {
+        await repo.recordSearchNoResult({ tenantId: 't1', normalizedTerm: 'old', occurredAt: at });
+        expect((await repo.getNoResultSearchTerms('t1', SINCE, 10))[0]).toMatchObject({
+          readers: 0,
+        });
+      });
+    });
+
+    describe('purge of stored text that is no longer safe', () => {
+      it('deletes buckets whose term the current rule would not store, whatever their age', async () => {
+        const now = new Date('2026-12-13T00:00:00Z');
+        for (const term of [
+          'john smith 020/7946/0018',
+          'maria lopes [redacted] x@y.example.invalid',
+          'refund policy',
+        ]) {
+          await repo.recordSearchNoResult({
+            tenantId: 't1',
+            normalizedTerm: term,
+            occurredAt: IN_WINDOW,
+          });
+        }
+        const res = await repo.purgeExpired(now);
+        expect(res.searchNoResultPurged).toBe(2);
+        expect(await repo.getSearchNoResultTotal('t1', 'refund policy')).toBe(1);
+      });
     });
   });
 });
