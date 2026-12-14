@@ -184,4 +184,40 @@ describe('AddDealProductDialog', () => {
     expect(preventDefault).toHaveBeenCalled();
     expect(opener).toHaveFocus();
   });
+
+  it('hands focus back to the opening button even when the click never focused it (Safari)', () => {
+    // Safari does not focus a button on click, so document.activeElement is the body at open time.
+    const Harness = () => {
+      const [open, setOpen] = React.useState(false);
+      const opener = React.useRef<HTMLElement | null>(null);
+      return (
+        <>
+          <button
+            type="button"
+            onClick={(event) => {
+              opener.current = event.currentTarget;
+              setOpen(true);
+            }}
+          >
+            Add product
+          </button>
+          <AddDealProductDialog
+            dealId="deal-1"
+            open={open}
+            onOpenChange={setOpen}
+            opener={opener}
+          />
+        </>
+      );
+    };
+    render(<Harness />);
+    const button = screen.getByRole('button', { name: 'Add product' });
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(button);
+    expect(button).not.toHaveFocus();
+
+    capturedCloseAutoFocus?.({ preventDefault: vi.fn() });
+
+    expect(button).toHaveFocus();
+  });
 });

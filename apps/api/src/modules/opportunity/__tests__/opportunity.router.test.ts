@@ -1496,6 +1496,22 @@ describe('Opportunity Router', () => {
 
       expect(result.totalValue).toBe(60000);
     });
+
+    it('adds the line totals in decimal arithmetic, so the cents are exact', async () => {
+      // Six lines of 10,001 x 999,900,009.99 add up to exactly 59,999,999,999,459.94; summed as
+      // JavaScript numbers they come to ...459.95.
+      const line = new Prisma.Decimal('9999999999909.99');
+      const lines = Array.from({ length: 6 }, (_, i) => ({
+        id: `prod-${i}`,
+        totalPrice: line,
+        createdAt: new Date(),
+      }));
+      (prismaMock.dealProduct as any).findMany.mockResolvedValue(lines);
+
+      const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
+
+      expect(result.totalValue.toFixed(2)).toBe('59999999999459.94');
+    });
   });
 
   describe('getPipeline', () => {

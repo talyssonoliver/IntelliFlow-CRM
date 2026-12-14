@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
@@ -237,7 +237,7 @@ function StakeholdersCard({ deal, onEdit }: Readonly<{ deal: DealDetail; onEdit:
 function ProductsCard({
   dealId,
   onAddProduct,
-}: Readonly<{ dealId: string; onAddProduct: () => void }>) {
+}: Readonly<{ dealId: string; onAddProduct: (opener: HTMLElement) => void }>) {
   const currency = useTenantCurrency();
   const { data, isLoading } = api.opportunity.getProducts.useQuery({ opportunityId: dealId });
 
@@ -266,7 +266,7 @@ function ProductsCard({
         </h3>
         <button
           type="button"
-          onClick={onAddProduct}
+          onClick={(event) => onAddProduct(event.currentTarget)}
           aria-label="Add product"
           className="w-6 h-6 flex items-center justify-center rounded bg-primary/10 hover:bg-primary/20 text-primary transition-colors"
         >
@@ -399,6 +399,7 @@ export default function DealDetailPage() {
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
   const [addProductOpen, setAddProductOpen] = useState(false);
+  const addProductOpener = useRef<HTMLElement | null>(null);
   const [pendingAction, setPendingAction] = useState<'WON' | 'LOST' | null>(null);
   const { isLoading: authLoading, isAuthenticated, user } = useRequireAuth();
   const conversionUndo = useConversionUndo(dealId, user?.id, isAuthenticated && !authLoading);
@@ -708,6 +709,7 @@ export default function DealDetailPage() {
           dealId={dealId}
           open={addProductOpen}
           onOpenChange={setAddProductOpen}
+          opener={addProductOpener}
         />
 
         {/* Stage Progress */}
@@ -746,7 +748,13 @@ export default function DealDetailPage() {
 
           {/* Right Sidebar */}
           <div className="lg:col-span-3 flex flex-col gap-6">
-            <ProductsCard dealId={dealId} onAddProduct={() => setAddProductOpen(true)} />
+            <ProductsCard
+              dealId={dealId}
+              onAddProduct={(opener) => {
+                addProductOpener.current = opener;
+                setAddProductOpen(true);
+              }}
+            />
             <RelatedTasksCard entityType="opportunity" entityId={dealId} title="Next Steps" />
             <DealFilesCard dealId={dealId} />
           </div>

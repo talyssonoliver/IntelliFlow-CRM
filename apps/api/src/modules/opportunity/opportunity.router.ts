@@ -38,6 +38,7 @@ import {
   logDealReassignPermissionDenied,
 } from './deal-reassign';
 import { OPPORTUNITY_STAGES } from '@intelliflow/domain';
+import { Decimal } from '@intelliflow/db';
 import { mapOpportunityToResponse } from '../../shared/mappers';
 import { calculateForecastAccuracy } from '../../shared/forecast-algorithm';
 import { type Context } from '../../context';
@@ -1219,7 +1220,11 @@ export const opportunityRouter = createTRPCRouter({
         orderBy: { createdAt: 'asc' },
       });
 
-      const totalValue = products.reduce((sum, p) => sum + Number(p.totalPrice), 0);
+      // Decimal arithmetic: summed as JavaScript numbers the pence drift on large totals.
+      const totalValue = products
+        .reduce((sum, p) => sum.plus(p.totalPrice), new Decimal(0))
+        .toDecimalPlaces(2)
+        .toNumber();
 
       return { products, totalValue };
     }),

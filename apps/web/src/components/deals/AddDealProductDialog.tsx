@@ -30,6 +30,12 @@ interface AddDealProductDialogProps {
   readonly dealId: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /**
+   * The button that opened the dialog, taken from its click event. Safari does not focus a button
+   * on click, so the focused element at open time is not reliably that button; without this prop
+   * the focused element is used.
+   */
+  readonly opener?: React.RefObject<HTMLElement | null>;
 }
 
 const INPUT_CLASS =
@@ -40,6 +46,7 @@ export function AddDealProductDialog({
   dealId,
   open,
   onOpenChange,
+  opener: openerRef,
 }: Readonly<AddDealProductDialogProps>) {
   const currency = useTenantCurrency();
   const utils = api.useUtils();
@@ -109,7 +116,7 @@ export function AddDealProductDialog({
       <DialogContent
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          const target = opener.current;
+          const target = openerRef?.current ?? opener.current;
           if (target?.isConnected && target !== document.body) target.focus();
         }}
       >
