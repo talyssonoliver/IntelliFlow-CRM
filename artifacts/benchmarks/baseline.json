@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-13T21:32:44.615Z",
+  "timestamp": "2026-12-14T11:03:57.302Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1546,7 +1546,7 @@
   },
   "database_inventory": {
     "total_tables": 228,
-    "total_fields": 3423,
+    "total_fields": 3424,
     "total_indexes": 997,
     "total_relations": 339,
     "tables_with_embeddings": 4,
@@ -1721,6 +1721,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "Task",
+        "fields": 24,
+        "indexes": 13,
+        "relations": 7,
+        "hasEmbedding": false
+      },
+      {
         "name": "Case",
         "fields": 24,
         "indexes": 8,
@@ -1732,13 +1739,6 @@
         "fields": 24,
         "indexes": 6,
         "relations": 1,
-        "hasEmbedding": false
-      },
-      {
-        "name": "Task",
-        "fields": 23,
-        "indexes": 13,
-        "relations": 7,
         "hasEmbedding": false
       },
       {
@@ -3514,7 +3514,7 @@
   },
   "validators_inventory": {
     "total_validators": 76,
-    "total_schemas": 705,
+    "total_schemas": 706,
     "by_complexity": {
       "complex": 39,
       "moderate": 28,
@@ -3638,7 +3638,7 @@
       {
         "name": "task",
         "file": "task.ts",
-        "schemas": 14,
+        "schemas": 15,
         "complexity": "complex"
       },
       {

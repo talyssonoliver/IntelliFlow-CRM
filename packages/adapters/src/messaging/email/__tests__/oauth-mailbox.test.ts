@@ -142,6 +142,18 @@ describe('scopes', () => {
     expect(normal.searchParams.get('include_granted_scopes')).toBeNull();
     expect(normal.searchParams.get('scope')).toBe(GMAIL_MAILBOX_SCOPES.join(' '));
   });
+  it('names the connected account to Google on a readCheck only', () => {
+    const client = new OAuthMailboxClient('GMAIL', config);
+    const args = {
+      state: 's'.repeat(43),
+      codeChallenge: 'c'.repeat(43),
+      loginHint: 'owner@studio.example.invalid',
+    };
+    const hint = (readCheck: boolean) =>
+      new URL(client.authorizationUrl({ ...args, readCheck })).searchParams.get('login_hint');
+    expect(hint(true)).toBe(args.loginHint);
+    expect(hint(false)).toBeNull();
+  });
   it('ignores readCheck for Microsoft, and for a send-only sign-in', () => {
     const args = { state: 's'.repeat(43), codeChallenge: 'c'.repeat(43), readCheck: true };
     const microsoft = new URL(new OAuthMailboxClient('MICROSOFT', config).authorizationUrl(args));
