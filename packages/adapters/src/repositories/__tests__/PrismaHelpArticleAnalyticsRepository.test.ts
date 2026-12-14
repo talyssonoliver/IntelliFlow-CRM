@@ -90,6 +90,7 @@ function makeMock() {
       groupBy: vi.fn(),
     },
     helpArticleAnalyticsDedup: { findMany: vi.fn(), deleteMany: vi.fn(), count: vi.fn() },
+    $queryRaw: vi.fn(),
   };
 
   const repo = new PrismaHelpArticleAnalyticsRepository(prisma as unknown as PrismaClient);
@@ -311,79 +312,57 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
       expect(m.dedupCreateMany).not.toHaveBeenCalled();
     });
 
-    it('counts, per candidate term, the readers whose LAST search is inside the window, in one query', async () => {
-      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([
-        { normalizedTerm: 'refunds', _sum: { searchCount: 9 } },
-        { normalizedTerm: 'old', _sum: { searchCount: 4 } },
-      ]);
-      const refunds = readerGuardPrefix('t1', 'refunds', 'kid00001');
-      m.prisma.helpArticleAnalyticsDedup.findMany.mockResolvedValue([
-        { idempotencyKey: `${refunds}k1` },
-        { idempotencyKey: `${refunds}k2` },
-        { idempotencyKey: `${refunds}k3` },
+    const sqlOf = (call: unknown[]) => {
+      const q = call[0] as { strings: string[]; values: unknown[] };
+      return { text: q.strings.join('?'), values: q.values };
+    };
+
+    it('asks ONE statement for the final rows: counts and eligibility in the database, then the limit', async () => {
+      m.prisma.$queryRaw.mockResolvedValue([
+        { term: 'refunds', searches: 9n, readers: 3n },
+        { term: 'sso', searches: 4, readers: 5 },
       ]);
       const since = new Date('2026-12-01T00:00:00Z');
 
-      const out = await m.repo.getNoResultSearchTerms('t1', since, 50, { readerKeyId: 'kid00001' });
+      const out = await m.repo.getNoResultSearchTerms('t1', since, 10, {
+        readerKeyId: 'kid00001',
+        minReaders: 3,
+      });
 
       expect(out).toEqual([
         { term: 'refunds', searches: 9, readers: 3 },
-        { term: 'old', searches: 4, readers: 0 },
+        { term: 'sso', searches: 4, readers: 5 },
       ]);
-      expect(m.prisma.helpArticleAnalyticsDedup.findMany).toHaveBeenCalledTimes(1);
-      const where = m.prisma.helpArticleAnalyticsDedup.findMany.mock.calls[0][0].where;
-      expect(where.tenantId).toBe('t1');
-      expect(where.OR).toEqual([
-        { idempotencyKey: { startsWith: refunds } },
-        { idempotencyKey: { startsWith: readerGuardPrefix('t1', 'old', 'kid00001') } },
-      ]);
-      // A guard expires 90 days after the reader's last search: searched on or after `since`
-      // means expires on or after since + 90 days. The reader's FIRST search does not matter.
-      expect(where.expiresAt).toEqual({ gte: new Date(since.getTime() + 90 * 24 * 3600 * 1000) });
-      expect(where.createdAt).toBeUndefined();
+      expect(m.prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      const { text, values } = sqlOf(m.prisma.$queryRaw.mock.calls[0]);
+      // Readers counted per term in SQL, eligibility BEFORE the limit.
+      expect(text).toContain('COUNT(DISTINCT gd.reader)');
+      expect(text.indexOf('WHERE readers >=')).toBeLessThan(text.indexOf('LIMIT'));
+      expect(text).toContain('ORDER BY searches DESC, term ASC');
+      // Tenant, window, a guard expiry of since + 90 days, the key id, minReaders, limit.
+      expect(values).toContain('t1');
+      expect(values).toContain('kid00001');
+      expect(values).toContain(3);
+      expect(values[values.length - 1]).toBe(10);
+      expect(values).toContainEqual(new Date(since.getTime() + 90 * 24 * 3600 * 1000));
+      // No per-term reader reads and no guard rows transferred.
+      expect(m.prisma.helpArticleAnalyticsDedup.findMany).not.toHaveBeenCalled();
     });
 
-    it('counts only guards under the current key id: after a rotation the counts restart', async () => {
-      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([
-        { normalizedTerm: 'refunds', _sum: { searchCount: 9 } },
+    it("drops a row whose text today's normalization would change, whatever SQL returned", async () => {
+      m.prisma.$queryRaw.mockResolvedValue([
+        { term: 'Refunds', searches: 9n, readers: 3n },
+        { term: 'sso', searches: 4n, readers: 3n },
       ]);
-      m.prisma.helpArticleAnalyticsDedup.findMany.mockResolvedValue([]);
-      await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 50, {
-        readerKeyId: 'newkey01',
-      });
-      const prefix = m.prisma.helpArticleAnalyticsDedup.findMany.mock.calls[0][0].where.OR[0]
-        .idempotencyKey.startsWith as string;
-      expect(prefix).toMatch(/^reader:[0-9a-f]{24}:newkey01:$/);
-      // A guard written under the old key has a different prefix, so it is not matched.
-      const old = readerGuardPrefix('t1', 'refunds', 'oldkey01');
-      expect(old.startsWith(prefix)).toBe(false);
+      const out = await m.repo.getNoResultSearchTerms('t1', new Date(), 10, { minReaders: 3 });
+      expect(out.map((r) => r.term)).toEqual(['sso']);
     });
 
-    it('reads the candidate terms ONCE in one repeatable-read snapshot, cut at the limit, with no cursor', async () => {
-      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([]);
-      await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 2000);
-      expect(m.prisma.helpArticleSearchNoResultDaily.groupBy).toHaveBeenCalledTimes(1);
-      const arg = m.prisma.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0];
-      expect(arg.take).toBe(2000);
-      expect(arg.skip).toBeUndefined();
-      expect(arg.having).toBeUndefined();
-      expect(m.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
-        isolationLevel: 'RepeatableRead',
-      });
-    });
-
-    it('reads the readers of many candidate terms in chunks of prefixes, inside the same snapshot', async () => {
-      const groups = Array.from({ length: 600 }, (_, i) => ({
-        normalizedTerm: `term ${i}`,
-        _sum: { searchCount: 10 },
-      }));
-      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue(groups);
-      m.prisma.helpArticleAnalyticsDedup.findMany.mockResolvedValue([]);
-      const out = await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 2000);
-      expect(out).toHaveLength(600);
-      const calls = m.prisma.helpArticleAnalyticsDedup.findMany.mock.calls;
-      expect(calls).toHaveLength(3);
-      expect(calls.map((c: any[]) => c[0].where.OR.length)).toEqual([250, 250, 100]);
+    it('passes no key id restriction when none is given, and the "-" segment of unkeyed guards is not special', async () => {
+      m.prisma.$queryRaw.mockResolvedValue([]);
+      await m.repo.getNoResultSearchTerms('t1', new Date(), 10);
+      const { values } = sqlOf(m.prisma.$queryRaw.mock.calls[0]);
+      expect(values).toContain(null);
     });
 
     it('writes no key id segment other than "-" when the caller gives none', async () => {

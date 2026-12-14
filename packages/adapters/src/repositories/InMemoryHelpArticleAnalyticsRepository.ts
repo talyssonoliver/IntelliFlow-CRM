@@ -158,7 +158,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
     limit: number,
     options: NoResultTermsOptions = {}
   ): Promise<NoResultSearchTerm[]> {
-    const { readerKeyId } = options;
+    const { readerKeyId, minReaders = 0 } = options;
     const byTerm = new Map<string, number>();
     for (const b of this.searches.values()) {
       if (b.tenantId === tenantId && b.day >= since) {
@@ -175,10 +175,11 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
     };
     return [...byTerm.entries()]
       .map(([term, searches]) => ({ term, searches, readers: 0 }))
-      .filter((r) => r.searches > 0)
+      .filter((r) => r.searches > 0 && normalizeSearchTerm(r.term) === r.term)
+      .map((r) => ({ ...r, readers: readersOf(r.term) }))
+      .filter((r) => r.readers >= minReaders)
       .sort((a, b) => b.searches - a.searches || compareTerms(a.term, b.term))
-      .slice(0, limit)
-      .map((r) => ({ ...r, readers: readersOf(r.term) }));
+      .slice(0, limit);
   }
 
   async countNoResultSearches(tenantId: string, since: Date): Promise<number> {

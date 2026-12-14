@@ -8,7 +8,6 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { helpArticleRouter } from '../help-article.router';
-import { SEARCH_TERM_CANDIDATES } from '../help-article.analytics';
 import { prismaMock, createTestContext, createAdminContext, TEST_UUIDS } from '../../../test/setup';
 
 // Return the same prismaMock instead of a real Prisma extension.
@@ -56,32 +55,25 @@ function arm({
   m.articleFeedback.groupBy.mockResolvedValue(
     feedback.map((f) => ({ articleId: f.articleId, helpful: f.helpful, _count: { _all: f.n } }))
   );
-  // The repository reads the candidate terms ONCE (most searched first, cut at `take`) in one
-  // transaction, then their readers in chunks of prefixes.
-  let page: typeof terms = [];
-  let consumed = 0;
-  m.$transaction.mockReset();
-  m.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(m));
-  m.helpArticleSearchNoResultDaily.groupBy.mockReset();
-  m.helpArticleSearchNoResultDaily.groupBy.mockImplementation(async (args: { take: number }) => {
-    const ordered = [...terms].sort(
-      (a, b) => (b.sum ?? 0) - (a.sum ?? 0) || Number(a.term > b.term) - Number(a.term < b.term)
-    );
-    const batch = ordered.slice(0, args.take);
-    page = batch.filter((t) => (t.sum ?? 0) > 0);
-    consumed = 0;
-    return batch.map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }));
+  // The repository decides eligibility in ONE raw statement. The real SQL is proven against a real
+  // database (tests/integration/help-article-analytics.test.ts); here the statement's parameters
+  // (the last two are minReaders and limit) drive an equivalent in-memory answer.
+  m.$queryRaw.mockReset();
+  m.$queryRaw.mockImplementation(async (query: { values: unknown[] }) => {
+    const limit = query.values[query.values.length - 1] as number;
+    const minReaders = query.values[query.values.length - 2] as number;
+    return [...terms]
+      .filter((t) => (t.sum ?? 0) > 0 && (t.readers ?? 3) >= minReaders)
+      .sort(
+        (a, b) => (b.sum ?? 0) - (a.sum ?? 0) || Number(a.term > b.term) - Number(a.term < b.term)
+      )
+      .slice(0, limit)
+      .map((t) => ({
+        term: t.term,
+        searches: BigInt(t.sum ?? 0),
+        readers: BigInt(t.readers ?? 3),
+      }));
   });
-  m.helpArticleAnalyticsDedup.findMany.mockReset();
-  m.helpArticleAnalyticsDedup.findMany.mockImplementation(
-    async (args: { where: { OR: Array<{ idempotencyKey: { startsWith: string } }> } }) =>
-      args.where.OR.flatMap((o) => {
-        const readers = page[consumed++].readers ?? 3;
-        return Array.from({ length: readers }, (_, n) => ({
-          idempotencyKey: `${o.idempotencyKey.startsWith}r${n}`,
-        }));
-      })
-  );
   m.helpArticleSearchNoResultDaily.aggregate.mockResolvedValue({
     _sum: { searchCount: searchTotal },
   });
@@ -150,10 +142,10 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
         tenantId: TEST_UUIDS.tenant,
         createdAt: { gte: since },
       });
-      expect(m.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0].where).toEqual({
-        tenantId: TEST_UUIDS.tenant,
-        day: { gte: since },
-      });
+      // The terms statement is scoped to the tenant and the same window start.
+      const termValues = (m.$queryRaw.mock.calls[0][0] as { values: unknown[] }).values;
+      expect(termValues[0]).toBe(TEST_UUIDS.tenant);
+      expect(termValues[1]).toEqual(since);
     });
 
     it('resolves titles from the tenant own articles and built-ins, never another tenant', async () => {
@@ -370,59 +362,21 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       expect(res.noResultSearches.map((t) => t.term)).toEqual(
         topics.slice(0, 10).map((t) => t.term)
       );
-      // ONE bounded read, no cursor and no skip.
-      const calls = m.helpArticleSearchNoResultDaily.groupBy.mock.calls.map((c: any[]) => c[0]);
-      expect(calls).toHaveLength(1);
-      expect(calls[0].take).toBe(SEARCH_TERM_CANDIDATES);
-      expect(calls[0].skip).toBeUndefined();
-      expect(calls[0].having).toBeUndefined();
+      expect(m.$queryRaw).toHaveBeenCalledTimes(1);
     });
 
-    it('a search that lands during the read cannot drop a term that qualifies', async () => {
-      const unshown = Array.from({ length: 80 }, (_, i) => ({
-        term: `person ${String(i).padStart(2, '0')}`,
-        sum: 500 - i,
-        readers: 1,
-      }));
-      const topics = [
-        { term: 'topic a', sum: 100, readers: 4 },
-        { term: 'topic b', sum: 90, readers: 4 },
-      ];
-      arm({ terms: [...unshown, ...topics] });
-      const original = m.helpArticleSearchNoResultDaily.groupBy.getMockImplementation();
-      m.helpArticleSearchNoResultDaily.groupBy.mockImplementation(async (args: any) => {
-        const out = await original(args);
-        // A concurrent search right after the snapshot: 'topic b' now outranks everything.
-        topics[1].sum = 9999;
-        return out;
-      });
+    it('asks the database for the final rows: 10 terms, at least 3 readers, the current key id', async () => {
+      arm({ terms: [{ term: 'topic a', sum: 9, readers: 3 }] });
       const caller = helpArticleRouter.createCaller(createAdminContext());
-
-      const res = await caller.getAnalytics({ days: 30 });
-
-      expect(res.noResultSearches.map((t) => t.term)).toEqual(['topic a', 'topic b']);
-      expect(m.helpArticleSearchNoResultDaily.groupBy).toHaveBeenCalledTimes(1);
+      await caller.getAnalytics({ days: 30 });
+      const values = (m.$queryRaw.mock.calls[0][0] as { values: unknown[] }).values;
+      expect(values.slice(-2)).toEqual([3, 10]);
+      // Nothing but one statement: no per-term reader reads, no candidate cap.
+      expect(m.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(m.helpArticleAnalyticsDedup.findMany).not.toHaveBeenCalled();
     });
 
-    it('applies the hard ceiling: terms beyond SEARCH_TERM_CANDIDATES are not considered', async () => {
-      const busy = Array.from({ length: SEARCH_TERM_CANDIDATES }, (_, i) => ({
-        term: `person ${String(i).padStart(4, '0')}`,
-        sum: 100000 - i,
-        readers: 1,
-      }));
-      arm({ terms: [...busy, { term: 'topic late', sum: 1, readers: 5 }] });
-      const caller = helpArticleRouter.createCaller(createAdminContext());
-
-      const res = await caller.getAnalytics({ days: 30 });
-
-      expect(m.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0].take).toBe(2000);
-      // 'topic late' ranks 2001st: past the ceiling, so it is not read and not shown.
-      expect(res.noResultSearches).toEqual([]);
-      // The readers of 2000 terms are read in several small statements, not one.
-      expect(m.helpArticleAnalyticsDedup.findMany.mock.calls.length).toBeGreaterThan(1);
-    });
-
-    it('shows what it found when there are fewer candidates than the ceiling', async () => {
+    it('shows what it found when fewer terms qualify than the limit', async () => {
       arm({
         terms: [
           { term: 'topic a', sum: 9, readers: 3 },
@@ -432,7 +386,6 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       const caller = helpArticleRouter.createCaller(createAdminContext());
       const res = await caller.getAnalytics({ days: 30 });
       expect(res.noResultSearches).toEqual([{ term: 'topic a', searches: 9 }]);
-      expect(m.helpArticleSearchNoResultDaily.groupBy).toHaveBeenCalledTimes(1);
     });
 
     it('shows at most 10 search terms, reading extra candidates so unshown ones do not crowd them out', async () => {

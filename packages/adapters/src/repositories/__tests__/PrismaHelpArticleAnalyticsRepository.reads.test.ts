@@ -13,6 +13,7 @@ import { PrismaHelpArticleAnalyticsRepository } from '../PrismaHelpArticleAnalyt
 
 function makeMock() {
   const prisma = {
+    $queryRaw: vi.fn(),
     $transaction: vi.fn(),
     helpArticleViewDaily: { groupBy: vi.fn() },
     articleFeedback: { groupBy: vi.fn() },
@@ -98,35 +99,19 @@ describe('PrismaHelpArticleAnalyticsRepository reads (IFC-304 PR B)', () => {
   });
 
   describe('getNoResultSearchTerms', () => {
-    it('asks for the most frequent terms of the tenant, capped by the limit', async () => {
-      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([
-        { normalizedTerm: 'refunds', _sum: { searchCount: 7 } },
-        { normalizedTerm: 'sso', _sum: { searchCount: 3 } },
+    it('maps the rows of the single statement (bigint counts become numbers)', async () => {
+      m.prisma.$queryRaw.mockResolvedValue([
+        { term: 'refunds', searches: 7n, readers: 3n },
+        { term: 'sso', searches: 3n, readers: 0n },
       ]);
 
       const rows = await m.repo.getNoResultSearchTerms('t1', SINCE, 10);
 
-      expect(m.prisma.helpArticleSearchNoResultDaily.groupBy).toHaveBeenCalledWith({
-        by: ['normalizedTerm'],
-        where: { tenantId: 't1', day: { gte: SINCE } },
-        _sum: { searchCount: true },
-        orderBy: [{ _sum: { searchCount: 'desc' } }, { normalizedTerm: 'asc' }],
-        take: 10,
-      });
       expect(rows).toEqual([
-        { term: 'refunds', searches: 7, readers: 0 },
+        { term: 'refunds', searches: 7, readers: 3 },
         { term: 'sso', searches: 3, readers: 0 },
       ]);
-    });
-
-    it('drops terms whose sum is zero or null', async () => {
-      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([
-        { normalizedTerm: 'a', _sum: { searchCount: null } },
-        { normalizedTerm: 'b', _sum: { searchCount: 1 } },
-      ]);
-      expect(await m.repo.getNoResultSearchTerms('t1', SINCE, 5)).toEqual([
-        { term: 'b', searches: 1, readers: 0 },
-      ]);
+      expect(m.prisma.$queryRaw).toHaveBeenCalledTimes(1);
     });
   });
 

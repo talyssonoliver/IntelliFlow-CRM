@@ -349,6 +349,34 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
         expect(after.find((t) => t.term === 'refunds')).toMatchObject({ readers: 3 });
       });
 
+      it('applies minReaders before the limit, so busy one-reader terms cannot hide a qualifying one', async () => {
+        for (let i = 0; i < 30; i += 1) {
+          for (let n = 0; n < 4; n += 1) {
+            await repo.recordSearchNoResult({
+              tenantId: 't1',
+              normalizedTerm: `busy ${i}`,
+              occurredAt: at,
+              readerKey: 'one',
+              readerKeyId: 'key00001',
+            });
+          }
+        }
+        for (const readerKey of ['a', 'b', 'c']) {
+          await repo.recordSearchNoResult({
+            tenantId: 't1',
+            normalizedTerm: 'real topic',
+            occurredAt: at,
+            readerKey,
+            readerKeyId: 'key00001',
+          });
+        }
+        const out = await repo.getNoResultSearchTerms('t1', SINCE, 10, {
+          readerKeyId: 'key00001',
+          minReaders: 3,
+        });
+        expect(out.map((t) => t.term)).toEqual(['real topic']);
+      });
+
       it('gives a bucket recorded without a reader key (stored before the fix) zero readers', async () => {
         await repo.recordSearchNoResult({ tenantId: 't1', normalizedTerm: 'old', occurredAt: at });
         expect((await repo.getNoResultSearchTerms('t1', SINCE, 10))[0]).toMatchObject({

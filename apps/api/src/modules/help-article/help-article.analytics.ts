@@ -12,7 +12,6 @@ import {
   analyticsWindowStart,
   helpfulnessPercent,
   MIN_TERM_READERS_SHOWN,
-  normalizeSearchTerm,
   rankByHelpfulness,
   type AnalyticsWindowDays,
 } from '@intelliflow/domain';
@@ -22,12 +21,6 @@ const TOP_ARTICLES = 5;
 const TOP_SEARCH_TERMS = 10;
 /** A key id no guard row carries: with it every term has zero readers, so none is shown. */
 export const NO_READER_KEY_ID = 'none';
-
-/**
- * The hard ceiling on candidate terms read, most searched first. Far beyond what a help centre
- * produces; past it the least searched terms are not considered (and could not outrank 10 shown).
- */
-export const SEARCH_TERM_CANDIDATES = 2000;
 
 export interface ArticleRef {
   id: string;
@@ -126,9 +119,9 @@ export async function getArticleAnalytics(
  * typed by one person is never shown), and unchanged by today's normalization, so a bucket stored
  * before the rule tightened (a phone number, an address, a look-alike) is never shown either.
  *
- * The candidates are read ONCE, most searched first, up to a hard ceiling, and filtered here:
- * a run of busy terms that may not be shown (one reader typing a name over and over) can never push
- * a real topic off the list, and nothing moves between reads because there is only one.
+ * Eligibility is decided in the repository's single statement, before the limit: a run of busy
+ * terms that may not be shown (one reader typing a name over and over) can never push a real
+ * topic off the list, and nothing moves between reads because there is only one.
  */
 async function shownTerms(
   repo: HelpArticleAnalyticsRepository,
@@ -136,13 +129,11 @@ async function shownTerms(
   since: Date,
   readerKeyId?: string
 ): Promise<Array<{ term: string; searches: number }>> {
-  // ONE bounded read (at most SEARCH_TERM_CANDIDATES terms, most searched first) from one
-  // snapshot, filtered here: a search that lands meanwhile cannot move a qualifying term out of it.
-  const candidates = await repo.getNoResultSearchTerms(tenantId, since, SEARCH_TERM_CANDIDATES, {
+  // The database decides eligibility (readers, unchanged normalization) BEFORE the limit, in one
+  // statement: busy terms that may not be shown cannot hide one that may.
+  const eligible = await repo.getNoResultSearchTerms(tenantId, since, TOP_SEARCH_TERMS, {
     readerKeyId,
+    minReaders: MIN_TERM_READERS_SHOWN,
   });
-  return candidates
-    .filter((t) => t.readers >= MIN_TERM_READERS_SHOWN && normalizeSearchTerm(t.term) === t.term)
-    .slice(0, TOP_SEARCH_TERMS)
-    .map((t) => ({ term: t.term, searches: t.searches }));
+  return eligible.map((t) => ({ term: t.term, searches: t.searches }));
 }

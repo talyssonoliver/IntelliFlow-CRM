@@ -21,6 +21,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 // Relative source imports: the top-level `resolve.alias` is not inherited by the
 // `integration` vitest project, so `@intelliflow/*` package names don't resolve
 // here (see the other tests/integration files, which do the same).
+import { readerGuardPrefix } from '../../packages/adapters/src/repositories/help-analytics-reader-key';
 import { PrismaHelpArticleAnalyticsRepository } from '../../packages/adapters/src/repositories/PrismaHelpArticleAnalyticsRepository';
 import {
   dedupExpiry,
@@ -258,55 +259,75 @@ describeDb('HelpArticleAnalytics integration (real DB)', () => {
     expect(await readers('neverkey')).toBe(0);
   });
 
-  it('reads the candidate terms once: ties by term, a hard ceiling, and a concurrent search cannot drop a term', async () => {
-    const prefix = `ifc304 single ${RUN}`;
-    const counts: Array<[string, number]> = [
-      [`${prefix} a`, 3],
-      [`${prefix} b`, 3],
-      [`${prefix} c`, 3],
-      [`${prefix} d`, 2],
-    ];
-    for (const [term, n] of counts) {
-      for (let i = 0; i < n; i += 1) {
+  it('eligibility is decided in the database before the limit: qualifying terms below many non-qualifying ones are returned', async () => {
+    // No digit run in a term: the privacy rule would drop it as a phone number.
+    const prefix = `ifc304 elig ${RUN.replace(/[0-9]/g, 'x')}`;
+    const since = new Date('2026-07-01T00:00:00Z');
+    // 2,100 busy terms searched 4 times each by NO distinct reader (no guards at all).
+    await prisma.helpArticleSearchNoResultDaily.createMany({
+      data: Array.from({ length: 2100 }, (_, i) => ({
+        tenantId: TENANT_B,
+        normalizedTerm: `${prefix} busy ${String(i).padStart(4, '0')}`,
+        day: new Date('2026-07-20T00:00:00Z'),
+        searchCount: 4,
+      })),
+    });
+    // 12 real topics: 3 searches from 3 readers each, ranked BELOW every busy term.
+    for (let t = 0; t < 12; t += 1) {
+      for (const readerKey of ['r1', 'r2', 'r3']) {
         await repo.recordSearchNoResult({
           tenantId: TENANT_B,
-          normalizedTerm: term,
+          normalizedTerm: `${prefix} topic ${String.fromCharCode(97 + t)}`,
           occurredAt: OCCURRED,
-          readerKey: `r${i}`,
-          readerKeyId: 'single01',
+          readerKey,
+          readerKeyId: 'elig0001',
         });
       }
     }
-    const since = new Date('2026-07-01T00:00:00Z');
-    const mine = (rows: Array<{ term: string }>) =>
-      rows.map((r) => r.term).filter((t) => t.startsWith(prefix));
-
-    // Most searched first, ties by term, and the limit is a hard ceiling on the terms read.
-    const all = await repo.getNoResultSearchTerms(TENANT_B, since, 500, {
-      readerKeyId: 'single01',
+    const out = await repo.getNoResultSearchTerms(TENANT_B, since, 10, {
+      readerKeyId: 'elig0001',
+      minReaders: 3,
     });
-    expect(mine(all)).toEqual([`${prefix} a`, `${prefix} b`, `${prefix} c`, `${prefix} d`]);
-    const ceiling = all.findIndex((r) => r.term === `${prefix} b`) + 1;
-    const cut = await repo.getNoResultSearchTerms(TENANT_B, since, ceiling, {
-      readerKeyId: 'single01',
+    const mine = out.filter((r) => r.term.startsWith(prefix));
+    expect(mine.map((r) => r.term)).toEqual(
+      Array.from({ length: 10 }, (_, t) => `${prefix} topic ${String.fromCharCode(97 + t)}`)
+    );
+    expect(mine.every((r) => r.readers === 3 && r.searches === 3)).toBe(true);
+    // The key id applies: under another key none of them has a reader.
+    const other = await repo.getNoResultSearchTerms(TENANT_B, since, 10, {
+      readerKeyId: 'elig0002',
+      minReaders: 3,
     });
-    expect(cut).toHaveLength(ceiling);
-    expect(mine(cut)).toEqual([`${prefix} a`, `${prefix} b`]);
-    expect(cut.find((r) => r.term === `${prefix} a`)?.readers).toBe(3);
-
-    // Searches landing WHILE the terms are read: every term that qualified before is still there.
-    const [during] = await Promise.all([
-      repo.getNoResultSearchTerms(TENANT_B, since, 500, { readerKeyId: 'single01' }),
-      ...Array.from({ length: 6 }, () =>
-        repo.recordSearchNoResult({
-          tenantId: TENANT_B,
-          normalizedTerm: `${prefix} d`,
-          occurredAt: OCCURRED,
-        })
-      ),
-    ]);
-    expect(mine(during)).toEqual(expect.arrayContaining(mine(all)));
+    expect(other.filter((r) => r.term.startsWith(prefix))).toEqual([]);
   });
+
+  it('100,000 reader guards for one term do not throw, and cost one row to the caller', async () => {
+    const term = `ifc304 many readers ${RUN.replace(/[0-9]/g, 'x')}`;
+    const since = new Date('2026-07-01T00:00:00Z');
+    await repo.recordSearchNoResult({
+      tenantId: TENANT_A,
+      normalizedTerm: term,
+      occurredAt: OCCURRED,
+      readerKey: 'first',
+      readerKeyId: 'bulk0001',
+    });
+    const prefix = readerGuardPrefix(TENANT_A, term, 'bulk0001');
+    await prisma.$executeRaw`
+      INSERT INTO help_article_analytics_dedup (id, "idempotencyKey", "expiresAt", "tenantId", "createdAt")
+      SELECT ${`${RUN}_bulk_`} || n, ${prefix} || 'k' || n,
+             now() + interval '80 days', ${TENANT_A}, now()
+      FROM generate_series(1, 100000) AS n`;
+    const out = await repo.getNoResultSearchTerms(TENANT_A, since, 10, {
+      readerKeyId: 'bulk0001',
+      minReaders: 3,
+    });
+    const row = out.find((r) => r.term === term);
+    expect(row?.readers).toBe(100001);
+    expect(out.length).toBeLessThanOrEqual(10);
+    await prisma.helpArticleAnalyticsDedup.deleteMany({
+      where: { id: { startsWith: `${RUN}_bulk_` } },
+    });
+  }, 120_000);
 
   it('purges expired dedup guards and out-of-retention aggregates', async () => {
     const now = new Date('2026-07-26T00:00:00Z');

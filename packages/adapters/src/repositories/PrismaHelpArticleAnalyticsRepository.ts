@@ -37,9 +37,6 @@ import type {
 } from '@intelliflow/application';
 
 /** A reader guard lives as long as the stored terms: 90 days after the reader's last search. */
-/** Reader-guard prefixes looked up per statement. */
-const READER_PREFIX_CHUNK = 250;
-
 const GUARD_TTL_MS = SEARCH_TERM_RETENTION_DAYS * 24 * 3600 * 1000;
 
 /** Minimal transaction-client shape used by the increment callbacks. */
@@ -216,50 +213,53 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
     limit: number,
     options: NoResultTermsOptions = {}
   ): Promise<NoResultSearchTerm[]> {
-    const { readerKeyId } = options;
-    // The terms and their readers are read in ONE repeatable-read snapshot, so a search that lands
-    // meanwhile cannot change the set the caller filters.
-    return this.prisma.$transaction(
-      async (tx): Promise<NoResultSearchTerm[]> => {
-        const groups = await tx.helpArticleSearchNoResultDaily.groupBy({
-          by: ['normalizedTerm'],
-          where: { tenantId, day: { gte: since } },
-          _sum: { searchCount: true },
-          orderBy: [{ _sum: { searchCount: 'desc' } }, { normalizedTerm: 'asc' }],
-          take: limit,
-        });
-        const terms = groups
-          .map((g) => ({ term: g.normalizedTerm, searches: g._sum.searchCount ?? 0 }))
-          .filter((g) => g.searches > 0);
-        if (terms.length === 0) return [];
-
-        // Distinct readers of each term in the window, from the guard rows. A guard expires 90 days
-        // after the reader's latest search, so "searched on or after `since`" is "expires on or
-        // after since + 90 days". Only guards under the CURRENT key id count, so a key rotation
-        // restarts the counts instead of adding old readers to new ones. The prefixes go in
-        // chunks to keep each statement's parameter list small.
-        const prefixes = terms.map((t) => readerGuardPrefix(tenantId, t.term, readerKeyId));
-        const guardKeys: string[] = [];
-        for (let i = 0; i < prefixes.length; i += READER_PREFIX_CHUNK) {
-          const guards = await tx.helpArticleAnalyticsDedup.findMany({
-            where: {
-              tenantId,
-              expiresAt: { gte: new Date(since.getTime() + GUARD_TTL_MS) },
-              OR: prefixes
-                .slice(i, i + READER_PREFIX_CHUNK)
-                .map((prefix) => ({ idempotencyKey: { startsWith: prefix } })),
-            },
-            select: { idempotencyKey: true },
-          });
-          guardKeys.push(...guards.map((g) => g.idempotencyKey));
-        }
-        return terms.map((t, i) => ({
-          ...t,
-          readers: guardKeys.filter((k) => k.startsWith(prefixes[i])).length,
-        }));
-      },
-      { isolationLevel: 'RepeatableRead' }
-    );
+    const minReaders = options.minReaders ?? 0;
+    // A guard expires 90 days after the reader's latest search, so "searched on or after `since`"
+    // is "expires on or after since + 90 days". The guard key is
+    // `reader:<24 hex of sha256(tenant \0 term)>:<key id>:<reader key>`; only guards under the
+    // CURRENT key id count, so a key rotation restarts the counts instead of adding to them.
+    // ONE statement: the terms, their distinct readers, the eligibility and the limit.
+    const keyId = options.readerKeyId ? options.readerKeyId.slice(0, 16) : null;
+    const guardSince = new Date(since.getTime() + GUARD_TTL_MS);
+    const rows = await this.prisma.$queryRaw<
+      Array<{ term: string; searches: bigint | number; readers: bigint | number }>
+    >(Prisma.sql`
+      WITH terms AS (
+        SELECT "normalizedTerm" AS term, SUM("searchCount")::bigint AS searches
+        FROM help_article_search_noresult_daily
+        WHERE "tenantId" = ${tenantId} AND day >= ${since}
+        GROUP BY "normalizedTerm"
+        HAVING SUM("searchCount") > 0
+      ),
+      guards AS (
+        SELECT split_part(g."idempotencyKey", ':', 2) AS term_hash,
+               split_part(g."idempotencyKey", ':', 4) AS reader
+        FROM help_article_analytics_dedup g
+        WHERE g."tenantId" = ${tenantId}
+          AND g."expiresAt" >= ${guardSince}
+          AND g."idempotencyKey" LIKE 'reader:%'
+          AND (${keyId}::text IS NULL OR split_part(g."idempotencyKey", ':', 3) = ${keyId}::text)
+      ),
+      counted AS (
+        SELECT t.term, t.searches, COUNT(DISTINCT gd.reader) AS readers
+        FROM terms t
+        LEFT JOIN guards gd
+          ON gd.term_hash = substr(encode(sha256(
+               convert_to(${tenantId}, 'UTF8') || decode('00', 'hex') || convert_to(t.term, 'UTF8')
+             ), 'hex'), 1, 24)
+        GROUP BY t.term, t.searches
+      )
+      SELECT term, searches, readers
+      FROM counted
+      WHERE readers >= ${minReaders}
+        AND position('@' in term) = 0
+        AND position('[redacted]' in term) = 0
+        AND term = btrim(regexp_replace(term, '[[:space:]]+', ' ', 'g'))
+      ORDER BY searches DESC, term ASC
+      LIMIT ${limit}`);
+    return rows
+      .map((r) => ({ term: r.term, searches: Number(r.searches), readers: Number(r.readers) }))
+      .filter((r) => normalizeSearchTerm(r.term) === r.term);
   }
 
   async countNoResultSearches(tenantId: string, since: Date): Promise<number> {

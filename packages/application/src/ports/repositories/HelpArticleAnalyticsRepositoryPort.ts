@@ -83,6 +83,8 @@ export interface NoResultSearchTerm {
 }
 
 export interface NoResultTermsOptions {
+  /** Only terms searched by at least this many distinct readers (default 0: every term). */
+  minReaders?: number;
   readerKeyId?: string;
 }
 
@@ -112,11 +114,12 @@ export interface HelpArticleAnalyticsRepository {
   getFeedbackTotalsByArticle(tenantId: string, since: Date): Promise<ArticleFeedbackTotal[]>;
 
   /**
-   * The most frequent no-result search terms of a tenant from `since` on, most frequent first
-   * (ties alphabetical), at most `limit` of them (a hard ceiling), each with the number of distinct
-   * readers whose latest search of it is in the window. ONE bounded read in ONE snapshot: the terms
-   * and their readers come from the same moment, so a search arriving meanwhile cannot move a term
-   * out of the set the caller filters.
+   * The no-result search terms of a tenant from `since` on that may be shown, most searched first
+   * (ties alphabetical), at most `limit`. The eligibility is decided by the database, BEFORE the
+   * limit and in one statement (one snapshot): a term qualifies when at least `minReaders`
+   * distinct readers searched it in the window and its stored text is unchanged by today's
+   * normalization. Many busy terms that do not qualify can therefore never hide one that does,
+   * and only the final rows (one count per term) cross to the caller.
    *
    * `readerKeyId` is the fingerprint of the key the current reader keys are made with: only
    * guards written under it count, so after a key rotation the counts restart from zero and
