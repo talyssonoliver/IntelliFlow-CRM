@@ -35,6 +35,8 @@ import { opportunityRouter } from '../opportunity.router';
 const OPP = TEST_UUIDS.opportunity1;
 const TENANT = TEST_UUIDS.tenant;
 const USER = TEST_UUIDS.user1;
+const DOC = 'cmj0000000000000000000d01';
+const OTHER = TEST_UUIDS.user2;
 const FILE = 'cmj0000000000000000000f01';
 const FILE_OTHER = 'cmj0000000000000000000f02';
 
@@ -263,6 +265,30 @@ describe('opportunity deal actions (PG-074)', () => {
       const result = await caller.archive({ id: OPP });
 
       expect(result).toEqual({ id: OPP, archivedAt: winner });
+    });
+
+    it('answers CONFLICT, not success, when the deal was unarchived again after the race', async () => {
+      db.opportunity.findFirst
+        .mockResolvedValueOnce(dealRow()) // read as not archived
+        .mockResolvedValueOnce(dealRow({ archivedAt: null })); // archived and unarchived by others
+      db.opportunity.updateMany.mockResolvedValue({ count: 0 });
+      await expect(caller.archive({ id: OPP })).rejects.toMatchObject({ code: 'CONFLICT' });
+    });
+
+    it('answers CONFLICT when an unarchive finds the deal archived again after the race', async () => {
+      db.opportunity.findFirst
+        .mockResolvedValueOnce(dealRow({ archivedAt: new Date() }))
+        .mockResolvedValueOnce(dealRow({ archivedAt: new Date() }));
+      db.opportunity.updateMany.mockResolvedValue({ count: 0 });
+      await expect(caller.unarchive({ id: OPP })).rejects.toMatchObject({ code: 'CONFLICT' });
+    });
+
+    it('unarchive answers with the stored state when another request already unarchived it', async () => {
+      db.opportunity.findFirst
+        .mockResolvedValueOnce(dealRow({ archivedAt: new Date() }))
+        .mockResolvedValueOnce(dealRow({ archivedAt: null }));
+      db.opportunity.updateMany.mockResolvedValue({ count: 0 });
+      await expect(caller.unarchive({ id: OPP })).resolves.toEqual({ id: OPP, archivedAt: null });
     });
 
     it('answers NOT_FOUND when the deal is gone by the time the update matches nothing', async () => {
@@ -523,14 +549,48 @@ describe('opportunity deal actions (PG-074)', () => {
           return undefined;
         });
 
+      // A stored document row as the repository reads it: who made it and who holds an access entry.
+      const stored = (createdBy = OTHER, acl: Record<string, unknown>[] = [viewGrant()]) => {
+        db.caseDocument = {
+          findFirst: vi.fn().mockResolvedValue({
+            id: DOC,
+            tenantId: TENANT,
+            storageKey: 'tenant/abc123',
+            status: 'DRAFT',
+            title: 'Proposal',
+            documentType: 'OTHER',
+            classification: 'INTERNAL',
+            tags: [],
+            contentHash: 'a'.repeat(64),
+            mimeType: 'application/pdf',
+            sizeBytes: 11,
+            versionMajor: 1,
+            versionMinor: 0,
+            versionPatch: 0,
+            isLatestVersion: true,
+            createdBy,
+            createdAt: new Date(),
+            updatedBy: createdBy,
+            updatedAt: new Date(),
+            acl,
+          }),
+        };
+      };
+      const viewGrant = (accessLevel = 'VIEW', principalId = USER) => ({
+        principalId,
+        principalType: 'USER',
+        accessLevel,
+        grantedBy: OTHER,
+        grantedAt: new Date(),
+        expiresAt: null,
+      });
+
       beforeEach(() => {
         getSignedUrl.mockReset().mockResolvedValue('https://storage.example.invalid/signed');
         db.dealFile.findFirst = vi
           .fn()
-          .mockResolvedValue({ id: 'f1', url: '/documents/doc-1', opportunityId: OPP });
-        db.caseDocument = {
-          findFirst: vi.fn().mockResolvedValue({ id: 'doc-1', storageKey: 'tenant/abc123' }),
-        };
+          .mockResolvedValue({ id: 'f1', url: `/documents/${DOC}`, opportunityId: OPP });
+        stored();
       });
 
       it('gives a Starter tenant (no LEGAL module) a signed link to its deal file', async () => {
@@ -548,11 +608,53 @@ describe('opportunity deal actions (PG-074)', () => {
         await caller.fileUrl({ opportunityId: OPP, fileId: FILE });
 
         expect(db.dealFile.findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: FILE, opportunityId: OPP, tenantId: TENANT } })
+          expect.objectContaining({
+            where: {
+              id: FILE,
+              opportunityId: OPP,
+              tenantId: TENANT,
+              // a file of a deleted deal is gone with it
+              opportunity: { deletedAt: null },
+            },
+          })
         );
         expect(db.caseDocument.findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: 'doc-1', tenantId: TENANT } })
+          expect.objectContaining({ where: { id: DOC, tenantId: TENANT }, include: { acl: true } })
         );
+      });
+
+      it('lets the creator of the document open it without an access entry', async () => {
+        starterPlan();
+        stored(USER, []);
+        await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).resolves.toMatchObject({
+          url: 'https://storage.example.invalid/signed',
+        });
+      });
+
+      it.each([
+        ['no access entry', []],
+        ['an entry that is not VIEW or above', [viewGrant('NONE')]],
+        ['an entry for another user', [viewGrant('ADMIN', TEST_UUIDS.contact1)]],
+      ])('denies a tenant member with %s, and signs nothing', async (_name, acl) => {
+        starterPlan();
+        stored(OTHER, acl as never);
+        await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect(getSignedUrl).not.toHaveBeenCalled();
+      });
+
+      it('answers NOT_FOUND for a file of a soft-deleted deal, and signs nothing', async () => {
+        starterPlan();
+        // the lookup filters on the deal's deletedAt, so a deleted deal matches no file
+        db.dealFile.findFirst.mockResolvedValue(null);
+        await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+        });
+        expect(db.dealFile.findFirst.mock.calls[0][0].where).toMatchObject({
+          opportunity: { deletedAt: null },
+        });
+        expect(getSignedUrl).not.toHaveBeenCalled();
       });
 
       it('answers NOT_FOUND for a file that is not attached to this deal', async () => {

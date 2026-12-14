@@ -8,7 +8,8 @@
 
 import { TRPCError } from '@trpc/server';
 import type { IngestionOrchestrator } from '@intelliflow/application';
-import type { RepositoryTransaction } from '@intelliflow/domain';
+import { AccessLevel, type RepositoryTransaction } from '@intelliflow/domain';
+import { PrismaCaseDocumentRepository } from '@intelliflow/adapters';
 import {
   dealActionSchema,
   addDealProductSchema,
@@ -23,6 +24,7 @@ import { getTenantContext } from '../../security/tenant-context';
 import { getAuditLogger } from '../../security/audit-logger';
 import type { Context } from '../../context';
 import type { Container } from '../../container';
+import { assertDocumentAccess } from '../documents/document-access';
 import { enqueueDocumentProcessing } from '../documents/upload.router';
 import { loadDocumentAutomation, normalizeFilename } from '../legal/document-automation';
 import {
@@ -106,12 +108,20 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
     data: { archivedAt },
   });
   if (count === 0) {
-    // Lost the race, or the deal was deleted: answer with what is stored now.
+    // Lost the race, or the deal was deleted: look at what is stored now.
     const current = await prismaWithTenant.opportunity.findFirst({
       where,
       select: { id: true, archivedAt: true },
     });
     if (!current) throw notFound(id);
+    // Success only when the stored state is the one asked for. If other requests changed it
+    // again (archived then unarchived), say so instead of reporting a state the deal is not in.
+    if ((current.archivedAt === null) !== (archivedAt === null)) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'The deal was changed by someone else, try again',
+      });
+    }
     return { id, archivedAt: current.archivedAt };
   }
 
@@ -258,17 +268,25 @@ export const dealActionProcedures = {
     const missing = () => new TRPCError({ code: 'NOT_FOUND', message: 'File not found' });
 
     const file = await prismaWithTenant.dealFile.findFirst({
-      where: { id: input.fileId, opportunityId: input.opportunityId, tenantId: tenant.tenantId },
+      where: {
+        id: input.fileId,
+        opportunityId: input.opportunityId,
+        tenantId: tenant.tenantId,
+        // a deleted deal takes its files out of reach
+        opportunity: { deletedAt: null },
+      },
       select: { id: true, url: true },
     });
     const documentId = file?.url ? STORED_DOCUMENT_LINK.exec(file.url)?.[1] : undefined;
     if (!documentId) throw missing();
 
-    const document = await prismaWithTenant.caseDocument.findFirst({
-      where: { id: documentId, tenantId: tenant.tenantId },
-      select: { id: true, storageKey: true },
-    });
+    const document = await new PrismaCaseDocumentRepository(prismaWithTenant as never).findById(
+      documentId,
+      tenant.tenantId
+    );
     if (!document) throw missing();
+    // The same per-document check as the legal download: VIEW on the access list, or the creator.
+    assertDocumentAccess(document, tenant.userId, AccessLevel.VIEW);
 
     const { storageService } = ctx.container!.get<Container['adapters']>('adapters');
     const url = await storageService.getSignedUrl(document.storageKey, FILE_LINK_SECONDS);

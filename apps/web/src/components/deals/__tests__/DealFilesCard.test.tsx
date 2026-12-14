@@ -9,7 +9,6 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 const mockMutate = vi.fn();
 const mockInvalidateFiles = vi.fn();
 const mockToast = vi.fn();
-const mockFetchFileUrl = vi.fn();
 let capturedConfig: {
   onSuccess?: () => unknown;
   onError?: (err: { message: string }) => void;
@@ -34,12 +33,7 @@ vi.mock('@/lib/api', () => ({
         },
       },
     },
-    useUtils: () => ({
-      opportunity: {
-        listFiles: { invalidate: mockInvalidateFiles },
-        fileUrl: { fetch: mockFetchFileUrl },
-      },
-    }),
+    useUtils: () => ({ opportunity: { listFiles: { invalidate: mockInvalidateFiles } } }),
   },
 }));
 
@@ -103,7 +97,7 @@ describe('DealFilesCard', () => {
     uploadedAt: '2026-12-01T10:00:00.000Z',
   };
 
-  it('lists each stored file with its size and an Open button', () => {
+  it('lists each stored file with its size and an Open link', () => {
     filesQuery.data = [
       storedFile,
       {
@@ -117,43 +111,24 @@ describe('DealFilesCard', () => {
     render(<DealFilesCard dealId="deal-1" />);
     expect(screen.getByText('proposal.pdf')).toBeInTheDocument();
     expect(screen.getByText(/2\.4 MB/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Open proposal\.pdf/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Open proposal\.pdf/ })).toBeInTheDocument();
     // A file with no stored address is listed but has nothing to open.
     expect(screen.getByText('notes.txt')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Open notes\.txt/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /Open notes\.txt/ })).toBeNull();
   });
 
-  it('opens a file through the deal-scoped link, not the LEGAL document page', async () => {
+  it('opens a file with a real link to the deal-scoped endpoint, not a script-opened tab', () => {
     filesQuery.data = [storedFile];
-    mockFetchFileUrl.mockResolvedValue({ url: 'https://storage.example.invalid/signed' });
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     render(<DealFilesCard dealId="deal-1" />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Open proposal\.pdf/ }));
+    const link = screen.getByRole('link', { name: /Open proposal\.pdf/ });
 
-    await waitFor(() => expect(open).toHaveBeenCalled());
-    expect(mockFetchFileUrl).toHaveBeenCalledWith({ opportunityId: 'deal-1', fileId: 'f1' });
-    expect(open).toHaveBeenCalledWith(
-      'https://storage.example.invalid/signed',
-      '_blank',
-      'noopener,noreferrer'
-    );
-    expect(screen.queryByRole('link')).toBeNull();
-    open.mockRestore();
-  });
-
-  it('says so when the file link cannot be made', async () => {
-    filesQuery.data = [storedFile];
-    mockFetchFileUrl.mockRejectedValue(new Error('File not found'));
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    render(<DealFilesCard dealId="deal-1" />);
-
-    fireEvent.click(screen.getByRole('button', { name: /Open proposal\.pdf/ }));
-
-    await waitFor(() => expect(mockToast).toHaveBeenCalled());
-    expect(mockToast).toHaveBeenCalledWith(
-      expect.objectContaining({ variant: 'destructive', title: 'Could not open the file' })
-    );
+    // a plain link keeps the click's user activation: no pop-up blocker, nothing to await
+    expect(link).toHaveAttribute('href', '/api/deals/deal-1/files/f1');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    fireEvent.click(link);
     expect(open).not.toHaveBeenCalled();
     open.mockRestore();
   });
