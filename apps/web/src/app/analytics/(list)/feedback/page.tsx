@@ -77,7 +77,8 @@ export default function FeedbackAnalyticsPage() {
     [period, surveyTab, now]
   );
 
-  const { data, isLoading, isError: summaryFailed } = useFeedbackSurveyDashboard(filters);
+  const summary = useFeedbackSurveyDashboard(filters);
+  const { data, isLoading, isError: summaryFailed } = summary;
   // The written answers have their own query (the same one RecentComments reads, so one request).
   // The page-wide empty message waits for both: an answer with a comment is never hidden because the
   // score summary has nothing to chart.
@@ -164,7 +165,7 @@ export default function FeedbackAnalyticsPage() {
     // are still loading (or only the previous filters' result is on screen) a skeleton shows, and
     // a failed request shows a retry instead of a false empty page.
     const failed = summaryFailed || comments.isError;
-    const settled = comments.isSuccess && !comments.isPlaceholderData;
+    const settled = comments.isSuccess && !comments.isPlaceholderData && !summary.isPlaceholderData;
     let body: ReactNode;
     if (hasComments) {
       body = <RecentComments filters={filters} />;
@@ -176,7 +177,11 @@ export default function FeedbackAnalyticsPage() {
           </p>
           <button
             type="button"
-            onClick={() => comments.refetch()}
+            onClick={() => {
+              // Whichever request failed is asked again.
+              if (summaryFailed) summary.refetch();
+              if (comments.isError) comments.refetch();
+            }}
             className="rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-accent"
           >
             Try again

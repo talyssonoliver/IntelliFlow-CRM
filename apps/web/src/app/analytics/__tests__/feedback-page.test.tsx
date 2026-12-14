@@ -41,6 +41,9 @@ vi.mock('recharts', () => ({
 const mockDashboardData = {
   data: undefined as unknown,
   isLoading: false,
+  isError: false,
+  isPlaceholderData: false,
+  refetch: vi.fn(),
 };
 
 const dashboardFilters: unknown[] = [];
@@ -88,6 +91,8 @@ describe('FeedbackAnalyticsPage', () => {
     vi.resetAllMocks();
     mockDashboardData.data = undefined;
     mockDashboardData.isLoading = false;
+    mockDashboardData.isError = false;
+    mockDashboardData.isPlaceholderData = false;
     mockComments.data = [];
     mockComments.isLoading = false;
     mockComments.isSuccess = true;
@@ -196,6 +201,24 @@ describe('FeedbackAnalyticsPage', () => {
     mockComments.isPlaceholderData = true;
     render(<FeedbackAnalyticsPage />);
     expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+  });
+
+  it('does not say there are no responses while the summary is placeholder data for old filters', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockDashboardData.isPlaceholderData = true;
+    render(<FeedbackAnalyticsPage />);
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+  });
+
+  it('Try again refetches the summary when only the summary failed', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockDashboardData.isError = true;
+    const commentsRefetch = vi.fn();
+    mockComments.refetch = commentsRefetch;
+    render(<FeedbackAnalyticsPage />);
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    expect(mockDashboardData.refetch).toHaveBeenCalledOnce();
+    expect(commentsRefetch).not.toHaveBeenCalled();
   });
 
   it('shows an error with a retry, not the empty message, when the comments request failed', () => {
