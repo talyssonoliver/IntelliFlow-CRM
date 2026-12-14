@@ -34,6 +34,8 @@ contacts|Contact|Contacts (people), their company link, status and tags.
 accounts|Account|Accounts (companies): industry, size, region, tags and parent account.
 deals|Opportunity|Deals (opportunities): value, stage, probability, expected and actual close dates.
 deal_products|DealProduct|Line items (products) on each deal.
+forecast_snapshots|ForecastSnapshot|Daily forecast snapshots: per month and owner (owner empty = the whole workspace), the weighted forecast and the committed value as they were that day.
+forecast_adjustments|ForecastAdjustment|Manual forecast adjustments: the month, the value a manager set, the reason and who recorded it.
 tasks|Task|Tasks with owner, assignee, due date, status and the lead, contact or deal they belong to.
 case_tasks|CaseTask|Tasks that belong to a case.
 lead_notes|LeadNote|Notes written on leads.
