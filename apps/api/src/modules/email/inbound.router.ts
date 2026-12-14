@@ -14,7 +14,7 @@
  * @artifact apps/api/src/modules/email/inbound.router.ts
  */
 
-import { Prisma, type MailScope } from '@intelliflow/db';
+import { Prisma } from '@intelliflow/db';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { timingSafeEqual } from 'node:crypto';
@@ -233,26 +233,41 @@ function parseRecipients(str: string): Array<{ address: string; name?: string }>
 // ============================================================================
 
 /**
- * The lead or contact page being read, for the visibility policy. The lead was already checked by
- * the caller (an invisible lead returned nothing); a contact is checked here with the same owner
- * scope. A contact the caller may not open still lists mail that is logged to a lead they can see,
- * through the id list, which is then cut to that contact before its cap.
+ * One page of mail plus its total, limited to what the caller may read (register #64).
+ *
+ * A lead or contact page reads the visibility (which includes who owns that lead or contact NOW,
+ * evaluated in SQL), the page and the total in ONE repeatable-read transaction: the owner and the
+ * mail come from a single snapshot, never from an earlier separate check, so a reassignment in
+ * between cannot leak the old owner a colleague's personal mail. The logged-mail id lookup is cut
+ * to that lead or contact before its cap.
  */
-async function historyScope(
+async function readVisiblePage(
   ctx: unknown,
-  input: { leadId?: string; contactId?: string }
-): Promise<MailScope> {
-  const scope: MailScope = {};
-  if (input.leadId) scope.visibleLeadId = input.leadId;
-  if (input.contactId) {
-    const contact = await (ctx as any).prisma.contact.findFirst({
-      where: createTenantWhereClause((ctx as any).tenant, { id: input.contactId }),
-      select: { id: true },
-    });
-    if (contact) scope.visibleContactId = input.contactId;
-    else scope.contactId = input.contactId;
-  }
-  return scope;
+  where: any,
+  input: { leadId?: string; contactId?: string; limit: number; offset: number }
+): Promise<[any[], number]> {
+  const read = async (db: any): Promise<[any[], number]> => {
+    const visible = await visibleMail(
+      ctx,
+      undefined,
+      { leadId: input.leadId, contactId: input.contactId },
+      db
+    );
+    const scoped = { ...where, AND: [...(where.AND ?? []), visible] };
+    return Promise.all([
+      db.emailRecord.findMany({
+        where: scoped,
+        include: { attachments: true },
+        orderBy: { createdAt: 'desc' },
+        take: input.limit,
+        skip: input.offset,
+      }),
+      db.emailRecord.count({ where: scoped }),
+    ]);
+  };
+  const prisma = (ctx as any).prisma;
+  if (!input.leadId && !input.contactId) return read(prisma);
+  return prisma.$transaction(read, { isolationLevel: 'RepeatableRead' });
 }
 
 function applyFolderFilter(where: any, folder: string, userId: string): void {
@@ -541,25 +556,8 @@ export const inboundEmailRouter = createTRPCRouter({
       // hasMore and the cursor all count the same rows (a page of only drafts cannot hide older mail).
       if (input.excludeFolders?.length) applyExcludeFolders(where, input.excludeFolders);
 
-      // Register #64: the rows AND the total only count mail this user may read. A lead or contact
-      // page the caller may open is visible by that fact alone (no id list, so no cap can drop mail
-      // before the history filter runs). Other lists still use the logged-mail id list, which is
-      // capped (LOGGED_PERSONAL_MAIL_ID_CAP, newest first, fails closed).
-      where.AND = [
-        ...(where.AND ?? []),
-        await visibleMail(ctx, undefined, await historyScope(ctx, input)),
-      ];
-
-      const [emails, total] = await Promise.all([
-        (ctx as any).prisma.emailRecord.findMany({
-          where,
-          include: { attachments: true },
-          orderBy: { createdAt: 'desc' },
-          take: input.limit,
-          skip: input.offset,
-        }),
-        (ctx as any).prisma.emailRecord.count({ where }),
-      ]);
+      // Register #64: the rows AND the total only count mail this user may read.
+      const [emails, total] = await readVisiblePage(ctx, where, input);
 
       // PG-084: with excludeFolders the database has already left those out and archived mail stays,
       // so the page is returned as read and paged by the rows returned.

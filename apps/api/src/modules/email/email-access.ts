@@ -56,8 +56,19 @@ export function emailViewerOf(ctx: unknown): MailViewer {
  * company mailbox and unowned inbound mail are the tenant's; drafts are the writer's. No admin
  * override. The policy itself is packages/db/src/email-visibility.ts.
  */
-export async function visibleMail(ctx: unknown, only?: readonly string[], scope?: MailScope) {
-  return visibleEmailWhere((ctx as { prisma: never }).prisma, emailViewerOf(ctx), only, scope);
+export async function visibleMail(
+  ctx: unknown,
+  only?: readonly string[],
+  scope?: MailScope,
+  /** The client to read through: a transaction, so the policy and the page share one snapshot. */
+  db?: unknown
+) {
+  return visibleEmailWhere(
+    (db ?? (ctx as { prisma: unknown }).prisma) as never,
+    emailViewerOf(ctx),
+    only,
+    scope
+  );
 }
 
 /**

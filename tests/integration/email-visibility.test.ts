@@ -411,6 +411,101 @@ describeDb('personal mail is private (register #64)', () => {
     await expect(log.logToContact({ emailId: ids.loggedToBobLead })).rejects.toThrow(/not found/i);
   });
 
+  it('a lead or contact history page re-reads the owner: a reassignment right after the router check leaks nothing', async () => {
+    const leadId = `${RUN}_lead_race`;
+    const contactId = `${RUN}_contact_race`;
+    await prisma.lead.create({
+      data: {
+        id: leadId,
+        tenantId,
+        ownerId: bob,
+        email: `race.${RUN}@x.example.invalid`,
+        firstName: 'R',
+        lastName: 'L',
+      },
+    });
+    await prisma.contact.create({
+      data: {
+        id: contactId,
+        tenantId,
+        ownerId: bob,
+        email: `racec.${RUN}@x.example.invalid`,
+        firstName: 'R',
+        lastName: 'C',
+      },
+    });
+    // Alice's PERSONAL mailbox mail, logged by Alice to Bob's lead and to Bob's contact.
+    const logged = async (over: Record<string, unknown>, metadata: Record<string, unknown>) =>
+      (
+        await prisma.emailRecord.create({
+          data: {
+            tenantId,
+            subject: `race ${RUN}`,
+            body: '<p>x</p>',
+            fromEmail: 'customer@customer.example.invalid',
+            toEmail: `alice.${RUN}@example.invalid`,
+            status: 'DELIVERED',
+            mailboxId: `${RUN}_mb_alice`,
+            metadata,
+            ...over,
+          },
+        })
+      ).id;
+    const leadMail = await logged({}, { leadId });
+    const contactMail = await logged({ contactId }, {});
+
+    // Bob's context whose lead CHECK (the router's own) reassigns the lead to Carol
+    // right after answering, as a concurrent edit would.
+    const racing = (model: 'lead') => {
+      const wrapped = new Proxy(prisma, {
+        get(target, prop, receiver) {
+          if (prop === model) {
+            return new Proxy((target as any)[model], {
+              get(m, name) {
+                if (name !== 'findFirst') return (m as any)[name].bind(m);
+                return async (args: unknown) => {
+                  const found = await (m as any).findFirst(args);
+                  await (m as any).update({
+                    where: { id: model === 'lead' ? leadId : contactId },
+                    data: { ownerId: carol },
+                  });
+                  return found;
+                };
+              },
+            });
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      return inboundEmailRouter.createCaller({
+        ...(ctxFor(bob) as object),
+        prisma: wrapped,
+      } as never);
+    };
+
+    try {
+      // Before any reassignment Bob owns both, so he reads the mail on both pages.
+      const before = await inbound(bob).listEmails({ leadId, limit: 20, offset: 0 });
+      expect(before.emails.map((e) => e.id)).toEqual([leadMail]);
+      const beforeContact = await inbound(bob).listEmails({ contactId, limit: 20, offset: 0 });
+      expect(beforeContact.emails.map((e) => e.id)).toEqual([contactMail]);
+
+      // The lead check passes for Bob, then the lead is Carol's: Bob gets nothing.
+      const leadPage = await racing('lead').listEmails({ leadId, limit: 20, offset: 0 });
+      expect(leadPage.emails).toEqual([]);
+      expect(leadPage.total).toBe(0);
+
+      // A contact page the same way: once the contact is Carol's, Bob's next read shows nothing.
+      await prisma.contact.update({ where: { id: contactId }, data: { ownerId: carol } });
+      const after = await inbound(bob).listEmails({ contactId, limit: 20, offset: 0 });
+      expect(after.emails).toEqual([]);
+      expect(after.total).toBe(0);
+    } finally {
+      await prisma.emailRecord.deleteMany({ where: { id: { in: [leadMail, contactMail] } } });
+    }
+  });
+
   it('the lead timeline entry of a logged mail follows the lead owner, in the feed and its counts', async () => {
     const entry = (leadId: string, title: string) =>
       prisma.leadActivity.create({

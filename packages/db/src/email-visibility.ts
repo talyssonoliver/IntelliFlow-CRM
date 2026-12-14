@@ -125,15 +125,18 @@ export async function loggedPersonalMailIds(
   /** Only these mail ids matter (a single-mail read): keeps the lookup, and the list, to them. */
   only?: readonly string[],
   /**
-   * A contact's page whose contact the viewer may NOT open: look up only the mail with that
-   * contactId (it can still be logged to a lead they see). The lookup is cut to that contact BEFORE
-   * the cap, so other people's mail cannot use the cap up. A visible lead or contact needs no id
-   * list at all: see `MailScope`.
+   * A lead or contact history page: only the mail logged to that lead (`metadata.leadId`) or
+   * with that contactId. The filter, the viewer's ownership of the lead or contact (the EXISTS in
+   * `loggedToVisibleSql`) and the cap are ONE statement, so the owner is read in the same snapshot
+   * as the mail, never trusted from an earlier check, and the cap cuts only that page's mail.
    */
-  scope?: { contactId?: string }
+  scope?: MailScope
 ): Promise<string[]> {
   if (only && only.length === 0) return [];
   const among = only ? Prisma.sql`AND e.id IN (${Prisma.join([...only])})` : Prisma.empty;
+  const ofLead = scope?.leadId
+    ? Prisma.sql`AND e.metadata ->> 'leadId' = ${scope.leadId}`
+    : Prisma.empty;
   const ofContact = scope?.contactId
     ? Prisma.sql`AND e."contactId" = ${scope.contactId}`
     : Prisma.empty;
@@ -147,6 +150,7 @@ export async function loggedPersonalMailIds(
         OR (e."mailboxId" IS NULL
             AND (e."userId" IS NOT NULL OR e.metadata ->> 'mailboxOwnerId' IS NOT NULL)))
       ${among}
+      ${ofLead}
       ${ofContact}
       AND ${logged}
     ORDER BY e."createdAt" DESC
@@ -159,12 +163,7 @@ export async function loggedPersonalMailIds(
  * mailbox rules apply, so a caller that cannot look it up fails CLOSED (logged personal mail of
  * others stays hidden). AND it into the caller's where: `{ tenantId, AND: [emailVisibilityWhere(..)] }`.
  */
-export function emailVisibilityWhere(
-  viewerUserId: string,
-  loggedIds: readonly string[] = [],
-  /** Extra "visible" rules, ORed with the mailbox rules (see `MailScope`). */
-  extraRules: readonly Record<string, unknown>[] = []
-) {
+export function emailVisibilityWhere(viewerUserId: string, loggedIds: readonly string[] = []) {
   const mailboxRules: Record<string, unknown>[] = [
     { mailbox: { is: { scope: 'TENANT' } } },
     { mailbox: { is: { scope: 'USER', userId: viewerUserId } } },
@@ -178,7 +177,6 @@ export function emailVisibilityWhere(
     { mailboxId: null, metadata: { path: ['mailboxOwnerId'], equals: viewerUserId } },
   ];
   if (loggedIds.length > 0) mailboxRules.push({ id: { in: [...loggedIds] } });
-  mailboxRules.push(...extraRules);
   return {
     AND: [
       {
@@ -280,18 +278,13 @@ export function isTeamVisibleEmail(row: TeamMailRow, ctx: TeamMailContext): bool
 }
 
 /**
- * The history page being read. The caller has ALREADY checked, with the same owner scope as the
- * lead and contact lists, that the viewer may open that lead or contact; the policy then needs no
- * id list: every mail logged to a person the viewer can open is visible, so the page filter alone
- * decides which mail is read and no cap can drop any of it (the cap used to cut the viewer's
- * newest mail of EVERY lead before the lead or contact filter ran).
+ * The lead or contact history page being read. It only NARROWS the id lookup (see
+ * `loggedPersonalMailIds`): who may read the mail is decided in that same SQL statement, from the
+ * lead's or contact's CURRENT owner, never from a check the caller made earlier (an owner change
+ * between that check and the read would otherwise leak the old owner a colleague's mail).
  */
 export interface MailScope {
-  /** A lead the viewer may open (the page lists the mail logged to it). */
-  visibleLeadId?: string;
-  /** A contact the viewer may open (the page lists the mail logged to it). */
-  visibleContactId?: string;
-  /** A contact the viewer may NOT open: only the id lookup is cut to it (see loggedPersonalMailIds). */
+  leadId?: string;
   contactId?: string;
 }
 
@@ -302,17 +295,7 @@ export async function visibleEmailWhere(
   only?: readonly string[],
   scope?: MailScope
 ) {
-  const people: Record<string, unknown>[] = [];
-  if (scope?.visibleLeadId) {
-    people.push({ metadata: { path: ['leadId'], equals: scope.visibleLeadId } });
-  }
-  if (scope?.visibleContactId) people.push({ contactId: scope.visibleContactId });
-  if (people.length > 0 && !only) return emailVisibilityWhere(viewer.userId, [], people);
-  return emailVisibilityWhere(
-    viewer.userId,
-    await loggedPersonalMailIds(db, viewer, only, scope),
-    people
-  );
+  return emailVisibilityWhere(viewer.userId, await loggedPersonalMailIds(db, viewer, only, scope));
 }
 
 /**

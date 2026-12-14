@@ -107,46 +107,52 @@ describe('visibleEmailWhere for a lead or contact history page', () => {
     return { seen, db };
   };
   const viewer = { tenantId: 'T', userId: 'U' };
-  const rules = (where: unknown) => (where as { AND: { OR?: unknown[] }[] }).AND[1].OR!;
+  const sqlOf = (q: { strings: string[] }) => q.strings.join(' ');
 
-  it('makes mail logged to a lead the viewer may open visible without any id list or cap', async () => {
+  it('cuts the lookup to the lead BEFORE the cap, so other leads cannot use the cap up', async () => {
     const { seen, db } = capture();
-    const where = await visibleEmailWhere(db as never, viewer, undefined, {
-      visibleLeadId: 'lead-1',
-    });
-    expect(seen).toHaveLength(0);
-    expect(rules(where)).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
-  });
-
-  it('does the same for a contact the viewer may open', async () => {
-    const { seen, db } = capture();
-    const where = await visibleEmailWhere(db as never, viewer, undefined, {
-      visibleContactId: 'c-1',
-    });
-    expect(seen).toHaveLength(0);
-    expect(rules(where)).toContainEqual({ contactId: 'c-1' });
-  });
-
-  it('cuts the id lookup to a contact the viewer may not open BEFORE its cap', async () => {
-    const { seen, db } = capture();
-    await visibleEmailWhere(db as never, viewer, undefined, { contactId: 'c-9' });
+    await visibleEmailWhere(db as never, viewer, undefined, { leadId: 'lead-1' });
     expect(seen).toHaveLength(1);
-    expect(seen[0].values).toContain('c-9');
-    const sql = seen[0].strings.join(' ');
-    expect(sql).toContain('e."contactId" =');
+    expect(seen[0].values).toContain('lead-1');
+    const sql = sqlOf(seen[0]);
+    expect(sql).toContain("e.metadata ->> 'leadId' =");
+    expect(sql.indexOf("e.metadata ->> 'leadId' =")).toBeLessThan(sql.indexOf('LIMIT'));
+  });
+
+  it('does the same for a contact', async () => {
+    const { seen, db } = capture();
+    await visibleEmailWhere(db as never, viewer, undefined, { contactId: 'c-1' });
+    const sql = sqlOf(seen[0]);
+    expect(seen[0].values).toContain('c-1');
     expect(sql.indexOf('e."contactId" =')).toBeLessThan(sql.indexOf('LIMIT'));
   });
 
-  it('adds no contact condition to the unscoped lookup', async () => {
+  it('reads who owns the lead or contact in the SAME statement, never from an earlier check', async () => {
     const { seen, db } = capture();
-    await loggedPersonalMailIds(db as never, viewer);
-    expect(seen[0].strings.join(' ')).not.toContain('e."contactId" =');
+    await visibleEmailWhere(db as never, { ...viewer, role: 'SALES_REP' }, undefined, {
+      leadId: 'lead-1',
+    });
+    expect(seen).toHaveLength(1);
+    const sql = sqlOf(seen[0]);
+    // The ownership EXISTS over leads and contacts is part of that one query.
+    expect(sql).toContain('FROM leads l');
+    expect(sql).toContain('l."ownerId" =');
+    expect(sql).toContain('FROM contacts c');
+    // And the result is only ids from that statement: no rule that trusts the caller's lead check.
+    const rules = (
+      (await visibleEmailWhere(db as never, viewer, undefined, { leadId: 'lead-1' })) as {
+        AND: { OR?: unknown[] }[];
+      }
+    ).AND[1].OR!;
+    expect(JSON.stringify(rules)).not.toContain('"leadId"');
+    expect(JSON.stringify(rules)).toContain('"id":{"in":["m1"]}');
   });
 
-  it('still looks mail up by id for a single-mail read, whatever the scope', async () => {
+  it('adds no lead or contact condition to the unscoped lookup', async () => {
     const { seen, db } = capture();
-    await visibleEmailWhere(db as never, viewer, ['m1'], { visibleLeadId: 'lead-1' });
-    expect(seen).toHaveLength(1);
+    await loggedPersonalMailIds(db as never, viewer);
+    expect(sqlOf(seen[0])).not.toContain("e.metadata ->> 'leadId' =");
+    expect(sqlOf(seen[0])).not.toContain('e."contactId" =');
   });
 });
 
