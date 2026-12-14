@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-14T12:54:03.265Z",
+  "timestamp": "2026-12-14T16:48:51.544Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -3524,8 +3524,8 @@
     "total_schemas": 703,
     "by_complexity": {
       "complex": 39,
-      "moderate": 27,
-      "simple": 11
+      "moderate": 28,
+      "simple": 10
     },
     "validators": [
       {
@@ -3940,7 +3940,7 @@
         "name": "calendar-connection",
         "file": "calendar-connection.ts",
         "schemas": 1,
-        "complexity": "simple"
+        "complexity": "moderate"
       },
       {
         "name": "activity-text",

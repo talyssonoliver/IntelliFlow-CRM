@@ -26,25 +26,44 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 describeDb('a mailbox connect activates its Google grant under the account lock', () => {
   const run = randomUUID().slice(0, 8);
   const tenantId = `grantlock-${run}`;
+  const otherTenantId = `grantlock2-${run}`;
   const key = randomBytes(32);
   let plain: PrismaClient;
   let encrypted: PrismaClient;
   let seq = 0;
 
-  const googleFor = (sub: string, address: string) => ({
-    clientId: 'client-id-placeholder',
-    authorizationUrl: vi.fn(),
-    exchangeCode: vi.fn(async () => ({
-      accessToken: 'at',
-      refreshToken: ['mail', 'token', sub].join('-'),
-      expiresAt: new Date(Date.now() + 3_600_000),
-      scopes: SCOPES,
-    })),
-    accountAddress: vi.fn(async () => address),
-    accountSubject: vi.fn(async () => sub),
-    revoke: vi.fn(async () => undefined),
-    refresh: vi.fn(),
-  });
+  /**
+   * A Google client for one account. Like Google, it refuses (invalid_grant) to refresh a token that
+   * was revoked; `afterExchange` runs after the code was exchanged, before the connect goes on.
+   */
+  const googleFor = (
+    sub: string | null,
+    address: string,
+    afterExchange?: (token: string) => Promise<void>
+  ) => {
+    const revoked = new Set<string>();
+    const token = ['mail', 'token', sub ?? address].join('-');
+    return {
+      clientId: 'client-id-placeholder',
+      authorizationUrl: vi.fn(),
+      exchangeCode: vi.fn(async () => {
+        await afterExchange?.(token);
+        return {
+          accessToken: 'at',
+          refreshToken: token,
+          expiresAt: new Date(Date.now() + 3_600_000),
+          scopes: SCOPES,
+        };
+      }),
+      accountAddress: vi.fn(async () => address),
+      accountSubject: vi.fn(async () => sub),
+      revoke: vi.fn(async (t: string) => void revoked.add(t)),
+      refresh: vi.fn(async (t: string) => {
+        if (revoked.has(t)) throw new Error('invalid_grant');
+        return { accessToken: 'at', expiresAt: new Date(Date.now() + 3_600_000) };
+      }),
+    };
+  };
 
   /** The mailbox row's write (create or update), with `before` run once just ahead of it. */
   function hooked(before: () => Promise<void>) {
@@ -86,18 +105,25 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
     });
   }
 
-  async function addUser() {
-    const userId = `${tenantId}-u-${++seq}`;
-    await plain.user.create({ data: { id: userId, tenantId, email: `${userId}@example.invalid` } });
+  async function addUser(tenant = tenantId) {
+    const userId = `${tenant}-u-${++seq}`;
+    await plain.user.create({
+      data: { id: userId, tenantId: tenant, email: `${userId}@example.invalid` },
+    });
     return userId;
   }
 
   /** Starts a mailbox connect for `userId` and returns the call's promise. */
-  async function connectMailbox(userId: string, google: ReturnType<typeof googleFor>, db: unknown) {
+  async function connectMailbox(
+    userId: string,
+    google: ReturnType<typeof googleFor>,
+    db: unknown,
+    tenant = tenantId
+  ) {
     const state = `gm.${randomBytes(32).toString('base64url')}`;
     await encrypted.emailOAuthState.create({
       data: {
-        tenantId,
+        tenantId: tenant,
         userId,
         scope: 'USER',
         provider: 'GMAIL',
@@ -109,12 +135,18 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
     const ctx = {
       prisma: db,
       prismaWithTenant: db,
-      tenant: { tenantId, tenantType: 'user', userId, role: 'USER', canAccessAllTenantData: false },
+      tenant: {
+        tenantId: tenant,
+        tenantType: 'user',
+        userId,
+        role: 'USER',
+        canAccessAllTenantData: false,
+      },
       user: {
         userId,
         email: `${userId}@example.invalid`,
         role: 'USER',
-        tenantId,
+        tenantId: tenant,
         emailVerified: true,
       },
       container: {},
@@ -143,15 +175,19 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
       adapter: new PrismaPg({ connectionString: DB_URL }),
     }).$extends(fieldEncryptionExtension({ key })) as unknown as PrismaClient;
     await plain.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
+    await plain.tenant.create({
+      data: { id: otherTenantId, name: otherTenantId, slug: otherTenantId },
+    });
   });
 
   afterAll(async () => {
-    await plain.emailOAuthState.deleteMany({ where: { tenantId } });
-    await plain.emailMailbox.deleteMany({ where: { tenantId } });
-    await plain.calendarConnection.deleteMany({ where: { tenantId } });
-    await plain.providerConnection.deleteMany({ where: { tenantId } });
-    await plain.user.deleteMany({ where: { tenantId } });
-    await plain.tenant.deleteMany({ where: { id: tenantId } });
+    const ids = [tenantId, otherTenantId];
+    await plain.emailOAuthState.deleteMany({ where: { tenantId: { in: ids } } });
+    await plain.emailMailbox.deleteMany({ where: { tenantId: { in: ids } } });
+    await plain.calendarConnection.deleteMany({ where: { tenantId: { in: ids } } });
+    await plain.providerConnection.deleteMany({ where: { tenantId: { in: ids } } });
+    await plain.user.deleteMany({ where: { tenantId: { in: ids } } });
+    await plain.tenant.deleteMany({ where: { id: { in: ids } } });
     await plain.$disconnect();
     vi.unstubAllEnvs();
   });
@@ -211,5 +247,87 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
     await Promise.all([revoking, connected]);
 
     expect(events).toEqual(['revoked', 'mailbox-write']);
+  });
+  it('MEDIUM tenant-scoped-lock-for-shared-grant: another tenant of the same account waits for the revoke too', async () => {
+    const userId = await addUser(otherTenantId);
+    const sub = `sub-x-${run}`;
+    const address = `x-${run}@example.invalid`;
+    const google = googleFor(sub, address);
+    const events: string[] = [];
+    let started: () => void = () => undefined;
+    const inRevoke = new Promise<void>((resolve) => (started = resolve));
+    // Tenant A's revoke of this Google account holds the lock for a while.
+    const revoking = revokeGoogleGrantUnlessInUse(
+      encrypted,
+      tenantId,
+      { providerAccountId: sub, accountAddress: address },
+      async () => {
+        started();
+        await pause(600);
+        events.push('revoked');
+      }
+    );
+    await inRevoke;
+
+    // Tenant B connects the same Google account (the OAuth client is shared by every tenant).
+    const connected = connectMailbox(
+      userId,
+      google,
+      hooked(async () => void events.push('mailbox-write')),
+      otherTenantId
+    );
+    await Promise.all([revoking, connected]);
+
+    expect(events).toEqual(['revoked', 'mailbox-write']);
+  });
+
+  it('MEDIUM missing-subject-bypasses-grant-lock: a connect Google gave no account id for still waits for the revoke', async () => {
+    const userId = await addUser();
+    const address = `nosub-${run}@example.invalid`;
+    const google = googleFor(null, address);
+    const events: string[] = [];
+    let started: () => void = () => undefined;
+    const inRevoke = new Promise<void>((resolve) => (started = resolve));
+    // The revoke knows the id (from a calendar credential); the connect knows only the address.
+    const revoking = revokeGoogleGrantUnlessInUse(
+      encrypted,
+      tenantId,
+      { providerAccountId: `sub-nosub-${run}`, accountAddress: address },
+      async () => {
+        started();
+        await pause(600);
+        events.push('revoked');
+      }
+    );
+    await inRevoke;
+
+    const connected = connectMailbox(
+      userId,
+      google,
+      hooked(async () => void events.push('mailbox-write'))
+    );
+    await Promise.all([revoking, connected]);
+
+    expect(events).toEqual(['revoked', 'mailbox-write']);
+  });
+
+  it('MEDIUM grant-revoked-before-activation: a token revoked after the exchange is never stored as active', async () => {
+    const userId = await addUser();
+    const sub = `sub-late-${run}`;
+    const address = `late-${run}@example.invalid`;
+    // A disconnect of the same account finds no other holder and revokes, after the code was exchanged
+    // and before this connect reaches its write.
+    const google: ReturnType<typeof googleFor> = googleFor(sub, address, async (token) => {
+      await revokeGoogleGrantUnlessInUse(
+        encrypted,
+        tenantId,
+        { providerAccountId: sub, accountAddress: address },
+        () => google.revoke(token)
+      );
+    });
+
+    await expect(connectMailbox(userId, google, encrypted)).rejects.toThrow(/AUTH_FAILED/);
+
+    expect(await plain.emailMailbox.count({ where: { tenantId, userId } })).toBe(0);
   });
 });

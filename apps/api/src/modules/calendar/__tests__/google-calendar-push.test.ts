@@ -19,7 +19,11 @@ vi.mock('../../email/mailbox-transport', () => ({
 }));
 import { runCalendarSync } from '../google-calendar-sync';
 import { eventIdFor, pushChanges } from '../google-calendar-push';
-import { CalendarEventNotFoundError, CalendarRateLimitError } from '@intelliflow/application';
+import {
+  CalendarEventNotFoundError,
+  CalendarRateLimitError,
+  CalendarSyncError,
+} from '@intelliflow/application';
 import { newReport } from '../google-calendar-links';
 import { Result } from '@intelliflow/domain';
 import {
@@ -161,6 +165,28 @@ describe('Aurora to Google: an appointment becomes an event', () => {
     await h.nextRound(sync);
     expect(h.links()[0]).toMatchObject({ pending: false, pushAttempts: 0, nextPushAt: null });
     expect(h.google.events.size).toBe(1);
+  });
+
+  it('hands the gateway an ownership check for every write, and an abandoned write is a lost round, not a failure', async () => {
+    const sync = h.setup({ appointment: [appointmentRow()] });
+    const seen: unknown[] = [];
+    const create = h.google.createEvent.bind(h.google);
+    h.google.createEvent = async (...args: Parameters<typeof create>) => {
+      seen.push(args[3]?.guard);
+      // What the adapter answers when the guard said no before a retry (the connection changed hands).
+      return Result.fail(
+        Object.assign(new CalendarSyncError('google', 'abandoned'), {
+          code: 'CALENDAR_WRITE_ABANDONED',
+        })
+      );
+    };
+
+    const report = await runCalendarSync(sync);
+
+    expect(typeof seen[0]).toBe('function');
+    expect(report).toMatchObject({ failures: 0, itemFailures: 0, mailboxesSynced: 0 });
+    // Nothing recorded against the link: the new owner decides what happens to it.
+    expect(h.links()[0]).toMatchObject({ pending: true, pushAttempts: 0 });
   });
 
   it('does not let refused items hold up the ones behind them', async () => {

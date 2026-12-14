@@ -183,7 +183,7 @@ describe('connect starts with its own consent', () => {
     expect(url).toContain('consent');
     const [args] = google.authorizationUrl.mock.calls[0] as unknown as [Record<string, unknown>];
     expect(args).toMatchObject({ calendarOnly: true });
-    expect(String(args.state).startsWith('cal_')).toBe(true);
+    expect(String(args.state).startsWith('cal.')).toBe(true);
     const row = (prismaMock.calendarOAuthState.create as any).mock.calls[0][0].data;
     expect(row).toMatchObject({ tenantId: TEST_UUIDS.tenant, userId: TEST_UUIDS.user1 });
     // Only the hash of the state is stored, and the mail flow's table is never touched.
@@ -255,7 +255,34 @@ describe('connect completes for a user of any mail provider', () => {
 
     await complete();
 
-    expect(order.slice(0, 3)).toEqual(['lock', 'lock', 'read']);
+    // The user's lock, then the account's two grant keys (its id and its address), then the read.
+    expect(order.slice(0, 4)).toEqual(['lock', 'lock', 'lock', 'read']);
+  });
+
+  it('stores nothing when Google no longer accepts the token it was just given (revoked while connecting)', async () => {
+    google.refresh.mockRejectedValue(new Error('invalid_grant'));
+
+    await expect(complete()).rejects.toThrow(/AUTH_FAILED/);
+
+    expect(prismaMock.providerConnection.create).not.toHaveBeenCalled();
+    expect(prismaMock.providerConnection.update).not.toHaveBeenCalled();
+    expect(prismaMock.calendarConnection.create).not.toHaveBeenCalled();
+    expect(prismaMock.calendarConnection.update).not.toHaveBeenCalled();
+  });
+
+  it('asks Google about the token under the locks, before it writes the credential', async () => {
+    const order: string[] = [];
+    (prismaMock.$executeRaw as any).mockImplementation(async () => void order.push('lock'));
+    google.refresh.mockImplementation(async () => void order.push('validate'));
+    (prismaMock.providerConnection.create as any).mockImplementation(async () => {
+      order.push('write');
+      return credentialRow();
+    });
+
+    await complete();
+
+    expect(order.filter((o) => o !== 'lock')).toEqual(['validate', 'write']);
+    expect(order.lastIndexOf('lock')).toBeLessThan(order.indexOf('validate'));
   });
 
   it('replaces a credential whose token cannot be decrypted, without decrypting it', async () => {

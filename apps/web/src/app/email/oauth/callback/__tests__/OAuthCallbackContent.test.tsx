@@ -50,7 +50,9 @@ beforeEach(() => {
 });
 
 describe('the calendar sign-in returns to the same page (INT-02)', () => {
-  const CAL_STATE = 'cal_' + 's'.repeat(43);
+  const CAL_STATE = 'cal.' + 's'.repeat(43);
+  // Issued before the dot was added to the prefix: still recognised while in flight.
+  const LEGACY_CAL_STATE = 'cal_' + 's'.repeat(43);
 
   it('completes the calendar connection, never the mailbox, and returns to Calendar settings', async () => {
     renderAt(`code=${CODE}&state=${CAL_STATE}`);
@@ -74,6 +76,49 @@ describe('the calendar sign-in returns to the same page (INT-02)', () => {
       expect(nav.replace).toHaveBeenCalledWith('/calendar/calendar-settings?calendar=denied')
     );
     expect(completeCalendar.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('still completes a calendar sign-in whose state was issued with the old prefix', async () => {
+    renderAt(`code=${CODE}&state=${LEGACY_CAL_STATE}`);
+
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/calendar/calendar-settings?calendar=connected')
+    );
+    expect(complete.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('LOW oauth-state-prefix-collision: a mailbox state that happens to start with cal_ is a mailbox state', async () => {
+    // A random base64url state of 43 characters can start with "cal_"; only a calendar state is longer.
+    const collides = 'cal_' + 's'.repeat(39);
+    sessionStorage.setItem(oauthProviderKey(collides), 'MICROSOFT');
+
+    renderAt(`code=${CODE}&state=${collides}`);
+
+    await waitFor(() =>
+      expect(complete.mutateAsync).toHaveBeenCalledWith({
+        provider: 'MICROSOFT',
+        code: CODE,
+        state: collides,
+      })
+    );
+    expect(completeCalendar.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('LOW oauth-error-reported-as-cancellation: a provider error other than access_denied is a failure', async () => {
+    renderAt(`error=temporarily_unavailable&state=${CAL_STATE}`);
+
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/calendar/calendar-settings?calendar=failed')
+    );
+    expect(completeCalendar.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('LOW oauth-error-reported-as-cancellation: a return without a code is a failure, not a cancellation', async () => {
+    renderAt(`state=${CAL_STATE}`);
+
+    await waitFor(() =>
+      expect(nav.replace).toHaveBeenCalledWith('/calendar/calendar-settings?calendar=failed')
+    );
   });
 
   it('names the allowlist when it refuses the account, and any other failure plainly', async () => {

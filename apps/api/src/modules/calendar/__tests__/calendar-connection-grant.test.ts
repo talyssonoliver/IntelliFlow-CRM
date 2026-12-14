@@ -3,7 +3,12 @@
  * given back only when nothing else in the tenant holds a token for the same account.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { googleGrantInUse, revokeGoogleGrantUnlessInUse } from '../calendar-connection-grant';
+import {
+  assertGrantTokenLive,
+  googleGrantInUse,
+  lockGoogleGrant,
+  revokeGoogleGrantUnlessInUse,
+} from '../calendar-connection-grant';
 
 /** `elsewhere` is what the cross-tenant SQL function answers; 'throws' makes the call fail. */
 const db = (mail = 0, calendar = 0, elsewhere: boolean | null | 'throws' = false) => {
@@ -182,5 +187,96 @@ describe('revokeGoogleGrantUnlessInUse', () => {
     });
 
     expect(await revokeGoogleGrantUnlessInUse(db(), 't1', ref, revoke)).toBe(false);
+  });
+});
+
+describe('the grant lock is one per Google account, whatever the tenant', () => {
+  const keysOf = async (account: {
+    providerAccountId?: string | null;
+    accountAddress?: string | null;
+  }) => {
+    const taken: string[] = [];
+    const tx = { $executeRaw: vi.fn(async (_s: unknown, key: string) => void taken.push(key)) };
+    await lockGoogleGrant(tx, account);
+    return taken;
+  };
+
+  it('names the account, never the tenant: two tenants of one account take the same keys', async () => {
+    const calls: string[][] = [];
+    for (const tenant of ['tenant-a', 'tenant-b']) {
+      const prisma = db();
+      const keys: string[] = [];
+      prisma.$executeRaw.mockImplementation(
+        async (_s: unknown, key: string) => void keys.push(key)
+      );
+      await revokeGoogleGrantUnlessInUse(
+        prisma,
+        tenant,
+        { providerAccountId: 'sub-1', accountAddress: 'A@x.example.invalid' },
+        async () => undefined
+      );
+      calls.push(keys);
+    }
+
+    expect(calls[0]).toHaveLength(2);
+    expect(calls[0]).toEqual(calls[1]);
+    expect(calls[0].join(' ')).not.toMatch(/tenant/);
+  });
+
+  it('an account known by address only meets one known by both, on the address', async () => {
+    const both = await keysOf({
+      providerAccountId: 'sub-1',
+      accountAddress: 'A@x.example.invalid',
+    });
+    const addressOnly = await keysOf({
+      providerAccountId: null,
+      accountAddress: ' a@X.example.invalid ',
+    });
+
+    expect(both.filter((k) => addressOnly.includes(k))).toHaveLength(1);
+  });
+
+  it('refuses to lock nothing: an account with neither an id nor an address', async () => {
+    await expect(keysOf({ providerAccountId: null, accountAddress: ' ' })).rejects.toThrow();
+  });
+});
+
+describe('a revoke request is bounded inside the lock', () => {
+  it('gives up at its deadline, keeps nothing revoked, and holds the transaction longer than the call', async () => {
+    vi.useFakeTimers();
+    try {
+      const prisma = db();
+      const never = () => new Promise<void>(() => undefined);
+      const pending = revokeGoogleGrantUnlessInUse(
+        prisma,
+        't1',
+        { providerAccountId: 'sub-1', accountAddress: 'a@x.example.invalid' },
+        never
+      );
+      await vi.advanceTimersByTimeAsync(10_001);
+
+      expect(await pending).toBe(false);
+      const options = prisma.$transaction.mock.calls[0][1] as { timeout: number };
+      expect(options.timeout).toBeGreaterThan(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('assertGrantTokenLive', () => {
+  it('passes when Google still accepts the token', async () => {
+    const refresh = vi.fn(async () => ({}));
+
+    await expect(assertGrantTokenLive({ refresh }, 'token-x')).resolves.toBeUndefined();
+    expect(refresh).toHaveBeenCalledWith('token-x', expect.any(Date));
+  });
+
+  it('refuses with a reconnect message when Google rejects it', async () => {
+    const refresh = vi.fn(async () => {
+      throw new Error('invalid_grant');
+    });
+
+    await expect(assertGrantTokenLive({ refresh }, 'token-x')).rejects.toThrow(/AUTH_FAILED/);
   });
 });

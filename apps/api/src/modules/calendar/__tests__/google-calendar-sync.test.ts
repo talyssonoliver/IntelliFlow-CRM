@@ -171,7 +171,8 @@ describe('the row changes, or there is no Google client', () => {
       Object.assign(new Error('gone'), { code: 'P2025' })
     );
 
-    await expect(runCalendarSync(sync)).resolves.toMatchObject({ mailboxesSynced: 1 });
+    // Nothing was written back, so the round is not counted as a success.
+    await expect(runCalendarSync(sync)).resolves.toMatchObject({ mailboxesSynced: 0 });
   });
 
   it('treats a database error while saving the outcome as a failed round, and backs off', async () => {

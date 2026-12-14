@@ -457,7 +457,7 @@ export class FakeGoogle implements CalendarGateway {
     _tokens: unknown,
     appointment: CalendarAppointmentLike,
     _key: string,
-    options?: { eventId?: string }
+    options?: { eventId?: string; guard?: () => Promise<boolean> }
   ) {
     this.log.push(`createEvent:${options?.eventId ?? ''}`);
     const failure = this.failure('createEvent');

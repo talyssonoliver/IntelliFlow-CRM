@@ -31,6 +31,32 @@ const describeDb = DB_URL ? describe : describe.skip;
 const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 const HOUR = 3_600_000;
 
+/**
+ * A create that is rate limited once: during the wait before the retry `duringWait` runs, and the retry
+ * asks the guard first, as the production adapter does before every HTTP attempt.
+ */
+class RetryingGoogle extends FakeGoogle {
+  duringWait?: () => Promise<void>;
+
+  async createEvent(...args: Parameters<FakeGoogle['createEvent']>) {
+    const wait = this.duringWait;
+    this.duringWait = undefined;
+    const guard = (args[3] as { guard?: () => Promise<boolean> } | undefined)?.guard;
+    if (wait) {
+      await wait();
+      if (guard && !(await guard())) {
+        // What the production adapter answers when its guard said no before an attempt.
+        return {
+          isFailure: true,
+          isSuccess: false,
+          error: Object.assign(new Error('abandoned'), { code: 'CALENDAR_WRITE_ABANDONED' }),
+        } as never;
+      }
+    }
+    return super.createEvent(...args);
+  }
+}
+
 class HookedGoogle extends FakeGoogle {
   beforeFetch?: () => Promise<void>;
   beforeCreate?: () => Promise<void>;
@@ -754,6 +780,103 @@ describeDb(
           googleFor(`sub-st2-${run}`, `st2-${run}@example.invalid`, tokenOf('stamp-new'))
         );
         expect((await calendarOf(mine.calendarId)).syncedAt).toBeNull();
+      });
+    });
+    describe('round 9', () => {
+      it('HIGH lease-reclaim-keeps-generation: a worker that lost its expired lease to another worker writes nothing', async () => {
+        const mine = await addUser('reclaim', `sub-rc-${run}`, `rc-${run}@example.invalid`);
+        const google = googleFor(mine.sub, mine.address, mine.token);
+        const slow = new HookedGoogle();
+        slow.put('evt-slow-only', {
+          title: 'Only the slow worker saw this',
+          start: future(30),
+          end: future(31),
+        });
+        const fast = new FakeGoogle();
+        fast.now = new Date();
+        let fastReport: Awaited<ReturnType<typeof runCalendarSync>> | undefined;
+        const before = (await generationOf(mine.calendarId)) as number;
+        // While the first worker waits for Google, its lease runs out and a second worker takes the
+        // connection over (no connect, no disconnect: only the lease changed hands) and finishes.
+        slow.beforeFetch = async () => {
+          await plain.calendarConnection.update({
+            where: { id: mine.calendarId },
+            data: { lockedUntil: new Date(Date.now() - 1000), nextSyncAt: null },
+          });
+          fastReport = await runCalendarSync({
+            prisma: syncDb(mine.calendarId),
+            transports: transportsOf(google) as never,
+            now: () => new Date(),
+            gatewayFor: () => fast,
+          });
+        };
+
+        const slowReport = await syncRound(mine, slow, google);
+
+        expect(fastReport?.mailboxesSynced).toBe(1);
+        expect((await generationOf(mine.calendarId)) as number).toBeGreaterThan(before);
+        // The first worker's page is applied by nobody: it no longer owns the connection.
+        expect(await appointmentsOf(mine.userId)).toHaveLength(0);
+        expect(slowReport.imported).toBe(0);
+        expect(slowReport.mailboxesSynced).toBe(0);
+      });
+
+      it('LOW lost-sync-claim-counted-as-success: an empty page and a lost connection is not a synced mailbox', async () => {
+        const mine = await addUser('lostclaim', `sub-lcl-${run}`, `lcl-${run}@example.invalid`);
+        const google = googleFor(mine.sub, mine.address, mine.token);
+        const gateway = new HookedGoogle();
+        gateway.beforeFetch = async () => {
+          await calendarConnectionRouter.createCaller(ctxFor(mine.userId, google)).disconnect();
+        };
+
+        const report = await syncRound(mine, gateway, google);
+
+        expect(report.mailboxesSynced).toBe(0);
+        expect(report.failures).toBe(0);
+      });
+
+      it('MEDIUM google-write-retry-after-disconnect: a create that is retried after a disconnect is never sent', async () => {
+        const mine = await addUser('retry', `sub-rt-${run}`, `rt-${run}@example.invalid`);
+        const google = googleFor(mine.sub, mine.address, mine.token);
+        const gateway = new RetryingGoogle();
+        await plain.appointment.create({
+          data: {
+            tenantId,
+            organizerId: mine.userId,
+            title: 'Site visit',
+            startTime: future(30),
+            endTime: future(31),
+          },
+        });
+        // The first attempt was rate limited; during the wait before the retry the user disconnects.
+        gateway.duringWait = async () => {
+          await calendarConnectionRouter.createCaller(ctxFor(mine.userId, google)).disconnect();
+        };
+
+        const report = await syncRound(mine, gateway, google);
+
+        expect(gateway.events.size).toBe(0);
+        expect(report.failures).toBe(0);
+        expect((await calendarOf(mine.calendarId)).status).toBe('DISCONNECTED');
+      });
+
+      it('MEDIUM oauth-token-issued-before-revoke-lock: a token Google no longer accepts is not stored, the connection is untouched', async () => {
+        const mine = await addUser('revoked', `sub-rv-${run}`, `rv-${run}@example.invalid`);
+        const generation = (await generationOf(mine.calendarId)) as number;
+        const google = googleFor(mine.sub, mine.address, tokenOf('revoked-new'));
+        // A disconnect of this account revoked the grant after this connect exchanged its code.
+        google.refresh.mockRejectedValue(new Error('invalid_grant'));
+
+        await expect(complete(mine.userId, google)).rejects.toThrow(/AUTH_FAILED/);
+
+        expect((await generationOf(mine.calendarId)) as number).toBe(generation);
+        const credential = await plain.providerConnection.findUniqueOrThrow({
+          where: { id: mine.credentialId },
+        });
+        expect(credential.tokenVersion).toBe(0);
+        expect(
+          await plain.providerConnection.count({ where: { tenantId, userId: mine.userId } })
+        ).toBe(1);
       });
     });
   }
