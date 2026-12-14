@@ -41,6 +41,7 @@ import {
   visibleMail,
   type EmailRouterCtx,
 } from './email-access';
+import { createTenantWhereClause } from '../../security/tenant-context';
 import { sanitizeEmailHtml } from './email-html-sanitizer';
 import { dispatchUserMail } from './mailbox-sender';
 import { directionOf } from './email-direction';
@@ -503,7 +504,7 @@ export const inboundEmailRouter = createTRPCRouter({
       // another tenant's lead id reads nothing. Kept in AND so it never replaces a thread filter.
       if (input.leadId) {
         const lead = await (ctx as any).prisma.lead.findFirst({
-          where: { id: input.leadId, tenantId },
+          where: createTenantWhereClause((ctx as any).tenant, { id: input.leadId }),
           select: { id: true },
         });
         if (!lead) return { emails: [], total: 0, hasMore: false };

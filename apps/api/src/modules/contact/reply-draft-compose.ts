@@ -24,7 +24,7 @@ async function replyDraftIdOf(c: EmailRouterCtx, composeDraftId: string): Promis
   return typeof id === 'string' && id ? id : null;
 }
 
-/** True when the AI draft's person was among the recipients sent to (not skipped or refused). */
+/** True when the AI draft's person was among the recipients sent to (not skipped, refused or dropped for an objection). */
 function sentTo(
   draft: DraftRow,
   message: Pick<SendUserEmailInput, 'to' | 'cc' | 'bcc'>,
@@ -35,7 +35,11 @@ function sentTo(
   const lower = (list: readonly string[] | undefined) =>
     (list ?? []).map((a) => a.trim().toLowerCase());
   const recipients = [...lower(message.to), ...lower(message.cc), ...lower(message.bcc)];
-  const notReached = [...lower(result.skipped), ...lower(result.rejected)];
+  const notReached = [
+    ...lower(result.skipped),
+    ...lower(result.rejected),
+    ...lower(result.objected),
+  ];
   return recipients.includes(address) && !notReached.includes(address);
 }
 

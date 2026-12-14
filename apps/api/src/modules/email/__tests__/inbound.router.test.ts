@@ -271,6 +271,26 @@ Hello World`;
       expect(where.AND).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
     });
 
+    it('looks the lead up with the caller owner scope, so a rep cannot group mail under a lead they cannot open', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockClear();
+
+      const result = await protectedCaller.listEmails({
+        leadId: 'lead-of-a-colleague',
+        limit: 20,
+        offset: 0,
+      });
+
+      const where = (prismaMock.lead.findFirst as any).mock.calls.at(-1)[0].where;
+      expect(where).toMatchObject({
+        id: 'lead-of-a-colleague',
+        tenantId: TEST_UUIDS.tenant,
+        ownerId: TEST_UUIDS.user1,
+      });
+      expect(result).toEqual({ emails: [], total: 0, hasMore: false });
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
+    });
+
     it('returns nothing, and reads no mail, for a lead outside the tenant', async () => {
       (prismaMock.lead.findFirst as any).mockResolvedValue(null);
       (prismaMock.emailRecord.findMany as any).mockClear();

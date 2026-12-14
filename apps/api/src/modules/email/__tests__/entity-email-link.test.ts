@@ -85,6 +85,11 @@ describe('linkSentToEntity (PG-084)', () => {
     ],
     ['the person was skipped by the send', message, { ...sent, skipped: [ADDRESS] }],
     ['the server refused the person', message, { ...sent, rejected: [ADDRESS] }],
+    [
+      'the person objected to marketing and the mail went only to the other recipient',
+      { ...message, to: [ADDRESS, 'second@other.example.invalid'] },
+      { ...sent, objected: [ADDRESS.toUpperCase()] },
+    ],
     ['the send did not go out', message, { ...sent, status: 'FAILED' as const }],
   ])('links nothing when %s', async (_name, msg, result) => {
     await linkSentToEntity(ctx(), { leadId: LEAD }, msg as never, result as never);

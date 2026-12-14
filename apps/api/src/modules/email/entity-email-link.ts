@@ -31,6 +31,8 @@ interface SendOutcome {
   status: string;
   skipped?: readonly string[];
   rejected?: readonly string[];
+  /** MARKETING: recipients who objected to direct marketing; the send dropped them. */
+  objected?: readonly string[];
 }
 
 const lower = (list: readonly string[] | undefined): string[] =>
@@ -60,9 +62,13 @@ export async function linkSentToEntity(
     const address = await addressOf(c, target);
     if (!address) return;
     // Only when it went to that person: Compose may have changed the recipient, and an address
-    // the send skipped (suppressed) or the server refused was not reached.
+    // the send skipped (suppressed), dropped (objected to marketing) or the server refused was not reached.
     const recipients = [...lower(message.to), ...lower(message.cc), ...lower(message.bcc)];
-    const notReached = [...lower(result.skipped), ...lower(result.rejected)];
+    const notReached = [
+      ...lower(result.skipped),
+      ...lower(result.rejected),
+      ...lower(result.objected),
+    ];
     if (!recipients.includes(address) || notReached.includes(address)) return;
     // As "Log to contact" refuses it: the mail stays sent, only the link is left out.
     const restriction = await restrictionReader(c as never).status(c.tenant.tenantId, address);
