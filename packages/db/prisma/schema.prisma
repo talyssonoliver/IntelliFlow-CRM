@@ -87,6 +87,8 @@ model Tenant {
   dealProducts         DealProduct[]              @ignore
   setupInstalments     SetupInstalment[]          @ignore
   dealReleases         DealRelease[]              @ignore
+  forecastSnapshots    ForecastSnapshot[]         @ignore
+  forecastAdjustments  ForecastAdjustment[]       @ignore
   dealFiles            DealFile[]                 @ignore
   agentActions         AgentAction[]              @ignore
   activityEvents       ActivityEvent[]            @ignore
@@ -1600,6 +1602,53 @@ model DealRelease {
 
   @@index([tenantId])
   @@map("deal_releases")
+}
+
+/// PG-079 — what the pipeline forecast said on a given day, kept so accuracy can be measured
+/// against what was actually won. Written once a day by the events-worker (never recomputed).
+/// `ownerId` NULL = the whole tenant; it is a plain column with no FK so the history survives a
+/// user being removed. SQL-only objects (migration 20261212170000_forecast_snapshots): the PARTIAL
+/// UNIQUE (tenantId, period, snapshotDay) WHERE ownerId IS NULL (a NULL owner never collides in
+/// the regular unique index), CHECKs on value ranges and period = first of month, and RLS.
+model ForecastSnapshot {
+  id             String   @id @default(cuid())
+  tenantId       String
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// First day (UTC) of the forecast month.
+  period         DateTime @db.Date
+  ownerId        String?
+  /// The UTC day the snapshot was taken.
+  snapshotDay    DateTime @db.Date
+  /// Sum of value x probability of open deals expected to close in `period`.
+  forecastValue  Decimal  @db.Decimal(15, 2)
+  /// Sum of value of those deals in the late stages (PROPOSAL, NEGOTIATION).
+  committedValue Decimal  @db.Decimal(15, 2)
+  openDealCount  Int
+  /// How the numbers were worked out (weighted-v1); a new method gets a new version.
+  methodVersion  String   @db.VarChar(40)
+  capturedAt     DateTime @default(now())
+
+  @@unique([tenantId, period, ownerId, snapshotDay])
+  @@index([tenantId, period, snapshotDay])
+  @@map("forecast_snapshots")
+}
+
+/// PG-079 — a manager's manual adjustment of the forecast for a month: the value they believe, and
+/// why. Append-only history; the latest row standing at a point in time is the adjusted forecast.
+/// `createdById` is a plain column (no FK) so the record outlives the user.
+model ForecastAdjustment {
+  id            String   @id @default(cuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// First day (UTC) of the forecast month.
+  period        DateTime @db.Date
+  adjustedValue Decimal  @db.Decimal(15, 2)
+  reason        String   @db.VarChar(500)
+  createdById   String
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId, period, createdAt])
+  @@map("forecast_adjustments")
 }
 
 // IFC-314: persisted Stripe subscription status (the audit's step 4). Today the

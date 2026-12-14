@@ -21,6 +21,7 @@ export * from './auth';
 export * from './contact';
 export * from './account';
 export * from './opportunity';
+export * from './forecast-adjustment';
 export * from './task';
 export * from './task-settings';
 export * from './ticket';
