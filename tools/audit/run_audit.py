@@ -95,6 +95,65 @@ def _run_node_script(args: list[str]) -> int:
         return 1
 
 
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _windows_processes() -> dict[int, tuple[int, int]]:
+    """pid -> (parent pid, creation time in ticks). Empty when the list cannot be read."""
+    query = (
+        "Get-CimInstance Win32_Process | ForEach-Object "
+        '{ "{0} {1} {2}" -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToUniversalTime().Ticks }'
+    )
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            creationflags=_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    procs: dict[int, tuple[int, int]] = {}
+    for line in (r.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) == 3 and all(p.isdigit() for p in parts):
+            pid, ppid, born = (int(p) for p in parts)
+            if pid > 0:
+                procs[pid] = (ppid, born)
+    return procs
+
+
+def _descendants_of(root: int, procs: dict[int, tuple[int, int]]) -> list[int]:
+    """
+    `root` and the processes it started, parents before children. A child is followed
+    only if it was created at or after its parent: Windows reuses pids, so an older
+    process can carry a parent pid that now names an unrelated new process.
+    """
+    if root not in procs:
+        return []
+    out = [root]
+    seen = {root}
+    for parent in out:  # grows while iterating
+        born = procs[parent][1]
+        for pid, (ppid, t) in procs.items():
+            if ppid == parent and pid not in seen and t >= born:
+                seen.add(pid)
+                out.append(pid)
+    return out
+
+
+def _kill_windows_tree(pid: int) -> None:
+    """Stop `pid` and its descendants one by one, children first. Never `taskkill /T`."""
+    for target in reversed(_descendants_of(pid, _windows_processes()) or [pid]):
+        subprocess.run(
+            ["taskkill", "/F", "/PID", str(target)],
+            capture_output=True,
+            text=True,
+            creationflags=_NO_WINDOW,
+        )
+
+
 def _configure_stdio() -> None:
     # Avoid hard failures when logs contain Unicode characters that aren't supported by the
     # active console encoding (common on Windows when stdout is cp1252).
@@ -529,11 +588,7 @@ def _run_tool(
                 log_file.flush()
                 try:
                     if os.name == "nt" and proc.pid:
-                        subprocess.run(
-                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                            capture_output=True,
-                            text=True,
-                        )
+                        _kill_windows_tree(proc.pid)
                     else:
                         proc.kill()
                 except Exception:
