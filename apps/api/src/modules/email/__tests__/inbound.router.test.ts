@@ -275,10 +275,10 @@ Hello World`;
       expect(where.AND).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
     });
 
-    it('reads the visibility, the page and the total in ONE repeatable-read snapshot for a lead page', async () => {
-      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+    it('reads the lead check, the page and the total in ONE repeatable-read snapshot', async () => {
       const tx = {
         $queryRaw: vi.fn().mockResolvedValue([]),
+        lead: { findFirst: vi.fn().mockResolvedValue({ id: 'lead-1' }) },
         emailRecord: {
           findMany: vi.fn().mockResolvedValue([]),
           count: vi.fn().mockResolvedValue(0),
@@ -288,51 +288,95 @@ Hello World`;
         (tx as any).opts = opts;
         return fn(tx);
       });
+      (prismaMock.lead.findFirst as any).mockClear();
       (prismaMock.$queryRaw as any).mockClear();
       (prismaMock.emailRecord.findMany as any).mockClear();
 
       await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
 
       expect((tx as any).opts).toEqual({ isolationLevel: 'RepeatableRead' });
-      // Nothing outside the transaction read the visibility or the mail.
+      // Nothing outside the transaction checked the lead or read the mail.
+      expect(prismaMock.lead.findFirst).not.toHaveBeenCalled();
       expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
       expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
-      expect(tx.$queryRaw).toHaveBeenCalled();
+      expect(tx.lead.findFirst).toHaveBeenCalledTimes(1);
       expect(tx.emailRecord.findMany).toHaveBeenCalledTimes(1);
       expect(tx.emailRecord.count).toHaveBeenCalledTimes(1);
-      const lookups = tx.$queryRaw.mock.calls.map((c: any[]) => c[0]);
-      expect(lookups.every((q: { values: unknown[] }) => q.values.includes('lead-1'))).toBe(true);
+      // No id list is looked up for a history page, so nothing can cap it.
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
     });
 
-    it('does not trust the lead check: the page lists only mail the SQL lookup returned', async () => {
-      // The lead check passed, then the lead was reassigned: the lookup (which reads the owner)
-      // now returns nothing, and the page must carry no rule that opens the lead's mail anyway.
+    it('a lead reassigned before the read opens nothing, even for mail in the company mailbox', async () => {
+      // In the page's snapshot the lead is Carol's: the owner-scoped lookup finds nothing.
+      (prismaMock.lead.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockClear();
+      (prismaMock.emailRecord.count as any).mockClear();
+      // A company-mailbox mail linked to that lead would match the page filter if it were read.
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([{ id: 'company-mail' }]);
+
+      const result = await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
+
+      expect(result).toEqual({ emails: [], total: 0, hasMore: false });
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
+      expect(prismaMock.emailRecord.count).not.toHaveBeenCalled();
+    });
+
+    it('a history page carries only the draft rule: no id list, so no cap on the page or the total', async () => {
       (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
-      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
-      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
-      (prismaMock.$queryRaw as any).mockResolvedValue([]);
-
-      await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
-
-      const visibility = JSON.stringify(whereOfLastFind().AND.filter((a: any) => a.AND || a.OR));
-      expect(visibility).not.toContain('"equals":"lead-1"');
-    });
-
-    it('cuts the visibility lookup to a contact page before its cap, in one snapshot too', async () => {
       (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
       (prismaMock.emailRecord.count as any).mockResolvedValue(0);
       (prismaMock.$queryRaw as any).mockClear();
 
-      await protectedCaller.listEmails({ contactId: 'contact-1', limit: 20, offset: 0 });
+      await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
 
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+      const where = whereOfLastFind();
+      expect(JSON.stringify(where)).not.toContain('"in":[');
+      expect(where.AND).toContainEqual({
+        OR: [
+          { metadata: { path: ['isDraft'], equals: Prisma.AnyNull } },
+          { metadata: { path: ['isDraft'], equals: false } },
+          { userId: TEST_UUIDS.user1 },
+        ],
+      });
+      expect((prismaMock.emailRecord.count as any).mock.calls.at(-1)[0].where).toBe(where);
+    });
+
+    it('counts every qualifying mail of a history: 5001 rows give total 5001 and hasMore on page one', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(5001);
+
+      const first = await protectedCaller.listEmails({
+        leadId: 'lead-1',
+        excludeFolders: ['drafts'],
+        limit: 50,
+        offset: 0,
+      });
+      expect(first.total).toBe(5001);
+      expect(first.hasMore).toBe(true);
+    });
+
+    it('checks a contact page in the snapshot too, and returns nothing for a contact out of scope', async () => {
+      (prismaMock.contact.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockClear();
+
+      const result = await protectedCaller.listEmails({
+        contactId: 'contact-1',
+        limit: 20,
+        offset: 0,
+      });
+
+      expect((prismaMock.contact.findFirst as any).mock.calls.at(-1)[0].where).toMatchObject({
+        id: 'contact-1',
+        tenantId: TEST_UUIDS.tenant,
+        ownerId: TEST_UUIDS.user1,
+      });
       expect(prismaMock.$transaction).toHaveBeenCalledWith(expect.any(Function), {
         isolationLevel: 'RepeatableRead',
       });
-      const lookups = (prismaMock.$queryRaw as any).mock.calls.map((c: any[]) => c[0]);
-      expect(lookups.length).toBeGreaterThan(0);
-      expect(lookups.every((q: { values: unknown[] }) => q.values.includes('contact-1'))).toBe(
-        true
-      );
+      expect(result).toEqual({ emails: [], total: 0, hasMore: false });
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
     });
 
     it('needs no transaction for a list that is not a lead or contact page', async () => {
@@ -615,6 +659,7 @@ Hello World`;
     });
 
     it('lists a contact mail through contactId, still inside the tenant', async () => {
+      (prismaMock.contact.findFirst as any).mockResolvedValue({ id: 'contact-1' });
       (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
       (prismaMock.emailRecord.count as any).mockResolvedValue(0);
 

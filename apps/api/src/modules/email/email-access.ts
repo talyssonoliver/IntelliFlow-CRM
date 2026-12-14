@@ -13,7 +13,6 @@ import {
   emailVisibilityWhere,
   mailViewerOf,
   visibleEmailWhere,
-  type MailScope,
   type MailViewer,
 } from '@intelliflow/db';
 import type { EmailAttachmentStoragePort } from '@intelliflow/application';
@@ -56,19 +55,8 @@ export function emailViewerOf(ctx: unknown): MailViewer {
  * company mailbox and unowned inbound mail are the tenant's; drafts are the writer's. No admin
  * override. The policy itself is packages/db/src/email-visibility.ts.
  */
-export async function visibleMail(
-  ctx: unknown,
-  only?: readonly string[],
-  scope?: MailScope,
-  /** The client to read through: a transaction, so the policy and the page share one snapshot. */
-  db?: unknown
-) {
-  return visibleEmailWhere(
-    (db ?? (ctx as { prisma: unknown }).prisma) as never,
-    emailViewerOf(ctx),
-    only,
-    scope
-  );
+export async function visibleMail(ctx: unknown, only?: readonly string[]) {
+  return visibleEmailWhere((ctx as { prisma: unknown }).prisma as never, emailViewerOf(ctx), only);
 }
 
 /**

@@ -123,23 +123,10 @@ export async function loggedPersonalMailIds(
   db: MailVisibilityDb,
   viewer: MailViewer,
   /** Only these mail ids matter (a single-mail read): keeps the lookup, and the list, to them. */
-  only?: readonly string[],
-  /**
-   * A lead or contact history page: only the mail logged to that lead (`metadata.leadId`) or
-   * with that contactId. The filter, the viewer's ownership of the lead or contact (the EXISTS in
-   * `loggedToVisibleSql`) and the cap are ONE statement, so the owner is read in the same snapshot
-   * as the mail, never trusted from an earlier check, and the cap cuts only that page's mail.
-   */
-  scope?: MailScope
+  only?: readonly string[]
 ): Promise<string[]> {
   if (only && only.length === 0) return [];
   const among = only ? Prisma.sql`AND e.id IN (${Prisma.join([...only])})` : Prisma.empty;
-  const ofLead = scope?.leadId
-    ? Prisma.sql`AND e.metadata ->> 'leadId' = ${scope.leadId}`
-    : Prisma.empty;
-  const ofContact = scope?.contactId
-    ? Prisma.sql`AND e."contactId" = ${scope.contactId}`
-    : Prisma.empty;
   const logged = loggedToVisibleSql(viewer, Prisma.sql`e`);
   const rows = await db.$queryRaw<{ id: string }[]>(Prisma.sql`
     SELECT e.id
@@ -150,8 +137,6 @@ export async function loggedPersonalMailIds(
         OR (e."mailboxId" IS NULL
             AND (e."userId" IS NOT NULL OR e.metadata ->> 'mailboxOwnerId' IS NOT NULL)))
       ${among}
-      ${ofLead}
-      ${ofContact}
       AND ${logged}
     ORDER BY e."createdAt" DESC
     LIMIT ${LOGGED_PERSONAL_MAIL_ID_CAP}`);
@@ -159,10 +144,28 @@ export async function loggedPersonalMailIds(
 }
 
 /**
+ * The one rule that holds for EVERY row of a lead's or contact's history: a draft is its writer's
+ * alone. The rest of the policy (the mailbox rules and "logged to a person the viewer can see") is
+ * decided once for the whole page by the history read itself, which opens the lead or contact in
+ * the page's own snapshot: every row of that history is logged to that person.
+ */
+export function emailDraftRuleWhere(viewerUserId: string) {
+  return {
+    // A draft is the writer's alone.
+    OR: [
+      { metadata: { path: ['isDraft'], equals: Prisma.AnyNull } },
+      { metadata: { path: ['isDraft'], equals: false } },
+      { userId: viewerUserId },
+    ],
+  };
+}
+
+/**
  * The Prisma form of the policy. `loggedIds` is `loggedPersonalMailIds`; without it only the
  * mailbox rules apply, so a caller that cannot look it up fails CLOSED (logged personal mail of
  * others stays hidden). AND it into the caller's where: `{ tenantId, AND: [emailVisibilityWhere(..)] }`.
  */
+
 export function emailVisibilityWhere(viewerUserId: string, loggedIds: readonly string[] = []) {
   const mailboxRules: Record<string, unknown>[] = [
     { mailbox: { is: { scope: 'TENANT' } } },
@@ -178,17 +181,7 @@ export function emailVisibilityWhere(viewerUserId: string, loggedIds: readonly s
   ];
   if (loggedIds.length > 0) mailboxRules.push({ id: { in: [...loggedIds] } });
   return {
-    AND: [
-      {
-        // A draft is the writer's alone.
-        OR: [
-          { metadata: { path: ['isDraft'], equals: Prisma.AnyNull } },
-          { metadata: { path: ['isDraft'], equals: false } },
-          { userId: viewerUserId },
-        ],
-      },
-      { OR: mailboxRules },
-    ],
+    AND: [emailDraftRuleWhere(viewerUserId), { OR: mailboxRules }],
   };
 }
 
@@ -277,25 +270,13 @@ export function isTeamVisibleEmail(row: TeamMailRow, ctx: TeamMailContext): bool
   return typeof meta.leadId === 'string' && ctx.leadIds.has(meta.leadId);
 }
 
-/**
- * The lead or contact history page being read. It only NARROWS the id lookup (see
- * `loggedPersonalMailIds`): who may read the mail is decided in that same SQL statement, from the
- * lead's or contact's CURRENT owner, never from a check the caller made earlier (an owner change
- * between that check and the read would otherwise leak the old owner a colleague's mail).
- */
-export interface MailScope {
-  leadId?: string;
-  contactId?: string;
-}
-
 /** The viewer's full Prisma visibility fragment: looks up the logged-to-a-visible-person ids. */
 export async function visibleEmailWhere(
   db: MailVisibilityDb,
   viewer: MailViewer,
-  only?: readonly string[],
-  scope?: MailScope
+  only?: readonly string[]
 ) {
-  return emailVisibilityWhere(viewer.userId, await loggedPersonalMailIds(db, viewer, only, scope));
+  return emailVisibilityWhere(viewer.userId, await loggedPersonalMailIds(db, viewer, only));
 }
 
 /**

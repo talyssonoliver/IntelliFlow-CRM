@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { Prisma } from '../../generated/prisma/client';
 import {
   emailTeamVisibleWhere,
   isTeamVisibleEmail,
   emailVisibilityWhere,
+  emailDraftRuleWhere,
   emailVisibleSql,
   loggedPersonalMailIds,
   LOGGED_PERSONAL_MAIL_ID_CAP,
@@ -95,64 +97,33 @@ describe('loggedPersonalMailIds bound', () => {
   });
 });
 
-describe('visibleEmailWhere for a lead or contact history page', () => {
-  const capture = () => {
-    const seen: { values: unknown[]; strings: string[] }[] = [];
+describe('emailDraftRuleWhere (the one per-row rule of a lead or contact history)', () => {
+  it("is the draft rule alone: a draft is its writer's, nothing else filters the rows", () => {
+    const rule = emailDraftRuleWhere('U');
+    expect(rule.OR).toEqual([
+      { metadata: { path: ['isDraft'], equals: Prisma.AnyNull } },
+      { metadata: { path: ['isDraft'], equals: false } },
+      { userId: 'U' },
+    ]);
+    // No id list, so no cap can drop a row of the history.
+    expect(JSON.stringify(rule)).not.toContain('"in"');
+  });
+
+  it('is the same fragment emailVisibilityWhere uses for drafts', () => {
+    expect(emailVisibilityWhere('U').AND[0]).toEqual(emailDraftRuleWhere('U'));
+  });
+
+  it('the logged-id lookup takes no lead or contact narrowing any more', async () => {
+    const seen: { strings: string[] }[] = [];
     const db = {
-      $queryRaw: async (query: { values: unknown[]; strings: string[] }) => {
-        seen.push(query);
-        return [{ id: 'm1' }];
+      $queryRaw: async (q: { strings: string[] }) => {
+        seen.push(q);
+        return [];
       },
     };
-    return { seen, db };
-  };
-  const viewer = { tenantId: 'T', userId: 'U' };
-  const sqlOf = (q: { strings: string[] }) => q.strings.join(' ');
-
-  it('cuts the lookup to the lead BEFORE the cap, so other leads cannot use the cap up', async () => {
-    const { seen, db } = capture();
-    await visibleEmailWhere(db as never, viewer, undefined, { leadId: 'lead-1' });
-    expect(seen).toHaveLength(1);
-    expect(seen[0].values).toContain('lead-1');
-    const sql = sqlOf(seen[0]);
-    expect(sql).toContain("e.metadata ->> 'leadId' =");
-    expect(sql.indexOf("e.metadata ->> 'leadId' =")).toBeLessThan(sql.indexOf('LIMIT'));
-  });
-
-  it('does the same for a contact', async () => {
-    const { seen, db } = capture();
-    await visibleEmailWhere(db as never, viewer, undefined, { contactId: 'c-1' });
-    const sql = sqlOf(seen[0]);
-    expect(seen[0].values).toContain('c-1');
-    expect(sql.indexOf('e."contactId" =')).toBeLessThan(sql.indexOf('LIMIT'));
-  });
-
-  it('reads who owns the lead or contact in the SAME statement, never from an earlier check', async () => {
-    const { seen, db } = capture();
-    await visibleEmailWhere(db as never, { ...viewer, role: 'SALES_REP' }, undefined, {
-      leadId: 'lead-1',
-    });
-    expect(seen).toHaveLength(1);
-    const sql = sqlOf(seen[0]);
-    // The ownership EXISTS over leads and contacts is part of that one query.
-    expect(sql).toContain('FROM leads l');
-    expect(sql).toContain('l."ownerId" =');
-    expect(sql).toContain('FROM contacts c');
-    // And the result is only ids from that statement: no rule that trusts the caller's lead check.
-    const rules = (
-      (await visibleEmailWhere(db as never, viewer, undefined, { leadId: 'lead-1' })) as {
-        AND: { OR?: unknown[] }[];
-      }
-    ).AND[1].OR!;
-    expect(JSON.stringify(rules)).not.toContain('"leadId"');
-    expect(JSON.stringify(rules)).toContain('"id":{"in":["m1"]}');
-  });
-
-  it('adds no lead or contact condition to the unscoped lookup', async () => {
-    const { seen, db } = capture();
-    await loggedPersonalMailIds(db as never, viewer);
-    expect(sqlOf(seen[0])).not.toContain("e.metadata ->> 'leadId' =");
-    expect(sqlOf(seen[0])).not.toContain('e."contactId" =');
+    await loggedPersonalMailIds(db as never, { tenantId: 'T', userId: 'U' });
+    expect(seen[0].strings.join(' ')).not.toContain("e.metadata ->> 'leadId' =");
+    expect(seen[0].strings.join(' ')).not.toContain('e."contactId" =');
   });
 });
 

@@ -14,7 +14,7 @@
  * @artifact apps/api/src/modules/email/inbound.router.ts
  */
 
-import { Prisma } from '@intelliflow/db';
+import { Prisma, emailDraftRuleWhere } from '@intelliflow/db';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { timingSafeEqual } from 'node:crypto';
@@ -38,6 +38,7 @@ import {
   emailAttachmentStorage,
   emailRuntimeDeps,
   ownMail,
+  emailViewerOf,
   visibleMail,
   type EmailRouterCtx,
 } from './email-access';
@@ -235,26 +236,22 @@ function parseRecipients(str: string): Array<{ address: string; name?: string }>
 /**
  * One page of mail plus its total, limited to what the caller may read (register #64).
  *
- * A lead or contact page reads the visibility (which includes who owns that lead or contact NOW,
- * evaluated in SQL), the page and the total in ONE repeatable-read transaction: the owner and the
- * mail come from a single snapshot, never from an earlier separate check, so a reassignment in
- * between cannot leak the old owner a colleague's personal mail. The logged-mail id lookup is cut
- * to that lead or contact before its cap.
+ * A lead or contact page runs in ONE repeatable-read transaction: the caller's access to that lead
+ * (and contact) is checked with the transaction's own client, and the page and the total are read
+ * in the same snapshot, so a reassignment before or during the read cannot leak the old owner
+ * anything. Every row of such a page is logged to that person, so once the caller may open them
+ * the only per-row rule left is the draft rule, which goes into the page and the count as a plain
+ * predicate: no id list, no cap, so the total and hasMore count every qualifying mail.
+ * Out of scope in that snapshot, the page is empty.
  */
 async function readVisiblePage(
   ctx: unknown,
   where: any,
   input: { leadId?: string; contactId?: string; limit: number; offset: number }
 ): Promise<[any[], number]> {
-  const read = async (db: any): Promise<[any[], number]> => {
-    const visible = await visibleMail(
-      ctx,
-      undefined,
-      { leadId: input.leadId, contactId: input.contactId },
-      db
-    );
-    const scoped = { ...where, AND: [...(where.AND ?? []), visible] };
-    return Promise.all([
+  const prisma = (ctx as any).prisma;
+  const page = (db: any, scoped: any): Promise<[any[], number]> =>
+    Promise.all([
       db.emailRecord.findMany({
         where: scoped,
         include: { attachments: true },
@@ -264,10 +261,36 @@ async function readVisiblePage(
       }),
       db.emailRecord.count({ where: scoped }),
     ]);
-  };
-  const prisma = (ctx as any).prisma;
-  if (!input.leadId && !input.contactId) return read(prisma);
-  return prisma.$transaction(read, { isolationLevel: 'RepeatableRead' });
+
+  if (!input.leadId && !input.contactId) {
+    const visible = await visibleMail(ctx);
+    return page(prisma, { ...where, AND: [...(where.AND ?? []), visible] });
+  }
+
+  const tenant = (ctx as any).tenant;
+  return prisma.$transaction(
+    async (tx: any): Promise<[any[], number]> => {
+      // The caller's own scope, read in the page's snapshot: a lead or contact of a colleague (or
+      // another tenant) opens nothing, whatever mail was linked to it meanwhile.
+      if (input.leadId) {
+        const lead = await tx.lead.findFirst({
+          where: createTenantWhereClause(tenant, { id: input.leadId }),
+          select: { id: true },
+        });
+        if (!lead) return [[], 0];
+      }
+      if (input.contactId) {
+        const contact = await tx.contact.findFirst({
+          where: createTenantWhereClause(tenant, { id: input.contactId }),
+          select: { id: true },
+        });
+        if (!contact) return [[], 0];
+      }
+      const draftRule = emailDraftRuleWhere(emailViewerOf(ctx).userId);
+      return page(tx, { ...where, AND: [...(where.AND ?? []), draftRule] });
+    },
+    { isolationLevel: 'RepeatableRead' }
+  );
 }
 
 function applyFolderFilter(where: any, folder: string, userId: string): void {
@@ -541,11 +564,6 @@ export const inboundEmailRouter = createTRPCRouter({
       // "Log to contact" and the sent-reply link write). The lead must be the caller's tenant's, so
       // another tenant's lead id reads nothing. Kept in AND so it never replaces a thread filter.
       if (input.leadId) {
-        const lead = await (ctx as any).prisma.lead.findFirst({
-          where: createTenantWhereClause((ctx as any).tenant, { id: input.leadId }),
-          select: { id: true },
-        });
-        if (!lead) return { emails: [], total: 0, hasMore: false };
         where.AND = [
           ...(where.AND ?? []),
           { metadata: { path: ['leadId'], equals: input.leadId } },
