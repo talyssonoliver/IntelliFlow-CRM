@@ -9,7 +9,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { helpArticleRouter } from '../help-article.router';
-import { helpAnalyticsReaderKey } from '../help-analytics-reader-key';
+import { helpAnalyticsReaderKey, helpAnalyticsReaderKeyId } from '../help-analytics-reader-key';
 import { prismaMock, createTestContext, TEST_UUIDS, generateTestUUID } from '../../../test/setup';
 
 // Return the same prismaMock instead of a real Prisma extension.
@@ -143,8 +143,9 @@ describe('helpArticleRouter.recordSearchNoResult (IFC-304)', () => {
       const arg = (prismaMock.helpArticleAnalyticsDedup.createMany as ReturnType<typeof vi.fn>).mock
         .calls[0][0];
       expect(arg.skipDuplicates).toBe(true);
-      expect(arg.data[0].idempotencyKey).toMatch(/^reader:[0-9a-f]{24}:[0-9a-f]{64}$/);
-      expect(arg.data[0].idempotencyKey.split(':')[2]).toBe(
+      expect(arg.data[0].idempotencyKey).toMatch(/^reader:[0-9a-f]{24}:[0-9a-f]{8}:[0-9a-f]{64}$/);
+      expect(arg.data[0].idempotencyKey.split(':')[2]).toBe(helpAnalyticsReaderKeyId());
+      expect(arg.data[0].idempotencyKey.split(':')[3]).toBe(
         helpAnalyticsReaderKey(TEST_UUIDS.tenant, 'reset password', TEST_UUIDS.user1)
       );
       expect(JSON.stringify(arg)).not.toContain(TEST_UUIDS.user1);
@@ -159,6 +160,12 @@ describe('helpArticleRouter.recordSearchNoResult (IFC-304)', () => {
       expect(prismaMock.helpArticleSearchNoResultDaily.upsert).toHaveBeenCalled();
       expect(prismaMock.helpArticleAnalyticsDedup.createMany).not.toHaveBeenCalled();
     });
+  });
+
+  it('accepts every normalized term the browser can send, even 120 emoji (240 UTF-16 units)', async () => {
+    const caller = helpArticleRouter.createCaller(createTestContext());
+    const result = await caller.recordSearchNoResult({ term: '\u{1F600}'.repeat(101) });
+    expect(result).toEqual({ recorded: true, deduped: false });
   });
 
   it('silently ignores a term that normalizes to empty', async () => {

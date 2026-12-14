@@ -14,19 +14,29 @@
 
 import { createHash } from 'node:crypto';
 
-/** Prefix shared by every reader guard of one term in one tenant. */
-export function readerGuardPrefix(tenantId: string, normalizedTerm: string): string {
+/**
+ * Prefix shared by the reader guards of one term in one tenant, and (when given) one key
+ * fingerprint: `reader:<term hash>:<key id>:`.
+ */
+export function readerGuardPrefix(
+  tenantId: string,
+  normalizedTerm: string,
+  readerKeyId?: string
+): string {
   const termHash = createHash('sha256')
     .update(`${tenantId}\u0000${normalizedTerm}`)
     .digest('hex')
     .slice(0, 24);
-  return `reader:${termHash}:`;
+  const keySegment = readerKeyId ? `${readerKeyId.slice(0, 16)}:` : '';
+  return `reader:${termHash}:${keySegment}`;
 }
 
+/** `reader:<term hash>:<key id>:<reader key>`; with no key id the segment is `-`. */
 export function readerGuardKey(
   tenantId: string,
   normalizedTerm: string,
-  readerKey: string
+  readerKey: string,
+  readerKeyId = '-'
 ): string {
-  return `${readerGuardPrefix(tenantId, normalizedTerm)}${readerKey.slice(0, 64)}`;
+  return `${readerGuardPrefix(tenantId, normalizedTerm, readerKeyId)}${readerKey.slice(0, 64)}`;
 }

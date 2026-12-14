@@ -227,6 +227,84 @@ describeDb('HelpArticleAnalytics integration (real DB)', () => {
     expect(inWide).toEqual({ term, searches: 3, readers: 2 });
   });
 
+  it('counts only readers under the current key id: a rotation restarts the counts, never doubles them', async () => {
+    const term = 'ifc304 rotation topic';
+    for (const readerKey of ['k1', 'k2', 'k3']) {
+      await repo.recordSearchNoResult({
+        tenantId: TENANT_A,
+        normalizedTerm: term,
+        occurredAt: OCCURRED,
+        readerKey,
+        readerKeyId: 'oldkey01',
+      });
+    }
+    // After the rotation the same three people search again, under the new key id.
+    for (const readerKey of ['n1', 'n2']) {
+      await repo.recordSearchNoResult({
+        tenantId: TENANT_A,
+        normalizedTerm: term,
+        occurredAt: OCCURRED,
+        readerKey,
+        readerKeyId: 'newkey01',
+      });
+    }
+    const since = new Date('2026-07-01T00:00:00Z');
+    const readers = async (readerKeyId: string) =>
+      (await repo.getNoResultSearchTerms(TENANT_A, since, 200, { readerKeyId })).find(
+        (t) => t.term === term
+      )?.readers;
+    expect(await readers('newkey01')).toBe(2);
+    expect(await readers('oldkey01')).toBe(3);
+    expect(await readers('neverkey')).toBe(0);
+  });
+
+  it('pages terms by keyset, across ties, with a write between two pages', async () => {
+    const prefix = `ifc304 keyset ${RUN}`;
+    const counts: Array<[string, number]> = [
+      [`${prefix} a`, 3],
+      [`${prefix} b`, 3],
+      [`${prefix} c`, 3],
+      [`${prefix} d`, 2],
+    ];
+    for (const [term, n] of counts) {
+      for (let i = 0; i < n; i += 1) {
+        await repo.recordSearchNoResult({
+          tenantId: TENANT_B,
+          normalizedTerm: term,
+          occurredAt: OCCURRED,
+        });
+      }
+    }
+    const since = new Date('2026-07-01T00:00:00Z');
+    const mine = (rows: Array<{ term: string; searches: number }>) =>
+      rows.filter((r) => r.term.startsWith(prefix));
+    // Read the whole ranking once so the page size can be chosen to cut through the tie.
+    const all = await repo.getNoResultSearchTerms(TENANT_B, since, 500);
+    const firstIndex = all.findIndex((r) => r.term === `${prefix} a`);
+    const pageOne = all.slice(0, firstIndex + 2);
+    const cursor = pageOne[pageOne.length - 1];
+    expect(cursor.term).toBe(`${prefix} b`);
+    // A write between the pages: 'd' overtakes everything behind the cursor, but not the cursor.
+    await repo.recordSearchNoResult({
+      tenantId: TENANT_B,
+      normalizedTerm: `${prefix} d`,
+      occurredAt: OCCURRED,
+    });
+    const pageTwo = await repo.getNoResultSearchTerms(TENANT_B, since, 500, {
+      after: { searches: cursor.searches, term: cursor.term },
+    });
+    const names = mine(pageTwo).map((r) => r.term);
+    expect(names).toContain(`${prefix} c`);
+    expect(names).toContain(`${prefix} d`);
+    // Nothing already read is read again.
+    expect(names).not.toContain(`${prefix} a`);
+    expect(names).not.toContain(`${prefix} b`);
+    // And the order is still (searches DESC, term ASC).
+    expect(pageTwo.map((r) => r.searches)).toEqual(
+      [...pageTwo.map((r) => r.searches)].sort((x, y) => y - x)
+    );
+  });
+
   it('purges expired dedup guards and out-of-retention aggregates', async () => {
     const now = new Date('2026-07-26T00:00:00Z');
 

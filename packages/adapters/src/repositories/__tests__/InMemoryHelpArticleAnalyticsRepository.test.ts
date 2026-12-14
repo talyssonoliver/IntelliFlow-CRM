@@ -154,14 +154,32 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
       ]);
     });
 
-    it('pages through the terms with an offset', async () => {
-      expect((await repo.getNoResultSearchTerms('t1', SINCE, 1, 0)).map((t) => t.term)).toEqual([
-        'refunds',
-      ]);
-      expect((await repo.getNoResultSearchTerms('t1', SINCE, 1, 1)).map((t) => t.term)).toEqual([
-        'sso',
-      ]);
-      expect(await repo.getNoResultSearchTerms('t1', SINCE, 5, 50)).toEqual([]);
+    it('pages by keyset: the next page starts strictly behind the last term read', async () => {
+      const first = await repo.getNoResultSearchTerms('t1', SINCE, 1);
+      expect(first.map((t) => t.term)).toEqual(['refunds']);
+      const second = await repo.getNoResultSearchTerms('t1', SINCE, 1, {
+        after: { searches: first[0].searches, term: first[0].term },
+      });
+      expect(second.map((t) => t.term)).toEqual(['sso']);
+      expect(
+        await repo.getNoResultSearchTerms('t1', SINCE, 5, { after: { searches: 0, term: '' } })
+      ).toEqual([]);
+    });
+
+    it('does not repeat or skip a term when counts change between two pages', async () => {
+      const first = await repo.getNoResultSearchTerms('t1', SINCE, 1);
+      // Between the pages a lower term overtakes: offset paging would now repeat 'refunds'.
+      for (let i = 0; i < 5; i += 1) {
+        await repo.recordSearchNoResult({
+          tenantId: 't1',
+          normalizedTerm: 'sso',
+          occurredAt: IN_WINDOW,
+        });
+      }
+      const second = await repo.getNoResultSearchTerms('t1', SINCE, 5, {
+        after: { searches: first[0].searches, term: first[0].term },
+      });
+      expect(second.map((t) => t.term)).not.toContain('refunds');
     });
 
     it('counts every no-result search in the window for the tenant', async () => {
@@ -268,6 +286,33 @@ describe('InMemoryHelpArticleAnalyticsRepository', () => {
         expect(await repo.getNoResultSearchTerms('t1', SINCE, 10)).toEqual([
           { term: 'rolling topic', searches: 1, readers: 1 },
         ]);
+      });
+
+      it('counts only readers recorded under the current key id, so a rotation restarts the counts', async () => {
+        for (const readerKey of ['a', 'b', 'c']) {
+          await repo.recordSearchNoResult({
+            tenantId: 't1',
+            normalizedTerm: 'rotating',
+            occurredAt: at,
+            readerKey,
+            readerKeyId: 'oldkey01',
+          });
+        }
+        // The key is rotated: the same people search again and are counted under the new id only.
+        await repo.recordSearchNoResult({
+          tenantId: 't1',
+          normalizedTerm: 'rotating',
+          occurredAt: at,
+          readerKey: 'a-new',
+          readerKeyId: 'newkey01',
+        });
+        const readersUnder = async (readerKeyId: string) =>
+          (await repo.getNoResultSearchTerms('t1', SINCE, 10, { readerKeyId })).find(
+            (t) => t.term === 'rotating'
+          )!.readers;
+        expect(await readersUnder('newkey01')).toBe(1);
+        expect(await readersUnder('oldkey01')).toBe(3);
+        expect(await readersUnder('unknown1')).toBe(0);
       });
 
       it('gives a bucket recorded without a reader key (stored before the fix) zero readers', async () => {

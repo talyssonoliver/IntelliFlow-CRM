@@ -20,6 +20,7 @@ import type {
   ArticleViewTotal,
   HelpArticleAnalyticsRepository,
   NoResultSearchTerm,
+  NoResultTermsOptions,
   RecordAnalyticsResult,
   RecordArticleViewInput,
   RecordSearchNoResultInput,
@@ -46,11 +47,17 @@ export interface SeededFeedback {
   createdAt: Date;
 }
 
+/** Code unit order, as the database sorts the ASCII-folded terms. */
+function compareTerms(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyticsRepository {
   private readonly views = new Map<string, ViewBucket>();
   private readonly searches = new Map<string, SearchBucket>();
   private readonly dedup = new Map<string, Date>();
-  /** `tenant|term` -> reader key -> the UTC day that reader last searched it. */
+  /** `tenant|term|key id` -> reader key -> the UTC day that reader last searched it. */
   private readonly readers = new Map<string, Map<string, Date>>();
   private readonly feedback: SeededFeedback[] = [];
 
@@ -90,7 +97,7 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
       bucket.count += 1;
       this.searches.set(key, bucket);
       if (input.readerKey) {
-        const termKey = `${input.tenantId}|${input.normalizedTerm}`;
+        const termKey = `${input.tenantId}|${input.normalizedTerm}|${input.readerKeyId ?? '-'}`;
         const seen = this.readers.get(termKey) ?? new Map<string, Date>();
         const last = seen.get(input.readerKey);
         if (!last || last < day) seen.set(input.readerKey, day);
@@ -144,8 +151,9 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
     tenantId: string,
     since: Date,
     limit: number,
-    offset = 0
+    options: NoResultTermsOptions = {}
   ): Promise<NoResultSearchTerm[]> {
+    const { after, readerKeyId } = options;
     const byTerm = new Map<string, number>();
     for (const b of this.searches.values()) {
       if (b.tenantId === tenantId && b.day >= since) {
@@ -153,15 +161,27 @@ export class InMemoryHelpArticleAnalyticsRepository implements HelpArticleAnalyt
       }
     }
     const readersOf = (term: string): number => {
-      const seen = this.readers.get(`${tenantId}|${term}`);
-      if (!seen) return 0;
-      return [...seen.values()].filter((lastDay) => lastDay >= since).length;
+      let total = 0;
+      for (const [key, seen] of this.readers) {
+        const [t, name, keyId] = key.split('|');
+        if (t !== tenantId || name !== term) continue;
+        if (readerKeyId !== undefined && keyId !== readerKeyId) continue;
+        total += [...seen.values()].filter((lastDay) => lastDay >= since).length;
+      }
+      return total;
     };
     return [...byTerm.entries()]
-      .map(([term, searches]) => ({ term, searches, readers: readersOf(term) }))
+      .map(([term, searches]) => ({ term, searches, readers: 0 }))
       .filter((r) => r.searches > 0)
-      .sort((a, b) => b.searches - a.searches || a.term.localeCompare(b.term))
-      .slice(offset, offset + limit);
+      .sort((a, b) => b.searches - a.searches || compareTerms(a.term, b.term))
+      .filter(
+        (r) =>
+          !after ||
+          r.searches < after.searches ||
+          (r.searches === after.searches && r.term > after.term)
+      )
+      .slice(0, limit)
+      .map((r) => ({ ...r, readers: readersOf(r.term) }));
   }
 
   async countNoResultSearches(tenantId: string, since: Date): Promise<number> {

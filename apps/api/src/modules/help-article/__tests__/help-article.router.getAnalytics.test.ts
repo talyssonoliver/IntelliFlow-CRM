@@ -55,17 +55,30 @@ function arm({
   m.articleFeedback.groupBy.mockResolvedValue(
     feedback.map((f) => ({ articleId: f.articleId, helpful: f.helpful, _count: { _all: f.n } }))
   );
-  // The repository pages the terms with take/skip and reads the readers of each page in one query
-  // (one guard row per reader, keyed by the term's prefix, in the order the page came back).
+  // The repository pages the terms by keyset: `having` holds the cursor (sum, term) and the page is
+  // the terms strictly behind it in (sum DESC, term ASC) order.
   let page: typeof terms = [];
   m.helpArticleSearchNoResultDaily.groupBy.mockReset();
   m.helpArticleSearchNoResultDaily.groupBy.mockImplementation(
-    async (args: { skip?: number; take: number }) => {
-      const from = args.skip ?? 0;
-      page = terms.slice(from, from + args.take).filter((t) => (t.sum ?? 0) > 0);
-      return terms
-        .slice(from, from + args.take)
-        .map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }));
+    async (args: { having?: any; take: number }) => {
+      const ordered = [...terms].sort(
+        (a, b) => (b.sum ?? 0) - (a.sum ?? 0) || Number(a.term > b.term) - Number(a.term < b.term)
+      );
+      const cursor = args.having?.OR
+        ? {
+            sum: args.having.OR[0].searchCount._sum.lt as number,
+            term: args.having.OR[1].AND[1].normalizedTerm.gt as string,
+          }
+        : undefined;
+      const behind = cursor
+        ? ordered.filter(
+            (t) =>
+              (t.sum ?? 0) < cursor.sum || ((t.sum ?? 0) === cursor.sum && t.term > cursor.term)
+          )
+        : ordered;
+      const batch = behind.slice(0, args.take);
+      page = batch.filter((t) => (t.sum ?? 0) > 0);
+      return batch.map((t) => ({ normalizedTerm: t.term, _sum: { searchCount: t.sum } }));
     }
   );
   m.helpArticleAnalyticsDedup.findMany.mockReset();
@@ -365,10 +378,45 @@ describe('helpArticleRouter.getAnalytics (IFC-304 PR B)', () => {
       expect(res.noResultSearches.map((t) => t.term)).toEqual(
         topics.slice(0, 10).map((t) => t.term)
       );
-      const skips = m.helpArticleSearchNoResultDaily.groupBy.mock.calls.map(
-        (c: any[]) => c[0].skip ?? 0
-      );
-      expect(skips).toEqual([0, 50]);
+      const calls = m.helpArticleSearchNoResultDaily.groupBy.mock.calls.map((c: any[]) => c[0]);
+      expect(calls).toHaveLength(2);
+      expect(calls[0].having).toBeUndefined();
+      // The second page starts behind the LAST term of the first (person 49), by cursor, no skip.
+      expect(calls[1].skip).toBeUndefined();
+      expect(calls[1].having.OR[0].searchCount._sum.lt).toBe(500 - 49);
+      expect(calls[1].having.OR[1].AND[1].normalizedTerm.gt).toBe('person 49');
+    });
+
+    it('does not repeat or skip a term when the ranking changes between two pages', async () => {
+      // Page 1 is read, then a term climbs above the cursor before page 2 is read.
+      const unshown = Array.from({ length: 50 }, (_, i) => ({
+        term: `person ${String(i).padStart(2, '0')}`,
+        sum: 500 - i,
+        readers: 1,
+      }));
+      const topics = [
+        { term: 'topic a', sum: 100, readers: 4 },
+        { term: 'topic b', sum: 90, readers: 4 },
+      ];
+      arm({ terms: [...unshown, ...topics] });
+      const original = m.helpArticleSearchNoResultDaily.groupBy.getMockImplementation();
+      const read: string[] = [];
+      let calls = 0;
+      m.helpArticleSearchNoResultDaily.groupBy.mockImplementation(async (args: any) => {
+        calls += 1;
+        const out = await original(args);
+        read.push(...out.map((r: any) => r.normalizedTerm));
+        // A concurrent write after page 1: 'topic b' now outranks every term already read.
+        if (calls === 1) topics[1].sum = 9999;
+        return out;
+      });
+      const caller = helpArticleRouter.createCaller(createAdminContext());
+
+      const res = await caller.getAnalytics({ days: 30 });
+
+      // No term is read twice across the pages (an offset would read person 49 again).
+      expect(new Set(read).size).toBe(read.length);
+      expect(res.noResultSearches.map((t) => t.term)).toContain('topic a');
     });
 
     it('stops paging when the candidates run out, showing what it found', async () => {

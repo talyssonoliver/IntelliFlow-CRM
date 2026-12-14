@@ -12,7 +12,7 @@
 import { TRPCError } from '@trpc/server';
 import { Prisma, type ArticleSection, type HelpArticle, type PrismaClient } from '@intelliflow/db';
 import { PrismaHelpArticleAnalyticsRepository } from '@intelliflow/adapters';
-import { helpAnalyticsReaderKey } from './help-analytics-reader-key';
+import { helpAnalyticsReaderKey, helpAnalyticsReaderKeyId } from './help-analytics-reader-key';
 import { normalizeSearchTerm } from '@intelliflow/domain';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import {
@@ -32,7 +32,11 @@ import {
   recordViewSchema,
   submitFeedbackSchema,
 } from './help-article.inputs';
-import { getArticleAnalytics, type ArticleAnalyticsDto } from './help-article.analytics';
+import {
+  getArticleAnalytics,
+  NO_READER_KEY_ID,
+  type ArticleAnalyticsDto,
+} from './help-article.analytics';
 
 // ─── Router ──────────────────────────────────────────────────────────────────
 
@@ -685,6 +689,7 @@ export const helpArticleRouter = createTRPCRouter({
         // Keyed hash of tenant, TERM and user (server secret): lets distinct readers of a term be
         // counted without storing who they are, and without linking one reader's terms together.
         readerKey: helpAnalyticsReaderKey(tenantId, normalizedTerm, ctx.tenant.userId),
+        readerKeyId: helpAnalyticsReaderKeyId(),
       });
     }),
 
@@ -714,7 +719,10 @@ export const helpArticleRouter = createTRPCRouter({
             select: { id: true, title: true, slug: true },
           }),
         tenantId,
-        input.days
+        input.days,
+        new Date(),
+        // Only readers recorded under the CURRENT key count; none when the server has no key.
+        helpAnalyticsReaderKeyId() ?? NO_READER_KEY_ID
       );
     }),
 });

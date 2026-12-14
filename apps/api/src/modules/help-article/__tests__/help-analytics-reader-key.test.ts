@@ -8,7 +8,11 @@
 
 import { createHash } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
-import { helpAnalyticsReaderKey, READER_KEY_LABEL } from '../help-analytics-reader-key';
+import {
+  helpAnalyticsReaderKey,
+  helpAnalyticsReaderKeyId,
+  READER_KEY_LABEL,
+} from '../help-analytics-reader-key';
 
 const SECRET = 'server-secret-one-'.padEnd(44, 'a');
 const env = (v?: string) => ({ PRISMA_FIELD_ENCRYPTION_KEY: v }) as NodeJS.ProcessEnv;
@@ -70,5 +74,32 @@ describe('helpAnalyticsReaderKey', () => {
   it('returns nothing, never a guessable key, when the server has no secret', () => {
     expect(helpAnalyticsReaderKey('t1', 'refunds', 'u1', env(undefined))).toBeUndefined();
     expect(helpAnalyticsReaderKey('t1', 'refunds', 'u1', env('  '))).toBeUndefined();
+  });
+
+  describe('key id (fingerprint)', () => {
+    it('is 8 hex characters, stable, and different after the secret is rotated', () => {
+      const id = helpAnalyticsReaderKeyId(env(SECRET));
+      expect(id).toMatch(/^[0-9a-f]{8}$/);
+      expect(helpAnalyticsReaderKeyId(env(SECRET))).toBe(id);
+      expect(helpAnalyticsReaderKeyId(env('rotated-secret'.padEnd(44, 'c')))).not.toBe(id);
+    });
+
+    it('stays the same while a retired key trails the rotation list', () => {
+      expect(helpAnalyticsReaderKeyId(env(`${SECRET},old-key-abc`))).toBe(
+        helpAnalyticsReaderKeyId(env(SECRET))
+      );
+    });
+
+    it('does not reveal the key or the reader key, and is not a hash of the secret', () => {
+      const id = helpAnalyticsReaderKeyId(env(SECRET))!;
+      const key = helpAnalyticsReaderKey('t1', 'refunds', 'u1', env(SECRET))!;
+      expect(key.startsWith(id)).toBe(false);
+      expect(createHash('sha256').update(SECRET).digest('hex').startsWith(id)).toBe(false);
+      expect(SECRET.includes(id)).toBe(false);
+    });
+
+    it('is absent when the server has no secret', () => {
+      expect(helpAnalyticsReaderKeyId(env(undefined))).toBeUndefined();
+    });
   });
 });

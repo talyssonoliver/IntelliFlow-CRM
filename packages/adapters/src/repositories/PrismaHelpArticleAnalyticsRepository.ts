@@ -29,6 +29,7 @@ import type {
   ArticleFeedbackTotal,
   ArticleViewTotal,
   NoResultSearchTerm,
+  NoResultTermsOptions,
   HelpArticleAnalyticsRepository,
   RecordAnalyticsResult,
   RecordArticleViewInput,
@@ -145,7 +146,8 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
           const idempotencyKey = readerGuardKey(
             input.tenantId,
             input.normalizedTerm,
-            input.readerKey
+            input.readerKey,
+            input.readerKeyId
           );
           const expiresAt = new Date((input.occurredAt ?? new Date()).getTime() + GUARD_TTL_MS);
           await tx.helpArticleAnalyticsDedup.createMany({
@@ -209,15 +211,32 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
     tenantId: string,
     since: Date,
     limit: number,
-    offset = 0
+    options: NoResultTermsOptions = {}
   ): Promise<NoResultSearchTerm[]> {
+    const { after, readerKeyId } = options;
     const groups = await this.prisma.helpArticleSearchNoResultDaily.groupBy({
       by: ['normalizedTerm'],
       where: { tenantId, day: { gte: since } },
       _sum: { searchCount: true },
+      // Keyset: strictly behind the cursor in (sum DESC, term ASC), so a count that changes between
+      // two pages cannot repeat or skip a term as an offset would.
+      ...(after
+        ? {
+            having: {
+              OR: [
+                { searchCount: { _sum: { lt: after.searches } } },
+                {
+                  AND: [
+                    { searchCount: { _sum: { equals: after.searches } } },
+                    { normalizedTerm: { gt: after.term } },
+                  ],
+                },
+              ],
+            },
+          }
+        : {}),
       orderBy: [{ _sum: { searchCount: 'desc' } }, { normalizedTerm: 'asc' }],
       take: limit,
-      ...(offset > 0 ? { skip: offset } : {}),
     });
     const terms = groups
       .map((g) => ({ term: g.normalizedTerm, searches: g._sum.searchCount ?? 0 }))
@@ -226,9 +245,9 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
 
     // Distinct readers of each term in the window, from ONE read of their guard rows. A guard
     // expires 90 days after the reader's latest search, so "searched on or after `since`" is
-    // "expires on or after since + 90 days": a reader whose first search was long ago but who
-    // searched again inside the window still counts.
-    const prefixes = terms.map((t) => readerGuardPrefix(tenantId, t.term));
+    // "expires on or after since + 90 days". Only guards under the CURRENT key id count, so a
+    // key rotation restarts the counts instead of adding old readers to new ones.
+    const prefixes = terms.map((t) => readerGuardPrefix(tenantId, t.term, readerKeyId));
     const guards = await this.prisma.helpArticleAnalyticsDedup.findMany({
       where: {
         tenantId,
@@ -263,7 +282,9 @@ export class PrismaHelpArticleAnalyticsRepository implements HelpArticleAnalytic
       });
       if (rows.length === 0) return 0;
       const { count } = await this.prisma.helpArticleAnalyticsDedup.deleteMany({
-        where: { id: { in: rows.map((r) => r.id) } },
+        // Only rows that are STILL expired: a reader guard refreshed since the read (a later search
+        // moved its expiry forward) is kept.
+        where: { id: { in: rows.map((r) => r.id) }, expiresAt: { lt: now } },
       });
       return rows.length < take ? -count : count;
     });

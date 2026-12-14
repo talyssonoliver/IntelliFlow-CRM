@@ -4,7 +4,7 @@
  */
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { IDEMPOTENCY_KEY_MAX_LENGTH } from '@intelliflow/domain';
+import { IDEMPOTENCY_KEY_MAX_LENGTH, SEARCH_TERM_MAX_LENGTH } from '@intelliflow/domain';
 
 // ─── Feedback Schemas (IFC-303) ─────────────────────────────────────────────
 
@@ -27,7 +27,12 @@ export const recordViewSchema = z.object({
 });
 
 export const recordSearchNoResultSchema = z.object({
-  term: z.string().min(1).max(200),
+  // A normalized term is at most SEARCH_TERM_MAX_LENGTH code points, up to twice that in UTF-16
+  // units (emoji): the endpoint must accept everything the browser can send after normalizing.
+  term: z
+    .string()
+    .min(1)
+    .max(SEARCH_TERM_MAX_LENGTH * 2),
   idempotencyKey: z.string().min(1).max(IDEMPOTENCY_KEY_MAX_LENGTH).optional(),
 });
 

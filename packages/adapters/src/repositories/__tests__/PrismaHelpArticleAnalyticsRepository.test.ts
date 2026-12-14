@@ -262,12 +262,13 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
         normalizedTerm: 'refunds',
         occurredAt,
         readerKey: 'abc123',
+        readerKeyId: 'kid00001',
       });
       const arg = m.dedupCreateMany.mock.calls[0][0];
       expect(arg.skipDuplicates).toBe(true);
       expect(arg.data).toHaveLength(1);
       expect(arg.data[0].tenantId).toBe('t1');
-      expect(arg.data[0].idempotencyKey).toMatch(/^reader:[0-9a-f]+:abc123$/);
+      expect(arg.data[0].idempotencyKey).toMatch(/^reader:[0-9a-f]{24}:kid00001:abc123$/);
       expect(arg.data[0].idempotencyKey).not.toContain('refunds');
       // Expires with the stored term: 90 days after the search, not the 48 h of an idempotency guard.
       expect(arg.data[0].expiresAt).toEqual(new Date(occurredAt.getTime() + 90 * 24 * 3600 * 1000));
@@ -301,7 +302,7 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
         { normalizedTerm: 'refunds', _sum: { searchCount: 9 } },
         { normalizedTerm: 'old', _sum: { searchCount: 4 } },
       ]);
-      const refunds = readerGuardPrefix('t1', 'refunds');
+      const refunds = readerGuardPrefix('t1', 'refunds', 'kid00001');
       m.prisma.helpArticleAnalyticsDedup.findMany.mockResolvedValue([
         { idempotencyKey: `${refunds}k1` },
         { idempotencyKey: `${refunds}k2` },
@@ -309,7 +310,7 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
       ]);
       const since = new Date('2026-12-01T00:00:00Z');
 
-      const out = await m.repo.getNoResultSearchTerms('t1', since, 50);
+      const out = await m.repo.getNoResultSearchTerms('t1', since, 50, { readerKeyId: 'kid00001' });
 
       expect(out).toEqual([
         { term: 'refunds', searches: 9, readers: 3 },
@@ -320,7 +321,7 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
       expect(where.tenantId).toBe('t1');
       expect(where.OR).toEqual([
         { idempotencyKey: { startsWith: refunds } },
-        { idempotencyKey: { startsWith: readerGuardPrefix('t1', 'old') } },
+        { idempotencyKey: { startsWith: readerGuardPrefix('t1', 'old', 'kid00001') } },
       ]);
       // A guard expires 90 days after the reader's last search: searched on or after `since`
       // means expires on or after since + 90 days. The reader's FIRST search does not matter.
@@ -328,13 +329,48 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
       expect(where.createdAt).toBeUndefined();
     });
 
-    it('skips past the first `offset` terms', async () => {
-      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([]);
-      await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 50, 100);
-      expect(m.prisma.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0]).toMatchObject({
-        take: 50,
-        skip: 100,
+    it('counts only guards under the current key id: after a rotation the counts restart', async () => {
+      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([
+        { normalizedTerm: 'refunds', _sum: { searchCount: 9 } },
+      ]);
+      m.prisma.helpArticleAnalyticsDedup.findMany.mockResolvedValue([]);
+      await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 50, {
+        readerKeyId: 'newkey01',
       });
+      const prefix = m.prisma.helpArticleAnalyticsDedup.findMany.mock.calls[0][0].where.OR[0]
+        .idempotencyKey.startsWith as string;
+      expect(prefix).toMatch(/^reader:[0-9a-f]{24}:newkey01:$/);
+      // A guard written under the old key has a different prefix, so it is not matched.
+      const old = readerGuardPrefix('t1', 'refunds', 'oldkey01');
+      expect(old.startsWith(prefix)).toBe(false);
+    });
+
+    it('pages by keyset (behind the last term and its count), never by offset', async () => {
+      m.prisma.helpArticleSearchNoResultDaily.groupBy.mockResolvedValue([]);
+      await m.repo.getNoResultSearchTerms('t1', new Date('2026-12-01T00:00:00Z'), 50, {
+        after: { searches: 7, term: 'refunds' },
+      });
+      const arg = m.prisma.helpArticleSearchNoResultDaily.groupBy.mock.calls[0][0];
+      expect(arg.skip).toBeUndefined();
+      expect(arg.take).toBe(50);
+      expect(arg.having).toEqual({
+        OR: [
+          { searchCount: { _sum: { lt: 7 } } },
+          {
+            AND: [{ searchCount: { _sum: { equals: 7 } } }, { normalizedTerm: { gt: 'refunds' } }],
+          },
+        ],
+      });
+    });
+
+    it('writes no key id segment other than "-" when the caller gives none', async () => {
+      await m.repo.recordSearchNoResult({
+        tenantId: 't1',
+        normalizedTerm: 'refunds',
+        occurredAt,
+        readerKey: 'abc123',
+      });
+      expect(m.dedupCreateMany.mock.calls[0][0].data[0].idempotencyKey).toMatch(/:-:abc123$/);
     });
   });
 
@@ -360,6 +396,26 @@ describe('PrismaHelpArticleAnalyticsRepository', () => {
   });
 
   describe('purgeExpired', () => {
+    it('deletes a dedup row only while it is still expired (a refreshed reader guard is kept)', async () => {
+      const now = new Date('2026-12-14T10:00:00Z');
+      (m.prisma.helpArticleAnalyticsDedup.findMany as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce([{ id: 'g1' }])
+        .mockResolvedValue([]);
+      (m.prisma.helpArticleAnalyticsDedup.deleteMany as ReturnType<typeof vi.fn>).mockResolvedValue(
+        {
+          count: 0,
+        }
+      );
+      (m.prisma.helpArticleViewDaily.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+      (
+        m.prisma.helpArticleSearchNoResultDaily.findMany as ReturnType<typeof vi.fn>
+      ).mockResolvedValue([]);
+      await m.repo.purgeExpired(now, 100);
+      expect(m.prisma.helpArticleAnalyticsDedup.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['g1'] }, expiresAt: { lt: now } },
+      });
+    });
+
     it('batch-deletes expired dedup + out-of-retention aggregates and totals them', async () => {
       // dedup: 2 rows in one batch
       let dedupRows = [{ id: 'd1' }, { id: 'd2' }];

@@ -37,6 +37,11 @@ export interface RecordSearchNoResultInput {
    * repository count DISTINCT readers of a term. Absent = the search counts, the reader does not.
    */
   readerKey?: string;
+  /**
+   * Fingerprint of the server key `readerKey` was made with (never the key). It goes into the
+   * guard key so readers made under a rotated-out key are not counted with the current ones.
+   */
+  readerKeyId?: string;
 }
 
 export interface RecordAnalyticsResult {
@@ -77,6 +82,17 @@ export interface NoResultSearchTerm {
   readers: number;
 }
 
+/** Where the next page of no-result terms starts: strictly behind this term and its count. */
+export interface NoResultTermCursor {
+  searches: number;
+  term: string;
+}
+
+export interface NoResultTermsOptions {
+  after?: NoResultTermCursor;
+  readerKeyId?: string;
+}
+
 export interface HelpArticleAnalyticsRepository {
   /** Atomically (and, with a key, idempotently) record one article view. */
   recordArticleView(input: RecordArticleViewInput): Promise<RecordAnalyticsResult>;
@@ -103,16 +119,23 @@ export interface HelpArticleAnalyticsRepository {
   getFeedbackTotalsByArticle(tenantId: string, since: Date): Promise<ArticleFeedbackTotal[]>;
 
   /**
-   * The most frequent no-result search terms of a tenant from `since` on, most
-   * frequent first (ties alphabetical), at most `limit` of them after skipping the first
-   * `offset` (so a caller can page on when the first page holds too few terms it may show),
-   * each with the number of distinct readers whose latest search of it is in the window.
+   * The most frequent no-result search terms of a tenant from `since` on, most frequent first
+   * (ties alphabetical), at most `limit` of them, each with the number of distinct readers whose
+   * latest search of it is in the window.
+   *
+   * Pages by KEYSET, not by offset: pass the last term of the previous page as `after` and the
+   * next page starts strictly behind it in the (searches DESC, term ASC) order. A count that
+   * changes between two pages therefore cannot repeat or skip a term the way an offset can.
+   *
+   * `readerKeyId` is the fingerprint of the key the current reader keys are made with: only
+   * guards written under it count, so after a key rotation the counts restart from zero and
+   * never add up readers of the old and the new key. Omit it to count guards of any key.
    */
   getNoResultSearchTerms(
     tenantId: string,
     since: Date,
     limit: number,
-    offset?: number
+    options?: NoResultTermsOptions
   ): Promise<NoResultSearchTerm[]>;
 
   /** Every no-result search of a tenant from `since` on, whatever the term. */
