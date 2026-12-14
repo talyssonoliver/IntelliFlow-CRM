@@ -19,6 +19,7 @@ const wiring = vi.hoisted(() => ({
   leadServiceArgs: [] as unknown[],
   contactServiceArgs: [] as unknown[],
   dsarServiceDeps: null as Record<string, unknown> | null,
+  dsarTransferDeps: null as Record<string, unknown> | null,
 }));
 
 // Mock PrismaClient as a class constructor
@@ -51,6 +52,11 @@ vi.mock('@intelliflow/adapters', () => ({
   PrismaDsarRepository: class {
     constructor() {
       return { name: 'dsarRepo', adminEmails: async () => [] };
+    }
+  },
+  PrismaDsarTransferRepository: class {
+    constructor() {
+      return { name: 'dsarTransferRepo' };
     }
   },
   PrismaProcessingRestrictionRepository: class {
@@ -344,6 +350,12 @@ vi.mock('@intelliflow/application', () => ({
     constructor(deps: Record<string, unknown>) {
       wiring.dsarServiceDeps = deps;
       return { name: 'dataSubjectRequestService' };
+    }
+  },
+  DsarTransferService: class {
+    constructor(deps: Record<string, unknown>) {
+      wiring.dsarTransferDeps = deps;
+      return { name: 'dsarTransferService' };
     }
   },
   ContactService: class {
@@ -660,6 +672,40 @@ describe('Container', () => {
       const service = container.get<{ name: string }>('leadService');
       expect(service).toBeDefined();
     });
+
+    // A router that asks for a service by a name the container does not have fails on every
+    // request, and a unit test with a hand-made container mock never notices (document upload
+    // asked for 'IngestionOrchestrator' and 'CaseDocumentRepository', neither of which exists).
+    it('resolves every service name a router asks for by string', async () => {
+      const { readdirSync, readFileSync, statSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const root = join(__dirname, '..');
+      const names = new Map<string, string>();
+      const walk = (dir: string): void => {
+        for (const entry of readdirSync(dir)) {
+          const path = join(dir, entry);
+          if (entry === '__tests__' || entry === 'node_modules') continue;
+          if (statSync(path).isDirectory()) walk(path);
+          else if (/\.ts$/.test(entry) && !/\.test\.ts$/.test(entry)) {
+            const source = readFileSync(path, 'utf8');
+            for (const m of source.matchAll(/container!?\??\.get(?:<[^>]*>)?\(\s*'([A-Za-z]+)'/g)) {
+              names.set(m[1]!, path);
+            }
+          }
+        }
+      };
+      walk(root);
+      expect(names.size).toBeGreaterThan(0);
+      const missing = [...names].filter(([name]) => {
+        try {
+          container.get(name);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      expect(missing).toEqual([]);
+    });
   });
 
   describe('getApiPrisma()', () => {
@@ -776,6 +822,7 @@ describe('Container', () => {
         'experimentRepository',
         'appointmentRepository',
         'dsarRepository',
+        'dsarTransferRepository',
         'processingRestrictionRepository',
         'subjectDataRepository',
         'quotaRepository',
@@ -812,6 +859,19 @@ describe('Container', () => {
       expect(typeof (deps.notifications as { send: unknown }).send).toBe('function');
       expect(typeof (deps.tokens as { issue: unknown }).issue).toBe('function');
       expect((deps.appUrl as () => string)()).toMatch(/^https?:\/\//);
+    });
+
+    it('wires the Art 20(2) transfer service to the same notifier, tokens and app URL (IFC-317)', () => {
+      const deps = wiring.dsarTransferDeps!;
+      const dsar = wiring.dsarServiceDeps!;
+      expect(deps.requests).toEqual(expect.objectContaining({ name: 'dsarRepo' }));
+      expect(deps.transfers).toEqual({ name: 'dsarTransferRepo' });
+      // The same notifier and token port as the request service: one email path, one key.
+      expect(deps.notifications).toBe(dsar.notifications);
+      expect(deps.tokens).toBe(dsar.tokens);
+      expect(deps.appUrl).toBe(dsar.appUrl);
+      // Exports come from the request service, so a transfer sends exactly the person's file.
+      expect(deps.exports).toEqual({ name: 'dataSubjectRequestService' });
     });
 
     it('wires the stored-file cleanup to its queue and to storage (IFC-316)', () => {

@@ -4,6 +4,7 @@
  * this file knows each provider: Google and Microsoft through OAuthMailboxClient, Zoho through
  * ZohoMailboxClient, which also needs the account's data centre and Mail account id.
  */
+import { createHash } from 'node:crypto';
 import { MailboxTransportError } from '@intelliflow/adapters';
 import type { OAuthMailboxProvider } from '@intelliflow/domain';
 import { getOAuthAccess, type MailboxTransports, type TransportMailbox } from './mailbox-transport';
@@ -31,19 +32,97 @@ export function hasRequiredScopes(provider: OAuthMailboxProvider, granted: strin
  * The provider's consent URL, or null when it is not configured on this server. Google is asked
  * for send and read (MVP-011); `sendOnly` asks for sending only, after the user's Workspace domain
  * refused the read permission (its admin does not trust Aurora yet); `readCheck` asks only for the
- * read permissions on top of what was granted, to re-test after the admin trusted Aurora.
+ * read permissions on top of what was granted, to re-test after the admin trusted Aurora, and names
+ * the connected account (`loginHint`) for Google to offer first.
  */
 export function connectStartUrl(
   transports: MailboxTransports,
   provider: OAuthMailboxProvider,
-  args: { state: string; codeChallenge: string; sendOnly?: boolean; readCheck?: boolean }
+  args: {
+    state: string;
+    codeChallenge: string;
+    sendOnly?: boolean;
+    readCheck?: boolean;
+    loginHint?: string | null;
+  }
 ): string | null {
-  const { sendOnly, readCheck, ...pkce } = args;
+  const { sendOnly, readCheck, loginHint, ...pkce } = args;
   if (provider === 'ZOHO') return transports.zoho?.authorizationUrl(pkce) ?? null;
-  let consent: typeof pkce & { sendOnly?: true; readCheck?: true } = pkce;
+  let consent: typeof pkce & { sendOnly?: true; readCheck?: true; loginHint?: string } = pkce;
   if (provider === 'GMAIL' && sendOnly) consent = { ...pkce, sendOnly: true };
-  else if (provider === 'GMAIL' && readCheck) consent = { ...pkce, readCheck: true };
+  else if (provider === 'GMAIL' && readCheck) {
+    consent = { ...pkce, readCheck: true, ...(loginHint ? { loginHint } : {}) };
+  }
   return transports.oauth(provider)?.authorizationUrl(consent) ?? null;
+}
+
+/**
+ * Every Gmail state says which flow started it: "Check again" (with the mailbox it started from) or
+ * an ordinary connect. The state is stored as its hash, so the mark cannot be added or changed on
+ * the way back. A random part is base64url and never holds a dot.
+ */
+export const READ_CHECK_STATE_PREFIX = 'rc.';
+export const CONNECT_STATE_PREFIX = 'gm.';
+
+/** False for a Gmail state issued without a mark: it may be a "Check again", so it starts over. */
+export function isMarkedGmailState(state: string): boolean {
+  return state.startsWith(READ_CHECK_STATE_PREFIX) || state.startsWith(CONNECT_STATE_PREFIX);
+}
+
+type CheckedMailbox = {
+  id: string;
+  kind: string;
+  status: string;
+  tokenVersion: number;
+  accountAddress?: string | null;
+  oauthAccountId?: string | null;
+  refreshToken?: string | null;
+};
+
+/** The mailbox a "Check again" belongs to: it changes when the connection or its token does. */
+export function readCheckBinding(mailbox: CheckedMailbox | null): string {
+  if (!mailbox) return 'none';
+  return createHash('sha256')
+    .update(`${mailbox.id}:${mailbox.tokenVersion}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/**
+ * The Google id of a mailbox saved without one, asked with its own stored credential. Read-only: a
+ * failed lookup never marks the mailbox, and null leaves the account unproven.
+ */
+async function storedAccountId(
+  mailbox: CheckedMailbox,
+  transports: MailboxTransports,
+  now: Date
+): Promise<string | null> {
+  const client = transports.oauth('GMAIL');
+  if (!client || !mailbox.refreshToken) return null;
+  try {
+    const { accessToken } = await client.refresh(mailbox.refreshToken, now);
+    return (await client.accountSubject?.(accessToken)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a "Check again" signed in the account of the mailbox it started from. The mailbox is
+ * matched first; then only Google's immutable id proves the account (an address can be reassigned).
+ */
+export async function isCheckedAccount(
+  state: string,
+  stored: CheckedMailbox | null,
+  account: Pick<ConnectedAccount, 'oauthAccountId'>,
+  transports: MailboxTransports,
+  now: Date
+): Promise<boolean> {
+  if (!stored || stored.kind !== 'GMAIL' || stored.status === 'DISCONNECTED') return false;
+  if (!state.startsWith(`${READ_CHECK_STATE_PREFIX}${readCheckBinding(stored)}.`)) return false;
+  if (!account.oauthAccountId) return false;
+  const storedId = stored.oauthAccountId ?? (await storedAccountId(stored, transports, now));
+  return storedId === account.oauthAccountId;
 }
 
 /** MVP-011: the Google client id a Workspace admin trusts, or null when Google is not set up. */
@@ -59,7 +138,11 @@ export interface ConnectedAccount {
   /** Zoho only: where the account lives; null columns for the others. */
   oauthAccountId: string | null;
   oauthApiDomain: string | null;
-  /** Gives the grant back (best effort), when it is not stored after all. */
+  /**
+   * Called when the sign-in is not stored after all. Zoho revokes that one refresh token. Google's
+   * revoke would end the account's whole grant to Aurora, in every tenant and for a mailbox being
+   * saved right now, so its unused token is only dropped.
+   */
   giveBack: () => Promise<void>;
 }
 
@@ -103,7 +186,7 @@ export async function connectAccount(
     address,
     oauthAccountId: subject,
     oauthApiDomain: null,
-    giveBack: () => client.revoke(tokens.refreshToken),
+    giveBack: async () => undefined,
   };
 }
 

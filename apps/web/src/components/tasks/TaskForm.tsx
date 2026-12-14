@@ -5,6 +5,7 @@ import type { TaskStatus, TaskPriority } from '@intelliflow/domain';
 import { TASK_STATUSES, TASK_PRIORITIES } from '@intelliflow/domain';
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@intelliflow/ui';
 import { EntitySearchField } from './EntitySearchField';
+import { reminderOptions } from '@/lib/tasks/task-reminder';
 import { useCalendarVisibilityOptional } from '@/hooks/useCalendarVisibility';
 
 export interface TaskFormData {
@@ -17,6 +18,8 @@ export interface TaskFormData {
   readonly entityId: string;
   readonly entityName: string;
   readonly calendarId: string;
+  /** Remind-me choice: '' = use my default, '0' = off, otherwise minutes before the due date. */
+  readonly reminder: string;
 }
 
 export interface TaskFormProps {
@@ -37,6 +40,7 @@ const DEFAULT_FORM: TaskFormData = {
   entityId: '',
   entityName: '',
   calendarId: '',
+  reminder: '',
 };
 
 export function TaskForm({ open, onClose, onSubmit, initialData, mode }: Readonly<TaskFormProps>) {
@@ -162,6 +166,33 @@ export function TaskForm({ open, onClose, onSubmit, initialData, mode }: Readonl
               onChange={(e) => setForm((f) => ({ ...f, dueDate: e.target.value }))}
               className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
             />
+          </div>
+
+          {/* Remind me (PG-081) */}
+          <div>
+            <label
+              htmlFor="task-reminder"
+              className="block text-sm font-medium text-foreground mb-1"
+            >
+              Remind me
+            </label>
+            <select
+              id="task-reminder"
+              value={form.reminder}
+              onChange={(e) => setForm((f) => ({ ...f, reminder: e.target.value }))}
+              aria-describedby="task-reminder-hint"
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+            >
+              {reminderOptions(form.reminder).map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <p id="task-reminder-hint" className="text-xs text-muted-foreground mt-1">
+              A notification before the due date. Needs a due date; &quot;Use my default&quot;
+              follows Task settings.
+            </p>
           </div>
 
           {/* Calendar */}

@@ -102,6 +102,68 @@ describe('Task Router', () => {
       expect(ctx.services!.task!.createTask).toHaveBeenCalled();
     });
 
+    it('stores a per-task reminder offset chosen on the form (PG-081)', async () => {
+      ctx.services!.task!.createTask = vi.fn().mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: createMockDomainTask({ id: { toString: () => TEST_UUIDS.task1 } }),
+      });
+      prismaMock.task.update.mockResolvedValue({ ...mockTask, reminderMinutesBefore: 15 });
+
+      await caller.create({ title: 'Follow up call', priority: 'HIGH', reminderMinutesBefore: 15 });
+
+      expect(prismaMock.task.update).toHaveBeenCalledWith({
+        where: { id: TEST_UUIDS.task1 },
+        data: { reminderMinutesBefore: 15 },
+      });
+      // The offset is not a domain field: the service never sees it.
+      const serviceInput = (ctx.services!.task!.createTask as ReturnType<typeof vi.fn>).mock
+        .calls[0][0];
+      expect(serviceInput).not.toHaveProperty('reminderMinutesBefore');
+    });
+
+    it('stores "off" (0) as a deliberate choice', async () => {
+      ctx.services!.task!.createTask = vi.fn().mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: createMockDomainTask({ id: { toString: () => TEST_UUIDS.task1 } }),
+      });
+      prismaMock.task.update.mockResolvedValue({ ...mockTask, reminderMinutesBefore: 0 });
+
+      await caller.create({ title: 'Follow up call', priority: 'HIGH', reminderMinutesBefore: 0 });
+
+      expect(prismaMock.task.update).toHaveBeenCalledWith({
+        where: { id: TEST_UUIDS.task1 },
+        data: { reminderMinutesBefore: 0 },
+      });
+    });
+
+    it('writes nothing extra when no offset is chosen (tenant default applies)', async () => {
+      ctx.services!.task!.createTask = vi.fn().mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: createMockDomainTask({ id: { toString: () => TEST_UUIDS.task1 } }),
+      });
+      prismaMock.task.update.mockClear();
+
+      await caller.create({
+        title: 'Follow up call',
+        priority: 'HIGH',
+        reminderMinutesBefore: null,
+      });
+
+      expect(prismaMock.task.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects an offset outside 0..40320 minutes', async () => {
+      await expect(
+        caller.create({ title: 'x', priority: 'HIGH', reminderMinutesBefore: 40321 })
+      ).rejects.toThrow();
+      await expect(
+        caller.create({ title: 'x', priority: 'HIGH', reminderMinutesBefore: -1 })
+      ).rejects.toThrow();
+    });
+
     it('should create task with leadId', async () => {
       const mockDomainTask = createMockDomainTask({ leadId: TEST_UUIDS.lead1 });
 
@@ -456,6 +518,27 @@ describe('Task Router', () => {
 
       expect(result.title).toBe('Updated title');
       expect(ctx.services!.task!.updateTaskInfo).toHaveBeenCalled();
+    });
+
+    it('changes the reminder offset, and null puts the task back on the tenant default', async () => {
+      ctx.services!.task!.getTaskById = vi.fn().mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: createMockDomainTask({ id: { toString: () => TEST_UUIDS.task1 } }),
+      });
+      prismaMock.task.update.mockResolvedValue({ ...mockTask, reminderMinutesBefore: 1440 });
+
+      await caller.update({ id: TEST_UUIDS.task1, reminderMinutesBefore: 1440 });
+      expect(prismaMock.task.update).toHaveBeenLastCalledWith({
+        where: { id: TEST_UUIDS.task1 },
+        data: { reminderMinutesBefore: 1440 },
+      });
+
+      await caller.update({ id: TEST_UUIDS.task1, reminderMinutesBefore: null });
+      expect(prismaMock.task.update).toHaveBeenLastCalledWith({
+        where: { id: TEST_UUIDS.task1 },
+        data: { reminderMinutesBefore: null },
+      });
     });
 
     it('should throw NOT_FOUND for non-existent task', async () => {
