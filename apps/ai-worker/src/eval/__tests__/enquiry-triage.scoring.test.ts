@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { scoreEval, valueMatches, formatReport, type Case } from '../enquiry-triage.scoring';
+import { ENQUIRY_TRIAGE_CORPUS } from '../../__fixtures__/enquiry-triage.corpus';
 
 const none = { work: null, address: null, postcode: null, when: null, budget: null, phone: null };
 const got = (triageClass: any, extraction = none) => ({
@@ -79,7 +80,7 @@ describe('valueMatches', () => {
     expect(valueMatches('the and a', ['full rewire'])).toBe(false);
     // Words the corpus has not listed are not matched by tolerance any more.
     expect(
-      valueMatches('full rewire and new consumer unit', ['full rewire and a new consumer unit'])
+      valueMatches('full rewire and new consumer units', ['full rewire and a new consumer unit'])
     ).toBe(false);
     expect(valueMatches('rewire', ['rewired'])).toBe(false);
     expect(valueMatches('Boiler repair at the house', 'boiler repair', 'work')).toBe(false);
@@ -99,6 +100,29 @@ describe('valueMatches', () => {
     expect(valueMatches('one filling looked at and a check up', dent)).toBe(true);
     expect(valueMatches('a check up and two fillings looked at', dent)).toBe(false);
     expect(valueMatches('a check up and one filling looked at, a crown', dent)).toBe(false);
+  });
+  it('keeps the punctuation inside a number, so a range is not a measurement (round 15)', () => {
+    const wardrobe = ['fitted wardrobes roughly 2.4m wide'];
+    expect(valueMatches('Fitted wardrobes, roughly 2.4m wide.', wardrobe)).toBe(true);
+    expect(valueMatches('fitted wardrobes roughly 2-4m wide', wardrobe)).toBe(false);
+    expect(valueMatches('fitted wardrobes roughly 24m wide', wardrobe)).toBe(false);
+    expect(valueMatches('fitted wardrobes roughly 2 4m wide', wardrobe)).toBe(false);
+    expect(valueMatches('call 07700 900102', ['call 07700-900102'])).toBe(false);
+  });
+  it('scores the article-free enq-elec-1 answer right through scoreEval (round 15)', () => {
+    const mail = ENQUIRY_TRIAGE_CORPUS.find((m) => m.id === 'enq-elec-1')!;
+    const answer = (work: string): Case => ({
+      id: 'enq-elec-1',
+      expected: mail.expected,
+      outcome: got('new_enquiry', { ...none, work, postcode: 'M20 3AB', phone: '07700 900102' }),
+    });
+    expect(scoreEval([answer('full rewire and new consumer unit')], null).fields.work.correct).toBe(
+      1
+    );
+    expect(scoreEval([answer('new consumer unit and full rewire')], null).fields.work.correct).toBe(
+      1
+    );
+    expect(scoreEval([answer('full rewire')], null).fields.work.correct).toBe(0);
   });
   it('needs a phone or postcode to be equal, not merely to contain the stated one', () => {
     expect(valueMatches('07700 9001234', '07700 900123', 'phone')).toBe(false);

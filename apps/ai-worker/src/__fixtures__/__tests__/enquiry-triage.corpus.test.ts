@@ -66,7 +66,8 @@ describe('enquiry triage corpus', () => {
         .toLowerCase()
         .split(/[^a-z0-9]+/)
         .filter(Boolean)
-        .map((w) => (w === 'a' || w === 'an' ? 'one' : w))
+        // a single thing may be written 'a', 'an', 'one' or with no article: all the same quantity
+        .filter((w) => w !== 'a' && w !== 'an' && w !== 'one')
         .join(' ');
     const jobs = (v: string) =>
       norm(v)

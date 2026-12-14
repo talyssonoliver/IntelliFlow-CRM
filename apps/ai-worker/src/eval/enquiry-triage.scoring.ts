@@ -65,13 +65,12 @@ export interface EvalReport {
 const ratio = (n: number, d: number): number | null => (d === 0 ? null : n / d);
 const squash = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
 
-/** Case, punctuation and spacing folded: "Full rewire,  and a new unit." is "full rewire and a new unit". */
+/**
+ * Case, punctuation and spacing folded: "Full rewire,  and a new unit." is "full rewire and a new unit".
+ * Punctuation between two digits stays, so "2.4m" is not "2-4m" or "2 4m" (a range is not a size).
+ */
 const fold = (v: string): string =>
-  v
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-    .join(' ');
+  (v.toLowerCase().match(/[a-z0-9]+(?:[.,:/-][0-9][a-z0-9]*)*/g) ?? []).join(' ');
 
 /**
  * A returned value matches the stated one. Phone and postcode must be equal once whitespace and

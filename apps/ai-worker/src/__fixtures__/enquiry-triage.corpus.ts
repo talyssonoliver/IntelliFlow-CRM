@@ -36,7 +36,11 @@ const OTHER_CLASS = {
  * job, adds one or changes a quantity; the scorer matches nothing outside the list.
  */
 const WORK_VARIANTS: Readonly<Record<string, readonly string[]>> = {
-  'enq-elec-1': ['a new consumer unit and full rewire'],
+  'enq-elec-1': [
+    'a new consumer unit and full rewire',
+    'full rewire and new consumer unit',
+    'new consumer unit and full rewire',
+  ],
   'enq-land-2': ['trim a long hedge and cut the lawn fortnightly'],
   'enq-paint-2': ['one wall papered and two rooms to be painted'],
   'enq-dent-1': [
