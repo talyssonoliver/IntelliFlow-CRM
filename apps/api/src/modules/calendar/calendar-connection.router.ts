@@ -302,18 +302,12 @@ export const calendarConnectionRouter = createTRPCRouter({
     // Top-level read: the encryption extension decrypts the token here, never through the include. A
     // token that cannot be decrypted comes back as null: the disconnect still clears it, and nothing
     // is revoked (there is no token to give back).
-    // Pinned to the token version the calendar row was read with: a same-account reconnect that lands
-    // between the reads makes this come back empty, never the new version as if it were the damaged one.
     const credential = await readCredentialOrBlank<any>(c.prismaWithTenant, {
       id: row.connectionId,
       tenantId: row.tenantId,
-      tokenVersion: row.connection.tokenVersion,
     });
     if (!credential) {
-      throw new TRPCError({
-        code: 'CONFLICT',
-        message: 'This calendar was just changed. Reload and try again.',
-      });
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'No calendar is connected.' });
     }
     // Cleared first, and only if these are still the credentials read: a reconnect made meanwhile
     // stands (CONFLICT), and only the grant actually disconnected is revoked. The row stays, marked

@@ -29,10 +29,7 @@ import {
   ACTIVE_STATUSES,
   activeAccountLinks,
   appointmentFields,
-  assertLease,
-  fenceLease,
   isPersonal,
-  LeaseLostError,
   prismaCode,
   type SyncContext,
 } from './google-calendar-links';
@@ -95,11 +92,7 @@ export interface PushResult {
 
 /** An error that ends the round rather than one item. */
 function endsRound(error: unknown): boolean {
-  return (
-    error instanceof LeaseLostError ||
-    error instanceof CalendarAuthenticationError ||
-    error instanceof CalendarRateLimitError
-  );
+  return error instanceof CalendarAuthenticationError || error instanceof CalendarRateLimitError;
 }
 
 /**
@@ -241,7 +234,6 @@ async function removeEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
     budget,
     (link) => !link.pending || !qualifiesForCreate(link.appointment, ctx, cutoff),
     async (link) => {
-      await assertLease(ctx); // no new call to Google for a round that lost its lease
       must(await ctx.gateway.deleteEvent(ctx.tokens, link.googleEventId));
       // Its appointment is gone: nothing left to track. Otherwise keep the link, marked, so the
       // event is never made again (and a create that never finished is not finished later).
@@ -351,7 +343,6 @@ async function createEvents(ctx: SyncContext, cutoff: Date, budget: number): Pro
  * reassigned away and has come back), a new one is made, so it gets a new event.
  */
 async function startLink(ctx: SyncContext, row: any): Promise<any | null> {
-  await assertLease(ctx);
   const { tenantId, id: calendarConnectionId } = ctx.connection;
   const make = (googleEventId: string) =>
     ctx.prisma.calendarEventLink.create({
@@ -379,7 +370,6 @@ async function startLink(ctx: SyncContext, row: any): Promise<any | null> {
 /** Creates the event of a pending link, then settles the link. */
 async function makeEvent(ctx: SyncContext, link: any, row: any): Promise<void> {
   // A failure is recorded on the link by the caller, once.
-  await assertLease(ctx); // no new call to Google for a round that lost its lease
   // The revision this create sends, remembered on the pending link (the first attempt's stays): if the
   // answer is lost, it tells an edit made here since from one made in Google.
   const sent: Date = link.localSyncedAt ?? row.updatedAt;
@@ -414,7 +404,6 @@ async function makeEvent(ctx: SyncContext, link: any, row: any): Promise<void> {
   // The event was deleted in Google: the appointment is cancelled, as when the pull hears of a
   // deletion, and the link settled with it.
   await ctx.prisma.$transaction(async (tx: any) => {
-    await fenceLease(tx, ctx);
     if (gone) {
       await tx.appointment.updateMany({
         where: { id: row.id, tenantId, status: { in: [...ACTIVE_STATUSES] } },
@@ -512,7 +501,6 @@ async function patchOne(
   retry = true
 ): Promise<void> {
   const appointment = link.appointment;
-  await assertLease(ctx); // no new call to Google for a round that lost its lease
   // The etag the link holds goes as If-Match: Google refuses (412) when the event changed since, and an
   // edit made there between the pull and now is never overwritten.
   const result = await ctx.gateway.patchEvent(
@@ -568,7 +556,6 @@ async function resolveConflict(ctx: SyncContext, link: any): Promise<void> {
   }
   const { tenantId } = ctx.connection;
   await ctx.prisma.$transaction(async (tx: any) => {
-    await fenceLease(tx, ctx);
     const adopted = await tx.appointment.updateMany({
       where: { id: appointment.id, tenantId, updatedAt: appointment.updatedAt },
       data: appointmentFields(current),

@@ -118,51 +118,6 @@ export function leaseGuard(connection: SyncConnection) {
   };
 }
 
-/**
- * Stops the round (LeaseLostError) unless it still holds its lease and credential. A check, not a
- * fence: use it before starting an outbound Google call; use `fenceLease` for a database write.
- */
-export async function assertLease(ctx: SyncContext): Promise<void> {
-  if (!ctx.connection.guard) return;
-  const held = await ctx.prisma.calendarConnection.findFirst({
-    where: {
-      id: ctx.connection.id,
-      tenantId: ctx.connection.tenantId,
-      ...leaseGuard(ctx.connection),
-    },
-    select: { id: true },
-  });
-  if (!held) throw new LeaseLostError();
-}
-
-/**
- * The first statement of a transaction that writes appointments or links for this round. It matches the
- * connection row only under the round's lease and credential and locks it until the transaction ends, so
- * a switch of account (which clears the lease on that row) either commits before this and the write
- * never happens, or waits until the write has committed. Nothing is changed on the row.
- */
-export async function fenceLease(tx: any, ctx: SyncContext): Promise<void> {
-  const guard = ctx.connection.guard;
-  if (!guard) return;
-  const { count } = await tx.calendarConnection.updateMany({
-    where: {
-      id: ctx.connection.id,
-      tenantId: ctx.connection.tenantId,
-      ...leaseGuard(ctx.connection),
-    },
-    data: { lockedUntil: guard.leaseUntil },
-  });
-  if (count === 0) throw new LeaseLostError();
-}
-
-/** A write of this round's rows, in one transaction with the lease fence in front of it. */
-export function fenced<T>(ctx: SyncContext, work: (tx: any) => Promise<T>): Promise<T> {
-  return ctx.prisma.$transaction(async (tx: any) => {
-    await fenceLease(tx, ctx);
-    return work(tx);
-  });
-}
-
 export interface SyncContext {
   prisma: any;
   gateway: CalendarGateway;

@@ -393,28 +393,6 @@ describe('disconnect leaves mail alone, and mail leaves the calendar alone', () 
     expect(google.revoke).not.toHaveBeenCalled();
   });
 
-  it('reads the credential at the version the calendar was read with, so a reconnect between the reads is a conflict', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    // The row was read at version 3. A same-account reconnect then stored version 4: only version 4
-    // exists now, and its token reads (it decrypts), but the damaged version 3 read fails first.
-    (prismaMock.providerConnection.findFirst as any).mockImplementation(
-      async ({ where, select }: any) => {
-        if (where.tokenVersion !== 3) return credentialRow({ tokenVersion: 4 });
-        if (!select) throw new Error('[field-encryption] decrypt failed');
-        return null; // version 3 is gone by the time the fallback looks
-      }
-    );
-
-    await expect(caller().disconnect()).rejects.toMatchObject({ code: 'CONFLICT' });
-
-    for (const [args] of (prismaMock.providerConnection.findFirst as any).mock.calls) {
-      expect(args.where).toMatchObject({ id: 'pc1', tokenVersion: 3 });
-    }
-    expect(prismaMock.providerConnection.update).not.toHaveBeenCalled();
-    expect(prismaMock.calendarConnection.update).not.toHaveBeenCalled();
-    expect(google.revoke).not.toHaveBeenCalled();
-  });
-
   it('writes the credential and the calendar together, the calendar only while it still points at the credential', async () => {
     await caller().disconnect();
 
