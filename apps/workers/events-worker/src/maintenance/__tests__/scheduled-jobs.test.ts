@@ -40,7 +40,9 @@ function makePrisma() {
     lead: { findMany: vi.fn() },
     task: { findMany: vi.fn() },
     taskSettings: { findMany: vi.fn().mockResolvedValue([]) },
-    opportunity: { findMany: vi.fn() },
+    opportunity: { findMany: vi.fn(), groupBy: vi.fn().mockResolvedValue([]) },
+    tenant: { findMany: vi.fn().mockResolvedValue([]) },
+    forecastSnapshot: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     appointment: { findMany: vi.fn() },
     session: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
   };
@@ -59,6 +61,7 @@ function makeScheduler(prisma: MockPrisma) {
       sessionCleanupIntervalMs: 999_999,
       appointmentReminderIntervalMs: 999_999,
       dueTaskReminderIntervalMs: 60_000,
+      forecastSnapshotIntervalMs: 60_000,
       staleLeadDays: 7,
       staleDealDays: 14,
     }
@@ -665,5 +668,64 @@ describe('due-task-reminders job (PG-081)', () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(prisma.task.findMany).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Job 8: daily forecast snapshots (PG-079)
+// ---------------------------------------------------------------------------
+describe('forecast-snapshots job (PG-079)', () => {
+  const now = new Date('2026-12-12T10:00:00Z');
+  let prisma: MockPrisma;
+  let scheduler: MaintenanceScheduler;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    prisma = makePrisma();
+    scheduler = makeScheduler(prisma);
+  });
+
+  afterEach(() => {
+    scheduler.stop();
+    vi.useRealTimers();
+  });
+
+  it('does nothing before its interval has elapsed', async () => {
+    scheduler.start();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(prisma.opportunity.groupBy).not.toHaveBeenCalled();
+  });
+
+  it('captures this month and next on its interval, skipping duplicates', async () => {
+    prisma.opportunity.groupBy.mockResolvedValue([
+      {
+        tenantId: 'tenant-1',
+        ownerId: 'user-a',
+        stage: 'PROPOSAL',
+        probability: 50,
+        _sum: { value: '1000.00' },
+        _count: { _all: 2 },
+      },
+    ]);
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(prisma.opportunity.groupBy).toHaveBeenCalledTimes(2);
+    expect(prisma.forecastSnapshot.createMany).toHaveBeenCalled();
+    for (const [args] of prisma.forecastSnapshot.createMany.mock.calls) {
+      expect(args.skipDuplicates).toBe(true);
+    }
+  });
+
+  it('survives a database error without stopping the scheduler', async () => {
+    prisma.opportunity.groupBy.mockRejectedValueOnce(new Error('db down'));
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(prisma.opportunity.groupBy.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 });

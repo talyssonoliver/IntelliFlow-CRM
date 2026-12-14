@@ -51,6 +51,7 @@ export * from './crm/opportunity/Opportunity';
 export * from './crm/opportunity/OpportunityId';
 export * from './crm/opportunity/OpportunityEvents';
 export * from './crm/opportunity/OpportunityRepository';
+export * from './crm/opportunity/ForecastAccuracy';
 
 // CRM Domain - Tasks
 export * from './crm/task/Task';
