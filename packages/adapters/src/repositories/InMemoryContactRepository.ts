@@ -22,7 +22,7 @@ export class InMemoryContactRepository implements ContactRepository {
     this.contacts.set(contact.id.value, contact);
   }
 
-  async findById(id: ContactId): Promise<Contact | null> {
+  async findById(id: ContactId, _tx?: RepositoryTransaction): Promise<Contact | null> {
     return this.contacts.get(id.value) ?? null;
   }
 

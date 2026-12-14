@@ -69,6 +69,29 @@ describe('OpportunityService', () => {
       expect(publishAll).not.toHaveBeenCalled();
     });
 
+    it('reads the account and the contact through the same transaction', async () => {
+      const tx = { marker: 'tx' } as never;
+      const contact = Contact.create({
+        email: 'cloned@example.com',
+        firstName: 'Ada',
+        lastName: 'Buyer',
+        accountId: testAccount.id.value,
+        ownerId: 'owner-1',
+      }).value;
+      await contactRepository.save(contact);
+      const findAccount = vi.spyOn(accountRepository, 'findById');
+      const findContact = vi.spyOn(contactRepository, 'findById');
+
+      const result = await service.createOpportunity(
+        { ...props(), contactId: contact.id.value },
+        { tx }
+      );
+
+      expect(result.isSuccess).toBe(true);
+      expect(findAccount.mock.calls[0][2]).toBe(tx);
+      expect(findContact).toHaveBeenCalledWith(expect.anything(), tx);
+    });
+
     it('publishes the held events once the caller says the transaction committed', async () => {
       const result = await service.createOpportunity(props(), { tx: {} as never });
       const publishAll = vi.spyOn(eventBus, 'publishAll');

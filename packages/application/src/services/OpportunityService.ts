@@ -87,7 +87,13 @@ export class OpportunityService {
       return Result.fail(accountIdResult.error);
     }
 
-    const account = await this.accountRepository.findById(accountIdResult.value, props.tenantId);
+    // Inside a caller's transaction the lookups run on it too: on a one-connection pool a read
+    // on the shared client would wait for the connection the transaction holds.
+    const account = await this.accountRepository.findById(
+      accountIdResult.value,
+      props.tenantId,
+      options?.tx
+    );
     if (!account) {
       return Result.fail(new ValidationError(`Account not found: ${props.accountId}`));
     }
@@ -99,7 +105,7 @@ export class OpportunityService {
         return Result.fail(contactIdResult.error);
       }
 
-      const contact = await this.contactRepository.findById(contactIdResult.value);
+      const contact = await this.contactRepository.findById(contactIdResult.value, options?.tx);
       if (!contact) {
         return Result.fail(new ValidationError(`Contact not found: ${props.contactId}`));
       }

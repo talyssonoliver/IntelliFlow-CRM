@@ -103,8 +103,13 @@ export class PrismaAccountRepository implements AccountRepository {
     }
   }
 
-  async findById(id: AccountId, tenantId: string): Promise<Account | null> {
-    const record = await this.prisma.account.findFirst({
+  async findById(
+    id: AccountId,
+    tenantId: string,
+    tx?: RepositoryTransaction
+  ): Promise<Account | null> {
+    const db = (tx as TransactionClient | undefined) ?? this.prisma;
+    const record = await db.account.findFirst({
       where: { id: id.value, tenantId },
     });
 

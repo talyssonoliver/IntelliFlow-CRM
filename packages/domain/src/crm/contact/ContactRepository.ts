@@ -20,7 +20,7 @@ export interface ContactRepository {
   /**
    * Find a contact by ID
    */
-  findById(id: ContactId): Promise<Contact | null>;
+  findById(id: ContactId, tx?: RepositoryTransaction): Promise<Contact | null>;
 
   /**
    * Find a contact by email WITHIN a tenant.

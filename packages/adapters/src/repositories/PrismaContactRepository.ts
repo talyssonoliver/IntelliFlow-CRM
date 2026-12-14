@@ -102,8 +102,9 @@ export class PrismaContactRepository implements ContactRepository {
     });
   }
 
-  async findById(id: ContactId): Promise<Contact | null> {
-    const record = await this.prisma.contact.findUnique({
+  async findById(id: ContactId, tx?: RepositoryTransaction): Promise<Contact | null> {
+    const db = (tx as TransactionClient | undefined) ?? this.prisma;
+    const record = await db.contact.findUnique({
       where: { id: id.value },
     });
 
