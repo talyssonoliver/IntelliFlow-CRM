@@ -5297,6 +5297,8 @@ model FeedbackSurvey {
   followUpNote String? @db.Text
   /// MVP-012 — SHA-256 hex of the single-use answer link token. The token itself is never stored.
   tokenHash   String?  @unique
+  /// MVP-012 — set when the row is claimed for a send. Status stays PENDING with no sentAt until the provider accepts the message (then SENT). A claim never confirmed is stale and ignored.
+  sendingAt   DateTime?
   /// MVP-012 — the link stops working at this time (14 days after sending).
   tokenExpiresAt DateTime?
   /// MVP-012 — set once, atomically, when the answer is stored; a second answer is refused.

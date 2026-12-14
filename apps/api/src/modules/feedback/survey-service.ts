@@ -61,6 +61,11 @@ const MS_PER_DAY = 86_400_000;
 export const COMMENT_MAX_LENGTH = 2000;
 /** The claim transaction only waits on the per-contact and per-address locks. */
 const SEND_TRANSACTION = { timeout: 15_000, maxWait: 10_000 } as const;
+/**
+ * A claimed survey that the provider has not confirmed counts against the throttle only this long.
+ * After it the claim is stale (a crash between the two steps): it is ignored and swept.
+ */
+export const SURVEY_CLAIM_MS = 10 * 60_000;
 
 export interface CreateSurveyInput {
   tenantId: string;
@@ -188,16 +193,34 @@ export async function createAndSendSurvey(
   const addressLock = surveyLockKey(input.tenantId, email);
   const contactLock = `feedback-survey:${input.tenantId}:contact:${contact.id}`;
 
+  // Built before anything is written: a link that cannot be built (APP_URL missing in production)
+  // must fail here, not after a row was committed.
+  const message = buildSurveyEmail({
+    companyName: tenant?.name ?? 'us',
+    surveyType: input.surveyType,
+    link: surveyLink(token),
+    unsubscribeLink: surveyLink(unsubscribeToken, true),
+    replyTo: input.replyTo,
+    recipientEmail: email,
+  });
+
   const claim = await db.$transaction(async (tx) => {
     // Always the same order (contact, then address), so two sends cannot deadlock.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${contactLock}, 0))`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${addressLock}, 0))`;
     if (await hasUnsubscribed(tx, input.tenantId, email)) return 'unsubscribed' as const;
+    // Claims nobody confirmed (a crash between claim and hand-off) stop counting and stop working.
+    await tx.feedbackSurvey.updateMany({
+      where: staleClaims(input.tenantId, contact.id, now),
+      data: { sendingAt: null, tokenExpiresAt: now },
+    });
     // Two triggers at the same moment (a ticket closed while a deal is won, two bulk calls) queue
-    // on the lock, so the second sees the first's committed row and is throttled.
+    // on the lock, so the second sees the first's committed claim and is throttled.
     if (input.throttle && (await hasRecentSurvey(tx, input.tenantId, contact.id, now))) {
       return 'throttled' as const;
     }
+    // CLAIMED, not SENT: still PENDING with no sentAt, so reports and the 30-day throttle do not
+    // count it as a delivered survey until the provider accepts the message.
     return tx.feedbackSurvey.create({
       data: {
         tenantId: input.tenantId,
@@ -210,8 +233,8 @@ export async function createAndSendSurvey(
         dealId: input.dealId ?? null,
         trigger: input.trigger,
         sentById: input.sentById ?? null,
-        status: 'SENT',
-        sentAt: now,
+        status: 'PENDING',
+        sendingAt: now,
         tokenHash: hashSurveyToken(token),
         unsubscribeTokenHash: hashSurveyToken(unsubscribeToken),
         tokenExpiresAt: surveyTokenExpiry(now),
@@ -221,31 +244,96 @@ export async function createAndSendSurvey(
   }, SEND_TRANSACTION);
   if (claim === 'unsubscribed' || claim === 'throttled') return { ok: false, reason: claim };
 
-  const message = buildSurveyEmail({
-    companyName: tenant?.name ?? 'us',
-    surveyType: input.surveyType,
-    link: surveyLink(token),
-    unsubscribeLink: surveyLink(unsubscribeToken, true),
-    replyTo: input.replyTo,
-    recipientEmail: email,
+  const outcome = await handOff(db, sender, {
+    claimId: claim.id,
+    tenantId: input.tenantId,
+    email,
+    addressLock,
+    message,
+    now,
   });
-
-  let delivered: boolean;
-  try {
-    const result = await sender.sendEmail(message);
-    delivered = !result.isFailure;
-  } catch {
-    delivered = false;
-  }
-  if (!delivered) {
-    // Nobody has the link: expire it and release the throttle. The raw token is never logged.
+  if (outcome === 'unsubscribed') return { ok: false, reason: 'unsubscribed' };
+  if (outcome === 'failed') {
     console.warn('[feedback-survey] Survey email was not sent', { trigger: input.trigger });
-    await db.feedbackSurvey.updateMany({
-      where: { id: claim.id, tenantId: input.tenantId },
-      data: { status: 'PENDING', sentAt: null, tokenExpiresAt: now },
-    });
   }
-  return { ok: true, surveyId: claim.id, delivered };
+  return { ok: true, surveyId: claim.id, delivered: outcome === 'sent' };
+}
+
+/** Rows claimed for a send that nobody confirmed within SURVEY_CLAIM_MS. */
+function staleClaims(tenantId: string, contactId: string, now: Date) {
+  return {
+    tenantId,
+    contactId,
+    status: 'PENDING' as const,
+    tokenUsedAt: null,
+    sendingAt: { lt: new Date(now.getTime() - SURVEY_CLAIM_MS) },
+  };
+}
+
+/** Only a row still in the claimed state: never one that was answered or already confirmed. */
+function stillClaimed(id: string, tenantId: string) {
+  return { id, tenantId, status: 'PENDING' as const, tokenUsedAt: null, sendingAt: { not: null } };
+}
+
+/**
+ * The hand-off to the mail provider, serialised with an unsubscribe for the same address: it takes
+ * the address lock, re-checks the opt-out, and only then calls the provider, so an unsubscribe that
+ * committed after the claim cancels the send and one that arrives later waits for it.
+ * A provider refusal releases the claim with a compare-and-set on the claimed state, so an answer
+ * that arrived meanwhile (the provider delivered, then reported a timeout) is never overwritten.
+ */
+async function handOff(
+  db: SurveyDb,
+  sender: SurveyEmailSender,
+  args: {
+    claimId: string;
+    tenantId: string;
+    email: string;
+    addressLock: string;
+    message: Parameters<SurveyEmailSender['sendEmail']>[0];
+    now: Date;
+  }
+): Promise<'sent' | 'failed' | 'unsubscribed'> {
+  const { claimId, tenantId, now } = args;
+  const confirm = (client: Pick<PrismaClient, 'feedbackSurvey'>) =>
+    client.feedbackSurvey.updateMany({
+      where: stillClaimed(claimId, tenantId),
+      data: { status: 'SENT', sentAt: now },
+    });
+  const release = (client: Pick<PrismaClient, 'feedbackSurvey'>) =>
+    client.feedbackSurvey.updateMany({
+      where: stillClaimed(claimId, tenantId),
+      data: { sendingAt: null, tokenExpiresAt: now },
+    });
+  let accepted = false;
+  try {
+    return await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${args.addressLock}, 0))`;
+      if (await hasUnsubscribed(tx, tenantId, args.email)) {
+        await release(tx);
+        return 'unsubscribed' as const;
+      }
+      try {
+        accepted = !(await sender.sendEmail(args.message)).isFailure;
+      } catch {
+        accepted = false;
+      }
+      // The raw token is never logged.
+      await (accepted ? confirm(tx) : release(tx));
+      return accepted ? ('sent' as const) : ('failed' as const);
+    }, SEND_TRANSACTION);
+  } catch (err) {
+    // The transaction itself failed (lock wait, commit). If the provider already accepted the
+    // message the claimed link keeps working and the stale-claim sweep tidies the row later; if it
+    // did not, release the claim best-effort (a failure here is covered by the same sweep).
+    console.warn('[feedback-survey] Survey hand-off transaction failed', {
+      accepted,
+      error: err instanceof Error ? err.name : 'unknown',
+    });
+    if (accepted) return 'sent';
+    await release(db).catch(() => undefined);
+    return 'failed';
+  }
 }
 
 // --- Automatic triggers ------------------------------------------------------
@@ -282,9 +370,15 @@ export async function hasRecentSurvey(
   now: Date = new Date()
 ): Promise<boolean> {
   const since = new Date(now.getTime() - SURVEY_THROTTLE_DAYS * MS_PER_DAY);
-  // A row counts once it is SENT; a send the provider refused is put back with no sentAt.
+  // A confirmed send counts (sentAt is set only after the provider accepted it). A claim still in
+  // flight counts too, for SURVEY_CLAIM_MS, so two simultaneous triggers send one survey.
+  const claimSince = new Date(now.getTime() - SURVEY_CLAIM_MS);
   const count = await db.feedbackSurvey.count({
-    where: { tenantId, contactId, sentAt: { gte: since } },
+    where: {
+      tenantId,
+      contactId,
+      OR: [{ sentAt: { gte: since } }, { status: 'PENDING', sendingAt: { gte: claimSince } }],
+    },
   });
   return count > 0;
 }
@@ -413,6 +507,11 @@ export type PublicSurveyLookup =
   | { status: 'ok'; surveyType: SendableSurveyType; companyName: string }
   | { status: 'invalid' | 'expired' | 'used' };
 
+/** SENT, or claimed for a send and not yet confirmed: the emailed link must resolve either way. */
+function isLive(row: { status: string; sendingAt?: Date | null }): boolean {
+  return row.status === 'SENT' || (row.status === 'PENDING' && !!row.sendingAt);
+}
+
 function isSendable(type: string): type is SendableSurveyType {
   return (SENDABLE_SURVEY_TYPES as readonly string[]).includes(type);
 }
@@ -432,13 +531,14 @@ export async function lookupPublicSurvey(
       tokenUsedAt: true,
       tenantId: true,
       contactEmail: true,
+      sendingAt: true,
     },
   });
   if (!row || !isSendable(row.type) || isErasedAddress(row.contactEmail)) {
     return { status: 'invalid' };
   }
   if (row.tokenUsedAt || row.status === 'RESPONDED') return { status: 'used' };
-  if (row.status !== 'SENT') return { status: 'invalid' };
+  if (!isLive(row)) return { status: 'invalid' };
   if (!row.tokenExpiresAt || row.tokenExpiresAt.getTime() <= now.getTime()) {
     return { status: 'expired' };
   }
@@ -485,6 +585,8 @@ export async function submitPublicSurvey(
       status: true,
       tokenExpiresAt: true,
       contactEmail: true,
+      sendingAt: true,
+      sentAt: true,
     },
   });
   // An erased person's survey takes no answer: the erasure also clears the token hashes.
@@ -492,7 +594,7 @@ export async function submitPublicSurvey(
     return { status: 'invalid' };
   }
   if (row.status === 'RESPONDED') return { status: 'used' };
-  if (row.status !== 'SENT') return { status: 'invalid' };
+  if (!isLive(row)) return { status: 'invalid' };
   if (!row.tokenExpiresAt || row.tokenExpiresAt.getTime() <= now.getTime()) {
     return { status: 'expired' };
   }
@@ -504,7 +606,7 @@ export async function submitPublicSurvey(
       tenantId: row.tenantId,
       tokenHash,
       tokenUsedAt: null,
-      status: 'SENT',
+      OR: [{ status: 'SENT' }, { status: 'PENDING', sendingAt: { not: null } }],
       tokenExpiresAt: { gt: now },
       NOT: { contactEmail: { endsWith: `@${ERASED_EMAIL_DOMAIN}` } },
     },
@@ -515,6 +617,9 @@ export async function submitPublicSurvey(
       status: 'RESPONDED',
       respondedAt: now,
       tokenUsedAt: now,
+      // An answer on a claimed link (the provider delivered it before the hand-off was confirmed)
+      // still counts as a sent survey in the response rate.
+      sentAt: row.sentAt ?? row.sendingAt ?? now,
     },
   });
   return updated.count === 1 ? { status: 'ok' } : { status: 'used' };

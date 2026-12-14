@@ -26,19 +26,27 @@ type Row = Record<string, any>;
 const TENANT_A = 'tenant-a';
 const TENANT_B = 'tenant-b';
 
+/** The Prisma filter operators the service uses, evaluated on one value. */
+const OPERATORS: Record<string, (value: any, arg: any) => boolean> = {
+  gte: (value, arg) => value != null && value >= arg,
+  gt: (value, arg) => value != null && value > arg,
+  lt: (value, arg) => value != null && value < arg,
+  not: (value, arg) => (arg === null ? value != null : value !== arg),
+  endsWith: (value, arg) => typeof value === 'string' && value.endsWith(arg),
+};
+
+function matchesCondition(value: any, cond: any): boolean {
+  if (cond === null) return value == null;
+  if (!cond || typeof cond !== 'object' || cond instanceof Date) return value === cond;
+  const op = Object.keys(cond).find((key) => key in OPERATORS);
+  return op ? OPERATORS[op](value, cond[op]) : false;
+}
+
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, cond]) => {
     if (key === 'OR') return (cond as Row[]).some((branch) => matches(row, branch));
     if (key === 'NOT') return !matches(row, cond as Row);
-    const value = row[key];
-    if (cond === null) return value == null;
-    if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
-      if ('gte' in cond) return value != null && value >= cond.gte;
-      if ('gt' in cond) return value != null && value > cond.gt;
-      if ('endsWith' in cond) return typeof value === 'string' && value.endsWith(cond.endsWith);
-      return false;
-    }
-    return value === cond;
+    return matchesCondition(row[key], cond);
   });
 }
 
@@ -181,6 +189,18 @@ function makeDb(opts: { enabled?: boolean } = {}) {
     },
   };
   return { db: db as unknown as SurveyDb, surveys, settings, restrictions, optOuts, raw: db };
+}
+
+/** The write that confirms or releases a claim fails; the claim sweep and other writes still work. */
+function failHandOffWrites(raw: Row) {
+  const original = raw.feedbackSurvey.updateMany.getMockImplementation()!;
+  raw.feedbackSurvey.updateMany.mockImplementation(async (args: any) => {
+    if (args.where?.id && args.where.sendingAt) {
+      throw new Error('db blip');
+    }
+    return original(args);
+  });
+  return original;
 }
 
 function okSender(): SurveyEmailSender & { sendEmail: ReturnType<typeof vi.fn> } {
@@ -409,7 +429,7 @@ describe('createAndSendSurvey', () => {
     expect(resolvedDuringSend).toMatchObject({ status: 'ok' });
   });
 
-  it('an unsubscribe during a slow send is recorded at once and stops the next send', async () => {
+  it('an unsubscribe that arrives during a slow send waits for the hand-off, then blocks the next send', async () => {
     const { db, optOuts } = makeDb();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -426,11 +446,14 @@ describe('createAndSendSurvey', () => {
       NOW
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // The send holds no lock while the provider call is out: the opt-out is not blocked behind it.
-    expect(await unsubscribeFromSurveys(db, unsubscribeTokenFrom(slow))).toEqual({ status: 'ok' });
-    expect(optOuts).toHaveLength(1);
+    // The hand-off holds the address lock: the opt-out is serialised with it, not interleaved.
+    const unsub = unsubscribeFromSurveys(db, unsubscribeTokenFrom(slow));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(optOuts).toHaveLength(0);
     release();
     await sending;
+    expect(await unsub).toEqual({ status: 'ok' });
+    expect(optOuts).toHaveLength(1);
     const next = await createAndSendSurvey(
       db,
       okSender(),
@@ -442,7 +465,7 @@ describe('createAndSendSurvey', () => {
 
   it('a failed write after the email was accepted cannot strand the link', async () => {
     const { db, surveys, raw } = makeDb();
-    raw.feedbackSurvey.updateMany.mockRejectedValue(new Error('db blip'));
+    failHandOffWrites(raw);
     const sender = okSender();
     const result = await createAndSendSurvey(
       db,
@@ -451,7 +474,7 @@ describe('createAndSendSurvey', () => {
       NOW
     );
     expect(result).toMatchObject({ ok: true, delivered: true });
-    expect(surveys[0]).toMatchObject({ status: 'SENT' });
+    expect(surveys[0]).toMatchObject({ status: 'PENDING' });
     expect(await lookupPublicSurvey(db, tokenFrom(sender), NOW)).toMatchObject({ status: 'ok' });
   });
 
@@ -474,6 +497,124 @@ describe('createAndSendSurvey', () => {
       warn.mockRestore();
       error.mockRestore();
     }
+  });
+});
+
+describe('send claim: a survey counts as sent only after the provider accepted it', () => {
+  beforeEach(() => vi.clearAllMocks());
+  const input = {
+    tenantId: TENANT_A,
+    contactId: 'c1',
+    surveyType: 'NPS' as const,
+    trigger: 'MANUAL' as const,
+  };
+
+  it('the claim is not SENT while the provider call is out; it becomes SENT after it accepts', async () => {
+    const { db, surveys } = makeDb();
+    let during: Row | undefined;
+    const sender = {
+      sendEmail: vi.fn(async () => {
+        during = { ...surveys[0] };
+        return { isFailure: false };
+      }),
+    };
+    await createAndSendSurvey(db, sender, input, NOW);
+    expect(during).toMatchObject({ status: 'PENDING', sendingAt: NOW });
+    expect(during?.sentAt ?? null).toBeNull();
+    expect(surveys[0]).toMatchObject({ status: 'SENT', sentAt: NOW });
+  });
+
+  it('a link that cannot be built (no APP_URL) leaves no row counted as sent and no throttle', async () => {
+    const { db, surveys } = makeDb({ enabled: true });
+    const saved = process.env.APP_URL;
+    const savedNode = process.env.NODE_ENV;
+    const savedNext = process.env.NEXT_PUBLIC_APP_URL;
+    delete process.env.APP_URL;
+    delete process.env.NEXT_PUBLIC_APP_URL;
+    process.env.NODE_ENV = 'production';
+    try {
+      await expect(createAndSendSurvey(db, okSender(), input, NOW)).rejects.toThrow();
+    } finally {
+      if (saved !== undefined) process.env.APP_URL = saved;
+      if (savedNext !== undefined) process.env.NEXT_PUBLIC_APP_URL = savedNext;
+      process.env.NODE_ENV = savedNode;
+    }
+    expect(surveys.filter((s) => s.sentAt)).toHaveLength(0);
+    expect(surveys).toHaveLength(0);
+    const again = await queueAutoSurvey(
+      db,
+      okSender(),
+      { tenantId: TENANT_A, trigger: 'DEAL_WON', contactId: 'c1' },
+      NOW
+    );
+    expect(again).toBe('queued');
+  });
+
+  it('a refusal followed by a failed cleanup write still frees the throttle once the claim is stale', async () => {
+    const { db, surveys, raw } = makeDb({ enabled: true });
+    const failing = { sendEmail: vi.fn(async () => ({ isFailure: true })) };
+    failHandOffWrites(raw);
+    await createAndSendSurvey(db, failing, input, NOW);
+    expect(surveys[0].sentAt ?? null).toBeNull();
+    // Fresh claim: still counts, so two triggers cannot both send.
+    const trigger = { tenantId: TENANT_A, trigger: 'DEAL_WON' as const, contactId: 'c1' };
+    expect(await queueAutoSurvey(db, okSender(), trigger, new Date(NOW.getTime() + 60_000))).toBe(
+      'throttled'
+    );
+    // Stale claim (nobody confirmed it for hours): it no longer blocks, and it is never counted as sent.
+    const later = new Date(NOW.getTime() + 3 * 60 * 60_000);
+    expect(await queueAutoSurvey(db, okSender(), trigger, later)).toBe('queued');
+  });
+
+  it('a stale unconfirmed claim is swept: its link expires so it cannot be answered later', async () => {
+    const { db, surveys, raw } = makeDb();
+    const failing = { sendEmail: vi.fn(async () => ({ isFailure: true })) };
+    const original = failHandOffWrites(raw);
+    await createAndSendSurvey(db, failing, input, NOW);
+    raw.feedbackSurvey.updateMany.mockImplementation(original);
+    const later = new Date(NOW.getTime() + 3 * 60 * 60_000);
+    await createAndSendSurvey(db, okSender(), { ...input, throttle: true }, later);
+    expect(surveys[0].tokenExpiresAt.getTime()).toBeLessThanOrEqual(later.getTime());
+    expect(surveys[0].sendingAt ?? null).toBeNull();
+  });
+
+  it('a provider refusal never overwrites an answer that arrived while the send was out', async () => {
+    const { db, surveys } = makeDb();
+    let token = '';
+    const refusing = {
+      sendEmail: vi.fn(async (message: { textBody?: string }) => {
+        token = /\/feedback\/([A-Za-z0-9_-]{43})/.exec(message.textBody ?? '')![1];
+        // The customer already holds the link (the provider delivered it, then reported a timeout).
+        expect(await submitPublicSurvey(db, { token, score: 9, comment: 'great' }, NOW)).toEqual({
+          status: 'ok',
+        });
+        return { isFailure: true };
+      }),
+    };
+    const result = await createAndSendSurvey(db, refusing, input, NOW);
+    expect(result).toMatchObject({ ok: true, delivered: false });
+    expect(surveys[0]).toMatchObject({ status: 'RESPONDED', score: 9 });
+    expect(surveys[0].tokenUsedAt).toBeTruthy();
+    expect(surveys[0].tokenExpiresAt.getTime()).toBeGreaterThan(NOW.getTime());
+    expect(surveys[0].sentAt).toBeTruthy();
+  });
+
+  it('an opt-out committed between the claim and the hand-off stops the send and frees the claim', async () => {
+    const { db, surveys, optOuts, raw } = makeDb({ enabled: true });
+    const real = raw.$transaction.getMockImplementation()!;
+    let calls = 0;
+    raw.$transaction.mockImplementation((fn: any) => {
+      calls += 1;
+      // The claim is call 1; an older link unsubscribes right before the hand-off (call 2).
+      if (calls === 2) optOuts.push({ tenantId: TENANT_A, email: 'mara@example.invalid' });
+      return real(fn);
+    });
+    const sender = okSender();
+    const result = await createAndSendSurvey(db, sender, input, NOW);
+    expect(result).toEqual({ ok: false, reason: 'unsubscribed' });
+    expect(sender.sendEmail).not.toHaveBeenCalled();
+    expect(surveys[0].sentAt ?? null).toBeNull();
+    expect(surveys[0].tokenExpiresAt.getTime()).toBeLessThanOrEqual(NOW.getTime());
   });
 });
 
