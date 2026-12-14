@@ -214,8 +214,16 @@ describe('EntityEmailsPanel (PG-084)', () => {
   });
 
   describe('older mail', () => {
-    const page = (ids: string[], hasMore: boolean, nextOffset: number) => ({
-      data: { emails: ids.map((id) => mail({ id, subject: `Mail ${id}` })), hasMore, nextOffset },
+    const cur = (n: number) => ({
+      createdAt: `2026-12-01T00:00:${String(n).padStart(2, '0')}.000Z`,
+      id: `id${n}`,
+    });
+    const page = (ids: string[], hasMore: boolean, n: number) => ({
+      data: {
+        emails: ids.map((id) => mail({ id, subject: `Mail ${id}` })),
+        hasMore,
+        nextCursor: hasMore ? cur(n) : null,
+      },
       isLoading: false,
       isError: false,
       dataUpdatedAt: 1,
@@ -232,7 +240,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
       fetchPage.mockResolvedValueOnce({
         emails: [mail({ id: 'b', subject: 'Mail b' }), mail({ id: 'c', subject: 'Mail c' })],
         hasMore: false,
-        nextOffset: 5,
+        nextCursor: cur(5),
       });
       renderPanel();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
@@ -241,7 +249,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
         leadId: 'lead-1',
         excludeFolders: EXCLUDED,
         limit: 50,
-        offset: 3,
+        before: cur(3),
       });
       expect(screen.getAllByText('Mail b')).toHaveLength(1);
       expect(screen.queryByRole('button', { name: 'Show older emails' })).not.toBeInTheDocument();
@@ -253,13 +261,13 @@ describe('EntityEmailsPanel (PG-084)', () => {
       fetchPage.mockResolvedValueOnce({
         emails: [mail({ id: 'older', subject: 'Mail older' })],
         hasMore: false,
-        nextOffset: 2,
+        nextCursor: cur(2),
       });
       renderPanel();
       expect(screen.getAllByTestId('email-row-label')).toHaveLength(1);
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       expect(await screen.findByText('Mail older')).toBeInTheDocument();
-      expect(fetchPage).toHaveBeenCalledWith(expect.objectContaining({ offset: 1 }));
+      expect(fetchPage).toHaveBeenCalledWith(expect.objectContaining({ before: cur(1) }));
       expect(screen.getAllByTestId('email-row-label')).toHaveLength(2);
     });
 
@@ -269,7 +277,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
         .mockResolvedValueOnce({
           emails: [mail({ id: 'b', subject: 'Mail b' })],
           hasMore: true,
-          nextOffset: 2,
+          nextCursor: cur(2),
         })
         .mockResolvedValueOnce({ emails: [mail({ id: 'c', subject: 'Mail c' })], hasMore: false });
       renderPanel();
@@ -280,7 +288,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
         leadId: 'lead-1',
         excludeFolders: EXCLUDED,
         limit: 50,
-        offset: 2,
+        before: cur(2),
       });
     });
 
@@ -297,16 +305,16 @@ describe('EntityEmailsPanel (PG-084)', () => {
       fetchPage.mockResolvedValueOnce({
         emails: [mail({ id: 'b', subject: 'Mail b' })],
         hasMore: true,
-        nextOffset: 2,
+        nextCursor: cur(2),
       });
-      const stale = deferred<{ emails: unknown[]; hasMore: boolean; nextOffset: number }>();
+      const stale = deferred<{ emails: unknown[]; hasMore: boolean; nextCursor: unknown }>();
       fetchPage.mockReturnValueOnce(stale.promise);
       const view = renderPanel();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       expect(await screen.findByText('Mail b')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
-      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 2 }));
+      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ before: cur(2) }));
 
       // The first page refreshes (a new mail arrived) while page 3 is still in flight.
       query.current = { ...page(['a2', 'a'], true, 2), dataUpdatedAt: 2 };
@@ -322,7 +330,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
       stale.resolve({
         emails: [mail({ id: 'c', subject: 'Mail c' })],
         hasMore: false,
-        nextOffset: 3,
+        nextCursor: cur(3),
       });
       await act(async () => {
         await stale.promise;
@@ -333,16 +341,16 @@ describe('EntityEmailsPanel (PG-084)', () => {
       fetchPage.mockResolvedValueOnce({
         emails: [mail({ id: 'z', subject: 'Mail z' })],
         hasMore: false,
-        nextOffset: 3,
+        nextCursor: cur(3),
       });
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       expect(await screen.findByText('Mail z')).toBeInTheDocument();
-      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 2 }));
+      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ before: cur(2) }));
     });
 
     it('drops a page that arrives after switching to another lead or contact', async () => {
       query.current = page(['a'], true, 1);
-      const stale = deferred<{ emails: unknown[]; hasMore: boolean; nextOffset: number }>();
+      const stale = deferred<{ emails: unknown[]; hasMore: boolean; nextCursor: unknown }>();
       fetchPage.mockReturnValueOnce(stale.promise);
       const view = renderPanel();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
@@ -350,7 +358,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
 
       query.current = {
         ...page(['x'], true, 1),
-        data: { emails: [mail({ id: 'x', subject: 'Mail x' })], hasMore: true, nextOffset: 1 },
+        data: { emails: [mail({ id: 'x', subject: 'Mail x' })], hasMore: true, nextCursor: cur(1) },
       };
       view.rerender(
         <EntityEmailsPanel
@@ -363,7 +371,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
       stale.resolve({
         emails: [mail({ id: 'c', subject: 'Mail c' })],
         hasMore: false,
-        nextOffset: 2,
+        nextCursor: cur(2),
       });
       await act(async () => {
         await stale.promise;
@@ -375,7 +383,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
 
     it('does not load the same page twice on two quick clicks', async () => {
       query.current = page(['a'], true, 1);
-      const pending = deferred<{ emails: unknown[]; hasMore: boolean; nextOffset: number }>();
+      const pending = deferred<{ emails: unknown[]; hasMore: boolean; nextCursor: unknown }>();
       fetchPage.mockReturnValueOnce(pending.promise);
       renderPanel();
       const button = screen.getByRole('button', { name: 'Show older emails' });
@@ -387,7 +395,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
       pending.resolve({
         emails: [mail({ id: 'b', subject: 'Mail b' })],
         hasMore: false,
-        nextOffset: 2,
+        nextCursor: cur(2),
       });
       expect(await screen.findByText('Mail b')).toBeInTheDocument();
     });

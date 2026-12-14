@@ -344,7 +344,21 @@ Hello World`;
 
     it('counts every qualifying mail of a history: 5001 rows give total 5001 and hasMore on page one', async () => {
       (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
-      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue(
+        Array.from({ length: 51 }, (_, n) => ({
+          id: `m${n}`,
+          createdAt: new Date(Date.UTC(2026, 11, 1, 0, 0, 59 - n)),
+          subject: 's',
+          body: 'b',
+          fromEmail: 'a@example.invalid',
+          toEmail: 'b@example.invalid',
+          status: 'SENT',
+          userId: 'u1',
+          sentAt: null,
+          attachments: [],
+          metadata: {},
+        }))
+      );
       (prismaMock.emailRecord.count as any).mockResolvedValue(5001);
 
       const first = await protectedCaller.listEmails({
@@ -571,6 +585,13 @@ Hello World`;
             if (m.equals === Prisma.AnyNull) return value === undefined || value === null;
             return value === m.equals;
           }
+          // The history cursor: strictly behind (createdAt, id) in the newest-first order.
+          if (clause.createdAt !== undefined) {
+            const at = row.createdAt.getTime();
+            const c = clause.createdAt;
+            if (c instanceof Date) return at === c.getTime() && row.id < clause.id.lt;
+            return at < c.lt.getTime();
+          }
           return true;
         };
         const readFromDb = (where: any) => rowsInDb.filter((row) => matches(row, where));
@@ -599,7 +620,7 @@ Hello World`;
           expect(result.hasMore).toBe(false);
         });
 
-        it('pages by the rows it returns: the cursor and hasMore count only those', async () => {
+        it('pages by a cursor on the last row returned: hasMore and nextCursor count only those', async () => {
           const first = await protectedCaller.listEmails({
             leadId: 'lead-1',
             excludeFolders: [...EXCLUDED],
@@ -607,37 +628,78 @@ Hello World`;
             offset: 0,
           });
           expect(first.emails.map((e) => e.id)).toEqual(['real-1', 'real-2']);
-          expect(first).toMatchObject({ total: 3, hasMore: true, nextOffset: 2 });
+          expect(first).toMatchObject({ total: 3, hasMore: true });
+          expect(first.nextCursor).toEqual({
+            createdAt: rowsInDb.find((r) => r.id === 'real-2')!.createdAt.toISOString(),
+            id: 'real-2',
+          });
 
           const second = await protectedCaller.listEmails({
             leadId: 'lead-1',
             excludeFolders: [...EXCLUDED],
             limit: 2,
-            offset: first.nextOffset,
+            offset: 0,
+            before: first.nextCursor!,
           });
           expect(second.emails.map((e) => e.id)).toEqual(['real-3']);
-          expect(second).toMatchObject({ total: 3, hasMore: false, nextOffset: 3 });
+          expect(second).toMatchObject({ total: 3, hasMore: false, nextCursor: null });
+        });
+
+        it('moving a seen email to Trash between two pages skips nothing', async () => {
+          const first = await protectedCaller.listEmails({
+            leadId: 'lead-1',
+            excludeFolders: [...EXCLUDED],
+            limit: 1,
+            offset: 0,
+          });
+          expect(first.emails.map((e) => e.id)).toEqual(['real-1']);
+          // The caller trashes the mail it just saw, before asking for the next page. An offset of
+          // 1 would now skip real-2 (the first of the remaining rows); the cursor does not.
+          const seen = rowsInDb.find((r) => r.id === 'real-1')!;
+          seen.metadata = { ...seen.metadata, isTrashed: true };
+          try {
+            const second = await protectedCaller.listEmails({
+              leadId: 'lead-1',
+              excludeFolders: [...EXCLUDED],
+              limit: 1,
+              offset: 1,
+              before: first.nextCursor!,
+            });
+            expect(second.emails.map((e) => e.id)).toEqual(['real-2']);
+          } finally {
+            seen.metadata = { leadId: 'lead-1' };
+          }
         });
       });
 
-      it('says whether there is more and where the next page starts, in rows returned', async () => {
+      it('says whether there is more and where the next page starts, from the last row returned', async () => {
         (prismaMock.contact.findFirst as any).mockResolvedValue({ id: 'c-1' });
-        (prismaMock.emailRecord.findMany as any).mockResolvedValue([record('a'), record('b')]);
+        // limit 2 + the one extra row read to know that more follows.
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+          record('a'),
+          record('b'),
+          record('c'),
+        ]);
         (prismaMock.emailRecord.count as any).mockResolvedValue(7);
 
         const result = await protectedCaller.listEmails({
           contactId: 'c-1',
           excludeFolders: [...EXCLUDED],
           limit: 2,
-          offset: 2,
+          offset: 0,
         });
 
-        expect(result.emails).toHaveLength(2);
+        expect((prismaMock.emailRecord.findMany as any).mock.calls.at(-1)[0]).toMatchObject({
+          take: 3,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+        expect((prismaMock.emailRecord.findMany as any).mock.calls.at(-1)[0].skip).toBeUndefined();
+        expect(result.emails.map((e) => e.id)).toEqual(['a', 'b']);
         expect(result.hasMore).toBe(true);
-        expect(result.nextOffset).toBe(4);
+        expect(result.nextCursor).toEqual({ createdAt: '2026-12-01T09:00:00.000Z', id: 'b' });
       });
 
-      it('reports no more on the last page', async () => {
+      it('reports no more, and a null cursor, on the last page', async () => {
         (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
         (prismaMock.emailRecord.findMany as any).mockResolvedValue([record('a')]);
         (prismaMock.emailRecord.count as any).mockResolvedValue(1);
@@ -649,7 +711,7 @@ Hello World`;
           offset: 0,
         });
 
-        expect(result).toMatchObject({ hasMore: false, nextOffset: 1 });
+        expect(result).toMatchObject({ hasMore: false, nextCursor: null });
       });
 
       it('tells which way each mail went, from the record itself', async () => {

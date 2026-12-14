@@ -591,16 +591,24 @@ describeDb('personal mail is private (register #64)', () => {
       expect(first.hasMore).toBe(true);
       expect(first.emails).toHaveLength(50);
 
-      // The OLDEST mail (the one an id cap would drop) is on the last page, and nothing follows.
+      expect(first.nextCursor).toEqual({
+        createdAt: new Date(base + (COUNT - 50) * 1000).toISOString(),
+        id: `${RUN}_many_${COUNT - 50}`,
+      });
+
+      // The OLDEST mail (the one an id cap would drop) is on the last page, reached by a cursor
+      // behind the second oldest, and nothing follows.
       const last = await inbound(bob).listEmails({
         leadId,
         excludeFolders: [...EXCLUDE],
         limit: 50,
-        offset: LOGGED_PERSONAL_MAIL_ID_CAP,
+        offset: 0,
+        before: { createdAt: new Date(base + 1000).toISOString(), id: `${RUN}_many_1` },
       });
       expect(last.total).toBe(COUNT);
       expect(last.emails.map((e) => e.id)).toEqual([`${RUN}_many_0`]);
       expect(last.hasMore).toBe(false);
+      expect(last.nextCursor).toBeNull();
     } finally {
       await prisma.emailRecord.deleteMany({ where: { id: { startsWith: `${RUN}_many_` } } });
       await prisma.lead.delete({ where: { id: leadId } });

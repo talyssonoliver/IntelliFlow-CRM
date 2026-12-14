@@ -22,6 +22,12 @@ import { EntityComposeSheet } from '@/components/email/EntityComposeSheet';
 
 const PAGE_SIZE = 50;
 
+/** Where the next page of older mail starts: the last row the page before returned. */
+interface EmailCursor {
+  createdAt: string;
+  id: string;
+}
+
 export interface EntityEmailsPanelProps {
   /** The lead or the contact whose mail this is. */
   entity: { leadId: string; contactId?: never } | { contactId: string; leadId?: never };
@@ -60,11 +66,12 @@ export function EntityEmailsPanel({
     { refetchOnMount: 'always' }
   );
 
-  // Older mail is read a page at a time, from where the last page stopped (the server pages the
-  // rows it returns, drafts, trash and spam already left out). A refreshed first page replaces what was loaded below it.
+  // Older mail is read a page at a time, behind the cursor the last page returned (the server pages
+  // the rows it returns, drafts, trash and spam already left out, so mail that left the list
+  // meanwhile cannot make a page skip mail). A refreshed first page replaces what was loaded below it.
   const [more, setMore] = useState<{
     emails: EntityEmail[];
-    nextOffset: number;
+    nextCursor: EmailCursor | null;
     hasMore: boolean;
   } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -87,9 +94,10 @@ export function EntityEmailsPanel({
   }, [query.dataUpdatedAt, entityKey]);
   const first = query.data;
   const hasMore = more ? more.hasMore : (first?.hasMore ?? false);
-  const nextOffset = more ? more.nextOffset : (first?.nextOffset ?? PAGE_SIZE);
+  const nextCursor = more ? more.nextCursor : (first?.nextCursor ?? null);
   const loadMore = async () => {
-    if (inFlight.current) return;
+    // No cursor means the server said there is nothing behind the last page.
+    if (inFlight.current || !nextCursor) return;
     inFlight.current = true;
     const { key, generation } = scope.current;
     const isCurrent = () => scope.current.key === key && scope.current.generation === generation;
@@ -100,12 +108,12 @@ export function EntityEmailsPanel({
         ...entity,
         excludeFolders: ENTITY_EMAIL_EXCLUDED_FOLDERS,
         limit: PAGE_SIZE,
-        offset: nextOffset,
+        ...(nextCursor ? { before: nextCursor } : {}),
       });
       if (!isCurrent()) return;
       setMore((prev) => ({
         emails: [...(prev?.emails ?? []), ...(page.emails as EntityEmail[])],
-        nextOffset: page.nextOffset ?? nextOffset + PAGE_SIZE,
+        nextCursor: page.nextCursor ?? null,
         hasMore: page.hasMore,
       }));
     } catch {

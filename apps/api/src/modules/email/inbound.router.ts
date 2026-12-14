@@ -109,12 +109,19 @@ const ListEmailsInputSchema = z.object({
   leadId: z.string().min(1).max(64).optional(),
   /**
    * PG-084: folders whose mail is left out, by the database, before the page is cut. A lead's or a
-   * contact's history asks for drafts, trash and spam; archived mail stays. `total`, `hasMore` and
-   * `nextOffset` count only the rows that are returned.
+   * contact's history asks for drafts, trash and spam; archived mail stays. `total` and `hasMore`
+   * count only the rows that are returned.
    */
   excludeFolders: z.array(z.enum(EXCLUDABLE_FOLDERS)).max(EXCLUDABLE_FOLDERS.length).optional(),
   limit: z.number().int().min(1).max(100).default(20),
   offset: z.number().int().min(0).default(0),
+  /**
+   * PG-084: the next page of a lead's or contact's history (with excludeFolders), as the
+   * `nextCursor` of the page before: strictly behind this (createdAt, id) in the newest-first
+   * order. A cursor, not an offset, so mail that left the list meanwhile (moved to Trash) cannot
+   * make the next page skip mail nobody has seen.
+   */
+  before: z.object({ createdAt: z.string().datetime(), id: z.string().min(1).max(64) }).optional(),
 });
 
 // ============================================================================
@@ -247,18 +254,35 @@ function parseRecipients(str: string): Array<{ address: string; name?: string }>
 async function readVisiblePage(
   ctx: unknown,
   where: any,
-  input: { leadId?: string; contactId?: string; limit: number; offset: number }
+  input: {
+    leadId?: string;
+    contactId?: string;
+    limit: number;
+    offset: number;
+    before?: { createdAt: string; id: string };
+  },
+  /** A history page: cursor-paged, one extra row read to know whether more follows. */
+  history = false
 ): Promise<[any[], number]> {
   const prisma = (ctx as any).prisma;
+  // The history cursor: strictly behind (createdAt, id) in the (createdAt desc, id desc) order.
+  const behind = input.before
+    ? (() => {
+        const at = new Date(input.before.createdAt);
+        return {
+          OR: [{ createdAt: { lt: at } }, { createdAt: at, id: { lt: input.before.id } }],
+        };
+      })()
+    : null;
   const page = (db: any, scoped: any): Promise<[any[], number]> =>
     Promise.all([
       db.emailRecord.findMany({
-        where: scoped,
+        where: history && behind ? { ...scoped, AND: [...scoped.AND, behind] } : scoped,
         include: { attachments: true },
         // id breaks ties: mail sync stores the provider's receive time, so two mails can share one
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: input.limit,
-        skip: input.offset,
+        take: input.limit + (history ? 1 : 0),
+        ...(history ? {} : { skip: input.offset }),
       }),
       db.emailRecord.count({ where: scoped }),
     ]);
@@ -409,6 +433,18 @@ function verifyInboundEmailWebhookSignature(
   }
 }
 
+/** PG-084: one page of a lead's or contact's history, with the cursor on its last row. */
+function historyPage(emails: any[], total: number, more: boolean) {
+  const last = emails[emails.length - 1];
+  return {
+    emails: emails.map(mapEmailRecord),
+    total,
+    hasMore: more,
+    nextCursor:
+      more && last ? { createdAt: new Date(last.createdAt).toISOString(), id: last.id } : null,
+  };
+}
+
 // ============================================================================
 // Router Implementation
 // ============================================================================
@@ -526,8 +562,8 @@ export const inboundEmailRouter = createTRPCRouter({
       emails: ParsedEmailResponse[];
       total: number;
       hasMore: boolean;
-      /** PG-084: where the next page of a lead's or contact's mail starts (set with excludeFolders). */
-      nextOffset?: number;
+      /** PG-084: where the next page of a lead's or contact's history starts; null at the end. */
+      nextCursor?: { createdAt: string; id: string } | null;
     }> => {
       const tenantId = (ctx as any).tenant.tenantId;
       const where: any = { tenantId };
@@ -576,18 +612,14 @@ export const inboundEmailRouter = createTRPCRouter({
       if (input.excludeFolders?.length) applyExcludeFolders(where, input.excludeFolders);
 
       // Register #64: the rows AND the total only count mail this user may read.
-      const [emails, total] = await readVisiblePage(ctx, where, input);
+      const history = Boolean(input.excludeFolders?.length);
+      const [read, total] = await readVisiblePage(ctx, where, input, history);
+      const emails = history ? read.slice(0, input.limit) : read;
 
       // PG-084: with excludeFolders the database has already left those out and archived mail stays,
-      // so the page is returned as read and paged by the rows returned.
-      if (input.excludeFolders?.length) {
-        return {
-          emails: emails.map(mapEmailRecord),
-          total,
-          hasMore: input.offset + emails.length < total,
-          nextOffset: input.offset + emails.length,
-        };
-      }
+      // so the page is returned as read and paged by a cursor on its last row (one extra row was
+      // read to know whether more follows).
+      if (history) return historyPage(emails, total, read.length > input.limit);
 
       // For inbox: exclude archived, trashed, spam, and draft emails in app layer
       // (Prisma JSON path NOT filters have SQL NULL issues with missing keys)
