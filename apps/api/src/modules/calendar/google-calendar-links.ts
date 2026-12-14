@@ -92,30 +92,6 @@ export interface SyncConnection {
   userId: string;
   /** The Google account the connection is for (Google's account id); the sync's state remembers it. */
   account: string;
-  /**
-   * The lease the round was claimed under and the credential it read. Every write of the connection
-   * row carries both (`leaseGuard`): once the lease is cleared (the user switched account, another
-   * worker took over) or the credential changed, nothing of this round is written back.
-   */
-  guard?: { leaseUntil: Date; credentialId: string; tokenVersion: number };
-}
-
-/** The round no longer holds its lease (or its credential moved on): it stops, writing nothing more. */
-export class LeaseLostError extends Error {
-  constructor() {
-    super('calendar sync lease lost');
-    this.name = 'LeaseLostError';
-  }
-}
-
-/** The where-clause part that makes a write of the connection row apply only to this round's lease and credential. */
-export function leaseGuard(connection: SyncConnection) {
-  const guard = connection.guard;
-  if (!guard) return {};
-  return {
-    lockedUntil: guard.leaseUntil,
-    connection: { id: guard.credentialId, tokenVersion: guard.tokenVersion },
-  };
 }
 
 export interface SyncContext {

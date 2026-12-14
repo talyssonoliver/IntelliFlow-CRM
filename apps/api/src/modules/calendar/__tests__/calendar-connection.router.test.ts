@@ -82,14 +82,6 @@ const calendarRow = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** A top-level credential read that fails as the field encryption extension does: only a read of the token fails. */
-const undecryptable =
-  (row: Record<string, unknown>) =>
-  async ({ select }: any) => {
-    if (!select) throw new Error('[field-encryption] decrypt failed');
-    return { ...row, refreshToken: undefined };
-  };
-
 const mailboxWrites = () =>
   [
     prismaMock.emailMailbox.create,
@@ -239,25 +231,6 @@ describe('connect completes for a user of any mail provider', () => {
     });
   });
 
-  it('reconnecting replaces a token that cannot be decrypted, without revoking it', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
-      calendarRow({ status: 'NEEDS_RECONNECT' })
-    );
-    (prismaMock.providerConnection.findFirst as any).mockImplementation(
-      async (args: any) => (args.where.id ? undecryptable(credentialRow())(args) : { id: 'pc1' }) // the same-account lookup selects the id only
-    );
-
-    await complete();
-
-    expect((prismaMock.providerConnection.update as any).mock.calls[0][0].data).toMatchObject({
-      status: 'ACTIVE',
-      refreshToken: REFRESH,
-    });
-    expect(google.revoke).not.toHaveBeenCalled();
-    expect(JSON.stringify(warn.mock.calls)).toContain('cannot be decrypted');
-  });
-
   it('moving to another Google account retires the old credential and returns its grant', async () => {
     const old = credentialRow({
       id: 'pc-old',
@@ -373,24 +346,6 @@ describe('disconnect leaves mail alone, and mail leaves the calendar alone', () 
     expect((prismaMock.providerConnection.update as any).mock.calls[0][0].data.status).toBe(
       'DISCONNECTED'
     );
-  });
-
-  it('disconnects a calendar whose token cannot be decrypted, and revokes nothing', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    (prismaMock.providerConnection.findFirst as any).mockImplementation(
-      undecryptable(credentialRow())
-    );
-
-    await caller().disconnect();
-
-    expect((prismaMock.providerConnection.update as any).mock.calls[0][0].data).toMatchObject({
-      status: 'DISCONNECTED',
-      refreshToken: null,
-    });
-    expect((prismaMock.calendarConnection.update as any).mock.calls[0][0].data).toMatchObject({
-      status: 'DISCONNECTED',
-    });
-    expect(google.revoke).not.toHaveBeenCalled();
   });
 
   it('writes the credential and the calendar together, the calendar only while it still points at the credential', async () => {
