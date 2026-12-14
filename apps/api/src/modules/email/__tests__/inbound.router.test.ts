@@ -271,7 +271,7 @@ Hello World`;
       expect(where.AND).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
     });
 
-    it('bounds the logged-mail visibility lookup to that lead, so other leads mail cannot crowd it out', async () => {
+    it('makes a lead page visible by the lead itself, so no capped id list runs before the lead filter', async () => {
       (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
       (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
       (prismaMock.emailRecord.count as any).mockResolvedValue(0);
@@ -279,9 +279,42 @@ Hello World`;
 
       await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
 
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+      const where = whereOfLastFind();
+      const visibility = JSON.stringify(where.AND);
+      expect(visibility).toContain('"path":["leadId"],"equals":"lead-1"');
+    });
+
+    it('makes a contact page visible by the contact itself (contact history too)', async () => {
+      (prismaMock.contact.findFirst as any).mockResolvedValue({ id: 'contact-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+      (prismaMock.$queryRaw as any).mockClear();
+
+      await protectedCaller.listEmails({ contactId: 'contact-1', limit: 20, offset: 0 });
+
+      expect((prismaMock.contact.findFirst as any).mock.calls.at(-1)[0].where).toMatchObject({
+        id: 'contact-1',
+        tenantId: TEST_UUIDS.tenant,
+        ownerId: TEST_UUIDS.user1,
+      });
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+      expect(JSON.stringify(whereOfLastFind().AND)).toContain('"contactId":"contact-1"');
+    });
+
+    it('cuts the visibility lookup to a contact the caller cannot open before its cap', async () => {
+      (prismaMock.contact.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+      (prismaMock.$queryRaw as any).mockClear();
+
+      await protectedCaller.listEmails({ contactId: 'contact-9', limit: 20, offset: 0 });
+
       const lookups = (prismaMock.$queryRaw as any).mock.calls.map((c: any[]) => c[0]);
       expect(lookups.length).toBeGreaterThan(0);
-      expect(lookups.every((q: { values: unknown[] }) => q.values.includes('lead-1'))).toBe(true);
+      expect(lookups.every((q: { values: unknown[] }) => q.values.includes('contact-9'))).toBe(
+        true
+      );
     });
 
     it('looks the lead up with the caller owner scope, so a rep cannot group mail under a lead they cannot open', async () => {

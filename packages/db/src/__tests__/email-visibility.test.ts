@@ -95,7 +95,7 @@ describe('loggedPersonalMailIds bound', () => {
   });
 });
 
-describe('loggedPersonalMailIds scoped to one lead', () => {
+describe('visibleEmailWhere for a lead or contact history page', () => {
   const capture = () => {
     const seen: { values: unknown[]; strings: string[] }[] = [];
     const db = {
@@ -106,28 +106,47 @@ describe('loggedPersonalMailIds scoped to one lead', () => {
     };
     return { seen, db };
   };
+  const viewer = { tenantId: 'T', userId: 'U' };
+  const rules = (where: unknown) => (where as { AND: { OR?: unknown[] }[] }).AND[1].OR!;
 
-  it('looks up only the mail logged to that lead, so other leads cannot use up the cap', async () => {
+  it('makes mail logged to a lead the viewer may open visible without any id list or cap', async () => {
     const { seen, db } = capture();
-    await loggedPersonalMailIds(db as never, { tenantId: 'T', userId: 'U' }, undefined, {
-      leadId: 'lead-1',
+    const where = await visibleEmailWhere(db as never, viewer, undefined, {
+      visibleLeadId: 'lead-1',
     });
-    expect(seen[0].values).toContain('lead-1');
-    expect(seen[0].strings.join(' ')).toContain("e.metadata ->> 'leadId' =");
+    expect(seen).toHaveLength(0);
+    expect(rules(where)).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
   });
 
-  it('adds no lead condition when no lead is named', async () => {
+  it('does the same for a contact the viewer may open', async () => {
     const { seen, db } = capture();
-    await loggedPersonalMailIds(db as never, { tenantId: 'T', userId: 'U' });
-    expect(seen[0].strings.join(' ')).not.toContain("e.metadata ->> 'leadId' =");
+    const where = await visibleEmailWhere(db as never, viewer, undefined, {
+      visibleContactId: 'c-1',
+    });
+    expect(seen).toHaveLength(0);
+    expect(rules(where)).toContainEqual({ contactId: 'c-1' });
   });
 
-  it('is passed through by visibleEmailWhere', async () => {
+  it('cuts the id lookup to a contact the viewer may not open BEFORE its cap', async () => {
     const { seen, db } = capture();
-    await visibleEmailWhere(db as never, { tenantId: 'T', userId: 'U' }, undefined, {
-      leadId: 'lead-2',
-    });
-    expect(seen[0].values).toContain('lead-2');
+    await visibleEmailWhere(db as never, viewer, undefined, { contactId: 'c-9' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].values).toContain('c-9');
+    const sql = seen[0].strings.join(' ');
+    expect(sql).toContain('e."contactId" =');
+    expect(sql.indexOf('e."contactId" =')).toBeLessThan(sql.indexOf('LIMIT'));
+  });
+
+  it('adds no contact condition to the unscoped lookup', async () => {
+    const { seen, db } = capture();
+    await loggedPersonalMailIds(db as never, viewer);
+    expect(seen[0].strings.join(' ')).not.toContain('e."contactId" =');
+  });
+
+  it('still looks mail up by id for a single-mail read, whatever the scope', async () => {
+    const { seen, db } = capture();
+    await visibleEmailWhere(db as never, viewer, ['m1'], { visibleLeadId: 'lead-1' });
+    expect(seen).toHaveLength(1);
   });
 });
 

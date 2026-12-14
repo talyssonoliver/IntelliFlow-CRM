@@ -14,7 +14,7 @@
  * @artifact apps/api/src/modules/email/inbound.router.ts
  */
 
-import { Prisma } from '@intelliflow/db';
+import { Prisma, type MailScope } from '@intelliflow/db';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { timingSafeEqual } from 'node:crypto';
@@ -231,6 +231,29 @@ function parseRecipients(str: string): Array<{ address: string; name?: string }>
 // ============================================================================
 // Helpers: Build listEmails where-clause filters
 // ============================================================================
+
+/**
+ * The lead or contact page being read, for the visibility policy. The lead was already checked by
+ * the caller (an invisible lead returned nothing); a contact is checked here with the same owner
+ * scope. A contact the caller may not open still lists mail that is logged to a lead they can see,
+ * through the id list, which is then cut to that contact before its cap.
+ */
+async function historyScope(
+  ctx: unknown,
+  input: { leadId?: string; contactId?: string }
+): Promise<MailScope> {
+  const scope: MailScope = {};
+  if (input.leadId) scope.visibleLeadId = input.leadId;
+  if (input.contactId) {
+    const contact = await (ctx as any).prisma.contact.findFirst({
+      where: createTenantWhereClause((ctx as any).tenant, { id: input.contactId }),
+      select: { id: true },
+    });
+    if (contact) scope.visibleContactId = input.contactId;
+    else scope.contactId = input.contactId;
+  }
+  return scope;
+}
 
 function applyFolderFilter(where: any, folder: string, userId: string): void {
   const folderLower = folder.toLowerCase();
@@ -518,11 +541,13 @@ export const inboundEmailRouter = createTRPCRouter({
       // hasMore and the cursor all count the same rows (a page of only drafts cannot hide older mail).
       if (input.excludeFolders?.length) applyExcludeFolders(where, input.excludeFolders);
 
-      // Register #64: the rows AND the total only count mail this user may read. The logged-mail
-      // id list this adds is capped (LOGGED_PERSONAL_MAIL_ID_CAP, newest first, fails closed).
+      // Register #64: the rows AND the total only count mail this user may read. A lead or contact
+      // page the caller may open is visible by that fact alone (no id list, so no cap can drop mail
+      // before the history filter runs). Other lists still use the logged-mail id list, which is
+      // capped (LOGGED_PERSONAL_MAIL_ID_CAP, newest first, fails closed).
       where.AND = [
         ...(where.AND ?? []),
-        await visibleMail(ctx, undefined, { leadId: input.leadId }),
+        await visibleMail(ctx, undefined, await historyScope(ctx, input)),
       ];
 
       const [emails, total] = await Promise.all([
