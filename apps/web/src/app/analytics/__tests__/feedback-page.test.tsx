@@ -50,6 +50,11 @@ vi.mock('@/lib/feedback-survey/hooks', () => ({
     return mockDashboardData;
   },
 }));
+// The written answers come from their own query; the page asks it too, to decide on the empty page.
+const mockComments = { data: [] as unknown[] | undefined, isLoading: false };
+vi.mock('@/lib/api', () => ({
+  api: { feedbackSurvey: { recentComments: { useQuery: () => mockComments } } },
+}));
 vi.mock('@/components/feedback-analytics/RecentComments', () => ({
   RecentComments: () => <div data-testid="recent-comments" />,
 }));
@@ -76,6 +81,8 @@ describe('FeedbackAnalyticsPage', () => {
     vi.resetAllMocks();
     mockDashboardData.data = undefined;
     mockDashboardData.isLoading = false;
+    mockComments.data = [];
+    mockComments.isLoading = false;
   });
 
   it('keeps the same query filters across re-renders, so the stats do not refetch in a loop', () => {
@@ -137,6 +144,38 @@ describe('FeedbackAnalyticsPage', () => {
     render(<FeedbackAnalyticsPage />);
 
     expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
+  });
+
+  const NO_SUMMARY = {
+    hasData: false,
+    nps: null,
+    csat: null,
+    ces: null,
+    sentiment: null,
+    trends: [],
+    responseRates: [],
+  };
+
+  it('still shows written answers the endpoint returns when the score summary has no data', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockComments.data = [{ id: 's1', comment: 'Quick and clear.' }];
+    render(<FeedbackAnalyticsPage />);
+    expect(screen.getByTestId('recent-comments')).toBeInTheDocument();
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+    expect(screen.getByTestId('auto-survey-settings')).toBeInTheDocument();
+  });
+
+  it('shows the page-wide empty message only once both the summary and the comments are empty', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockComments.isLoading = true;
+    mockComments.data = undefined;
+    const { rerender } = render(<FeedbackAnalyticsPage />);
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+    mockComments.isLoading = false;
+    mockComments.data = [];
+    rerender(<FeedbackAnalyticsPage />);
+    expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
+    expect(screen.queryByTestId('recent-comments')).not.toBeInTheDocument();
   });
 
   it('shows the shared hero with breadcrumbs, and the empty state offers "Send a survey"', () => {

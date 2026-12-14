@@ -3,7 +3,7 @@
  * state when nobody wrote anything. Names are invented.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 
 const query = { data: undefined as unknown, isLoading: false };
 const useQuery = vi.fn(() => query);
@@ -55,6 +55,16 @@ describe('RecentComments', () => {
     query.data = [];
     render(<RecentComments filters={FILTERS} />);
     expect(screen.getByText('No written answers yet')).toBeInTheDocument();
+  });
+
+  it('is read only: the empty panel offers no composer that would discard a typed comment', () => {
+    query.data = [];
+    render(<RecentComments filters={FILTERS} />);
+    const region = screen.getByRole('region', { name: /comments empty state/i });
+    fireEvent.mouseEnter(region);
+    fireEvent.focus(region);
+    expect(screen.queryByRole('button', { name: /add/i })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
   });
 
   it('shows a placeholder while the first load runs', () => {

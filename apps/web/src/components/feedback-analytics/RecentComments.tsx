@@ -43,6 +43,7 @@ export function RecentComments({ filters }: Readonly<{ filters: FeedbackDashboar
           title="No written answers yet"
           description="Comments customers add to their answer appear here."
           className="py-4"
+          showCta={false}
         />
       )}
       {rows.length > 0 && (

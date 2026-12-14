@@ -13,6 +13,7 @@ import { PageHeader, type PageAction } from '@/components/shared/page-header';
 import { SendSurveyDialog } from '@/components/feedback-analytics/SendSurveyDialog';
 import { AutoSurveySettings } from '@/components/feedback-analytics/AutoSurveySettings';
 import { RecentComments } from '@/components/feedback-analytics/RecentComments';
+import { api } from '@/lib/api';
 import { useFeedbackSurveyDashboard } from '@/lib/feedback-survey/hooks';
 import type { FeedbackDashboardFilters } from '@/lib/feedback-survey/types';
 
@@ -77,6 +78,13 @@ export default function FeedbackAnalyticsPage() {
   );
 
   const { data, isLoading } = useFeedbackSurveyDashboard(filters);
+  // The written answers have their own query (the same one RecentComments reads, so one request).
+  // The page-wide empty message waits for both: an answer with a comment is never hidden because the
+  // score summary has nothing to chart.
+  const comments = api.feedbackSurvey.recentComments.useQuery(filters, {
+    placeholderData: (prev: unknown) => prev as never,
+  });
+  const hasComments = (comments.data?.length ?? 0) > 0;
 
   const handleExportCSV = useCallback(() => {
     if (!data) return;
@@ -136,7 +144,7 @@ export default function FeedbackAnalyticsPage() {
     </PageHeader>
   );
 
-  if (isLoading) {
+  if (isLoading || (!data?.hasData && comments.isLoading && !hasComments)) {
     return (
       <div className="space-y-6">
         {header}
@@ -155,13 +163,17 @@ export default function FeedbackAnalyticsPage() {
     return (
       <div className="space-y-6">
         {header}
-        <EmptyState
-          entity="insights"
-          title="No survey responses yet"
-          description="Send a short NPS or CSAT question to a customer. Their answers fill this page."
-          ctaLabel="Send a survey"
-          onCtaClick={() => setSendOpen(true)}
-        />
+        {hasComments ? (
+          <RecentComments filters={filters} />
+        ) : (
+          <EmptyState
+            entity="insights"
+            title="No survey responses yet"
+            description="Send a short NPS or CSAT question to a customer. Their answers fill this page."
+            ctaLabel="Send a survey"
+            onCtaClick={() => setSendOpen(true)}
+          />
+        )}
         <AutoSurveySettings />
         <SendSurveyDialog open={sendOpen} onOpenChange={setSendOpen} />
       </div>
