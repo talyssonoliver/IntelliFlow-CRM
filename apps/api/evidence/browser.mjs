@@ -1,6 +1,6 @@
 /**
  * Evidence run only: one headless Chromium (Playwright's headless shell), ONE fixed profile folder,
- * one browser kept open across viewports. Never channel:'chrome', never a fresh temp profile.
+ * one browser kept open across viewports. Never the installed Chrome channel, never a fresh temp profile.
  * Made-up local owner (see evidence-state.json), local web on :3400, local API on :4000.
  */
 import { chromium } from '@playwright/test';

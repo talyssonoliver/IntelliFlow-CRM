@@ -1092,3 +1092,12 @@ waivers:
     author: ui-partner lane (MVP-012)
     date: '2026-11-27'
     expires: '2026-12-27'
+  - fingerprint: 01e7da7bf481fcebdc3f67b43b95c511f07722f0219b88e651a2d9cccb4bfdab
+    reason: >-
+      Timeout clean-up of a reviewer on Windows takes the children its shell started within 60
+      seconds. cmd.exe starts its one command at once, so a later child of that pid belongs to a
+      process that reused it, and killing it would be worse. Catching a later start needs a Windows
+      Job Object, which needs native code. Owner chose this waiver on 2026-12-13.
+    author: codex-gate-a lane (owner decision)
+    date: '2026-12-13'
+    expires: '2027-01-12'

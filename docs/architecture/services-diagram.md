@@ -338,8 +338,9 @@ pnpm dev:api 2>&1 > logs/api.log
 # Force kill all node processes
 Get-Process node | Stop-Process -Force
 
-# Or kill specific process tree
-taskkill /F /T /PID <turbo_pid>
+# Or kill one process by PID. Never add /T: Windows reuses PIDs, so a tree
+# kill can follow a stale parent link into unrelated processes.
+taskkill /F /PID <turbo_pid>
 ```
 
 ### Performance Tips
