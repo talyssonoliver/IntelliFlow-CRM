@@ -282,7 +282,16 @@ async function handOff(
       where: stillClaimed(claimId, tenantId),
       data: { sendingAt: null, tokenExpiresAt: now },
     });
-  if (await hasUnsubscribed(db, tenantId, args.email)) {
+  // Nothing was attempted yet: if the opt-out read fails, free the claim (so the next trigger is
+  // not blocked) and let the error out; the send stays blocked.
+  let optedOut: boolean;
+  try {
+    optedOut = await hasUnsubscribed(db, tenantId, args.email);
+  } catch (err) {
+    await release().catch(() => undefined);
+    throw err;
+  }
+  if (optedOut) {
     await release().catch(() => undefined);
     return 'unsubscribed';
   }
@@ -293,7 +302,19 @@ async function handOff(
     accepted = false;
   }
   if (accepted) {
-    await confirmAccepted(db, claimId, tenantId, now);
+    // Its own write, first: from here the contact is throttled for 30 days whatever happens next.
+    await retryWrite('record acceptance', () =>
+      db.feedbackSurvey.updateMany({
+        where: { id: claimId, tenantId },
+        data: { providerAcceptedAt: now },
+      })
+    );
+    await retryWrite('confirm', () =>
+      db.feedbackSurvey.updateMany({
+        where: stillClaimed(claimId, tenantId),
+        data: { status: 'SENT', sentAt: now },
+      })
+    );
     return 'sent';
   }
   // The raw token is never logged.
@@ -302,17 +323,14 @@ async function handOff(
   return 'failed';
 }
 
-/** SENT with its sentAt, retried: the email is already out, so a blip must not lose the fact. */
-async function confirmAccepted(db: SurveyDb, claimId: string, tenantId: string, now: Date) {
+/** A write after the provider accepted: retried in fresh statements, since the email is already out. */
+async function retryWrite(what: string, write: () => Promise<unknown>) {
   for (let attempt = 1; attempt <= CONFIRM_ATTEMPTS; attempt++) {
     try {
-      await db.feedbackSurvey.updateMany({
-        where: stillClaimed(claimId, tenantId),
-        data: { status: 'SENT', sentAt: now },
-      });
+      await write();
       return;
     } catch (err) {
-      console.warn('[feedback-survey] Could not confirm an accepted survey', {
+      console.warn(`[feedback-survey] Could not ${what} for an accepted survey`, {
         attempt,
         error: err instanceof Error ? err.name : 'unknown',
       });
@@ -369,7 +387,12 @@ export async function hasRecentSurvey(
     where: {
       tenantId,
       contactId,
-      OR: [{ sentAt: { gte: since } }, { status: 'PENDING', sendingAt: { gte: claimSince } }],
+      OR: [
+        { sentAt: { gte: since } },
+        // Accepted by the provider, even if the confirm write never landed: counts for the full window.
+        { providerAcceptedAt: { gte: since } },
+        { status: 'PENDING', sendingAt: { gte: claimSince } },
+      ],
     },
   });
   return count > 0;

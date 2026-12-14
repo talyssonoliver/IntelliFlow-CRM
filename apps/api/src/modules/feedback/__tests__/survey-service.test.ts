@@ -496,20 +496,51 @@ describe('createAndSendSurvey', () => {
     expect(surveys[0]).toMatchObject({ status: 'PENDING' });
     const link = tokenFrom(sender);
     expect(await lookupPublicSurvey(db, link, NOW)).toMatchObject({ status: 'ok' });
-    // More than ten minutes later another send to the same contact must not touch the old link.
+    // Acceptance was recorded in its own write, so 30 minutes later the 30-day throttle still holds
+    // and the old link is untouched.
     const later = new Date(NOW.getTime() + 30 * 60_000);
-    await createAndSendSurvey(
-      db,
-      okSender(),
-      { tenantId: TENANT_A, contactId: 'c1', surveyType: 'NPS', trigger: 'MANUAL', throttle: true },
-      later
-    );
+    const second = okSender();
+    expect(
+      await createAndSendSurvey(
+        db,
+        second,
+        {
+          tenantId: TENANT_A,
+          contactId: 'c1',
+          surveyType: 'NPS',
+          trigger: 'MANUAL',
+          throttle: true,
+        },
+        later
+      )
+    ).toEqual({ ok: false, reason: 'throttled' });
+    expect(second.sendEmail).not.toHaveBeenCalled();
+    expect(surveys[0].providerAcceptedAt).toEqual(NOW);
     expect(surveys[0].tokenExpiresAt.getTime()).toBe(NOW.getTime() + 14 * DAY);
     expect(await submitPublicSurvey(db, { token: link, score: 9 }, later)).toEqual({
       status: 'ok',
     });
     // The answer counts as a sent survey.
     expect(surveys[0]).toMatchObject({ status: 'RESPONDED', sentAt: NOW });
+  });
+
+  it('a failed opt-out read before the hand-off releases the claim, so the next trigger is not blocked', async () => {
+    const { db, surveys, raw } = makeDb({ enabled: true });
+    const realCheck = raw.feedbackSurveyOptOut.findFirst.getMockImplementation()!;
+    let reads = 0;
+    raw.feedbackSurveyOptOut.findFirst.mockImplementation(async (args: any) => {
+      // Read 1 is the claim's; read 2 (just before the provider call) fails.
+      if (++reads === 2) throw new Error('db blip');
+      return realCheck(args);
+    });
+    const sender = okSender();
+    const input = { tenantId: TENANT_A, trigger: 'DEAL_WON' as const, contactId: 'c1' };
+    // The automatic trigger never throws and reports the failure; nothing was emailed.
+    expect(await queueAutoSurvey(db, sender, input, NOW)).toBe('error');
+    expect(sender.sendEmail).not.toHaveBeenCalled();
+    expect(surveys[0].sendingAt ?? null).toBeNull();
+    expect(await queueAutoSurvey(db, sender, input, new Date(NOW.getTime() + 1000))).toBe('queued');
+    expect(sender.sendEmail).toHaveBeenCalledOnce();
   });
 
   it('never writes the raw token to the console', async () => {
