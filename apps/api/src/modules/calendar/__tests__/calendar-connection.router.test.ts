@@ -132,6 +132,10 @@ const complete = () =>
     state: 'cal_' + 's'.repeat(43),
   });
 
+/** What was queued to be given back (Google is never called from a request: INT-02 round 10). */
+const queued = () =>
+  (prismaMock.googleGrantRevocation.create as any).mock.calls.map(([a]: any) => a.data);
+
 describe('the status line (getMine)', () => {
   it('says NOT_CONNECTED before a connect and after a disconnect', async () => {
     expect((await caller().getMine()).connection.state).toBe('NOT_CONNECTED');
@@ -255,8 +259,9 @@ describe('connect completes for a user of any mail provider', () => {
 
     await complete();
 
-    // The user's lock, then the account's two grant keys (its id and its address), then the read.
-    expect(order.slice(0, 4)).toEqual(['lock', 'lock', 'lock', 'read']);
+    // The user's lock, then the account's two grant keys (its id and its address), then the clearing of
+    // markers waiting for this account, then the read.
+    expect(order.slice(0, 5)).toEqual(['lock', 'lock', 'lock', 'lock', 'read']);
   });
 
   it('stores nothing when Google no longer accepts the token it was just given (revoked while connecting)', async () => {
@@ -270,7 +275,7 @@ describe('connect completes for a user of any mail provider', () => {
     expect(prismaMock.calendarConnection.update).not.toHaveBeenCalled();
   });
 
-  it('asks Google about the token under the locks, before it writes the credential', async () => {
+  it('asks Google about the token before the transaction (never inside it), then writes the credential', async () => {
     const order: string[] = [];
     (prismaMock.$executeRaw as any).mockImplementation(async () => void order.push('lock'));
     google.refresh.mockImplementation(async () => void order.push('validate'));
@@ -282,7 +287,7 @@ describe('connect completes for a user of any mail provider', () => {
     await complete();
 
     expect(order.filter((o) => o !== 'lock')).toEqual(['validate', 'write']);
-    expect(order.lastIndexOf('lock')).toBeLessThan(order.indexOf('validate'));
+    expect(order.indexOf('validate')).toBeLessThan(order.indexOf('lock'));
   });
 
   it('replaces a credential whose token cannot be decrypted, without decrypting it', async () => {
@@ -331,8 +336,9 @@ describe('connect completes for a user of any mail provider', () => {
       syncedAt: null,
       generation: { increment: 1 },
     });
-    expect(google.revoke).toHaveBeenCalledWith('old-token');
-    expect(google.revoke).not.toHaveBeenCalledWith(REFRESH);
+    // Queued for the background job; Google is not called from the request.
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect(queued()).toEqual([expect.objectContaining({ refreshToken: 'old-token' })]);
   });
 
   it('refuses a grant without the calendar permission, and gives it back', async () => {
@@ -398,7 +404,8 @@ describe('connect completes for a user of any mail provider', () => {
 
     await expect(complete()).rejects.toThrow('db down');
 
-    expect(google.revoke).toHaveBeenCalledWith(REFRESH);
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect(queued()).toEqual([expect.objectContaining({ refreshToken: REFRESH })]);
   });
 });
 
@@ -422,7 +429,10 @@ describe('disconnect leaves mail alone, and mail leaves the calendar alone', () 
       generation: { increment: 1 },
     });
     expect(mailboxWrites()).toEqual([]);
-    expect(google.revoke).toHaveBeenCalledWith(REFRESH);
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect(queued()).toEqual([
+      expect.objectContaining({ refreshToken: REFRESH, providerAccountId: SUBJECT }),
+    ]);
   });
 
   it('keeps the Google grant while the same account is still connected for mail', async () => {
@@ -530,30 +540,15 @@ describe('the Google grant is shared: it is given back only when nothing else ho
     expect(google.revoke).not.toHaveBeenCalled();
   });
 
-  it('asks about every mailbox of the tenant (any scope, any live status) and every live credential', async () => {
+  it('a refused connect queues its token for the job, and never calls Google', async () => {
     google = googleClient([SEND]);
 
     await expect(complete()).rejects.toThrow(/MISSING_PERMISSIONS/);
 
-    const { mail, calendar } = grantQueries();
-    expect(mail[0]).toMatchObject({
-      tenantId: TEST_UUIDS.tenant,
-      kind: 'GMAIL',
-      status: { not: 'DISCONNECTED' },
-    });
-    expect(mail[0]).not.toHaveProperty('scope');
-    expect(mail[0]).not.toHaveProperty('userId');
-    expect(mail[0].OR).toEqual([
-      { oauthAccountId: SUBJECT },
-      { oauthAccountId: null, accountAddress: { equals: ADDRESS, mode: 'insensitive' } },
-    ]);
-    expect(calendar[0]).toMatchObject({
-      tenantId: TEST_UUIDS.tenant,
-      provider: 'GOOGLE',
-      status: { not: 'DISCONNECTED' },
-    });
-    // #1654: Google's revoke would end the whole grant, so an unused token is only dropped.
     expect(google.revoke).not.toHaveBeenCalled();
+    expect(queued()).toEqual([
+      expect.objectContaining({ tenantId: TEST_UUIDS.tenant, refreshToken: REFRESH }),
+    ]);
   });
 
   it('a connect that cannot be stored keeps the grant when a racing completion stored it', async () => {
@@ -565,7 +560,7 @@ describe('the Google grant is shared: it is given back only when nothing else ho
     expect(google.revoke).not.toHaveBeenCalled();
   });
 
-  it('writes the connection in one transaction, and gives the old grant back only after it commits', async () => {
+  it('writes the connection in one transaction, and queues the old grant only after it commits', async () => {
     const order: string[] = [];
     const old = credentialRow({
       id: 'pc-old',
@@ -581,14 +576,17 @@ describe('the Google grant is shared: it is given back only when nothing else ho
       order.push('commit');
       return result;
     });
-    google.revoke.mockImplementation(async () => void order.push('revoke'));
+    (prismaMock.googleGrantRevocation.create as any).mockImplementation(
+      async () => void order.push('queued')
+    );
 
     await complete();
 
-    // The connection's own transaction commits first; the revoke runs in its own, after.
+    // The connection's own transaction commits first; the old grant is queued in its own, after.
     expect(order[0]).toBe('commit');
-    expect(order.indexOf('revoke')).toBeGreaterThan(0);
-    expect(order.filter((o) => o === 'revoke')).toHaveLength(1);
+    expect(order.indexOf('queued')).toBeGreaterThan(0);
+    expect(order.filter((o) => o === 'queued')).toHaveLength(1);
+    expect(google.revoke).not.toHaveBeenCalled();
   });
 
   it('a failure partway through the transaction gives nothing back from the old account', async () => {
@@ -612,7 +610,7 @@ describe('the Google grant is shared: it is given back only when nothing else ho
     expect(google.revoke).not.toHaveBeenCalledWith('old-token');
   });
 
-  it('moving away from a credential with no Google id never revokes a grant the new one shares', async () => {
+  it('moving away from a credential with no Google id queues it by address, for the job to check', async () => {
     const old = credentialRow({ id: 'pc-old', providerAccountId: null, refreshToken: 'old-token' });
     credentialsById['pc-old'] = old;
     (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
@@ -623,9 +621,10 @@ describe('the Google grant is shared: it is given back only when nothing else ho
 
     await complete();
 
+    // Only queued, named by its address: the job asks, under the lock, whether anything holds it.
     expect(google.revoke).not.toHaveBeenCalled();
-    expect(grantQueries().mail[0].OR).toEqual([
-      { accountAddress: { equals: ADDRESS, mode: 'insensitive' } },
+    expect(queued()).toEqual([
+      expect.objectContaining({ providerAccountId: null, accountAddress: ADDRESS.toLowerCase() }),
     ]);
   });
 
@@ -644,6 +643,7 @@ describe('the Google grant is shared: it is given back only when nothing else ho
     await complete();
 
     expect(google.revoke).not.toHaveBeenCalledWith('old-token');
+    expect(queued()).toEqual([]);
   });
 
   it.each([
@@ -674,7 +674,7 @@ describe('the Google grant is shared: it is given back only when nothing else ho
     expect(google.revoke).not.toHaveBeenCalled();
   });
 
-  it('disconnect revokes the plain token it read with a top-level query', async () => {
+  it('disconnect queues the plain token it read with a top-level query', async () => {
     (prismaMock.calendarConnection.findFirst as any).mockResolvedValue(
       calendarRow({ connection: credentialRow({ refreshToken: 'v1:nested:cipher:text' }) })
     );
@@ -682,6 +682,7 @@ describe('the Google grant is shared: it is given back only when nothing else ho
 
     await caller().disconnect();
 
-    expect(google.revoke).toHaveBeenCalledWith(REFRESH);
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect(queued()).toEqual([expect.objectContaining({ refreshToken: REFRESH })]);
   });
 });

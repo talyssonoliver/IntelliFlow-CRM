@@ -183,6 +183,7 @@ model Tenant {
   providerConnections    ProviderConnection[]     @ignore // INT-01
   calendarConnections    CalendarConnection[]     @ignore // INT-01
   calendarOAuthStates    CalendarOAuthState[]     @ignore // INT-02
+  googleGrantRevocations GoogleGrantRevocation[]  @ignore // INT-02 round 10
   dealWinLossReasons     DealWinLossReason[]      @ignore
   dealScoringRules       DealScoringRule[]        @ignore
   dealDuplicateRules     DealDuplicateRule[]      @ignore
@@ -5109,6 +5110,31 @@ model CalendarOAuthState {
   @@index([tenantId, userId])
   @@index([expiresAt])
   @@map("calendar_oauth_states")
+}
+
+/// INT-02 (round 10): a Google grant waiting to be given back. Google's revoke ends the whole grant for the
+/// user and app, in every tenant, so no request path calls it: a disconnect records a marker, and a
+/// background job revokes later, under the grant lock's check that nothing holds the grant any more. A
+/// connect that stores a token for the account clears the marker in its own transaction.
+model GoogleGrantRevocation {
+  id                String    @id @default(cuid())
+  tenantId          String
+  tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// Google's immutable account id, when known.
+  providerAccountId String?   @db.VarChar(255)
+  /// The verified address, lower case; matches a credential saved without an id.
+  accountAddress    String?   @db.VarChar(320)
+  /// @encrypted
+  refreshToken      String    @db.Text
+  /// PENDING (to do) or REVOKING (the job sent the revoke and has not seen the end of it).
+  status            String    @default("PENDING") @db.VarChar(10)
+  requestedAt       DateTime  @default(now())
+  startedAt         DateTime?
+
+  @@index([status, requestedAt])
+  @@index([providerAccountId])
+  @@index([accountAddress])
+  @@map("google_grant_revocations")
 }
 
 /// Single-use OAuth connect state (PKCE). Only the sha256 of the state is

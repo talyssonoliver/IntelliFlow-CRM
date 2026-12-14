@@ -42,6 +42,7 @@ export const EXPLICIT_SECRET_DENYLIST: Readonly<Record<string, readonly string[]
   ProviderConnection: ['refreshToken', 'tokenVersion'],
   CalendarConnection: ['syncToken'],
   CalendarOAuthState: ['stateHash', 'codeVerifier'],
+  GoogleGrantRevocation: ['refreshToken'],
   // Auth sessions, MFA.
   Session: ['refreshToken'],
   UserMfaSettings: ['totpSecret'],

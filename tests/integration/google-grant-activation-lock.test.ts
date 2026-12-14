@@ -1,29 +1,30 @@
 /**
- * INT-02 (ADR-090), round 8 follow-up: the mailbox connect activates a Google grant, so it takes the same
- * per-(tenant, Google account) lock the calendar connect and every revoke take. Otherwise a mailbox
- * connect landing between a revoke's check for other holders and its revoke has its grant taken away.
+ * INT-02 (ADR-090), round 10: Google's revoke is never called from a request or inside a lock. A
+ * disconnect records a marker; a background job revokes later, if nothing holds the grant, and a connect
+ * that stores a new token for the account clears the marker. A revoke that is under way blocks connects.
  *
  * Real Postgres, real advisory locks: the competing revoke runs on its own connection.
  * Skips cleanly when DATABASE_URL is not set.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../packages/db/generated/prisma/client';
 import { fieldEncryptionExtension } from '../../packages/db/src/field-encryption';
 import { emailMailboxRouter } from '../../apps/api/src/modules/email/email-mailbox.router';
-import { revokeGoogleGrantUnlessInUse } from '../../apps/api/src/modules/calendar/calendar-connection-grant';
+import { processGrantRevocations } from '../../apps/api/src/modules/calendar/google-grant-revocations';
 
 const DB_URL = process.env.DATABASE_URL;
 const describeDb = DB_URL ? describe : describe.skip;
 const SCOPES = [
   'openid',
+  'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/gmail.readonly',
 ];
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-describeDb('a mailbox connect activates its Google grant under the account lock', () => {
+describeDb('Google grants are given back by a background job, never from a request', () => {
   const run = randomUUID().slice(0, 8);
   const tenantId = `grantlock-${run}`;
   const otherTenantId = `grantlock2-${run}`;
@@ -39,7 +40,8 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
   const googleFor = (
     sub: string | null,
     address: string,
-    afterExchange?: (token: string) => Promise<void>
+    afterExchange?: (token: string) => Promise<void>,
+    refreshBehaviour: { delayMs?: number; failWith?: Error } = {}
   ) => {
     const revoked = new Set<string>();
     const token = ['mail', 'token', sub ?? address].join('-');
@@ -59,7 +61,10 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
       accountSubject: vi.fn(async () => sub),
       revoke: vi.fn(async (t: string) => void revoked.add(t)),
       refresh: vi.fn(async (t: string) => {
-        if (revoked.has(t)) throw new Error('invalid_grant');
+        if (refreshBehaviour.delayMs) await pause(refreshBehaviour.delayMs);
+        if (refreshBehaviour.failWith) throw refreshBehaviour.failWith;
+        if (revoked.has(t))
+          throw Object.assign(new Error('invalid_grant'), { code: 'TOKEN_REVOKED' });
         return { accessToken: 'at', expiresAt: new Date(Date.now() + 3_600_000) };
       }),
     };
@@ -132,7 +137,18 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
         expiresAt: new Date(Date.now() + 600_000),
       },
     });
-    const ctx = {
+    return emailMailboxRouter
+      .createCaller(ctxFor(userId, google, db, tenant))
+      .oauthComplete({ provider: 'GMAIL', code: 'c'.repeat(20), state });
+  }
+
+  function ctxFor(
+    userId: string,
+    google: ReturnType<typeof googleFor>,
+    db: unknown,
+    tenant: string
+  ) {
+    return {
       prisma: db,
       prismaWithTenant: db,
       tenant: {
@@ -163,9 +179,6 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
         },
       },
     } as never;
-    return emailMailboxRouter
-      .createCaller(ctx)
-      .oauthComplete({ provider: 'GMAIL', code: 'c'.repeat(20), state });
   }
 
   beforeAll(async () => {
@@ -180,8 +193,13 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
     });
   });
 
+  beforeEach(async () => {
+    await plain.googleGrantRevocation.deleteMany({ where: { tenantId } });
+  });
+
   afterAll(async () => {
     const ids = [tenantId, otherTenantId];
+    await plain.googleGrantRevocation.deleteMany({ where: { tenantId: { in: ids } } });
     await plain.emailOAuthState.deleteMany({ where: { tenantId: { in: ids } } });
     await plain.emailMailbox.deleteMany({ where: { tenantId: { in: ids } } });
     await plain.calendarConnection.deleteMany({ where: { tenantId: { in: ids } } });
@@ -192,142 +210,223 @@ describeDb('a mailbox connect activates its Google grant under the account lock'
     vi.unstubAllEnvs();
   });
 
-  it('a mailbox connect that lands between the revoke check and the revoke keeps its grant', async () => {
-    const userId = await addUser();
-    const sub = `sub-land-${run}`;
-    const address = `land-${run}@example.invalid`;
-    const google = googleFor(sub, address);
-    const revoke = vi.fn(async () => undefined);
-    let competing: Promise<boolean> = Promise.resolve(false);
-    // Just before the mailbox row is written, a revoke for the same account starts on its own
-    // connection. Without the shared lock its check runs now, sees no holder, and revokes at once.
-    const db = hooked(async () => {
-      competing = revokeGoogleGrantUnlessInUse(
-        encrypted,
+  const marker = (where: object) => plain.googleGrantRevocation.findMany({ where });
+  const secret = (sub: string) => ['mail', 'token', sub].join('-');
+  const clientOf = (google: ReturnType<typeof googleFor>) => ({
+    oauth: () => google,
+    zoho: null,
+  });
+  const job = (google: ReturnType<typeof googleFor>, revokeDeadlineMs?: number) =>
+    processGrantRevocations({
+      prisma: plain,
+      transports: clientOf(google) as never,
+      now: () => new Date(),
+      onlyTenantId: tenantId,
+      revokeDeadlineMs,
+    });
+  const queue = (sub: string, address: string, status = 'PENDING', startedAt?: Date) =>
+    plain.googleGrantRevocation.create({
+      data: {
         tenantId,
-        { providerAccountId: sub, accountAddress: address },
-        revoke
-      );
-      await pause(500);
+        providerAccountId: sub,
+        accountAddress: address,
+        refreshToken: secret(sub),
+        status,
+        startedAt,
+      },
     });
 
-    await connectMailbox(userId, google, db);
-    await competing;
-
-    const mailbox = await plain.emailMailbox.findFirstOrThrow({ where: { tenantId, userId } });
-    expect(mailbox).toMatchObject({ status: 'ACTIVE', oauthAccountId: sub });
-    expect(revoke).not.toHaveBeenCalled();
-  });
-
-  it('waits for a revoke that holds the account lock, instead of landing in the middle of it', async () => {
+  it('a disconnect records a marker and never calls Google', async () => {
     const userId = await addUser();
-    const sub = `sub-wait-${run}`;
-    const address = `wait-${run}@example.invalid`;
+    const sub = `sub-disc-${run}`;
+    const address = `disc-${run}@example.invalid`;
     const google = googleFor(sub, address);
-    const events: string[] = [];
-    let started: () => void = () => undefined;
-    const inRevoke = new Promise<void>((resolve) => (started = resolve));
-    const revoking = revokeGoogleGrantUnlessInUse(
-      encrypted,
-      tenantId,
-      { providerAccountId: sub, accountAddress: address },
-      async () => {
-        started();
-        await pause(600);
-        events.push('revoked');
-      }
-    );
-    await inRevoke;
+    await connectMailbox(userId, google, encrypted);
 
-    const connected = connectMailbox(
-      userId,
-      google,
-      hooked(async () => void events.push('mailbox-write'))
-    );
-    await Promise.all([revoking, connected]);
+    await emailMailboxRouter
+      .createCaller(ctxFor(userId, google, encrypted, tenantId))
+      .disconnect({ scope: 'USER' });
 
-    expect(events).toEqual(['revoked', 'mailbox-write']);
+    expect(google.revoke).not.toHaveBeenCalled();
+    const rows = await marker({ tenantId, accountAddress: address });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ providerAccountId: sub, status: 'PENDING' });
+    expect(rows[0].requestedAt).toBeInstanceOf(Date);
   });
-  it('MEDIUM tenant-scoped-lock-for-shared-grant: another tenant of the same account waits for the revoke too', async () => {
-    const userId = await addUser(otherTenantId);
-    const sub = `sub-x-${run}`;
-    const address = `x-${run}@example.invalid`;
+
+  it('the job revokes a grant nothing holds, then clears the marker', async () => {
+    const sub = `sub-job-${run}`;
+    const google = googleFor(sub, `job-${run}@example.invalid`);
+    await queue(sub, `job-${run}@example.invalid`);
+
+    const report = await job(google);
+
+    expect(google.revoke).toHaveBeenCalledTimes(1);
+    expect(google.revoke).toHaveBeenCalledWith(secret(sub));
+    expect(report).toMatchObject({ revoked: 1, cleared: 0 });
+    expect(await marker({ providerAccountId: sub })).toHaveLength(0);
+  });
+
+  it('the job clears the marker without revoking when a connection holds the grant', async () => {
+    const userId = await addUser();
+    const sub = `sub-held-${run}`;
+    const address = `held-${run}@example.invalid`;
     const google = googleFor(sub, address);
-    const events: string[] = [];
-    let started: () => void = () => undefined;
-    const inRevoke = new Promise<void>((resolve) => (started = resolve));
-    // Tenant A's revoke of this Google account holds the lock for a while.
-    const revoking = revokeGoogleGrantUnlessInUse(
-      encrypted,
-      tenantId,
-      { providerAccountId: sub, accountAddress: address },
-      async () => {
-        started();
-        await pause(600);
-        events.push('revoked');
-      }
-    );
-    await inRevoke;
+    await connectMailbox(userId, google, encrypted);
+    await queue(sub, address);
 
-    // Tenant B connects the same Google account (the OAuth client is shared by every tenant).
-    const connected = connectMailbox(
-      userId,
-      google,
-      hooked(async () => void events.push('mailbox-write')),
-      otherTenantId
-    );
-    await Promise.all([revoking, connected]);
+    const report = await job(google);
 
-    expect(events).toEqual(['revoked', 'mailbox-write']);
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect(report).toMatchObject({ revoked: 0, cleared: 1 });
+    expect(await marker({ providerAccountId: sub })).toHaveLength(0);
   });
 
-  it('MEDIUM missing-subject-bypasses-grant-lock: a connect Google gave no account id for still waits for the revoke', async () => {
+  it('a reconnect between the disconnect and the job clears the marker, so nothing is revoked', async () => {
     const userId = await addUser();
-    const address = `nosub-${run}@example.invalid`;
-    const google = googleFor(null, address);
-    const events: string[] = [];
-    let started: () => void = () => undefined;
-    const inRevoke = new Promise<void>((resolve) => (started = resolve));
-    // The revoke knows the id (from a calendar credential); the connect knows only the address.
-    const revoking = revokeGoogleGrantUnlessInUse(
-      encrypted,
-      tenantId,
-      { providerAccountId: `sub-nosub-${run}`, accountAddress: address },
-      async () => {
-        started();
-        await pause(600);
-        events.push('revoked');
-      }
-    );
-    await inRevoke;
+    const sub = `sub-back-${run}`;
+    const address = `back-${run}@example.invalid`;
+    const google = googleFor(sub, address);
+    await queue(sub, address);
 
-    const connected = connectMailbox(
-      userId,
-      google,
-      hooked(async () => void events.push('mailbox-write'))
-    );
-    await Promise.all([revoking, connected]);
+    await connectMailbox(userId, google, encrypted);
 
-    expect(events).toEqual(['revoked', 'mailbox-write']);
+    expect(await marker({ providerAccountId: sub })).toHaveLength(0);
+    await job(google);
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect(await plain.emailMailbox.count({ where: { tenantId, userId, status: 'ACTIVE' } })).toBe(
+      1
+    );
   });
 
-  it('MEDIUM grant-revoked-before-activation: a token revoked after the exchange is never stored as active', async () => {
+  it('HIGH revoke-outlives-grant-lock: a connect cannot store a token while a revoke is still in flight', async () => {
     const userId = await addUser();
-    const sub = `sub-late-${run}`;
-    const address = `late-${run}@example.invalid`;
-    // A disconnect of the same account finds no other holder and revokes, after the code was exchanged
-    // and before this connect reaches its write.
-    const google: ReturnType<typeof googleFor> = googleFor(sub, address, async (token) => {
-      await revokeGoogleGrantUnlessInUse(
-        encrypted,
-        tenantId,
-        { providerAccountId: sub, accountAddress: address },
-        () => google.revoke(token)
-      );
+    const sub = `sub-fly-${run}`;
+    const address = `fly-${run}@example.invalid`;
+    let release: () => void = () => undefined;
+    const google = googleFor(sub, address);
+    google.revoke.mockImplementation(
+      () => new Promise<void>((resolve) => (release = () => resolve()))
+    );
+    await queue(sub, address);
+
+    // The job's deadline passes while Google has not answered.
+    const report = await job(google, 50);
+    expect(report.unresolved).toBe(1);
+    expect((await marker({ providerAccountId: sub }))[0].status).toBe('REVOKING');
+
+    // Between the deadline and the end of the call, no active credential can be stored.
+    await expect(connectMailbox(userId, googleFor(sub, address), encrypted)).rejects.toThrow(
+      /TEMPORARY/
+    );
+    expect(await plain.emailMailbox.count({ where: { tenantId, userId } })).toBe(0);
+
+    // The call ends: the marker goes, and the connect is accepted again.
+    release();
+    await pause(300);
+    // (The refused connect queued its own marker for the token it was given; that one is only waiting.)
+    expect(await marker({ providerAccountId: sub, status: 'REVOKING' })).toHaveLength(0);
+    await connectMailbox(userId, googleFor(sub, address), encrypted);
+    expect(await plain.emailMailbox.count({ where: { tenantId, userId, status: 'ACTIVE' } })).toBe(
+      1
+    );
+  });
+
+  it('a revoke that was sent long ago and never reported does not block connects for ever', async () => {
+    const userId = await addUser();
+    const sub = `sub-stale-${run}`;
+    const address = `stale-${run}@example.invalid`;
+    await queue(sub, address, 'REVOKING', new Date(Date.now() - 3_600_000));
+
+    await connectMailbox(userId, googleFor(sub, address), encrypted);
+
+    expect(await marker({ providerAccountId: sub })).toHaveLength(0);
+  });
+
+  it('MEDIUM google-refresh-expires-connect-transaction: a slow valid refresh does not fail the connect', async () => {
+    const userId = await addUser();
+    const sub = `sub-slow-${run}`;
+    const address = `slow-${run}@example.invalid`;
+    const google = googleFor(sub, address, undefined, { delayMs: 5_500 });
+
+    await connectMailbox(userId, google, encrypted);
+
+    expect(await plain.emailMailbox.count({ where: { tenantId, userId, status: 'ACTIVE' } })).toBe(
+      1
+    );
+  }, 30_000);
+
+  it('LOW temporary-refresh-error-reported-as-revocation: a rate limit or outage is retryable, a revoked token is a reconnect', async () => {
+    const userId = await addUser();
+    const sub = `sub-temp-${run}`;
+    const address = `temp-${run}@example.invalid`;
+    for (const code of ['RATE_LIMITED', 'CONNECT_FAILED']) {
+      const google = googleFor(sub, address, undefined, {
+        failWith: Object.assign(new Error(code), { code }),
+      });
+      await expect(connectMailbox(userId, google, encrypted)).rejects.toThrow(/TEMPORARY/);
+    }
+    const revoked = googleFor(sub, address, undefined, {
+      failWith: Object.assign(new Error('invalid_grant'), { code: 'TOKEN_REVOKED' }),
     });
-
-    await expect(connectMailbox(userId, google, encrypted)).rejects.toThrow(/AUTH_FAILED/);
+    await expect(connectMailbox(userId, revoked, encrypted)).rejects.toThrow(/AUTH_FAILED/);
 
     expect(await plain.emailMailbox.count({ where: { tenantId, userId } })).toBe(0);
+  });
+
+  /** Runs `before` once, just ahead of the second transaction (the calendar adoption's). */
+  function gap(before: () => Promise<void>) {
+    let calls = 0;
+    return new Proxy(encrypted, {
+      get(target, prop) {
+        if (prop === '$transaction') {
+          return async (fn: (tx: unknown) => Promise<unknown>, options?: unknown) => {
+            calls += 1;
+            if (calls === 2) await before();
+            return (target.$transaction as any)(fn, options);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }
+
+  it('MEDIUM revoked-grant-adopted: a mailbox disconnected before the adoption is not turned into a calendar', async () => {
+    const userId = await addUser();
+    const sub = `sub-adopt1-${run}`;
+    const address = `adopt1-${run}@example.invalid`;
+    const db = gap(async () => {
+      await plain.emailMailbox.updateMany({
+        where: { tenantId, userId },
+        data: { status: 'DISCONNECTED', refreshToken: null, tokenVersion: { increment: 1 } },
+      });
+    });
+
+    await connectMailbox(userId, googleFor(sub, address), db);
+
+    expect(await plain.calendarConnection.count({ where: { tenantId, userId } })).toBe(0);
+    expect(await plain.providerConnection.count({ where: { tenantId, userId } })).toBe(0);
+  });
+
+  it('MEDIUM revoked-grant-adopted: a grant with a pending revoke is not adopted', async () => {
+    const userId = await addUser();
+    const sub = `sub-adopt2-${run}`;
+    const address = `adopt2-${run}@example.invalid`;
+    const db = gap(async () => void (await queue(sub, address)));
+
+    await connectMailbox(userId, googleFor(sub, address), db);
+
+    expect(await plain.calendarConnection.count({ where: { tenantId, userId } })).toBe(0);
+  });
+
+  it('a grant that is not pending and whose mailbox stands is adopted as before', async () => {
+    const userId = await addUser();
+    const sub = `sub-adopt3-${run}`;
+    const address = `adopt3-${run}@example.invalid`;
+
+    await connectMailbox(userId, googleFor(sub, address), encrypted);
+
+    expect(await plain.calendarConnection.count({ where: { tenantId, userId } })).toBe(1);
   });
 });

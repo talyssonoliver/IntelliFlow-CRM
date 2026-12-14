@@ -7,7 +7,9 @@ import {
   assertGrantTokenLive,
   googleGrantInUse,
   lockGoogleGrant,
-  revokeGoogleGrantUnlessInUse,
+  hasPendingRevocation,
+  prepareGrantActivation,
+  scheduleGoogleGrantRevocation,
 } from '../calendar-connection-grant';
 
 /** `elsewhere` is what the cross-tenant SQL function answers; 'throws' makes the call fail. */
@@ -103,11 +105,8 @@ describe('other tenants share the Google grant', () => {
     ['it answers null', null],
   ])('is in use, and nothing is revoked, when %s', async (_n, answer) => {
     const prisma = db(0, 0, answer);
-    const revoke = vi.fn(async () => undefined);
 
     expect(await googleGrantInUse(prisma, 't1', ref)).toBe(true);
-    expect(await revokeGoogleGrantUnlessInUse(prisma, 't1', ref, revoke)).toBe(false);
-    expect(revoke).not.toHaveBeenCalled();
   });
 
   it('is in use when there is no answer at all', async () => {
@@ -118,75 +117,105 @@ describe('other tenants share the Google grant', () => {
   });
 });
 
-describe('revokeGoogleGrantUnlessInUse', () => {
-  const ref = { providerAccountId: 'sub', accountAddress: null };
-
-  it('revokes a grant nothing holds', async () => {
-    const revoke = vi.fn(async () => undefined);
-
-    expect(await revokeGoogleGrantUnlessInUse(db(), 't1', ref, revoke)).toBe(true);
-    expect(revoke).toHaveBeenCalledTimes(1);
-  });
-
-  it('takes the account lock before it checks, and holds it through the revoke', async () => {
+describe('scheduleGoogleGrantRevocation: a disconnect records a marker, it never calls Google', () => {
+  it('writes a marker with the id, the lower-case address and the token, under the account lock', async () => {
     const prisma = db();
-    const order: string[] = [];
-    prisma.$executeRaw.mockImplementation(async () => void order.push('lock'));
-    prisma.emailMailbox.count.mockImplementation(async () => {
-      order.push('check');
-      return 0;
-    });
+    const created: unknown[] = [];
+    prisma.googleGrantRevocation = {
+      create: vi.fn(async (args: unknown) => void created.push(args)),
+    };
 
-    await revokeGoogleGrantUnlessInUse(prisma, 't1', ref, async () => void order.push('revoke'));
-
-    expect(order).toEqual(['lock', 'check', 'revoke']);
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps the grant when the calendar that was disconnected has been connected again since', async () => {
-    const prisma = db();
-    prisma.calendarConnection.count.mockResolvedValue(1);
-    const revoke = vi.fn(async () => undefined);
-
-    const done = await revokeGoogleGrantUnlessInUse(
+    const ok = await scheduleGoogleGrantRevocation(
       prisma,
       't1',
-      { ...ref, endedGeneration: { calendarConnectionId: 'cc1', generation: 2 } },
-      revoke
+      { providerAccountId: 'sub-1', accountAddress: ' Ann@Example.invalid ' },
+      'token-x'
     );
 
-    expect(done).toBe(false);
-    expect(revoke).not.toHaveBeenCalled();
-    expect(prisma.calendarConnection.count.mock.calls[0][0].where).toMatchObject({
-      id: 'cc1',
-      status: { not: 'DISCONNECTED' },
-      generation: { gt: 2 },
-      connection: { providerAccountId: 'sub' },
-    });
+    expect(ok).toBe(true);
+    expect(created).toEqual([
+      {
+        data: {
+          tenantId: 't1',
+          providerAccountId: 'sub-1',
+          accountAddress: 'ann@example.invalid',
+          refreshToken: 'token-x',
+        },
+      },
+    ]);
+    expect(prisma.$executeRaw).toHaveBeenCalled();
   });
 
-  it('keeps a grant something holds', async () => {
-    const revoke = vi.fn(async () => undefined);
-
-    expect(await revokeGoogleGrantUnlessInUse(db(0, 1), 't1', ref, revoke)).toBe(false);
-    expect(revoke).not.toHaveBeenCalled();
-  });
-
-  it('revokes nothing when the check itself fails (unsure)', async () => {
+  it('records nothing without a token or without any way to name the account', async () => {
     const prisma = db();
-    prisma.emailMailbox.count.mockRejectedValue(new Error('db down'));
-    const revoke = vi.fn(async () => undefined);
+    prisma.googleGrantRevocation = { create: vi.fn() };
 
-    expect(await revokeGoogleGrantUnlessInUse(prisma, 't1', ref, revoke)).toBe(false);
-    expect(revoke).not.toHaveBeenCalled();
+    expect(
+      await scheduleGoogleGrantRevocation(prisma, 't1', { providerAccountId: 'sub-1' }, null)
+    ).toBe(false);
+    expect(
+      await scheduleGoogleGrantRevocation(prisma, 't1', { accountAddress: ' ' }, 'token-x')
+    ).toBe(false);
+    expect(prisma.googleGrantRevocation.create).not.toHaveBeenCalled();
   });
 
-  it('survives a revoke that fails', async () => {
-    const revoke = vi.fn(async () => {
-      throw new Error('down');
+  it('a failure to record is swallowed: the grant then simply stays', async () => {
+    const prisma = db();
+    prisma.googleGrantRevocation = {
+      create: vi.fn(async () => {
+        throw new Error('db down');
+      }),
+    };
+
+    expect(
+      await scheduleGoogleGrantRevocation(prisma, 't1', { providerAccountId: 'sub-1' }, 'token-x')
+    ).toBe(false);
+  });
+});
+
+describe('prepareGrantActivation', () => {
+  it('refuses, retryably, while a revoke of the account is under way', async () => {
+    const prisma = db();
+    prisma.$queryRaw = vi.fn(async () => [{ blocks: true }]);
+
+    await expect(prepareGrantActivation(prisma, { providerAccountId: 'sub-1' })).rejects.toThrow(
+      /TEMPORARY/
+    );
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('clears the waiting markers when nothing is under way', async () => {
+    const prisma = db();
+    prisma.$queryRaw = vi.fn(async () => [{ blocks: false }]);
+
+    await prepareGrantActivation(prisma, { providerAccountId: 'sub-1', accountAddress: 'a@b.c' });
+
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a failing function surface: the connect fails and nothing is stored', async () => {
+    const prisma = db();
+    prisma.$queryRaw = vi.fn(async () => {
+      throw new Error('function missing');
     });
 
-    expect(await revokeGoogleGrantUnlessInUse(db(), 't1', ref, revoke)).toBe(false);
+    await expect(prepareGrantActivation(prisma, { providerAccountId: 'sub-1' })).rejects.toThrow(
+      'function missing'
+    );
+  });
+});
+
+describe('hasPendingRevocation', () => {
+  it('is true when the function says so, and when it cannot answer', async () => {
+    const prisma = db();
+    prisma.$queryRaw = vi.fn(async () => [{ pending: false }]);
+    expect(await hasPendingRevocation(prisma, { providerAccountId: 'sub-1' })).toBe(false);
+    prisma.$queryRaw = vi.fn(async () => [{ pending: true }]);
+    expect(await hasPendingRevocation(prisma, { providerAccountId: 'sub-1' })).toBe(true);
+    prisma.$queryRaw = vi.fn(async () => {
+      throw new Error('missing');
+    });
+    expect(await hasPendingRevocation(prisma, { providerAccountId: 'sub-1' })).toBe(true);
   });
 });
 
@@ -209,11 +238,12 @@ describe('the grant lock is one per Google account, whatever the tenant', () => 
       prisma.$executeRaw.mockImplementation(
         async (_s: unknown, key: string) => void keys.push(key)
       );
-      await revokeGoogleGrantUnlessInUse(
+      prisma.googleGrantRevocation = { create: vi.fn(async () => undefined) };
+      await scheduleGoogleGrantRevocation(
         prisma,
         tenant,
         { providerAccountId: 'sub-1', accountAddress: 'A@x.example.invalid' },
-        async () => undefined
+        'token-x'
       );
       calls.push(keys);
     }
@@ -241,29 +271,6 @@ describe('the grant lock is one per Google account, whatever the tenant', () => 
   });
 });
 
-describe('a revoke request is bounded inside the lock', () => {
-  it('gives up at its deadline, keeps nothing revoked, and holds the transaction longer than the call', async () => {
-    vi.useFakeTimers();
-    try {
-      const prisma = db();
-      const never = () => new Promise<void>(() => undefined);
-      const pending = revokeGoogleGrantUnlessInUse(
-        prisma,
-        't1',
-        { providerAccountId: 'sub-1', accountAddress: 'a@x.example.invalid' },
-        never
-      );
-      await vi.advanceTimersByTimeAsync(10_001);
-
-      expect(await pending).toBe(false);
-      const options = prisma.$transaction.mock.calls[0][1] as { timeout: number };
-      expect(options.timeout).toBeGreaterThan(10_000);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
 describe('assertGrantTokenLive', () => {
   it('passes when Google still accepts the token', async () => {
     const refresh = vi.fn(async () => ({}));
@@ -272,11 +279,26 @@ describe('assertGrantTokenLive', () => {
     expect(refresh).toHaveBeenCalledWith('token-x', expect.any(Date));
   });
 
-  it('refuses with a reconnect message when Google rejects it', async () => {
+  it('refuses with a reconnect message when Google revoked the token', async () => {
     const refresh = vi.fn(async () => {
-      throw new Error('invalid_grant');
+      throw Object.assign(new Error('invalid_grant'), { code: 'TOKEN_REVOKED' });
     });
 
     await expect(assertGrantTokenLive({ refresh }, 'token-x')).rejects.toThrow(/AUTH_FAILED/);
   });
+
+  it.each(['RATE_LIMITED', 'CONNECT_FAILED'])(
+    'LOW temporary-refresh-error-reported-as-revocation: %s is retryable, not a reconnect',
+    async (code) => {
+      const refresh = vi.fn(async () => {
+        throw Object.assign(new Error(code), { code });
+      });
+
+      const failure = await assertGrantTokenLive({ refresh }, 'token-x').catch((e) => e);
+
+      expect(failure.message).toMatch(/TEMPORARY/);
+      expect(failure.message).not.toMatch(/AUTH_FAILED/);
+      expect(failure.code).toBe('SERVICE_UNAVAILABLE');
+    }
+  );
 });

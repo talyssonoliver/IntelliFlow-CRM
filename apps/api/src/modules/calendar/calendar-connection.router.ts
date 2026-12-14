@@ -33,8 +33,8 @@ import {
   lockCalendarUser,
   assertGrantTokenLive,
   lockGoogleGrant,
-  revokeGoogleGrantUnlessInUse,
-  type GoogleAccountRef,
+  prepareGrantActivation,
+  scheduleGoogleGrantRevocation,
 } from './calendar-connection-grant';
 
 interface Ctx {
@@ -125,26 +125,20 @@ export function toOverview(
  */
 async function revokeUnlessInUse(
   ctx: Ctx,
-  transports: MailboxTransports,
+  _transports: MailboxTransports,
   credential: {
     refreshToken: string | null;
     providerAccountId: string | null;
     accountAddress: string | null;
-  },
-  ended?: GoogleAccountRef['endedGeneration']
+  }
 ): Promise<void> {
-  const token = credential.refreshToken;
-  const client = transports.oauth('GMAIL');
-  if (!token || !client) return;
-  await revokeGoogleGrantUnlessInUse(
+  // Never a call to Google from a request: a marker is recorded, and the background job gives the
+  // grant back later if nothing holds it (google-grant-revocations.ts).
+  await scheduleGoogleGrantRevocation(
     ctx.prismaWithTenant,
     ctx.tenant.tenantId,
-    {
-      providerAccountId: credential.providerAccountId,
-      accountAddress: credential.accountAddress,
-      endedGeneration: ended,
-    },
-    () => client.revoke(token)
+    credential,
+    credential.refreshToken
   );
 }
 
@@ -278,11 +272,12 @@ export const calendarConnectionRouter = createTRPCRouter({
       // by it, so without it nothing could sync). Never while a mailbox or another connection of the
       // tenant holds a token for the same account: Google's revoke would take their grant too.
       const refuse = async (error: TRPCError) => {
-        await revokeGoogleGrantUnlessInUse(
+        await account.giveBack().catch(() => undefined);
+        await scheduleGoogleGrantRevocation(
           c.prismaWithTenant,
           c.tenant.tenantId,
           { providerAccountId: account.oauthAccountId, accountAddress: account.address },
-          () => account.giveBack()
+          account.refreshToken
         );
         throw error;
       };
@@ -391,10 +386,7 @@ export const calendarConnectionRouter = createTRPCRouter({
     });
     forgetAccessToken(row.connectionId, 'providerConnection');
     if (ended) {
-      await revokeUnlessInUse(c, transports, ended, {
-        calendarConnectionId: row.id,
-        generation: row.generation,
-      });
+      await revokeUnlessInUse(c, transports, ended);
     }
     audit(c, 'UPDATE', row.id, { disconnected: true });
     return { disconnected: true };
@@ -426,88 +418,98 @@ async function storeConnection(
     status: 'ACTIVE',
     lastErrorCode: null,
   };
-  const result = await db.$transaction(async (tx: any) => {
-    // The user's connects and disconnects run one at a time, so what is read below is what is
-    // replaced (two switches at once never leave a credential nothing points at). Then the account's
-    // grant lock: a revoke of this account's grant cannot interleave with this activation.
-    await lockCalendarUser(tx, tenantId, userId);
-    await lockGoogleGrant(tx, {
-      providerAccountId: grant.subject,
-      accountAddress: grant.address,
-    });
-    // Under the lock, before the token is stored as active: a revoke that ran between the code exchange
-    // and this lock leaves a token Google refuses, and that is never stored.
-    await assertGrantTokenLive(transportsOf(c).oauth('GMAIL'), grant.refreshToken);
-    const existing = await tx.calendarConnection.findFirst({ where: mine(c) });
-    // The old token, plain text, for the revoke after the commit; null when it cannot be decrypted.
-    const old = existing
-      ? await readCredentialForRevoke(tx, tenantId, existing.connectionId)
-      : null;
-    // Only the id: the same-account row is replaced, never decrypted.
-    const sameAccount = await tx.providerConnection.findFirst({
-      where: { tenantId, userId, provider: 'GOOGLE', providerAccountId: grant.subject },
-      select: { id: true },
-    });
-    const credential = sameAccount
-      ? await tx.providerConnection.update({
-          where: { id: sameAccount.id, tenantId },
-          data: { ...credentialData, tokenVersion: { increment: 1 } },
-        })
-      : await tx.providerConnection.create({
+  // Google is asked BEFORE the transaction (a network call never runs inside one, whose time limit a
+  // slow refresh would eat): the token must still be accepted. A rate limit or outage is a retryable
+  // error, and nothing is stored.
+  await assertGrantTokenLive(transportsOf(c).oauth('GMAIL'), grant.refreshToken);
+  const result = await db.$transaction(
+    async (tx: any) => {
+      // The user's connects and disconnects run one at a time, so what is read below is what is
+      // replaced (two switches at once never leave a credential nothing points at). Then the account's
+      // grant lock: a revoke of this account's grant cannot interleave with this activation.
+      await lockCalendarUser(tx, tenantId, userId);
+      await lockGoogleGrant(tx, {
+        providerAccountId: grant.subject,
+        accountAddress: grant.address,
+      });
+      // Under the lock: a revoke that is under way blocks this activation (retryable); a revoke that has
+      // not started is cancelled, because this connect makes the grant in use again.
+      await prepareGrantActivation(tx, {
+        providerAccountId: grant.subject,
+        accountAddress: grant.address,
+      });
+      const existing = await tx.calendarConnection.findFirst({ where: mine(c) });
+      // The old token, plain text, for the revoke after the commit; null when it cannot be decrypted.
+      const old = existing
+        ? await readCredentialForRevoke(tx, tenantId, existing.connectionId)
+        : null;
+      // Only the id: the same-account row is replaced, never decrypted.
+      const sameAccount = await tx.providerConnection.findFirst({
+        where: { tenantId, userId, provider: 'GOOGLE', providerAccountId: grant.subject },
+        select: { id: true },
+      });
+      const credential = sameAccount
+        ? await tx.providerConnection.update({
+            where: { id: sameAccount.id, tenantId },
+            data: { ...credentialData, tokenVersion: { increment: 1 } },
+          })
+        : await tx.providerConnection.create({
+            data: {
+              tenantId,
+              userId,
+              scope: 'USER',
+              provider: 'GOOGLE',
+              authType: 'OAUTH2',
+              providerAccountId: grant.subject,
+              ...credentialData,
+            },
+          });
+      // Moves the ownership number on in this same transaction: a sync round that read the old number
+      // writes nothing from here on. A new account starts without the old one's last-sync time.
+      const fresh = {
+        connectionId: credential.id,
+        status: 'ACTIVE',
+        failureCount: 0,
+        nextSyncAt: null,
+        lockedUntil: null,
+      };
+      let calendar;
+      let retired: typeof old = null;
+      if (existing) {
+        calendar = await tx.calendarConnection.update({
+          where: { id: existing.id, tenantId },
           data: {
-            tenantId,
-            userId,
-            scope: 'USER',
-            provider: 'GOOGLE',
-            authType: 'OAUTH2',
-            providerAccountId: grant.subject,
-            ...credentialData,
+            ...fresh,
+            generation: { increment: 1 },
+            ...(existing.connectionId !== credential.id ? { syncedAt: null } : {}),
           },
+          include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
         });
-    // Moves the ownership number on in this same transaction: a sync round that read the old number
-    // writes nothing from here on. A new account starts without the old one's last-sync time.
-    const fresh = {
-      connectionId: credential.id,
-      status: 'ACTIVE',
-      failureCount: 0,
-      nextSyncAt: null,
-      lockedUntil: null,
-    };
-    let calendar;
-    let retired: typeof old = null;
-    if (existing) {
-      calendar = await tx.calendarConnection.update({
-        where: { id: existing.id, tenantId },
-        data: {
-          ...fresh,
-          generation: { increment: 1 },
-          ...(existing.connectionId !== credential.id ? { syncedAt: null } : {}),
-        },
-        include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
-      });
-      // The user moved to another Google account: the old credential is retired.
-      if (existing.connectionId !== credential.id) {
-        await tx.providerConnection.update({
-          where: { id: existing.connectionId, tenantId },
-          data: { status: 'DISCONNECTED', refreshToken: null, tokenVersion: { increment: 1 } },
+        // The user moved to another Google account: the old credential is retired.
+        if (existing.connectionId !== credential.id) {
+          await tx.providerConnection.update({
+            where: { id: existing.connectionId, tenantId },
+            data: { status: 'DISCONNECTED', refreshToken: null, tokenVersion: { increment: 1 } },
+          });
+          retired = old;
+        }
+      } else {
+        calendar = await tx.calendarConnection.create({
+          data: { tenantId, userId, mode: 'TWO_WAY', externalCalendarId: 'primary', ...fresh },
+          include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
         });
-        retired = old;
       }
-    } else {
-      calendar = await tx.calendarConnection.create({
-        data: { tenantId, userId, mode: 'TWO_WAY', externalCalendarId: 'primary', ...fresh },
-        include: { connection: { select: CREDENTIAL_PUBLIC_FIELDS } },
-      });
-    }
-    return {
-      id: calendar.id,
-      created: !existing,
-      overview: calendar,
-      retired,
-      credentialId: credential.id,
-      oldId: existing?.connectionId ?? null,
-    };
-  });
+      return {
+        id: calendar.id,
+        created: !existing,
+        overview: calendar,
+        retired,
+        credentialId: credential.id,
+        oldId: existing?.connectionId ?? null,
+      };
+    },
+    { timeout: 15_000 }
+  );
   forgetAccessToken(result.credentialId, 'providerConnection');
   if (result.oldId) forgetAccessToken(result.oldId, 'providerConnection');
   const { credentialId: _c, oldId: _o, ...stored } = result;

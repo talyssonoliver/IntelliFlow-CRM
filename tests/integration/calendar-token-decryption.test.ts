@@ -14,6 +14,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../packages/db/generated/prisma/client';
 import { encryptField, fieldEncryptionExtension } from '../../packages/db/src/field-encryption';
 import { runCalendarSync } from '../../apps/api/src/modules/calendar/google-calendar-sync';
+import { processGrantRevocations } from '../../apps/api/src/modules/calendar/google-grant-revocations';
 import { calendarConnectionRouter } from '../../apps/api/src/modules/calendar/calendar-connection.router';
 import { googleGrantInUse } from '../../apps/api/src/modules/calendar/calendar-connection-grant';
 import { FakeGoogle } from '../../apps/api/src/modules/calendar/__tests__/google-calendar-harness';
@@ -114,6 +115,7 @@ describeDb('calendar credential tokens through the field encryption extension', 
 
   afterAll(async () => {
     const tenants = [tenantId, otherTenantId];
+    await plain.googleGrantRevocation.deleteMany({ where: { tenantId: { in: tenants } } });
     await plain.calendarOAuthState.deleteMany({ where: { tenantId: { in: tenants } } });
     await plain.calendarEventLink.deleteMany({ where: { tenantId: { in: tenants } } });
     await plain.calendarConnection.deleteMany({ where: { tenantId: { in: tenants } } });
@@ -129,6 +131,15 @@ describeDb('calendar credential tokens through the field encryption extension', 
     __resetAccessTokenCache();
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
+
+  /** The background job, for this test's tenants only, reading the sealed marker through the encryption. */
+  const runJob = (google: ReturnType<typeof googleClient>, onlyTenantId = tenantId) =>
+    processGrantRevocations({
+      prisma: encrypted,
+      transports: transportsOf(google) as never,
+      now: () => new Date(),
+      onlyTenantId,
+    });
 
   it('the sync refreshes with the plain token, never the ciphertext', async () => {
     const mine = await addUser('sync', `sub-sync-${run}`, `sync-${run}@example.invalid`);
@@ -221,11 +232,15 @@ describeDb('calendar credential tokens through the field encryption extension', 
     expect(logged).not.toMatch(/v1:/);
   });
 
-  it('disconnect revokes the plain token', async () => {
+  it('disconnect queues the plain token, and the job revokes it', async () => {
     const mine = await addUser('disc', `sub-disc-${run}`, `disc-${run}@example.invalid`);
     const google = googleClient();
 
     await calendarConnectionRouter.createCaller(ctxFor(mine.userId, google)).disconnect();
+
+    // Never from the request.
+    expect(google.revoke).not.toHaveBeenCalled();
+    await runJob(google);
 
     expect(google.revoke).toHaveBeenCalledTimes(1);
     const sent = (google.revoke.mock.calls[0] as unknown[])[0] as string;
@@ -233,7 +248,7 @@ describeDb('calendar credential tokens through the field encryption extension', 
     expect(sent.startsWith('v1:')).toBe(false);
   });
 
-  it('moving to another Google account revokes the old plain token and stores the new one', async () => {
+  it('moving to another Google account queues the old plain token and stores the new one', async () => {
     const mine = await addUser('move', `sub-old-${run}`, `old-${run}@example.invalid`);
     const newToken = tokenOf('moved-to');
     const google = googleClient({
@@ -263,6 +278,8 @@ describeDb('calendar credential tokens through the field encryption extension', 
       .oauthComplete({ provider: 'GOOGLE', code: 'c'.repeat(20), state });
 
     expect(overview.connection.state).toBe('ON');
+    expect(google.revoke).not.toHaveBeenCalled();
+    await runJob(google);
     expect(google.revoke).toHaveBeenCalledTimes(1);
     expect((google.revoke.mock.calls[0] as unknown[])[0]).toBe(mine.token);
     const now = await encrypted.calendarConnection.findFirstOrThrow({
@@ -304,12 +321,13 @@ describeDb('calendar credential tokens through the field encryption extension', 
       ).id;
     }
 
-    it('disconnecting in tenant A keeps the grant while tenant B holds it, and gives it back once B is gone', async () => {
+    it('the job keeps the grant while tenant B holds it, and gives it back once B is gone', async () => {
       await addHolderInOtherTenant();
       const first = await addUser('shareda', shared, `shared-${run}@example.invalid`);
       const google = googleClient();
 
       await calendarConnectionRouter.createCaller(ctxFor(first.userId, google)).disconnect();
+      await runJob(google);
 
       expect(google.revoke).not.toHaveBeenCalled();
 
@@ -319,6 +337,7 @@ describeDb('calendar credential tokens through the field encryption extension', 
       });
       const second = await addUser('sharedb', shared, `shared-${run}@example.invalid`);
       await calendarConnectionRouter.createCaller(ctxFor(second.userId, google)).disconnect();
+      await runJob(google);
 
       expect(google.revoke).toHaveBeenCalledTimes(1);
       expect((google.revoke.mock.calls[0] as unknown[])[0]).toBe(second.token);

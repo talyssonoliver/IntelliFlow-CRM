@@ -41,9 +41,13 @@ const m = vi.hoisted(() => ({
   stopInboxSync: vi.fn<() => Promise<void>>(async () => undefined),
   inboxSyncIntervalFromEnv: vi.fn(() => 444),
   runCalendarSyncTick: vi.fn().mockResolvedValue(undefined),
+  runGrantRevocationTick: vi.fn().mockResolvedValue(undefined),
   calendarSyncEnabled: vi.fn(() => true),
 }));
 
+vi.mock('../modules/calendar/google-grant-revocations', () => ({
+  runGrantRevocationTick: m.runGrantRevocationTick,
+}));
 vi.mock('../modules/calendar/google-calendar-sync', () => ({
   runCalendarSyncTick: m.runCalendarSyncTick,
   calendarSyncEnabled: m.calendarSyncEnabled,
@@ -145,6 +149,7 @@ beforeEach(() => {
   m.createKeptLocationsStore.mockResolvedValue({ marker: 'kept-store' });
   m.runInboxSync.mockResolvedValue({ mailboxesSynced: 0 });
   m.runCalendarSyncTick.mockResolvedValue(undefined);
+  m.runGrantRevocationTick.mockResolvedValue(undefined);
   m.calendarSyncEnabled.mockReturnValue(true);
   m.createInboxSyncDeps.mockResolvedValue({ marker: 'sync-deps' });
   m.startInboxSync.mockReturnValue(true);
@@ -349,6 +354,20 @@ describe('startBackgroundJobs / stopBackgroundJobs', () => {
 
       expect(order).toEqual(['inbox', 'calendar']);
       expect(m.runCalendarSyncTick).toHaveBeenCalledWith(env, log);
+    });
+
+    it('gives Google grants back in the same tick, after the calendar sync (INT-02)', async () => {
+      const env = {} as NodeJS.ProcessEnv;
+      const log = { warn: vi.fn(), info: vi.fn() };
+      const order: string[] = [];
+      m.runCalendarSyncTick.mockImplementationOnce(async () => void order.push('calendar'));
+      m.runGrantRevocationTick.mockImplementationOnce(async () => void order.push('revocations'));
+      startBackgroundJobs({ env, log, ready: async () => undefined });
+
+      await m.startInboxSync.mock.calls[0]![0].run();
+
+      expect(order).toEqual(['calendar', 'revocations']);
+      expect(m.runGrantRevocationTick).toHaveBeenCalledWith(env, log);
     });
 
     it('still runs the calendar sync when the inbox sync fails, and the failure still shows', async () => {

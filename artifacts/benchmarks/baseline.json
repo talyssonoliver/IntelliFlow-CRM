@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-14T17:32:00.333Z",
+  "timestamp": "2026-12-14T20:47:04.336Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1545,16 +1545,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 231,
-    "total_fields": 3480,
-    "total_indexes": 1009,
-    "total_relations": 346,
+    "total_tables": 232,
+    "total_fields": 3490,
+    "total_indexes": 1013,
+    "total_relations": 347,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 207,
+        "fields": 208,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -2779,6 +2779,13 @@
       },
       {
         "name": "CalendarOAuthState",
+        "fields": 9,
+        "indexes": 4,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
+        "name": "GoogleGrantRevocation",
         "fields": 9,
         "indexes": 4,
         "relations": 1,

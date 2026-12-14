@@ -135,6 +135,7 @@ export const TENANT_MODELS: Readonly<Record<string, TenantModelInfo>> = {
   FeedbackSurvey: { nullable: false, defaulted: false, relation: 'tenant' },
   ForecastAdjustment: { nullable: false, defaulted: false, relation: 'tenant' },
   ForecastSnapshot: { nullable: false, defaulted: false, relation: 'tenant' },
+  GoogleGrantRevocation: { nullable: false, defaulted: false, relation: 'tenant' },
   GrowthMetric: { nullable: false, defaulted: false, relation: 'tenant' },
   HelpArticle: { nullable: false, defaulted: false, relation: 'tenant' },
   HelpArticleAnalyticsDedup: { nullable: false, defaulted: false, relation: 'tenant' },

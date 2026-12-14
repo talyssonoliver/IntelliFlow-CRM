@@ -112,6 +112,11 @@ describe('connecting Gmail records the calendar connection when there is none (I
     (prismaMock.calendarConnection.count as any).mockResolvedValue(0);
     (prismaMock.providerConnection.create as any).mockResolvedValue({ id: 'pc1' });
     (prismaMock.calendarConnection.create as any).mockResolvedValue({ id: 'cc1' });
+    // No mailbox before the connect; then the one just written, still ACTIVE at its version, when the
+    // adoption checks that it stands.
+    (prismaMock.emailMailbox.findFirst as any)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ id: 'mb1' });
   });
 
   it('stores the mailbox and a calendar connection from the same grant', async () => {
@@ -206,7 +211,7 @@ describe('disconnecting mail and the calendar grant (INT-02)', () => {
     (prismaMock.emailMailbox.update as any).mockResolvedValue(gmailRow());
   });
 
-  it('keeps the Google grant when the calendar still uses it', async () => {
+  it('leaves what the calendar still uses to the job: nothing is revoked here', async () => {
     (prismaMock.providerConnection.count as any).mockResolvedValue(1);
 
     await caller().disconnect({ scope: 'USER' });
@@ -217,11 +222,14 @@ describe('disconnecting mail and the calendar grant (INT-02)', () => {
     );
   });
 
-  it('returns the Google grant when nothing else uses it', async () => {
+  it('queues the Google grant for the job, which checks what else uses it', async () => {
     (prismaMock.providerConnection.count as any).mockResolvedValue(0);
 
     await caller().disconnect({ scope: 'USER' });
 
-    expect(google.revoke).toHaveBeenCalledWith(REFRESH);
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect(
+      (prismaMock.googleGrantRevocation.create as any).mock.calls.map(([a]: any) => a.data)
+    ).toEqual([expect.objectContaining({ refreshToken: REFRESH })]);
   });
 });

@@ -163,28 +163,116 @@ async function otherTenantsHoldGrant(
 }
 
 /**
- * The revoke is one HTTP call, held to this deadline inside the lock; the transaction around it is
- * allowed longer, so the lock is never given up while the call is still the one we are waiting for.
- * When the deadline passes the outcome is unknown: the transaction ends with nothing revoked as far
- * as we know, and a connect that lands next re-checks its token with Google under the same lock
- * (`assertGrantTokenLive`) before it stores it.
+ * A revoke that was sent and has not been seen to finish blocks every activation of the account for this
+ * long. Past it the call is certainly over (or never reached Google), so a connect may go on.
  */
-const REVOKE_DEADLINE_MS = 10_000;
-const REVOKE_TRANSACTION_MS = 30_000;
+export const REVOKE_STALE_MS = 5 * 60_000;
 
-function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('revoke deadline passed')), ms);
-  });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+/** The markers that name this Google account: by its id, or by its address (a marker may carry only one). */
+function markerMatch(account: {
+  providerAccountId?: string | null;
+  accountAddress?: string | null;
+}): Array<Record<string, unknown>> {
+  const any: Array<Record<string, unknown>> = [];
+  if (account.providerAccountId) any.push({ providerAccountId: account.providerAccountId });
+  const address = account.accountAddress?.trim().toLowerCase();
+  if (address) any.push({ accountAddress: address });
+  return any;
 }
 
 /**
- * Called by a connect under the grant lock, before it stores a refresh token as active: Google must
- * still accept the token. A grant revoked after the code was exchanged (by a disconnect that found no
- * other holder) leaves a token Google refuses; storing it would show a connected account that cannot
- * work. Nothing is stored then and the user connects again.
+ * Records that a Google grant is to be given back. Google's revoke ends the whole grant of the user and
+ * app, in every tenant, so nothing in a request calls it: a background job does, later, after checking
+ * under the grant lock that no connection holds the grant (google-grant-revocations.ts). A failure to
+ * record is only logged: the grant then stays, which is the safe side.
+ */
+export async function scheduleGoogleGrantRevocation(
+  prisma: any,
+  tenantId: string,
+  account: { providerAccountId?: string | null; accountAddress?: string | null },
+  refreshToken: string | null | undefined
+): Promise<boolean> {
+  const match = markerMatch(account);
+  if (!refreshToken || match.length === 0) return false;
+  try {
+    await prisma.$transaction(
+      async (tx: any) => {
+        await lockGoogleGrant(tx, account);
+        await tx.googleGrantRevocation.create({
+          data: {
+            tenantId,
+            providerAccountId: account.providerAccountId || null,
+            accountAddress: account.accountAddress?.trim().toLowerCase() || null,
+            refreshToken,
+          },
+        });
+      },
+      { timeout: 10_000 }
+    );
+    return true;
+  } catch (error) {
+    console.warn(
+      '[calendar] could not record the grant revocation',
+      (error as Error | undefined)?.name
+    );
+    return false;
+  }
+}
+
+/**
+ * Whether a revoke of this account is waiting or under way, in any tenant (adoption never takes such a
+ * grant). An error counts as pending (unsure: not adopted).
+ */
+export async function hasPendingRevocation(
+  tx: any,
+  account: { providerAccountId?: string | null; accountAddress?: string | null }
+): Promise<boolean> {
+  if (markerMatch(account).length === 0) return false;
+  try {
+    const rows: Array<{ pending: boolean | null }> | undefined = await tx.$queryRaw`
+      SELECT google_grant_revocation_pending(
+        ${account.providerAccountId || null}, ${account.accountAddress?.trim() || null}
+      ) AS pending`;
+    return rows?.[0]?.pending === true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Called by every activation of a token for the account (calendar connect, mailbox connect), inside its
+ * transaction and under the grant lock: a revoke that is under way (sent, outcome not seen), in any
+ * tenant, blocks it with a retryable error; markers that are only waiting are cleared, because this
+ * connect stores a new token and the grant is in use again. The markers are answered by SECURITY
+ * DEFINER functions because row-level security hides other tenants' rows.
+ */
+export async function prepareGrantActivation(
+  tx: any,
+  account: { providerAccountId?: string | null; accountAddress?: string | null }
+): Promise<void> {
+  if (markerMatch(account).length === 0) return;
+  const id = account.providerAccountId || null;
+  const address = account.accountAddress?.trim() || null;
+  const staleBefore = new Date(Date.now() - REVOKE_STALE_MS).toISOString();
+  const rows: Array<{ blocks: boolean | null }> | undefined = await tx.$queryRaw`
+    SELECT google_grant_revocation_blocks(
+      ${id}, ${address}, ${staleBefore}::timestamp
+    ) AS blocks`;
+  if (rows?.[0]?.blocks === true) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message:
+        'TEMPORARY: The previous sign-in of this Google account is still being given back. Connect again in a minute.',
+    });
+  }
+  await tx.$executeRaw`SELECT google_grant_revocation_cancel(${id}, ${address})`;
+}
+
+/**
+ * Called by a connect BEFORE its transaction (a network call never runs inside one): Google must still
+ * accept the token it was just given. A token Google refuses (revoked, or the sign-in withdrawn) is a
+ * reconnect; a rate limit or an outage proves nothing about the token, so it is a retryable error and
+ * nothing is stored either way.
  */
 export async function assertGrantTokenLive(
   client: { refresh?: (refreshToken: string, now: Date) => Promise<unknown> } | null | undefined,
@@ -194,41 +282,18 @@ export async function assertGrantTokenLive(
   if (!client?.refresh) return;
   try {
     await client.refresh(refreshToken, now);
-  } catch {
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'RATE_LIMITED' || code === 'CONNECT_FAILED') {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'TEMPORARY: Google could not confirm the sign-in just now. Try again in a minute.',
+      });
+    }
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message:
         'AUTH_FAILED: Google no longer accepts this sign-in (it may have been withdrawn while connecting). Connect again.',
     });
-  }
-}
-
-/**
- * Best effort: runs `revoke` only when the grant is not in use. The check and the revoke run under the
- * account's grant lock, the same one a connect takes before it activates a token for the account, so
- * the two never interleave. A failed check or a failed revoke is swallowed (the check failing means
- * unsure, so nothing is revoked). Returns whether it was revoked.
- */
-export async function revokeGoogleGrantUnlessInUse(
-  prisma: any,
-  tenantId: string,
-  ref: GoogleAccountRef,
-  revoke: () => Promise<unknown>
-): Promise<boolean> {
-  try {
-    return await prisma.$transaction(
-      async (tx: any) => {
-        await lockGoogleGrant(tx, {
-          providerAccountId: ref.providerAccountId,
-          accountAddress: ref.accountAddress,
-        });
-        if (await googleGrantInUse(tx, tenantId, ref)) return false;
-        await withDeadline(Promise.resolve().then(revoke), REVOKE_DEADLINE_MS);
-        return true;
-      },
-      { timeout: REVOKE_TRANSACTION_MS }
-    );
-  } catch {
-    return false;
   }
 }
