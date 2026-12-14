@@ -7,7 +7,8 @@
  * pages stay static and no per-request server work is added. They are fire and
  * forget: a refused or failed write is dropped, never shown to the reader.
  *
- * No user or session identity is sent. Each load of an article and each settled
+ * No user or session identity is sent from the browser (the server derives a one-way,
+ * 90-day reader key from the signed-in user to count distinct readers of a term). Each load of an article and each settled
  * search term carries a fresh random idempotency key, which the API uses to
  * ignore a retried request (the existing dedup), not to recognise a reader.
  */

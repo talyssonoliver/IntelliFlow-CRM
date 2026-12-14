@@ -6,7 +6,10 @@
  * Implementation lives in the adapters layer
  * (`PrismaHelpArticleAnalyticsRepository`).
  *
- * No user/session identity is accepted or stored. Writes are atomic (DB-side
+ * No user id or session is accepted or stored. The one exception is the optional
+ * `readerKey` of a no-result search: a one-way hash the API makes from tenant and user,
+ * kept only as part of a guard row (with a hash of the term) so distinct readers can be
+ * counted. It expires with the stored terms, after 90 days. Writes are atomic (DB-side
  * increment) and idempotent when the caller supplies an `idempotencyKey`.
  */
 

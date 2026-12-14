@@ -1,14 +1,16 @@
 /**
  * Prisma implementation of HelpArticleAnalyticsRepository (IFC-304 PR A).
  *
- * Privacy-preserving daily aggregates. No user/session identity is stored.
+ * Privacy-preserving daily aggregates. No user id or session is stored; the only reader
+ * trace is a one-way hash inside a reader guard row (see help-analytics-reader-key.ts),
+ * which expires with the stored terms after 90 days.
  *
  * Atomic + idempotent write model: the counter increment and the idempotency
  * guard insert run in a single interactive transaction, with the guard insert
  * LAST. On a retry the guard insert raises a unique violation (P2002) which
  * rolls the whole transaction back, so the increment is never applied twice.
  * When no idempotency key is supplied, counting is at-least-once by design
- * (the privacy tradeoff of retaining no session identity).
+ * (the privacy tradeoff of retaining no session identity for views).
  */
 
 import { Prisma, type PrismaClient } from '@intelliflow/db';

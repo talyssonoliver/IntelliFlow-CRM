@@ -6995,7 +6995,7 @@ model ArticleFeedback {
 }
 
 // ─── Help Article Analytics (IFC-304 PR A) ──────────────────────────────────
-// Privacy-preserving daily aggregates. No user/session identity is retained.
+// Privacy-preserving daily aggregates. No user id or session is retained; reader guards in the dedup table hold only one-way hashes and expire after 90 days.
 // Writes are atomic (DB-side `{ increment: 1 }` under upsert) and idempotent
 // when the caller supplies an opaque `idempotencyKey` (see the dedup guard).
 
@@ -7032,7 +7032,7 @@ model HelpArticleSearchNoResultDaily {
   id             String    @id @default(cuid())
 
   /// Normalized term: trimmed, whitespace-collapsed, lowercased, PII-redacted,
-  /// length-limited. Never the raw user input; never tied to a user.
+  /// length-limited. Never the raw user input; never tied to a user id (distinct readers are counted by hashed guard rows).
   normalizedTerm String    @db.VarChar(120)
   /// UTC day bucket (date-only).
   day            DateTime  @db.Date
@@ -7061,7 +7061,8 @@ model HelpArticleSearchNoResultDaily {
 model HelpArticleAnalyticsDedup {
   id             String   @id @default(cuid())
 
-  /// Namespaced opaque nonce (`view:<key>` / `search:<key>`). Not an identity.
+  /// Namespaced opaque nonce (`view:<key>` / `search:<key>`), or a reader guard
+  /// (`reader:<term hash>:<reader hash>`, one-way hashes, expires with the stored terms after 90 days).
   idempotencyKey String   @db.VarChar(128)
   /// When this guard row becomes eligible for purge.
   expiresAt      DateTime

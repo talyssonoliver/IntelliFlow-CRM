@@ -2,7 +2,7 @@
  * Help Article analytics — pure domain helpers (IFC-304 PR A).
  *
  * Privacy-preserving normalization for search-term aggregation. No user or
- * session identity is ever handled here; these functions only shape the raw
+ * session identity is handled here (the reader key is made by the API); these functions only shape the raw
  * search string into a safe, groupable bucket key.
  */
 
