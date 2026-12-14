@@ -217,10 +217,12 @@ function roundContext(
 /**
  * The credential, read with a top-level query. #1627: a token that cannot be decrypted costs only this
  * connection its round, never the tick. What happens to the row depends on why:
- * - another stored credential decrypts with the same key: this one is damaged on its own, no later
- *   round can fix it, so it is marked NEEDS_RECONNECT (the card the user can act on);
- * - nothing decrypts: the deploy's key is wrong or missing, and marking would disconnect every customer
- *   for good where fixing the key recovers them all, so the row stays ACTIVE and is only rescheduled.
+ * - another credential of the same tenant (a calendar connection or a mailbox) decrypts with the key:
+ *   this one is damaged on its own, no later round can fix it, so it is marked NEEDS_RECONNECT (the
+ *   card the user can act on);
+ * - none does, or none can be tried: the deploy's key is wrong or missing, and marking would
+ *   disconnect customers for good where fixing the key recovers them all, so the row stays ACTIVE and
+ *   is only rescheduled (the env var is named in the log, never a key).
  */
 async function readCredential(
   deps: CalendarSyncDeps,
@@ -236,7 +238,12 @@ async function readCredential(
   } catch (error) {
     if (!isDecryptFailure(error)) throw error;
     const cause = (error as Error).name;
-    if (await keyOpensAnotherCredential(deps.prisma, row.connectionId)) {
+    if (
+      await keyOpensAnotherCredential(deps.prisma, {
+        tenantId: row.tenantId,
+        excludeCredentialId: row.connectionId,
+      })
+    ) {
       console.error('[calendar-sync] connection token cannot be decrypted: marked for reconnect', {
         connectionId: row.id,
         cause,
@@ -246,7 +253,7 @@ async function readCredential(
       return null;
     }
     console.error(
-      '[calendar-sync] field encryption key cannot decrypt any stored credential: check PRISMA_FIELD_ENCRYPTION_KEY; round skipped',
+      '[calendar-sync] field encryption key cannot be shown to work for this tenant: check PRISMA_FIELD_ENCRYPTION_KEY; round skipped',
       { connectionId: row.id, cause }
     );
     await release(deps, claim, row.connection, { nextSyncAt: nextRound });

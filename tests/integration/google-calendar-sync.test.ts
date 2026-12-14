@@ -659,6 +659,99 @@ describeDb('google calendar sync on a real database', () => {
     });
   });
 
+  describe('a lease lost after the page was fetched (the cursor already names this account)', () => {
+    /** Google's calendar, with `hook` run once right after the first changes page has been read. */
+    function afterFirstFetch(google: FakeGoogle, hook: () => Promise<void>): FakeGoogle {
+      let done = false;
+      return new Proxy(google, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (prop !== 'fetchChanges' || typeof value !== 'function') {
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+          return async (...args: unknown[]) => {
+            const page = await value.apply(target, args);
+            if (!done) {
+              done = true;
+              await hook();
+            }
+            return page;
+          };
+        },
+      });
+    }
+
+    const secondWorker = async (connectionId: string) => {
+      const lease = new Date(Date.now() + 5 * 60_000);
+      const cursor = `resume:${JSON.stringify({ t: 'new-account-token', h: new Date().toISOString(), k: 'sub:new' })}`;
+      await prisma.calendarConnection.update({
+        where: { id: connectionId },
+        data: { lockedUntil: lease, syncToken: cursor },
+      });
+      return { lease, cursor };
+    };
+
+    it.each([
+      ['no cursor saved yet', false],
+      ['a cursor saved for this same account', true],
+    ])('imports nothing from a page fetched before the lease went (%s)', async (_name, saved) => {
+      await prisma.calendarConnection.update({
+        where: { id: connB },
+        data: { status: 'NEEDS_RECONNECT' },
+      });
+      if (saved) await round(); // the first round saves a cursor that names this account
+      googleA.put('ev-late', { title: 'Must not be imported', start: soon(30), end: soon(31) });
+      let second: Awaited<ReturnType<typeof secondWorker>> | undefined;
+      const calendars: Record<string, FakeGoogle> = {
+        [connA]: afterFirstFetch(googleA, async () => {
+          second = await secondWorker(connA);
+        }),
+      };
+      await prisma.calendarConnection.update({
+        where: { id: connA },
+        data: { nextSyncAt: null, lockedUntil: null },
+      });
+
+      const report = await runCalendarSync({
+        ...sync,
+        gatewayFor: (connection) => calendars[connection.id],
+      });
+
+      const row = await prisma.calendarConnection.findUniqueOrThrow({ where: { id: connA } });
+      expect(second).toBeDefined(); // the page was fetched, then the lease went: the race happened
+      expect(report).toMatchObject({ mailboxesSynced: 0, failures: 0, reconnects: 0 });
+      expect(await prisma.appointment.count({ where: { tenantId: tenantA } })).toBe(0);
+      expect(await prisma.calendarEventLink.count({ where: { tenantId: tenantA } })).toBe(0);
+      expect(googleA.log.filter((l) => /^(create|patch|delete)Event/.test(l))).toEqual([]);
+      expect(row.syncToken).toBe(second!.cursor);
+      expect(row.lockedUntil!.getTime()).toBe(second!.lease.getTime());
+    });
+
+    it('creates no event in Google once the lease is gone', async () => {
+      await prisma.calendarConnection.update({
+        where: { id: connB },
+        data: { status: 'NEEDS_RECONNECT' },
+      });
+      await addAppointment(tenantA, userA, 'Must not be pushed');
+      let second: Awaited<ReturnType<typeof secondWorker>> | undefined;
+      const calendars: Record<string, FakeGoogle> = {
+        [connA]: afterFirstFetch(googleA, async () => {
+          second = await secondWorker(connA);
+        }),
+      };
+
+      const report = await runCalendarSync({
+        ...sync,
+        gatewayFor: (connection) => calendars[connection.id],
+      });
+
+      expect(second).toBeDefined();
+      expect(report).toMatchObject({ mailboxesSynced: 0, failures: 0, pushedCreated: 0 });
+      expect(googleA.log.filter((l) => l.startsWith('createEvent'))).toEqual([]);
+      expect(await prisma.calendarEventLink.count({ where: { tenantId: tenantA } })).toBe(0);
+    });
+  });
+
   describe('the lease and the reconnect card', () => {
     it('claims one connection at a time: after a tick that found several due, none is left locked', async () => {
       await addAppointment(tenantA, userA, 'A visit');

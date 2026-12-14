@@ -35,6 +35,7 @@ import {
 } from '../google-calendar-sync';
 import {
   NOW,
+  TENANT,
   appointmentRow,
   authFailure,
   createSyncHarness,
@@ -202,8 +203,9 @@ describe('a credential whose token cannot be decrypted (#1627)', () => {
   function breakRead(sync: ReturnType<typeof h.setup>, others: Array<string | Error>) {
     const db = sync.prisma as any;
     db.providerConnection.findFirst.mockRejectedValueOnce(decryptFailure());
-    db.providerConnection.findMany = vi.fn(async () =>
-      others.map((_, i) => ({ id: `other-${i}` }))
+    // Paged by id like the real query: a page after the last id is empty.
+    db.providerConnection.findMany = vi.fn(async ({ where }: any) =>
+      where.id?.gt ? [] : others.map((_, i) => ({ id: `other-${i}` }))
     );
     db.emailMailbox = { findMany: vi.fn(async () => []), findFirst: vi.fn() };
     for (const other of others) {
@@ -246,6 +248,63 @@ describe('a credential whose token cannot be decrypted (#1627)', () => {
     await runCalendarSync(sync);
 
     expect(h.connection().status).toBe('ACTIVE');
+  });
+
+  it('tries only credentials of the same tenant, mailboxes included and not excluded by id', async () => {
+    const sync = h.setup();
+    breakRead(sync, ['a plain token']);
+    const db = sync.prisma as any;
+
+    await runCalendarSync(sync);
+
+    const calendarProbe = db.providerConnection.findMany.mock.calls[0][0];
+    const mailboxProbe = db.emailMailbox.findMany.mock.calls[0]?.[0];
+    expect(calendarProbe.where).toMatchObject({ tenantId: TENANT, status: 'ACTIVE' });
+    // The damaged credential is skipped by id among the calendar credentials only: a mailbox may hold
+    // the same id (the backfill copied them) and its token is independent.
+    expect(calendarProbe.where.id).toBeUndefined();
+    expect(h.connection().status).toBe('NEEDS_RECONNECT');
+    expect(mailboxProbe).toBeUndefined(); // the calendar credential already proved the key
+  });
+
+  it('probes the tenant mailboxes, whatever their id, when no other calendar credential decrypts', async () => {
+    const sync = h.setup();
+    const db = sync.prisma as any;
+    db.providerConnection.findFirst.mockRejectedValueOnce(decryptFailure());
+    db.providerConnection.findMany = vi.fn(async () => []);
+    db.emailMailbox = {
+      // A mailbox with the same id as the damaged calendar credential.
+      findMany: vi.fn(async ({ where }: any) => (where.id?.gt ? [] : [{ id: 'pc-1' }])),
+      findFirst: vi.fn(async () => ({ refreshToken: 'a plain mailbox token' })),
+    };
+
+    await runCalendarSync(sync);
+
+    expect(db.emailMailbox.findMany.mock.calls[0][0].where).toMatchObject({ tenantId: TENANT });
+    expect(db.emailMailbox.findMany.mock.calls[0][0].where.id).toBeUndefined();
+    expect(h.connection().status).toBe('NEEDS_RECONNECT');
+  });
+
+  it('pages on through the tenant when a whole batch is damaged, until one decrypts', async () => {
+    const sync = h.setup();
+    const db = sync.prisma as any;
+    const first = Array.from({ length: 25 }, (_, i) => ({ id: `a-${String(i).padStart(2, '0')}` }));
+    db.providerConnection.findFirst.mockRejectedValueOnce(decryptFailure());
+    db.providerConnection.findMany = vi.fn(async ({ where }: any) => {
+      if (!where.id?.gt) return first;
+      return where.id.gt === 'a-24' ? [{ id: 'b-00' }] : [];
+    });
+    db.emailMailbox = { findMany: vi.fn(async () => []), findFirst: vi.fn() };
+    db.providerConnection.findFirst.mockImplementation(async ({ where }: any) => {
+      if (where.id === 'b-00') return { refreshToken: 'a plain token' };
+      throw decryptFailure();
+    });
+
+    await runCalendarSync(sync);
+
+    expect(db.providerConnection.findMany).toHaveBeenCalledTimes(2);
+    expect(db.providerConnection.findMany.mock.calls[1][0].where.id).toEqual({ gt: 'a-24' });
+    expect(h.connection().status).toBe('NEEDS_RECONNECT');
   });
 
   it('stops on a database error while trying the key, rather than marking the connection', async () => {
@@ -297,6 +356,37 @@ describe('the lease is checked before and during the round', () => {
     expect(report).toMatchObject({ mailboxesSynced: 0, failures: 0, reconnects: 0 });
     expect(h.google.log).toEqual([]);
     expect(h.db.calendarConnection.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('a lease lost while a round is writing (the cursor names this account, or none)', () => {
+  it('checks the lease before reading anything, whatever the saved cursor', async () => {
+    const sync = h.setup();
+    let checks = 0;
+    const original = h.db.calendarConnection.findFirst.getMockImplementation();
+    h.db.calendarConnection.findFirst.mockImplementation(async (args: any) => {
+      checks += 1;
+      return checks === 1 ? original!(args) : null; // the load finds the lease, the pull's check does not
+    });
+
+    const report = await runCalendarSync(sync);
+
+    expect(report).toMatchObject({ mailboxesSynced: 0, failures: 0 });
+    expect(h.google.log).toEqual([]);
+    expect(h.db.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it('writes no appointment or link when the lease is gone as the import commits', async () => {
+    const sync = h.setup();
+    h.google.put('ev-late', { title: 'Must not be imported' });
+    // The first update of the connection row inside a write is the lease fence: it finds the lease gone.
+    h.db.calendarConnection.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const report = await runCalendarSync(sync);
+
+    expect(report).toMatchObject({ mailboxesSynced: 0, failures: 0, imported: 0 });
+    expect(h.appointments()).toHaveLength(0);
+    expect(h.links()).toHaveLength(0);
   });
 });
 

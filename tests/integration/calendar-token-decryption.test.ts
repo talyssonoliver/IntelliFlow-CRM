@@ -15,6 +15,7 @@ import { PrismaClient } from '../../packages/db/generated/prisma/client';
 import { encryptField, fieldEncryptionExtension } from '../../packages/db/src/field-encryption';
 import { runCalendarSync } from '../../apps/api/src/modules/calendar/google-calendar-sync';
 import { calendarConnectionRouter } from '../../apps/api/src/modules/calendar/calendar-connection.router';
+import { isDecryptFailure } from '../../apps/api/src/modules/email/mailbox-undecryptable';
 import { googleGrantInUse } from '../../apps/api/src/modules/calendar/calendar-connection-grant';
 import { FakeGoogle } from '../../apps/api/src/modules/calendar/__tests__/google-calendar-harness';
 import { __resetAccessTokenCache } from '../../apps/api/src/modules/email/mailbox-transport';
@@ -33,6 +34,14 @@ describeDb('calendar credential tokens through the field encryption extension', 
   let plain: PrismaClient;
   let encrypted: PrismaClient;
   let seq = 0;
+  const extraTenants: string[] = [];
+  /** A tenant of its own: the key probe is scoped to one tenant, so a test that needs to control it makes one. */
+  async function freshTenant(name: string) {
+    const id = `caltok-${name}-${run}`;
+    await plain.tenant.create({ data: { id, name: id, slug: id } });
+    extraTenants.push(id);
+    return id;
+  }
 
   function googleClient(over: Record<string, unknown> = {}) {
     return {
@@ -60,33 +69,49 @@ describeDb('calendar credential tokens through the field encryption extension', 
   });
 
   /** A user with a calendar connection whose credential is sealed with the test key. */
-  async function addUser(name: string, sub: string | null, address: string | null) {
-    const userId = `${tenantId}-${name}-${++seq}`;
+  async function addUser(
+    name: string,
+    sub: string | null,
+    address: string | null,
+    tenant: string = tenantId,
+    sealedWith: Buffer = key
+  ) {
+    const userId = `${tenant}-${name}-${++seq}`;
     await plain.user.create({
-      data: { id: userId, tenantId, email: `${userId}@example.invalid` },
+      data: { id: userId, tenantId: tenant, email: `${userId}@example.invalid` },
     });
     const credential = await plain.providerConnection.create({
       data: {
-        tenantId,
+        tenantId: tenant,
         scope: 'USER',
         userId,
         provider: 'GOOGLE',
         accountAddress: address,
         providerAccountId: sub,
-        refreshToken: encryptField(tokenOf(name), key),
+        refreshToken: encryptField(tokenOf(name), sealedWith),
         grantedScopes: ['openid', CALENDAR_SCOPE],
       },
     });
     const calendar = await plain.calendarConnection.create({
-      data: { tenantId, userId, connectionId: credential.id },
+      data: { tenantId: tenant, userId, connectionId: credential.id },
     });
-    return { userId, credentialId: credential.id, calendarId: calendar.id, token: tokenOf(name) };
+    return {
+      userId,
+      tenant,
+      credentialId: credential.id,
+      calendarId: calendar.id,
+      token: tokenOf(name),
+    };
   }
 
-  const ctxFor = (userId: string, google: ReturnType<typeof googleClient>) =>
+  const ctxFor = (
+    userId: string,
+    google: ReturnType<typeof googleClient>,
+    client: PrismaClient = encrypted
+  ) =>
     ({
-      prisma: encrypted,
-      prismaWithTenant: encrypted,
+      prisma: client,
+      prismaWithTenant: client,
       tenant: { tenantId, tenantType: 'user', userId, role: 'USER', canAccessAllTenantData: false },
       user: {
         userId,
@@ -113,7 +138,7 @@ describeDb('calendar credential tokens through the field encryption extension', 
   });
 
   afterAll(async () => {
-    const tenants = [tenantId, otherTenantId];
+    const tenants = [tenantId, otherTenantId, ...extraTenants];
     await plain.calendarOAuthState.deleteMany({ where: { tenantId: { in: tenants } } });
     await plain.calendarEventLink.deleteMany({ where: { tenantId: { in: tenants } } });
     await plain.calendarConnection.deleteMany({ where: { tenantId: { in: tenants } } });
@@ -390,6 +415,202 @@ describeDb('calendar credential tokens through the field encryption extension', 
       where: { id: mine.credentialId },
     });
     expect(credential).toMatchObject({ status: 'DISCONNECTED', refreshToken: null });
+  });
+
+  // --- Round 6: the key probe is scoped to the connection's own tenant, and pages through it ---
+
+  it('a credential another tenant saved under the deploy key does not prove the key for this tenant', async () => {
+    // The deploy carries a key that opens nothing of tenant X (its tokens were sealed with the right
+    // key), but a connect made during that bad deployment saved one credential of tenant Y under it.
+    const x = await freshTenant('x');
+    const y = await freshTenant('y');
+    const a = await addUser(
+      'mix-a',
+      `sub-ma-${run}`,
+      `ma-${run}@example.invalid`,
+      x,
+      randomBytes(32)
+    );
+    const b = await addUser(
+      'mix-b',
+      `sub-mb-${run}`,
+      `mb-${run}@example.invalid`,
+      x,
+      randomBytes(32)
+    );
+    await addUser('mix-y', `sub-my-${run}`, `my-${run}@example.invalid`, y, key);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const report = await runCalendarSync({
+      prisma: onlyThese(encrypted, [a.calendarId, b.calendarId]),
+      transports: transportsOf(googleClient()) as never,
+      now: () => new Date(),
+      gatewayFor: () => new FakeGoogle(),
+    });
+
+    expect(report.reconnects).toBe(0);
+    for (const id of [a.calendarId, b.calendarId]) {
+      const row = await plain.calendarConnection.findUniqueOrThrow({ where: { id } });
+      expect(row.status).toBe('ACTIVE'); // restoring the right key must find them still scheduled
+      expect(row.lockedUntil).toBeNull();
+      expect(row.nextSyncAt!.getTime()).toBeGreaterThan(Date.now());
+    }
+    const logged = JSON.stringify(errors.mock.calls);
+    expect(logged).toContain('PRISMA_FIELD_ENCRYPTION_KEY');
+    expect(logged).not.toMatch(/v1:/);
+  });
+
+  it('marks the connection for a reconnect when another credential of the same tenant decrypts', async () => {
+    const t = await freshTenant('same');
+    await addUser('same-ok', `sub-so-${run}`, `so-${run}@example.invalid`, t, key);
+    const bad = await addUser(
+      'same-bad',
+      `sub-sb-${run}`,
+      `sb-${run}@example.invalid`,
+      t,
+      randomBytes(32)
+    );
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const report = await runCalendarSync({
+      prisma: onlyThese(encrypted, [bad.calendarId]),
+      transports: transportsOf(googleClient()) as never,
+      now: () => new Date(),
+      gatewayFor: () => new FakeGoogle(),
+    });
+
+    expect(report.reconnects).toBe(1);
+    const row = await plain.calendarConnection.findUniqueOrThrow({ where: { id: bad.calendarId } });
+    expect(row.status).toBe('NEEDS_RECONNECT');
+  });
+
+  it('finds the one decryptable credential of the tenant behind more damaged ones than one batch holds', async () => {
+    const t = await freshTenant('many');
+    // The decryptable one is the oldest: every newer credential is damaged, so a probe that only looks
+    // at the newest few sees nothing but damage, on every retry, and never prompts a reconnect.
+    await addUser('many-ok', `sub-mo-${run}`, `mo-${run}@example.invalid`, t, key);
+    const damaged = [];
+    for (let n = 0; n < 60; n++) {
+      damaged.push(
+        await addUser(
+          `many-${n}`,
+          `sub-m${n}-${run}`,
+          `m${n}-${run}@example.invalid`,
+          t,
+          randomBytes(32)
+        )
+      );
+    }
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const report = await runCalendarSync({
+      prisma: onlyThese(encrypted, [damaged[0].calendarId]),
+      transports: transportsOf(googleClient()) as never,
+      now: () => new Date(),
+      gatewayFor: () => new FakeGoogle(),
+    });
+
+    expect(report.reconnects).toBe(1);
+    const row = await plain.calendarConnection.findUniqueOrThrow({
+      where: { id: damaged[0].calendarId },
+    });
+    expect(row.status).toBe('NEEDS_RECONNECT');
+  });
+
+  it('counts the mailbox that shares its id with the damaged calendar credential as another credential', async () => {
+    const t = await freshTenant('mbx');
+    const bad = await addUser(
+      'mbx-bad',
+      `sub-xb-${run}`,
+      `xb-${run}@example.invalid`,
+      t,
+      randomBytes(32)
+    );
+    // The backfill copied a mailbox id into provider_connections: two rows, one id, independent tokens.
+    await plain.emailMailbox.create({
+      data: {
+        id: bad.credentialId,
+        tenantId: t,
+        scope: 'USER',
+        userId: bad.userId,
+        kind: 'GMAIL',
+        status: 'ACTIVE',
+        fromAddress: `${bad.userId}@example.invalid`,
+        accountAddress: `${bad.userId}@example.invalid`,
+        refreshToken: encryptField(tokenOf('mbx-own'), key),
+        grantedScopes: ['openid', CALENDAR_SCOPE],
+      },
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const report = await runCalendarSync({
+      prisma: onlyThese(encrypted, [bad.calendarId]),
+      transports: transportsOf(googleClient()) as never,
+      now: () => new Date(),
+      gatewayFor: () => new FakeGoogle(),
+    });
+
+    expect(report.reconnects).toBe(1);
+    const row = await plain.calendarConnection.findUniqueOrThrow({ where: { id: bad.calendarId } });
+    expect(row.status).toBe('NEEDS_RECONNECT');
+  });
+
+  it('disconnect does not wipe the token a reconnect stores between the failed decrypt and the fallback read', async () => {
+    const mine = await addUser('disc-race', `sub-dr-${run}`, `dr-${run}@example.invalid`);
+    await sealWithOtherKey(mine.credentialId, 'disc-race');
+    const fresh = tokenOf('disc-race-fresh');
+    let fired = false;
+    // The same-account reconnect commits right after the damaged token fails to decrypt.
+    const racing = new Proxy(encrypted, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop !== 'providerConnection') {
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+        return new Proxy(value as object, {
+          get(model, name) {
+            const fn = Reflect.get(model, name, model);
+            if (name !== 'findFirst' || typeof fn !== 'function') {
+              return typeof fn === 'function' ? fn.bind(model) : fn;
+            }
+            return async (...args: unknown[]) => {
+              try {
+                return await fn.apply(model, args);
+              } catch (error) {
+                if (!fired && isDecryptFailure(error)) {
+                  fired = true;
+                  await plain.providerConnection.update({
+                    where: { id: mine.credentialId },
+                    data: {
+                      refreshToken: encryptField(fresh, key),
+                      tokenVersion: { increment: 1 },
+                    },
+                  });
+                }
+                throw error;
+              }
+            };
+          },
+        });
+      },
+    }) as unknown as PrismaClient;
+    const google = googleClient();
+
+    await expect(
+      calendarConnectionRouter.createCaller(ctxFor(mine.userId, google, racing)).disconnect()
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    expect(fired).toBe(true);
+    const credential = await encrypted.providerConnection.findFirstOrThrow({
+      where: { id: mine.credentialId },
+    });
+    expect(credential.refreshToken).toBe(fresh);
+    expect(credential.status).toBe('ACTIVE');
+    const calendar = await plain.calendarConnection.findUniqueOrThrow({
+      where: { id: mine.calendarId },
+    });
+    expect(calendar.status).toBe('ACTIVE');
+    expect(google.revoke).not.toHaveBeenCalled();
   });
 
   it('disconnect revokes the plain token', async () => {

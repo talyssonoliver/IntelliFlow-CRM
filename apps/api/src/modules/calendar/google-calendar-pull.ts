@@ -17,6 +17,8 @@ import {
   activeAccountLinks,
   appointmentFields,
   isPersonal,
+  assertLease,
+  fenced,
   LeaseLostError,
   leaseGuard,
   prismaCode,
@@ -162,6 +164,9 @@ function startCursor(ctx: SyncContext, raw: string | null): Cursor {
 
 /** Reads Google's changes page by page and applies each; throws what Google answered on failure. */
 export async function pullChanges(ctx: SyncContext, saved: string | null): Promise<PullResult> {
+  // Whatever the saved cursor says (none, this account's, another's), nothing is read or written for a
+  // round that no longer holds its lease: the cursor reset below is only one of the writes it fences.
+  await assertLease(ctx);
   const raw = await forgetOtherAccount(ctx, saved);
   ctx.failed = new Map(Object.entries(decodeState(raw)?.f ?? {}));
   await retryFailed(ctx);
@@ -289,7 +294,9 @@ async function item(ctx: SyncContext, id: string, work: () => Promise<void>): Pr
     ctx.failed.delete(id);
   } catch (error) {
     const stops =
-      error instanceof CalendarAuthenticationError || error instanceof CalendarRateLimitError;
+      error instanceof LeaseLostError ||
+      error instanceof CalendarAuthenticationError ||
+      error instanceof CalendarRateLimitError;
     const failing = [...ctx.failed.values()].filter((n) => n > 0).length;
     if (stops || (failing >= MAX_FAILED_ITEMS && !ctx.failed.get(id))) throw error;
     const attempts = (ctx.failed.get(id) ?? 0) + 1;
@@ -397,7 +404,7 @@ async function updateBoth(
   linkData: Record<string, unknown>
 ): Promise<boolean> {
   const { tenantId } = ctx.connection;
-  return ctx.prisma.$transaction(async (tx: any) => {
+  return fenced(ctx, async (tx: any) => {
     const where = { id: appointment.id, tenantId, updatedAt: appointment.updatedAt };
     const { count } = await tx.appointment.updateMany({ where, data: appointmentData });
     if (count === 0) return false;
@@ -469,16 +476,18 @@ async function adoptOwnEvent(ctx: SyncContext, event: ExternalCalendarEvent) {
   });
   if (linked) return null;
   try {
-    return await ctx.prisma.calendarEventLink.create({
-      data: {
-        tenantId,
-        calendarConnectionId,
-        googleAccount: ctx.connection.account,
-        appointmentId: appointment.id,
-        googleEventId: event.externalId,
-        origin: 'AURORA',
-      },
-    });
+    return await fenced(ctx, (tx) =>
+      tx.calendarEventLink.create({
+        data: {
+          tenantId,
+          calendarConnectionId,
+          googleAccount: ctx.connection.account,
+          appointmentId: appointment.id,
+          googleEventId: event.externalId,
+          origin: 'AURORA',
+        },
+      })
+    );
   } catch (error) {
     if (prismaCode(error) !== 'P2002') throw error;
     return null;
@@ -492,7 +501,7 @@ async function importEvent(ctx: SyncContext, event: ExternalCalendarEvent): Prom
   }
   const { tenantId, id: calendarConnectionId, userId } = ctx.connection;
   try {
-    await ctx.prisma.$transaction(async (tx: any) => {
+    await fenced(ctx, async (tx: any) => {
       const appointment = await tx.appointment.create({
         data: {
           ...appointmentFields(event),
@@ -601,10 +610,12 @@ async function redactAppointment(
     remoteCancelledAt: ctx.now,
   };
   if (link.origin !== 'GOOGLE' || !isActive(appointment)) {
-    await ctx.prisma.calendarEventLink.update({
-      where: { id: link.id, tenantId: ctx.connection.tenantId },
-      data: linkData,
-    });
+    await fenced(ctx, (tx) =>
+      tx.calendarEventLink.update({
+        where: { id: link.id, tenantId: ctx.connection.tenantId },
+        data: linkData,
+      })
+    );
     ctx.report.skipped += 1;
     return;
   }
@@ -649,8 +660,10 @@ export async function applyCancelled(
     }
     return;
   }
-  await ctx.prisma.calendarEventLink.update({
-    where: { id: link.id, tenantId },
-    data: { remoteCancelledAt: ctx.now, etag: null },
-  });
+  await fenced(ctx, (tx) =>
+    tx.calendarEventLink.update({
+      where: { id: link.id, tenantId },
+      data: { remoteCancelledAt: ctx.now, etag: null },
+    })
+  );
 }
