@@ -60,11 +60,16 @@ import { smtpFailure } from './smtp-check';
 import { type TransportMailbox } from './mailbox-transport';
 import { freshScanState, freshSyncState } from './mailbox-fresh-state';
 import {
+  CONNECT_STATE_PREFIX,
+  READ_CHECK_STATE_PREFIX,
   checkOAuthMailbox,
   connectAccount,
   connectStartUrl,
+  isMarkedGmailState,
   googleClientId,
   hasRequiredScopes,
+  isCheckedAccount,
+  readCheckBinding,
   revokeGrant,
 } from './oauth-connect';
 
@@ -458,7 +463,12 @@ export const emailMailboxRouter = createTRPCRouter({
         });
       }
       requireEncryptionKey();
-      const state = randomBytes(32).toString('base64url');
+      const readCheck =
+        input.provider === 'GMAIL' && input.readCheck === true && input.sendOnly !== true;
+      const checked = readCheck ? await findMailbox(c, input.scope) : null;
+      let mark = input.provider === 'GMAIL' ? CONNECT_STATE_PREFIX : '';
+      if (readCheck) mark = `${READ_CHECK_STATE_PREFIX}${readCheckBinding(checked)}.`;
+      const state = mark + randomBytes(32).toString('base64url');
       const { verifier, challenge } = createPkcePair();
       await c.prismaWithTenant.emailOAuthState.create({
         data: {
@@ -476,7 +486,8 @@ export const emailMailboxRouter = createTRPCRouter({
         state,
         codeChallenge: challenge,
         sendOnly: input.sendOnly === true,
-        readCheck: input.readCheck === true,
+        readCheck,
+        loginHint: checked?.accountAddress,
       };
       const url = connectStartUrl(transports, input.provider, consent);
       if (!url) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Not configured.' });
@@ -514,6 +525,7 @@ export const emailMailboxRouter = createTRPCRouter({
         where: { id: saved.id, ...where },
       });
       if (consumed.count !== 1 || saved.expiresAt.getTime() <= Date.now()) throw invalid();
+      if (input.provider === 'GMAIL' && !isMarkedGmailState(input.state)) throw invalid();
       assertScopeAllowed(c, saved.scope, 'oauthComplete');
 
       const { transports } = emailRuntimeDeps(c);
@@ -534,7 +546,17 @@ export const emailMailboxRouter = createTRPCRouter({
         });
       }
 
+      const existing = await findMailbox(c, saved.scope);
       try {
+        // Before the other checks: "Check again" never offers to connect a different account.
+        if (
+          input.state.startsWith(READ_CHECK_STATE_PREFIX) &&
+          !(await isCheckedAccount(input.state, existing, account, transports, new Date()))
+        ) {
+          throw badRequest(
+            'DIFFERENT_ACCOUNT: Could not confirm the connected Google account. Nothing was changed.'
+          );
+        }
         assertMailboxAllowed(c.tenant.tenantId, account.address);
         assertPersonalConfirmed(account.address, saved.acceptPersonal, saved.scope);
       } catch (refusal) {
@@ -552,7 +574,6 @@ export const emailMailboxRouter = createTRPCRouter({
       }
 
       requireEncryptionKey();
-      const existing = await findMailbox(c, saved.scope);
       // MVP-013: a Gmail connection is identified for the calendar by Google's immutable id. A failed
       // lookup keeps the mail working, but the calendar stays off (NEEDS_RECONNECT shows the reconnect
       // card) until a connect captures it. An id is never inherited from the stored one by address: an
