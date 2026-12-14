@@ -357,6 +357,20 @@ Hello World`;
       expect(first.hasMore).toBe(true);
     });
 
+    it('orders a history by time, then by id, so mails with the same time page in one fixed order', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockClear();
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+      await protectedCaller.listEmails({ leadId: 'lead-1', limit: 1, offset: 1 });
+
+      expect((prismaMock.emailRecord.findMany as any).mock.calls.at(-1)[0].orderBy).toEqual([
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ]);
+    });
+
     it('checks a contact page in the snapshot too, and returns nothing for a contact out of scope', async () => {
       (prismaMock.contact.findFirst as any).mockResolvedValue(null);
       (prismaMock.emailRecord.findMany as any).mockClear();

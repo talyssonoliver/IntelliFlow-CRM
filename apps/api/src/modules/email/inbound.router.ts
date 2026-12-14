@@ -255,7 +255,8 @@ async function readVisiblePage(
       db.emailRecord.findMany({
         where: scoped,
         include: { attachments: true },
-        orderBy: { createdAt: 'desc' },
+        // id breaks ties: mail sync stores the provider's receive time, so two mails can share one
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: input.limit,
         skip: input.offset,
       }),
