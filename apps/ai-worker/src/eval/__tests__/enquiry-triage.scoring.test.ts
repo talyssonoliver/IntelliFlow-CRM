@@ -29,7 +29,7 @@ const cases: Case[] = [
       details: { work: 'rewire', postcode: null, phone: null },
     },
     // wrong postcode returned for a mail that states none: invented
-    outcome: got('new_enquiry', { ...none, work: 'full rewire', postcode: 'E1 6AN' }),
+    outcome: got('new_enquiry', { ...none, work: 'Rewire', postcode: 'E1 6AN' }),
   },
   {
     id: 'c',
@@ -44,54 +44,61 @@ const cases: Case[] = [
 ];
 
 describe('valueMatches', () => {
-  it('ignores case, spacing and punctuation, and accepts one containing the other', () => {
+  it('ignores case, spacing and punctuation', () => {
     expect(valueMatches('07700900123', '07700 900123', 'phone')).toBe(true);
-    expect(valueMatches('Boiler repair at the house', 'boiler repair', 'work')).toBe(true);
     expect(valueMatches('sw1a1aa', 'SW1A 1AA', 'postcode')).toBe(true);
     expect(valueMatches('(07700) 900-123', '07700 900123', 'phone')).toBe(true);
   });
-  it('accepts a work answer with the stated words, small words aside', () => {
-    // The verifier keeps a work value whose words all occur in its quote, so it may drop "a" or
-    // shorten a word ("rewire" for "rewired"): the scorer must not mark that answer wrong.
-    const stated = 'full rewire and a new consumer unit';
-    expect(valueMatches('full rewire and new consumer unit', stated)).toBe(true);
-    expect(valueMatches('Full rewire, new consumer unit', stated)).toBe(true);
-    expect(
-      valueMatches(
-        'replacing the flat roof over the garage',
-        'replacing the flat roof over our garage'
-      )
-    ).toBe(true);
+  it('accepts a work answer equal to a listed answer once case, punctuation and spacing are folded', () => {
+    const accepted = [
+      'full rewire and a new consumer unit',
+      'a new consumer unit and a full rewire',
+    ];
+    expect(valueMatches('Full rewire, and a new consumer unit.', accepted)).toBe(true);
+    expect(valueMatches('  a NEW consumer unit   and a full rewire ', accepted)).toBe(true);
+    expect(valueMatches('Boiler repair', ['boiler repair'], 'work')).toBe(true);
+    expect(valueMatches('Boiler repair', 'boiler repair', 'work')).toBe(true);
   });
-  it('rejects a work answer about a different job or missing a stated word', () => {
-    expect(valueMatches('new boiler', 'full rewire and a new consumer unit')).toBe(false);
+  it('rejects every answer that is not a listed one (rounds 12 to 14)', () => {
+    const accepted = ['two rooms to be painted and one wall papered'];
+    const wrong = [
+      'two rooms to be papered and one wall painted', // swapped jobs
+      'painted two rooms',
+      'two rooms', // missing job
+      'two rooms to be painted', // missing job
+      'one room to be painted and two walls papered', // quantities moved
+      'two rooms to be painted and one wall papered and one wall painted', // extra job
+      'two rooms to be painted and one wall papered and not painted', // contradictory job
+      'two rooms to be painted or one wall papered', // either/or
+      'two rooms to be painted one wall papered', // jobs run together
+      'two walls to be painted and one room papered', // distinct objects
+      'two rooms to be painted and one wall papered at the house', // extra words
+      'new boiler',
+    ];
+    for (const got of wrong) expect(valueMatches(got, accepted)).toBe(false);
+    expect(valueMatches('the and a', ['full rewire'])).toBe(false);
+    // Words the corpus has not listed are not matched by tolerance any more.
     expect(
-      valueMatches('full rewire and new fuse box', 'full rewire and a new consumer unit')
+      valueMatches('full rewire and new consumer unit', ['full rewire and a new consumer unit'])
     ).toBe(false);
-    expect(valueMatches('the and a', 'full rewire')).toBe(false);
-    // Words in another order swap the jobs; a shorter answer leaves a job out.
-    const paint = 'two rooms to be painted and one wall papered';
-    expect(valueMatches('two rooms to be papered and one wall painted', paint)).toBe(false);
-    expect(valueMatches('painted two rooms', paint)).toBe(false);
-    expect(valueMatches('two rooms', paint)).toBe(false);
-    expect(valueMatches('one room to be painted and two walls papered', paint)).toBe(false);
+    expect(valueMatches('rewire', ['rewired'])).toBe(false);
+    expect(valueMatches('Boiler repair at the house', 'boiler repair', 'work')).toBe(false);
   });
-  it('matches job clauses in any order and treats "a" as one (review round 13)', () => {
-    const paint = 'two rooms to be painted and one wall papered';
-    // Same jobs, other order: nothing is swapped, so it is right.
+  it('accepts the listed variants and rejects a changed quantity (rounds 13 and 14)', () => {
+    const paint = [
+      'two rooms to be painted and one wall papered',
+      'one wall papered and two rooms to be painted',
+    ];
     expect(valueMatches('one wall papered and two rooms to be painted', paint)).toBe(true);
-    expect(valueMatches('one wall papered, also two rooms to be painted', paint)).toBe(true);
-    expect(valueMatches('one wall papered plus two rooms to be painted', paint)).toBe(true);
-    // enq-dent-1: "a filling" is the same quantity as "one filling"; two fillings is not.
-    const dent = 'a check up and one filling looked at';
+    const dent = [
+      'a check up and one filling looked at',
+      'a check up and a filling looked at',
+      'one filling looked at and a check up',
+    ];
     expect(valueMatches('a check up and a filling looked at', dent)).toBe(true);
     expect(valueMatches('one filling looked at and a check up', dent)).toBe(true);
     expect(valueMatches('a check up and two fillings looked at', dent)).toBe(false);
-    // An extra clause may repeat a stated job but may not add a new one.
-    expect(valueMatches('a check up; one filling looked at, a filling', dent)).toBe(true);
-    expect(valueMatches('a check up, one filling looked at and a crown', dent)).toBe(false);
-    // Two stated clauses need two distinct got-clauses.
-    expect(valueMatches('two rooms to be painted', paint)).toBe(false);
+    expect(valueMatches('a check up and one filling looked at, a crown', dent)).toBe(false);
   });
   it('needs a phone or postcode to be equal, not merely to contain the stated one', () => {
     expect(valueMatches('07700 9001234', '07700 900123', 'phone')).toBe(false);
@@ -102,6 +109,7 @@ describe('valueMatches', () => {
   it('rejects a different value, an empty one or null', () => {
     expect(valueMatches('E1 6AN', 'SW1A 1AA', 'postcode')).toBe(false);
     expect(valueMatches('', 'x')).toBe(false);
+    expect(valueMatches('x', [])).toBe(false);
     expect(valueMatches(null, 'x')).toBe(false);
   });
 });

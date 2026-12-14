@@ -43,34 +43,56 @@ describe('enquiry triage corpus', () => {
   });
 
   // An expected work answer is the email's own words, so a correct extraction is never marked
-  // wrong: the production verifier must keep it, and the scorer must accept it.
+  // wrong: the production verifier must keep each accepted answer, and the scorer must accept it.
   it('states every expected work in the mail itself, in words the verifier keeps', () => {
     const rejected = ENQUIRY_TRIAGE_CORPUS.flatMap((m) => {
-      const work = m.expected.details?.work;
-      if (!work) return [];
-      const raw = Object.fromEntries(EXTRACTION_FIELDS.map((f) => [f, null])) as RawExtraction;
-      raw.work = { value: work, quote: work };
-      const kept = verifyExtraction(raw, `${m.subject}\n${m.body}`).work;
-      return kept && valueMatches(kept, work) ? [] : [m.id];
+      const accepted = m.expected.acceptedWork;
+      if (!accepted) return [];
+      return accepted.flatMap((work) => {
+        const raw = Object.fromEntries(EXTRACTION_FIELDS.map((f) => [f, null])) as RawExtraction;
+        raw.work = { value: work, quote: accepted[0]! };
+        const kept = verifyExtraction(raw, `${m.subject}\n${m.body}`).work;
+        return kept && valueMatches(kept, accepted) ? [] : [`${m.id}: ${work}`];
+      });
     });
     expect(rejected).toEqual([]);
   });
 
-  it('scores a shortened work answer the verifier keeps as right', () => {
-    const SMALL = new Set(['a', 'an', 'the', 'and', 'of', 'to', 'our', 'my']);
-    const wrong = ENQUIRY_TRIAGE_CORPUS.flatMap((m) => {
-      const work = m.expected.details?.work;
-      if (!work) return [];
-      const short = work
-        .split(/\s+/)
-        .filter((w) => !SMALL.has(w.toLowerCase()))
+  // The list holds the email's own phrase first, then only reorders of its jobs or "a" for "one":
+  // never a variant that drops a job, adds one or changes a quantity.
+  it('lists the email phrase first and only reorders of its own jobs after it', () => {
+    const norm = (v: string) =>
+      v
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean)
+        .map((w) => (w === 'a' || w === 'an' ? 'one' : w))
         .join(' ');
-      const raw = Object.fromEntries(EXTRACTION_FIELDS.map((f) => [f, null])) as RawExtraction;
-      raw.work = { value: short, quote: work };
-      const kept = verifyExtraction(raw, `${m.subject}\n${m.body}`).work;
-      return kept && valueMatches(kept, work) ? [] : [`${m.id}: ${short}`];
-    });
-    expect(wrong).toEqual([]);
+    const jobs = (v: string) =>
+      norm(v)
+        .split(/ and /)
+        .map((j) => j.trim())
+        .sort();
+    const bad: string[] = [];
+    for (const m of ENQUIRY_TRIAGE_CORPUS) {
+      const accepted = m.expected.acceptedWork;
+      const work = m.expected.details?.work;
+      if (!work) {
+        if (accepted) bad.push(`${m.id}: list without a stated work`);
+        continue;
+      }
+      if (accepted?.[0] !== work) bad.push(`${m.id}: first entry is not the stated work`);
+      const email = norm(`${m.subject} ${m.body}`);
+      for (const answer of accepted ?? []) {
+        const sameJobs = JSON.stringify(jobs(answer)) === JSON.stringify(jobs(work));
+        const inEmail = jobs(answer).every((j) => email.includes(j));
+        if (!sameJobs || !inEmail) bad.push(`${m.id}: ${answer}`);
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(
+      ENQUIRY_TRIAGE_CORPUS.find((m) => m.id === 'enq-dent-1')?.expected.acceptedWork
+    ).toContain('a check up and a filling looked at');
   });
 
   it('covers several languages', () => {

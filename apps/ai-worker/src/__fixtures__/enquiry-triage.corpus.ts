@@ -30,6 +30,24 @@ const OTHER_CLASS = {
   A: 'spam_automated',
 } as const;
 
+/**
+ * Accepted work answers besides the email's own phrase (always first): only clear variants a correct
+ * extractor gives, that is the same jobs in another order or "a" for "one". A variant never drops a
+ * job, adds one or changes a quantity; the scorer matches nothing outside the list.
+ */
+const WORK_VARIANTS: Readonly<Record<string, readonly string[]>> = {
+  'enq-elec-1': ['a new consumer unit and full rewire'],
+  'enq-land-2': ['trim a long hedge and cut the lawn fortnightly'],
+  'enq-paint-2': ['one wall papered and two rooms to be painted'],
+  'enq-dent-1': [
+    'a check up and a filling looked at',
+    'one filling looked at and a check up',
+    'a filling looked at and a check up',
+  ],
+  'enq-move-1': ['two men and a removal van'],
+  'enq-car-2': ['full service and MOT'],
+};
+
 const SEPARATOR = ' | ';
 const cell = (value: string): string | null => (value === '-' ? null : value);
 
@@ -48,6 +66,7 @@ function parseRow(row: string): CorpusMail {
       expected: {
         triageClass: 'new_enquiry',
         details: { work, postcode: cell(postcode), phone: cell(phone) },
+        acceptedWork: [work, ...(WORK_VARIANTS[id] ?? [])],
       },
     };
   }

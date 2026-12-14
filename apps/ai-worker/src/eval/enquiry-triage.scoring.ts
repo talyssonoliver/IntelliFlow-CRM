@@ -13,6 +13,8 @@ export interface Expected {
   triageClass: TriageClass;
   /** For a new enquiry: what the email states; a field the email does not state is null. */
   details?: Partial<Record<ScoredField, string | null>>;
+  /** For a new enquiry that states its work: the accepted answers, the email's own phrase first. */
+  acceptedWork?: readonly string[];
 }
 
 /** What one run of the chain gave for one mail. */
@@ -63,148 +65,36 @@ export interface EvalReport {
 const ratio = (n: number, d: number): number | null => (d === 0 ? null : n / d);
 const squash = (v: string) => v.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
 
-/** Words that carry no part of the job, so an answer may add or drop them. */
-const SMALL_WORDS = new Set(['the', 'our', 'my', 'of', 'to', 'for', 'or']);
-
-/** "a", "an" and "single" state a quantity of one; number words one..ten state theirs. */
-const NUMBER_WORDS: Record<string, string> = {
-  a: '1',
-  an: '1',
-  single: '1',
-  one: '1',
-  two: '2',
-  three: '3',
-  four: '4',
-  five: '5',
-  six: '6',
-  seven: '7',
-  eight: '8',
-  nine: '9',
-  ten: '10',
-};
-
-/**
- * The same word, or the same word cut short ("rewire" for "rewired"), as the extraction verifier
- * allows for work: only a word of 4+ letters with no digit may be shortened.
- */
-const sameWord = (a: string, b: string): boolean => {
-  if (a === b) return true;
-  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
-  return short.length >= 4 && !/\d/.test(short) && long.startsWith(short);
-};
-
-interface JobClause {
-  /** Content words, in order, without the quantity words. */
-  words: string[];
-  /** The quantities the clause states ("1", "2"), in order; empty when it states none. */
-  quantity: string[];
-}
-
-/** Job clauses are split at "and", ",", ";", "plus" and "also". */
-const CLAUSE_SPLIT = /[,;]|\b(?:and|plus|also)\b/i;
-
-function toClause(text: string): JobClause {
-  const words: string[] = [];
-  const quantity: string[] = [];
-  for (const w of text.toLowerCase().split(/[^a-z0-9]+/)) {
-    if (w.length === 0 || SMALL_WORDS.has(w)) continue;
-    const q = NUMBER_WORDS[w] ?? (/^\d+$/.test(w) ? String(Number(w)) : undefined);
-    if (q === undefined) words.push(w);
-    else quantity.push(q);
-  }
-  return { words, quantity };
-}
-
-const toClauses = (v: string): JobClause[] =>
+/** Case, punctuation and spacing folded: "Full rewire,  and a new unit." is "full rewire and a new unit". */
+const fold = (v: string): string =>
   v
-    .split(CLAUSE_SPLIT)
-    .map(toClause)
-    .filter((c) => c.words.length > 0);
-
-/** Every stated word occurs in the clause, in the same order (other words may sit between). */
-function wordsInOrder(have: string[], want: string[]): boolean {
-  let at = 0;
-  for (const w of want) {
-    while (at < have.length && !sameWord(have[at]!, w)) at++;
-    if (at === have.length) return false;
-    at++;
-  }
-  return true;
-}
-
-/**
- * A got-clause answers a stated clause when it holds the stated words in order and the quantities it states are
- * those of the stated clause, in order. It may state fewer ("new consumer unit" for "a new consumer unit"), never different ones.
- */
-function clauseMatches(got: JobClause, stated: JobClause): boolean {
-  if (!wordsInOrder(got.words, stated.words)) return false;
-  if (stated.quantity.length === 0) return true;
-  // Quantities may be dropped (an answer that omits "a") but never changed.
-  let at = 0;
-  for (const q of got.quantity) {
-    while (at < stated.quantity.length && stated.quantity[at] !== q) at++;
-    if (at === stated.quantity.length) return false;
-    at++;
-  }
-  return true;
-}
-
-/** A got-clause that adds no job: every word of it is a word of some stated clause. */
-const addsNoJob = (got: JobClause, stated: JobClause[]): boolean =>
-  got.words.every((w) => stated.some((s) => s.words.some((sw) => sameWord(sw, w))));
-
-/**
- * A work answer matches when every stated job clause is answered by a distinct got-clause, in any
- * order, and any got-clause left over adds no new job. Within a clause the words keep their order
- * ("rooms papered" is not "rooms painted"), small words may be added or dropped, a word may be cut
- * short, and a stated quantity must not change ("one filling" is not "two fillings"; "a filling"
- * is). A missing clause leaves a job out; a swapped action or object is another job.
- */
-function workClausesMatch(got: string, stated: string): boolean {
-  const g = toClauses(got);
-  const s = toClauses(stated);
-  if (g.length === 0 || s.length === 0) return false;
-  // Pair the stated clauses, front to back, with distinct got-clauses in any order. A got-clause
-  // with no separator between two jobs ("rewire new consumer unit", "and" dropped) answers the
-  // run of stated clauses it holds, so it may take more than one.
-  const used = new Array<boolean>(g.length).fill(false);
-  const cover = (from: number): boolean => {
-    if (from === s.length) return true;
-    for (let to = from; to < s.length; to++) {
-      const run = s.slice(from, to + 1);
-      const merged: JobClause = {
-        words: run.flatMap((c) => c.words),
-        quantity: run.flatMap((c) => c.quantity),
-      };
-      for (let gi = 0; gi < g.length; gi++) {
-        if (used[gi] || !clauseMatches(g[gi]!, merged)) continue;
-        used[gi] = true;
-        if (cover(to + 1)) return true;
-        used[gi] = false;
-      }
-    }
-    return false;
-  };
-  if (!cover(0)) return false;
-  return g.every((c, gi) => used[gi] || addsNoJob(c, s));
-}
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .join(' ');
 
 /**
  * A returned value matches the stated one. Phone and postcode must be equal once whitespace and
  * punctuation are removed and case is folded (a number that merely contains the stated one is
- * wrong); the work must answer every stated job clause, in any order (see workClausesMatch).
+ * wrong). The work must equal one of the accepted answers listed for the mail (the email's own
+ * phrase, then clear variants such as reordered jobs) once case, punctuation and spacing are
+ * folded: nothing else is matched, so a dropped, added, swapped or re-quantified job is wrong.
  */
 export function valueMatches(
   got: string | null | undefined,
-  stated: string,
+  stated: string | readonly string[],
   field: ScoredField = 'work'
 ): boolean {
   if (!got) return false;
-  const g = squash(got);
-  const s = squash(stated);
-  if (g.length === 0 || s.length === 0) return false;
-  if (field === 'phone' || field === 'postcode') return g === s;
-  return workClausesMatch(got, stated);
+  if (field === 'phone' || field === 'postcode') {
+    const s = squash(typeof stated === 'string' ? stated : (stated[0] ?? ''));
+    const g = squash(got);
+    return g.length > 0 && s.length > 0 && g === s;
+  }
+  const g = fold(got);
+  if (g.length === 0) return false;
+  const accepted = typeof stated === 'string' ? [stated] : stated;
+  return accepted.some((answer) => fold(answer) === g);
 }
 
 function emptyConfusionRow(): Record<TriageClass | 'needs_look', number> {
@@ -226,7 +116,9 @@ function scoreFields(
     const got = outcome.triageClass === 'new_enquiry' ? outcome.extraction[field] : null;
     if (stated) {
       fields[field].stated += 1;
-      if (valueMatches(got, stated, field)) fields[field].correct += 1;
+      if (valueMatches(got, field === 'work' ? (expected.acceptedWork ?? stated) : stated, field)) {
+        fields[field].correct += 1;
+      }
     } else if (got) {
       invented += 1;
     }
