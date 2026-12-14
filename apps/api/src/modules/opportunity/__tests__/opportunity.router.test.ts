@@ -1533,6 +1533,23 @@ describe('Opportunity Router', () => {
     });
   });
 
+  describe('getProducts total beyond 20 significant digits', () => {
+    it('adds in whole cents, so a sum past Decimal precision keeps every cent', async () => {
+      // 100,001 lines of 9,999,999,999,909.99: the exact total has 22 digits, which a Decimal
+      // addition (20 significant digits) rounds to ...910.00.
+      const lines = Array.from({ length: 100_001 }, (_, i) => ({
+        id: `p${i}`,
+        totalPrice: new Prisma.Decimal('9999999999909.99'),
+        createdAt: new Date(),
+      }));
+      (prismaMock.dealProduct as any).findMany.mockResolvedValue(lines);
+
+      const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
+
+      expect(result.totalValue).toBe('1000009999990998909.99');
+    });
+  });
+
   describe('getPipeline', () => {
     const mockStageConfigs = [
       {

@@ -33,6 +33,29 @@ const STATUS_BY_CODE: Record<string, number> = {
   BAD_REQUEST: 404,
 };
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Where a signed URL may send the browser: https anywhere. Plain http only to this machine's own
+ * storage (the local Supabase at http://127.0.0.1:54321), and never in production.
+ */
+function isFollowable(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'https:') return true;
+  return (
+    url.protocol === 'http:' &&
+    process.env.NODE_ENV !== 'production' &&
+    url.username === '' &&
+    url.password === '' &&
+    LOOPBACK_HOSTS.has(url.hostname)
+  );
+}
+
 export async function GET(_request: Request, { params }: RouteContext): Promise<Response> {
   const { id, fileId } = await params;
 
@@ -49,6 +72,6 @@ export async function GET(_request: Request, { params }: RouteContext): Promise<
     return status ? refuse(status, 'This file cannot be opened.') : refuse(502, 'Try again.');
   }
 
-  if (!url.startsWith('https://')) return refuse(502, 'Try again.');
+  if (!isFollowable(url)) return refuse(502, 'Try again.');
   return new Response(null, { status: 302, headers: { ...NO_STORE, Location: url } });
 }

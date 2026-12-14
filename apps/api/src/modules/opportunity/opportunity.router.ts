@@ -1220,11 +1220,13 @@ export const opportunityRouter = createTRPCRouter({
         orderBy: { createdAt: 'asc' },
       });
 
-      // Decimal arithmetic, returned as a 2-decimal string: as a JavaScript number the pence
-      // drift on large totals (90000000000000.01 comes back as ...02).
-      const totalValue = products
-        .reduce((sum, p) => sum.plus(p.totalPrice), new Decimal(0))
-        .toFixed(2);
+      // Whole cents as BigInt, returned as a 2-decimal string: neither JavaScript numbers nor
+      // Decimal addition (rounded to 20 significant digits) keep every cent of a large total.
+      const totalCents = products.reduce(
+        (sum, p) => sum + BigInt(new Decimal(p.totalPrice).toFixed(2).replace('.', '')),
+        0n
+      );
+      const totalValue = `${totalCents / 100n}.${(totalCents % 100n).toString().padStart(2, '0')}`;
 
       return { products, totalValue };
     }),

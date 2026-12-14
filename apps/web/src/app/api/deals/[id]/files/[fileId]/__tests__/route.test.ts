@@ -3,7 +3,7 @@
  * the API (as the signed-in user) for a short-lived signed URL and redirects to it, so the link
  * works as a plain navigation and the browser never has to open a tab after an async call.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockGetAccessToken = vi.hoisted(() => vi.fn());
 const mockQuery = vi.hoisted(() => vi.fn());
@@ -24,6 +24,8 @@ const request = () => new Request(`https://app.example.invalid/api/deals/${DEAL}
 const trpcError = (code: string) => Object.assign(new Error(code), { data: { code } });
 
 describe('GET /api/deals/[id]/files/[fileId]', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetAccessToken.mockResolvedValue('token-1');
@@ -73,5 +75,40 @@ describe('GET /api/deals/[id]/files/[fileId]', () => {
     const response = await GET(request(), params());
     expect(response.status).toBe(502);
     expect(response.headers.get('location')).toBeNull();
+  });
+
+  describe('a signed URL on the local storage adapter (http://127.0.0.1:54321)', () => {
+    const LOCAL = 'http://127.0.0.1:54321/storage/v1/object/sign/documents/k?token=t';
+
+    it.each([['development'], ['test']])('is followed in %s', async (env) => {
+      vi.stubEnv('NODE_ENV', env);
+      mockQuery.mockResolvedValue({ url: LOCAL });
+      const response = await GET(request(), params());
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe(LOCAL);
+    });
+
+    it('is refused in production, where https is the only scheme', async () => {
+      vi.stubEnv('NODE_ENV', 'production');
+      mockQuery.mockResolvedValue({ url: LOCAL });
+      const response = await GET(request(), params());
+      expect(response.status).toBe(502);
+      expect(response.headers.get('location')).toBeNull();
+    });
+
+    it.each([
+      ['http://storage.example.invalid/signed'],
+      ['http://127.0.0.1.example.invalid/signed'],
+      ['http://localhost.example.invalid/signed'],
+      ['http://user@evil.example.invalid:80@127.0.0.1/x'],
+      ['ftp://127.0.0.1/signed'],
+      ['not a url'],
+    ])('does not follow %s even in development', async (url) => {
+      vi.stubEnv('NODE_ENV', 'development');
+      mockQuery.mockResolvedValue({ url });
+      const response = await GET(request(), params());
+      expect(response.status).toBe(502);
+      expect(response.headers.get('location')).toBeNull();
+    });
   });
 });
