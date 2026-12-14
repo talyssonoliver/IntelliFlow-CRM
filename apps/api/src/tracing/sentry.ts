@@ -168,7 +168,12 @@ export function isSecretBearingPath(urlPath: string): boolean {
 type SpanData = Record<string, unknown>;
 
 interface ScrubbableEvent {
-  request?: { url?: string; headers?: Record<string, string>; query_string?: unknown };
+  request?: {
+    url?: string;
+    headers?: Record<string, string>;
+    query_string?: unknown;
+    data?: unknown;
+  };
   transaction?: string;
   spans?: Array<{ description?: string; data?: SpanData }>;
   contexts?: { trace?: { data?: SpanData } };
@@ -182,18 +187,40 @@ function scrubStringValues(data: SpanData | undefined): void {
   }
 }
 
+/** Span and trace attributes the SDK fills from the HTTP request's query string. */
+const QUERY_ATTRIBUTES = ['http.query', 'url.query', 'http.request.query', 'query_string'];
+
+function isSurveyEvent(event: ScrubbableEvent): boolean {
+  const urlFields = (data: SpanData | undefined) =>
+    ['url.full', 'url.path', 'http.url', 'http.target'].map((key) => data?.[key]);
+  return [
+    event.request?.url,
+    event.transaction,
+    ...(event.spans ?? []).flatMap((span) => [span.description, ...urlFields(span.data)]),
+    ...urlFields(event.contexts?.trace?.data),
+  ].some((value) => typeof value === 'string' && isSurveyCall(value));
+}
+
+/** A survey event keeps no request input anywhere: query strings, body and span attributes. */
+function redactSurveyRequestInput(event: ScrubbableEvent): void {
+  if (event.request) {
+    delete event.request.query_string;
+    delete event.request.data;
+  }
+  const blank = (data: SpanData | undefined) => {
+    if (!data) return;
+    for (const key of QUERY_ATTRIBUTES) if (typeof data[key] === 'string') data[key] = '***';
+  };
+  for (const span of event.spans ?? []) blank(span.data);
+  blank(event.contexts?.trace?.data);
+}
+
 /** Error AND transaction events: every URL-bearing field, span attributes included. */
 export function scrubSensitiveEventUrls(event: ScrubbableEvent): void {
-  if (event.request?.url) {
-    // The raw query string and the span's url.query hold the same input as the URL.
-    if (isSurveyCall(event.request.url) || isSurveyCall(event.transaction)) {
-      delete event.request.query_string;
-      for (const span of event.spans ?? []) {
-        if (typeof span.data?.['url.query'] === 'string') span.data['url.query'] = '***';
-      }
-    }
-    event.request.url = scrubSensitiveUrl(event.request.url);
-  }
+  // Recognised from the request URL, the transaction name, any span or the root trace, so a
+  // transaction whose request URL is already clean is still caught.
+  if (isSurveyEvent(event)) redactSurveyRequestInput(event);
+  if (event.request?.url) event.request.url = scrubSensitiveUrl(event.request.url);
   if (event.transaction) event.transaction = scrubSensitiveUrl(event.transaction);
   for (const span of event.spans ?? []) {
     if (span.description) span.description = scrubSensitiveUrl(span.description);
