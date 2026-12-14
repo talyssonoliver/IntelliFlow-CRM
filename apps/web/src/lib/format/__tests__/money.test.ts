@@ -50,6 +50,15 @@ describe('formatMoney', () => {
     expect(formatMoney(1234.5, 'GBP', { fractionDigits: 2 })).toBe('£1,234.50');
     expect(formatMoney(1234, 'bad-code')).toBe('bad-code 1,234');
   });
+
+  it('formats a decimal string exactly, where a number would move the last cent', () => {
+    expect(formatMoney('90000000000000.01', 'GBP', { fractionDigits: 2 })).toBe(
+      '£90,000,000,000,000.01'
+    );
+    expect(formatMoney(Number('90000000000000.01'), 'GBP', { fractionDigits: 2 })).toBe(
+      '£90,000,000,000,000.02'
+    );
+  });
 });
 
 describe('formatGBPCompact wrapper', () => {

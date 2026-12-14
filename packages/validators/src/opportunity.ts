@@ -222,8 +222,8 @@ export const attachDealFileSchema = z.object({
   opportunityId: idSchema,
   filename: z.string().trim().min(1).max(255),
   mimeType: z.string().min(1).max(200),
-  /** Base64 encoded file content. */
-  content: z.string().min(1),
+  /** Standard base64 file content, checked here; the handler also checks the decoded size. */
+  content: z.base64().min(1),
 });
 
 export type AttachDealFileInput = z.infer<typeof attachDealFileSchema>;

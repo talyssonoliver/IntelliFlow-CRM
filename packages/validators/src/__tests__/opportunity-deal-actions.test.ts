@@ -56,6 +56,23 @@ describe('deal action schemas (PG-074)', () => {
       expect(attachDealFileSchema.safeParse({ ...ok, filename: ' ' }).success).toBe(false);
     });
 
+    it('accepts only well-formed standard base64 content', () => {
+      const withContent = (content: string) =>
+        attachDealFileSchema.safeParse({
+          opportunityId: ID,
+          filename: 'a.pdf',
+          mimeType: 'application/pdf',
+          content,
+        }).success;
+      expect(withContent('aGVsbG8=')).toBe(true);
+      expect(withContent('aGk')).toBe(false); // missing padding
+      // Buffer.from would stop at the first = and keep only 'hel'
+      expect(withContent('aGVs=bG8=')).toBe(false);
+      expect(withContent('aGVs bG8=')).toBe(false);
+      expect(withContent('aGVs_G8-')).toBe(false); // base64url is not standard base64
+      expect(withContent('data:text/plain;base64,aGk=')).toBe(false);
+    });
+
     it('the file limit is 10 MB and the files query takes a deal id', () => {
       expect(DEAL_FILE_MAX_BYTES).toBe(10 * 1024 * 1024);
       expect(opportunityFilesQuerySchema.safeParse({ opportunityId: ID }).success).toBe(true);

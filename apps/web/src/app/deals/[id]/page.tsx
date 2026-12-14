@@ -256,7 +256,7 @@ function ProductsCard({
   }
 
   const products = data?.products ?? [];
-  const totalValue = data?.totalValue ?? 0;
+  const totalValue = data?.totalValue ?? '0.00';
 
   return (
     <Card className="p-5">

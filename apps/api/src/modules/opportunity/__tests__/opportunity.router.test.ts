@@ -1453,7 +1453,7 @@ describe('Opportunity Router', () => {
       });
 
       expect(result.products).toHaveLength(2);
-      expect(result.totalValue).toBe(40000);
+      expect(result.totalValue).toBe('40000.00');
     });
 
     it('should return empty array with totalValue=0 when no products', async () => {
@@ -1464,7 +1464,7 @@ describe('Opportunity Router', () => {
       });
 
       expect(result.products).toEqual([]);
-      expect(result.totalValue).toBe(0);
+      expect(result.totalValue).toBe('0.00');
     });
 
     it('should order products by createdAt ascending', async () => {
@@ -1494,7 +1494,7 @@ describe('Opportunity Router', () => {
         opportunityId: TEST_UUIDS.opportunity1,
       });
 
-      expect(result.totalValue).toBe(60000);
+      expect(result.totalValue).toBe('60000.00');
     });
 
     it('adds the line totals in decimal arithmetic, so the cents are exact', async () => {
@@ -1510,7 +1510,26 @@ describe('Opportunity Router', () => {
 
       const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
 
-      expect(result.totalValue.toFixed(2)).toBe('59999999999459.94');
+      expect(result.totalValue).toBe('59999999999459.94');
+    });
+  });
+
+  describe('getProducts total as a string', () => {
+    it('keeps the cent a JavaScript number would move (90000000000000.01)', async () => {
+      // Nine lines of 9,999,999,999,909.99 and one of 810.10: as a number this reads ...00.02.
+      const line = (id: string, total: string) => ({
+        id,
+        totalPrice: new Prisma.Decimal(total),
+        createdAt: new Date(),
+      });
+      (prismaMock.dealProduct as any).findMany.mockResolvedValue([
+        ...Array.from({ length: 9 }, (_, i) => line(`p${i}`, '9999999999909.99')),
+        line('last', '810.10'),
+      ]);
+
+      const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
+
+      expect(result.totalValue).toBe('90000000000000.01');
     });
   });
 

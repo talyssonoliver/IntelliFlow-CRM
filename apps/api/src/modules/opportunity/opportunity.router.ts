@@ -1220,11 +1220,11 @@ export const opportunityRouter = createTRPCRouter({
         orderBy: { createdAt: 'asc' },
       });
 
-      // Decimal arithmetic: summed as JavaScript numbers the pence drift on large totals.
+      // Decimal arithmetic, returned as a 2-decimal string: as a JavaScript number the pence
+      // drift on large totals (90000000000000.01 comes back as ...02).
       const totalValue = products
         .reduce((sum, p) => sum.plus(p.totalPrice), new Decimal(0))
-        .toDecimalPlaces(2)
-        .toNumber();
+        .toFixed(2);
 
       return { products, totalValue };
     }),

@@ -49,12 +49,17 @@ export interface FormatMoneyOptions {
   readonly fractionDigits?: number;
 }
 
-/** Full en-GB currency string, e.g. "£125,000" or "$125,000". No fractional digits by default. */
+/**
+ * Full en-GB currency string, e.g. "£125,000" or "$125,000". No fractional digits by default.
+ * A decimal string ("90000000000000.01") is formatted exactly, without going through a number.
+ */
 export function formatMoney(
-  amount: number,
+  amount: number | string,
   currency: string = 'GBP',
   options: FormatMoneyOptions = {}
 ): string {
+  // Intl formats a decimal string exactly (ES2023 NumberFormat v3); the lib typings only know numbers.
+  const exact = amount as number; // a decimal string, such as "90000000000000.01"
   const digits = options.fractionDigits ?? 0;
   const base = {
     minimumFractionDigits: digits,
@@ -66,8 +71,8 @@ export function formatMoney(
       currency,
       currencyDisplay: 'narrowSymbol',
       ...base,
-    }).format(amount);
+    }).format(exact);
   } catch {
-    return `${currency} ${new Intl.NumberFormat('en-GB', base).format(amount)}`;
+    return `${currency} ${new Intl.NumberFormat('en-GB', base).format(exact)}`;
   }
 }

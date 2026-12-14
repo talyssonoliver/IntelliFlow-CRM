@@ -101,7 +101,7 @@ const mockProductsQueryState = {
         unitPrice: 800,
       },
     ],
-    totalValue: 80000,
+    totalValue: '80000.00',
   } as Record<string, unknown> | null,
   isLoading: false,
 };
@@ -466,7 +466,7 @@ function resetMockData() {
         unitPrice: 800,
       },
     ],
-    totalValue: 80000,
+    totalValue: '80000.00',
   };
   mockProductsQueryState.isLoading = false;
   mutationPending.moveStage = false;
@@ -684,7 +684,7 @@ describe('DealDetailPage', () => {
             unitPrice: '249.50',
           },
         ],
-        totalValue: 309.47,
+        totalValue: '309.47',
       };
       const { default: DealDetailPage } = await import('../page');
       render(<DealDetailPage />);
@@ -693,8 +693,27 @@ describe('DealDetailPage', () => {
       expect(screen.getByText('£309.47')).toBeTruthy();
     });
 
+    it('shows the exact total the server sends, without rounding it through a number', async () => {
+      mockProductsQueryState.data = {
+        products: [
+          {
+            id: 'p1',
+            name: 'Big line',
+            description: null,
+            totalPrice: '9999999999909.99',
+            quantity: 1,
+            unitPrice: '9999999999909.99',
+          },
+        ],
+        totalValue: '90000000000000.01',
+      };
+      const { default: DealDetailPage } = await import('../page');
+      render(<DealDetailPage />);
+      expect(screen.getByText('£90,000,000,000,000.01')).toBeTruthy();
+    });
+
     it('shows empty state when no products', async () => {
-      mockProductsQueryState.data = { products: [], totalValue: 0 };
+      mockProductsQueryState.data = { products: [], totalValue: '0.00' };
       const { default: DealDetailPage } = await import('../page');
       render(<DealDetailPage />);
       // The local `@intelliflow/ui` mock (line 148-149) stubs EmptyState to
