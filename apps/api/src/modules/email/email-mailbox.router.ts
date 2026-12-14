@@ -58,7 +58,11 @@ import { toMailboxDto, type MailboxRowLike } from './email-dto';
 import { requireEncryptionKey } from './encryption-guard';
 import { errorCause } from './mail-sync-report';
 import { hasGoogleCalendar } from './mail-sync-scopes';
-import { revokeGoogleGrantUnlessInUse } from '../calendar/calendar-connection-grant';
+import {
+  lockCalendarUser,
+  lockGoogleGrant,
+  revokeGoogleGrantUnlessInUse,
+} from '../calendar/calendar-connection-grant';
 import { smtpFailure } from './smtp-check';
 import { type TransportMailbox } from './mailbox-transport';
 import { freshScanState, freshSyncState } from './mailbox-fresh-state';
@@ -138,6 +142,17 @@ async function adoptCalendarGrant(
   const has = await db.calendarConnection.count({ where: { tenantId, userId, mode: 'TWO_WAY' } });
   if (has > 0) return;
   await db.$transaction(async (tx: any) => {
+    // Same locks, same order, as the calendar connect: the user's connects one at a time, then the
+    // account's grant. What was counted above is counted again under the lock.
+    await lockCalendarUser(tx, tenantId, userId);
+    await lockGoogleGrant(tx, tenantId, {
+      providerAccountId: grant.subject,
+      accountAddress: grant.address,
+    });
+    const again = await tx.calendarConnection.count({
+      where: { tenantId, userId, mode: 'TWO_WAY' },
+    });
+    if (again > 0) return;
     const credential = await tx.providerConnection.create({
       data: {
         tenantId,
@@ -196,26 +211,19 @@ async function writeMailbox(
     assertIdentitiesAllowed(owner.tenantId, written as MailboxIdentity);
   }
   try {
-    if (existing) {
-      // New credentials: cached access tokens of the old ones stop being valid,
-      // and an in-flight bounce scan loses its lease (its writes are refused).
-      return await ctx.prismaWithTenant.emailMailbox.update({
-        where: {
-          id: existing.id,
-          tenantId: existing.tenantId,
-          tokenVersion: existing.tokenVersion,
-        },
-        data: {
-          ...data,
-          ...freshSyncState(),
-          tokenVersion: { increment: 1 },
-          lockedUntil: null,
-        },
+    // A Google mailbox activates a grant: it is stored under the account's grant lock, the one every
+    // revoke takes, so a revoke's check and its revoke never straddle this write.
+    const google = data.kind === 'GMAIL' && data.oauthAccountId ? data : null;
+    if (google) {
+      return await ctx.prismaWithTenant.$transaction(async (tx: any) => {
+        await lockGoogleGrant(tx, owner.tenantId, {
+          providerAccountId: google.oauthAccountId as string,
+          accountAddress: google.accountAddress as string | null,
+        });
+        return persistMailbox(tx, existing, owner, data);
       });
     }
-    return await ctx.prismaWithTenant.emailMailbox.create({
-      data: { tenantId: owner.tenantId, scope: owner.scope, userId: owner.userId, ...data },
-    });
+    return await persistMailbox(ctx.prismaWithTenant, existing, owner, data);
   } catch (err) {
     if (prismaErrorCode(err) === 'P2002') {
       throw new TRPCError({
@@ -231,6 +239,35 @@ async function writeMailbox(
     }
     throw err;
   }
+}
+
+/** The row's write: an update pinned to the credentials read, or a create. */
+async function persistMailbox(
+  db: any,
+  existing: MailboxRow | null,
+  owner: ReturnType<typeof ownerFor>,
+  data: Record<string, unknown>
+): Promise<MailboxRow> {
+  if (existing) {
+    // New credentials: cached access tokens of the old ones stop being valid,
+    // and an in-flight bounce scan loses its lease (its writes are refused).
+    return await db.emailMailbox.update({
+      where: {
+        id: existing.id,
+        tenantId: existing.tenantId,
+        tokenVersion: existing.tokenVersion,
+      },
+      data: {
+        ...data,
+        ...freshSyncState(),
+        tokenVersion: { increment: 1 },
+        lockedUntil: null,
+      },
+    });
+  }
+  return await db.emailMailbox.create({
+    data: { tenantId: owner.tenantId, scope: owner.scope, userId: owner.userId, ...data },
+  });
 }
 
 function secretAudit(value: string | null | undefined): 'set' | 'cleared' | 'unchanged' {
