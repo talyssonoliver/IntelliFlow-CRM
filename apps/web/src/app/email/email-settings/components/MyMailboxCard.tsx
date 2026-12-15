@@ -370,7 +370,7 @@ export function MailboxConnection({
         open={disconnectOpen}
         onOpenChange={setDisconnectOpen}
         title="Disconnect this mailbox?"
-        description={`Its saved password or sign-in is deleted. ${disconnectConsequence}`}
+        description={`Its saved password or sign-in is deleted. ${disconnectConsequence} To remove Aurora's access to a Google account completely, use that account's security settings at Google.`}
         confirmLabel="Disconnect Mailbox"
         variant="destructive"
         onConfirm={confirmDisconnect}

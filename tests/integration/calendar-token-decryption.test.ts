@@ -3,8 +3,7 @@
  * encryption extension decrypts only top-level reads, never a nested `include`. These tests use the real
  * extension with a test key on a real database, so a ciphertext that reaches Google fails here:
  * - the sync gives the refresh call the plain token;
- * - disconnect and an account switch give the revoke call the plain token;
- * - the shared-grant check (googleGrantInUse) sees mail and calendar rows on a real database.
+ * - a disconnect and an account switch never call Google revoke (owner 15/12/2026).
  *
  * Skips cleanly when DATABASE_URL is not set.
  */
@@ -14,9 +13,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../packages/db/generated/prisma/client';
 import { encryptField, fieldEncryptionExtension } from '../../packages/db/src/field-encryption';
 import { runCalendarSync } from '../../apps/api/src/modules/calendar/google-calendar-sync';
-import { processGrantRevocations } from '../../apps/api/src/modules/calendar/google-grant-revocations';
 import { calendarConnectionRouter } from '../../apps/api/src/modules/calendar/calendar-connection.router';
-import { googleGrantInUse } from '../../apps/api/src/modules/calendar/calendar-connection-grant';
 import { FakeGoogle } from '../../apps/api/src/modules/calendar/__tests__/google-calendar-harness';
 import { __resetAccessTokenCache } from '../../apps/api/src/modules/email/mailbox-transport';
 
@@ -115,7 +112,6 @@ describeDb('calendar credential tokens through the field encryption extension', 
 
   afterAll(async () => {
     const tenants = [tenantId, otherTenantId];
-    await plain.googleGrantRevocation.deleteMany({ where: { tenantId: { in: tenants } } });
     await plain.calendarOAuthState.deleteMany({ where: { tenantId: { in: tenants } } });
     await plain.calendarEventLink.deleteMany({ where: { tenantId: { in: tenants } } });
     await plain.calendarConnection.deleteMany({ where: { tenantId: { in: tenants } } });
@@ -131,15 +127,6 @@ describeDb('calendar credential tokens through the field encryption extension', 
     __resetAccessTokenCache();
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
-
-  /** The background job, for this test's tenants only, reading the sealed marker through the encryption. */
-  const runJob = (google: ReturnType<typeof googleClient>, onlyTenantId = tenantId) =>
-    processGrantRevocations({
-      prisma: encrypted,
-      transports: transportsOf(google) as never,
-      now: () => new Date(),
-      onlyTenantId,
-    });
 
   it('the sync refreshes with the plain token, never the ciphertext', async () => {
     const mine = await addUser('sync', `sub-sync-${run}`, `sync-${run}@example.invalid`);
@@ -232,23 +219,20 @@ describeDb('calendar credential tokens through the field encryption extension', 
     expect(logged).not.toMatch(/v1:/);
   });
 
-  it('disconnect queues the plain token, and the job revokes it', async () => {
+  it('disconnect deletes our token and never calls Google revoke', async () => {
     const mine = await addUser('disc', `sub-disc-${run}`, `disc-${run}@example.invalid`);
     const google = googleClient();
 
     await calendarConnectionRouter.createCaller(ctxFor(mine.userId, google)).disconnect();
 
-    // Never from the request.
     expect(google.revoke).not.toHaveBeenCalled();
-    await runJob(google);
-
-    expect(google.revoke).toHaveBeenCalledTimes(1);
-    const sent = (google.revoke.mock.calls[0] as unknown[])[0] as string;
-    expect(sent).toBe(mine.token);
-    expect(sent.startsWith('v1:')).toBe(false);
+    const credential = await plain.providerConnection.findFirstOrThrow({
+      where: { id: mine.credentialId },
+    });
+    expect(credential).toMatchObject({ status: 'DISCONNECTED', refreshToken: null });
   });
 
-  it('moving to another Google account queues the old plain token and stores the new one', async () => {
+  it('moving to another Google account deletes the old token, stores the new one and revokes nothing', async () => {
     const mine = await addUser('move', `sub-old-${run}`, `old-${run}@example.invalid`);
     const newToken = tokenOf('moved-to');
     const google = googleClient({
@@ -279,9 +263,6 @@ describeDb('calendar credential tokens through the field encryption extension', 
 
     expect(overview.connection.state).toBe('ON');
     expect(google.revoke).not.toHaveBeenCalled();
-    await runJob(google);
-    expect(google.revoke).toHaveBeenCalledTimes(1);
-    expect((google.revoke.mock.calls[0] as unknown[])[0]).toBe(mine.token);
     const now = await encrypted.calendarConnection.findFirstOrThrow({
       where: { id: mine.calendarId },
     });
@@ -296,195 +277,61 @@ describeDb('calendar credential tokens through the field encryption extension', 
     expect(old).toMatchObject({ status: 'DISCONNECTED', refreshToken: null });
   });
 
-  describe('the same Google account in two tenants shares one grant', () => {
-    const shared = `sub-shared-${run}`;
-    let holderId: string;
-
-    async function addHolderInOtherTenant() {
-      const userId = `${otherTenantId}-holder-${++seq}`;
-      await plain.user.create({
-        data: { id: userId, tenantId: otherTenantId, email: `${userId}@example.invalid` },
+  it('a connect and a disconnect racing leave one consistent row, and never call Google revoke', async () => {
+    for (let round = 0; round < 6; round++) {
+      const sub = `sub-race-${round}-${run}`;
+      const address = `race-${round}-${run}@example.invalid`;
+      const mine = await addUser(`race${round}`, sub, address);
+      const newToken = tokenOf(`raced-${round}`);
+      const google = googleClient({
+        exchangeCode: vi.fn(async () => ({
+          accessToken: 'at',
+          refreshToken: newToken,
+          expiresAt: new Date(Date.now() + 3_600_000),
+          scopes: ['openid', CALENDAR_SCOPE],
+        })),
+        accountAddress: vi.fn(async () => address),
+        accountSubject: vi.fn(async () => sub),
       });
-      holderId = (
-        await plain.providerConnection.create({
-          data: {
-            tenantId: otherTenantId,
-            scope: 'USER',
-            userId,
-            provider: 'GOOGLE',
-            accountAddress: `shared-${run}@example.invalid`,
-            providerAccountId: shared,
-            refreshToken: encryptField(tokenOf('holder'), key),
-            grantedScopes: ['openid', CALENDAR_SCOPE],
-          },
-        })
-      ).id;
-    }
-
-    it('the job keeps the grant while tenant B holds it, and gives it back once B is gone', async () => {
-      await addHolderInOtherTenant();
-      const first = await addUser('shareda', shared, `shared-${run}@example.invalid`);
-      const google = googleClient();
-
-      await calendarConnectionRouter.createCaller(ctxFor(first.userId, google)).disconnect();
-      await runJob(google);
-
-      expect(google.revoke).not.toHaveBeenCalled();
-
-      await plain.providerConnection.update({
-        where: { id: holderId },
-        data: { status: 'DISCONNECTED', refreshToken: null },
-      });
-      const second = await addUser('sharedb', shared, `shared-${run}@example.invalid`);
-      await calendarConnectionRouter.createCaller(ctxFor(second.userId, google)).disconnect();
-      await runJob(google);
-
-      expect(google.revoke).toHaveBeenCalledTimes(1);
-      expect((google.revoke.mock.calls[0] as unknown[])[0]).toBe(second.token);
-    });
-
-    it('a mailbox of another tenant, matched by address when it has no account id, holds it too', async () => {
-      const userId = `${otherTenantId}-mb-${++seq}`;
-      await plain.user.create({
-        data: { id: userId, tenantId: otherTenantId, email: `${userId}@example.invalid` },
-      });
-      await plain.emailMailbox.create({
-        data: {
-          tenantId: otherTenantId,
-          scope: 'USER',
-          userId,
-          kind: 'GMAIL',
-          status: 'ERROR',
-          fromAddress: `addr-${run}@example.invalid`,
-          accountAddress: `Addr-${run}@example.invalid`,
-          refreshToken: encryptField(tokenOf('mb'), key),
-        },
-      });
-
-      const unknownId = `other-${run}`;
-      const address = `addr-${run}@example.invalid`;
-      const rows = await plain.$queryRaw<Array<Record<string, unknown>>>`
-        SELECT google_grant_in_use_elsewhere(${unknownId}, ${address}, ${tenantId}) AS in_use`;
-
-      expect(rows).toEqual([{ in_use: true }]);
-    });
-
-    it('returns one boolean and nothing else, and is true when the account cannot be identified', async () => {
-      const nobody = `nobody-${run}`;
-      const rows = await plain.$queryRaw<Array<Record<string, unknown>>>`
-        SELECT * FROM google_grant_in_use_elsewhere(${nobody}, ${null}, ${tenantId})`;
-      expect(rows).toEqual([{ google_grant_in_use_elsewhere: false }]);
-      const unsure = await plain.$queryRaw<Array<Record<string, unknown>>>`
-        SELECT * FROM google_grant_in_use_elsewhere(${null}, ${null}, ${tenantId})`;
-      expect(unsure).toEqual([{ google_grant_in_use_elsewhere: true }]);
-    });
-
-    it('is callable by the API role and not by PUBLIC, anon or a role with no grant', async () => {
-      const role = `grant_probe_${run.replaceAll('-', '')}`;
-      await plain.$executeRawUnsafe(`CREATE ROLE ${role} NOLOGIN`);
-      try {
-        await expect(
-          plain.$transaction(async (tx) => {
-            await tx.$executeRawUnsafe(`SET LOCAL ROLE ${role}`);
-            return tx.$queryRaw`SELECT google_grant_in_use_elsewhere('x', 'x@example.invalid', 't')`;
-          })
-        ).rejects.toThrow(/permission denied/i);
-        const grants = await plain.$queryRaw<Array<{ grantee: string }>>`
-          SELECT grantee FROM information_schema.routine_privileges
-          WHERE routine_name = 'google_grant_in_use_elsewhere' AND privilege_type = 'EXECUTE'`;
-        const who = grants.map((g) => g.grantee);
-        expect(who).toContain('postgres');
-        for (const denied of ['PUBLIC', 'anon', 'authenticated']) expect(who).not.toContain(denied);
-      } finally {
-        await plain.$executeRawUnsafe(`DROP ROLE IF EXISTS ${role}`);
-      }
-    });
-  });
-
-  describe('googleGrantInUse on a real database', () => {
-    const sub = (n: string) => `grant-${n}-${run}`;
-    const addr = (n: string) => `grant-${n}-${run}@example.invalid`;
-    const mailbox = async (
-      n: string,
-      over: Record<string, unknown>,
-      scope: 'USER' | 'TENANT' = 'USER'
-    ) => {
-      let userId: string | null = null;
-      if (scope === 'USER') {
-        userId = `${tenantId}-mb-${++seq}`;
-        await plain.user.create({
-          data: { id: userId, tenantId, email: `${userId}@example.invalid` },
-        });
-      }
-      const disconnected = over.status === 'DISCONNECTED';
-      return plain.emailMailbox.create({
+      const state = 'cal_' + randomBytes(32).toString('base64url');
+      await encrypted.calendarOAuthState.create({
         data: {
           tenantId,
-          scope,
-          userId,
-          kind: 'GMAIL',
-          status: 'ACTIVE',
-          fromAddress: addr(n),
-          accountAddress: addr(n),
-          refreshToken: disconnected ? null : encryptField(tokenOf(n), key),
-          ...over,
+          userId: mine.userId,
+          provider: 'GOOGLE',
+          stateHash: createHash('sha256').update(state).digest('hex'),
+          codeVerifier: 'v'.repeat(43),
+          expiresAt: new Date(Date.now() + 600_000),
         },
       });
-    };
-    const inUse = (n: string, over: Record<string, unknown> = {}) =>
-      googleGrantInUse(plain, tenantId, {
-        providerAccountId: sub(n),
-        accountAddress: addr(n),
-        ...over,
+      const caller = calendarConnectionRouter.createCaller(ctxFor(mine.userId, google));
+
+      const results = await Promise.allSettled([
+        caller.oauthComplete({ provider: 'GOOGLE', code: 'c'.repeat(20), state }),
+        caller.disconnect(),
+      ]);
+
+      // Whatever order they ran in, the user has one calendar row, and it agrees with its credential.
+      const calendars = await plain.calendarConnection.findMany({
+        where: { tenantId, userId: mine.userId },
       });
-
-    it('is false for an account nothing holds, and true for one held by another tenant', async () => {
-      expect(await inUse('free')).toBe(false);
-      await mailbox('elsewhere', { oauthAccountId: sub('elsewhere') }, 'TENANT').then((m) =>
-        plain.emailMailbox.update({ where: { id: m.id }, data: { tenantId: otherTenantId } })
-      );
-      expect(await inUse('elsewhere')).toBe(true);
-    });
-
-    it('sees the company mailbox, and a mailbox in ERROR, by account id', async () => {
-      await mailbox('company', { oauthAccountId: sub('company') }, 'TENANT');
-      await mailbox('errored', { oauthAccountId: sub('errored'), status: 'ERROR' });
-      expect(await inUse('company')).toBe(true);
-      expect(await inUse('errored')).toBe(true);
-    });
-
-    it('sees a mailbox without an account id by address, in any letter case', async () => {
-      await mailbox('noid', { oauthAccountId: null });
-      expect(await inUse('noid')).toBe(true);
-      expect(
-        await googleGrantInUse(plain, tenantId, {
-          providerAccountId: null,
-          accountAddress: addr('noid').toUpperCase(),
-        })
-      ).toBe(true);
-    });
-
-    it('ignores a disconnected mailbox and another account with an id', async () => {
-      await mailbox('gone', { oauthAccountId: sub('gone'), status: 'DISCONNECTED' });
-      await mailbox('other', { oauthAccountId: 'someone-else', accountAddress: addr('gone') });
-      expect(await inUse('gone')).toBe(false);
-    });
-
-    it('sees another live calendar credential, except the one excluded', async () => {
-      const other = await addUser('peer', sub('peer'), addr('peer'));
-      expect(await inUse('peer')).toBe(true);
-      expect(await inUse('peer', { excludeConnectionId: other.credentialId })).toBe(false);
-      await plain.providerConnection.update({
-        where: { id: other.credentialId },
-        data: { status: 'DISCONNECTED', refreshToken: null },
+      expect(calendars).toHaveLength(1);
+      const credential = await plain.providerConnection.findFirstOrThrow({
+        where: { id: calendars[0].connectionId },
       });
-      expect(await inUse('peer')).toBe(false);
-    });
-
-    it('does not revoke when the account cannot be told apart', async () => {
-      expect(
-        await googleGrantInUse(plain, tenantId, { providerAccountId: null, accountAddress: null })
-      ).toBe(true);
-    });
+      if (calendars[0].status === 'DISCONNECTED') {
+        expect(credential).toMatchObject({ status: 'DISCONNECTED', refreshToken: null });
+      } else {
+        expect(credential.status).toBe('ACTIVE');
+        expect(credential.refreshToken).not.toBeNull();
+      }
+      // A loser, if there is one, is told so (CONFLICT or NOT_FOUND), never left half done.
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          expect(String(result.reason)).toMatch(/CONFLICT|just changed|No calendar is connected/i);
+        }
+      }
+      expect(google.revoke).not.toHaveBeenCalled();
+    }
   });
 });

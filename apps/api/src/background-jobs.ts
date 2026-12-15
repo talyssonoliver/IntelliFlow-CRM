@@ -31,7 +31,6 @@ import {
 } from './modules/email/bounce-scheduler';
 import { createBounceReaderDeps, runBounceScan } from './modules/email/bounce-reader';
 import { calendarSyncEnabled, runCalendarSyncTick } from './modules/calendar/google-calendar-sync';
-import { runGrantRevocationTick } from './modules/calendar/google-grant-revocations';
 import { createInboxSyncDeps, runInboxSync } from './modules/email/outlook-inbox-sync';
 import {
   inboxSyncIntervalFromEnv,
@@ -195,8 +194,6 @@ export function startBackgroundJobs({
       } finally {
         // MVP-013: Google Calendar, both ways, in the same tick (it never throws; GOOGLE_CALENDAR_SYNC=off).
         await runWithEgressJob('api.calendarSync', () => runCalendarSyncTick(env, log));
-        // INT-02: Google grants waiting to be given back (only when a marker exists).
-        await runWithEgressJob('api.grantRevocation', () => runGrantRevocationTick(env, log));
       }
     },
   });

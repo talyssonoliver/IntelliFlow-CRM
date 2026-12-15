@@ -108,6 +108,13 @@ describe('the status line and the actions', () => {
     expect(card).toHaveTextContent('disconnecting one leaves the other connected');
   });
 
+  it('says that access is ended in the Google account, since Aurora never revokes the grant', () => {
+    show('ON');
+    expect(screen.getByTestId('google-calendar-connection')).toHaveTextContent(
+      "use your Google account's security settings"
+    );
+  });
+
   it('cannot connect when Google is not set up on this server, and says so', () => {
     show('NOT_CONNECTED', '', { googleAvailable: false });
     expect(screen.getByRole('button', { name: 'Connect Google Calendar' })).toBeDisabled();

@@ -781,27 +781,15 @@ describe('emailMailbox OAuth connect', () => {
   });
 });
 
-/** What was queued to be given back (Google is never called from a request: INT-02 round 10). */
-const queuedGrants = () =>
-  (prismaMock.googleGrantRevocation.create as any).mock.calls.map(([a]: any) => a.data);
-
 const GOOGLE_ACCOUNT = { oauthAccountId: 'sub-1', accountAddress: 'me@gmail.example' };
 
 describe('emailMailbox.disconnect', () => {
-  it('queues an OAuth grant for the job, deletes every secret and marks DISCONNECTED', async () => {
+  it('deletes every secret, marks DISCONNECTED and never revokes a Google grant', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
       smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null, ...GOOGLE_ACCOUNT })
     );
     await expect(member().disconnect({ scope: 'USER' })).resolves.toEqual({ disconnected: true });
     expect(t.oauthClient.revoke).not.toHaveBeenCalled();
-    expect(queuedGrants()).toEqual([
-      {
-        tenantId,
-        providerAccountId: 'sub-1',
-        accountAddress: 'me@gmail.example',
-        refreshToken: secret,
-      },
-    ]);
     expect(prismaMock.emailMailbox.update).toHaveBeenCalledWith({
       where: { id: 'mb1', tenantId, tokenVersion: 0 },
       data: {
@@ -829,7 +817,7 @@ describe('emailMailbox.disconnect', () => {
     expect(prismaMock.emailMailbox.update).toHaveBeenCalled();
   });
 
-  it('clears the secrets before queueing the grant, so a failed clear queues nothing', async () => {
+  it('clears the secrets and never revokes the Google grant', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
       smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null, ...GOOGLE_ACCOUNT })
     );
@@ -838,11 +826,8 @@ describe('emailMailbox.disconnect', () => {
       order.push('clear');
       return smtpRow({ status: 'DISCONNECTED' });
     });
-    (prismaMock.googleGrantRevocation.create as any).mockImplementationOnce(async () => {
-      order.push('queue');
-    });
     await member().disconnect({ scope: 'USER' });
-    expect(order).toEqual(['clear', 'queue']);
+    expect(order).toEqual(['clear']);
     expect(t.oauthClient.revoke).not.toHaveBeenCalled();
   });
 
@@ -864,7 +849,7 @@ describe('emailMailbox.disconnect', () => {
     expect(t.oauthClient.revoke).not.toHaveBeenCalled();
   });
 
-  it('leaves the question of other holders (calendar, other mailboxes, other tenants) to the job', async () => {
+  it('a Google mailbox disconnect never touches the grant the calendar or other tenants share', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
       smtpRow({ kind: 'GMAIL', refreshToken: secret, smtpPassword: null, ...GOOGLE_ACCOUNT })
     );
@@ -872,10 +857,9 @@ describe('emailMailbox.disconnect', () => {
     expect(t.oauthClient.revoke).not.toHaveBeenCalled();
     // Nothing is counted in the request: the job counts, under the grant lock, before it revokes.
     expect(prismaMock.providerConnection.count).not.toHaveBeenCalled();
-    expect(queuedGrants()).toHaveLength(1);
   });
 
-  it('a company (TENANT) Gmail mailbox is queued the same way', async () => {
+  it('a company (TENANT) Gmail mailbox is never revoked either', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
       smtpRow({
         kind: 'GMAIL',
@@ -888,10 +872,9 @@ describe('emailMailbox.disconnect', () => {
     );
     await admin().disconnect({ scope: 'TENANT' });
     expect(t.oauthClient.revoke).not.toHaveBeenCalled();
-    expect(queuedGrants()).toHaveLength(1);
   });
 
-  it('queues by address when the mailbox has no account id, and queues nothing when it has neither', async () => {
+  it('revokes nothing, whether the mailbox has an account id or only an address', async () => {
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
       smtpRow({
         kind: 'GMAIL',
@@ -902,11 +885,8 @@ describe('emailMailbox.disconnect', () => {
       })
     );
     await member().disconnect({ scope: 'USER' });
-    expect(queuedGrants()).toEqual([
-      expect.objectContaining({ providerAccountId: null, accountAddress: 'me@gmail.example' }),
-    ]);
 
-    (prismaMock.googleGrantRevocation.create as any).mockClear();
+    t.oauthClient.revoke.mockClear();
     (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
       smtpRow({
         kind: 'GMAIL',
@@ -1045,11 +1025,10 @@ describe('mailbox connect policy (allowlist and personal mailbox)', () => {
       expect(t.oauthClient.revoke).not.toHaveBeenCalled();
     });
 
-    it('queues the refused token under the account id the sign-in returned', async () => {
+    it('drops the refused token without revoking it', async () => {
       t.oauthClient.accountAddress.mockResolvedValue('someone@gmail.com');
       (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue(savedState(false));
       await expect(complete()).rejects.toBeDefined();
-      expect(queuedGrants()).toEqual([expect.objectContaining({ providerAccountId: 'sub-1' })]);
       expect(t.oauthClient.revoke).not.toHaveBeenCalled();
     });
   });

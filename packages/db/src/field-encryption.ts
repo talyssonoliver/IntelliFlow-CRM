@@ -40,8 +40,6 @@ export const ENCRYPTED_FIELDS: Record<string, readonly string[]> = {
   // INT-01/INT-02 (ADR-090): a provider connection's refresh token and a calendar connect's PKCE verifier.
   ProviderConnection: ['refreshToken'],
   CalendarOAuthState: ['codeVerifier'],
-  // INT-02 (round 10): the token of a Google grant waiting to be given back.
-  GoogleGrantRevocation: ['refreshToken'],
   // PG-199 BYOK: a workspace's own AI provider key.
   TenantAIProviderKey: ['apiKey'],
 };

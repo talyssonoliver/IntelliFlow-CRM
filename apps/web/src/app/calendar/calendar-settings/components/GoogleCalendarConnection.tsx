@@ -156,7 +156,9 @@ export function GoogleCalendarConnection() {
       )}
       <p className="text-xs text-muted-foreground">
         Aurora asks only for your Google identity and your calendar events, never your mail. Your
-        mailbox is separate: disconnecting one leaves the other connected.
+        mailbox is separate: disconnecting one leaves the other connected. Disconnecting deletes the
+        sign-in Aurora stored. To remove its access completely, use your Google account's security
+        settings.
       </p>
     </section>
   );

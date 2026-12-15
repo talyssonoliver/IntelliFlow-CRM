@@ -58,14 +58,7 @@ import { toMailboxDto, type MailboxRowLike } from './email-dto';
 import { requireEncryptionKey } from './encryption-guard';
 import { errorCause } from './mail-sync-report';
 import { hasGoogleCalendar } from './mail-sync-scopes';
-import {
-  lockCalendarUser,
-  assertGrantTokenLive,
-  lockGoogleGrant,
-  hasPendingRevocation,
-  prepareGrantActivation,
-  scheduleGoogleGrantRevocation,
-} from '../calendar/calendar-connection-grant';
+import { lockCalendarUser, assertGrantTokenLive } from '../calendar/calendar-connection-grant';
 import { smtpFailure } from './smtp-check';
 import { type TransportMailbox } from './mailbox-transport';
 import { freshScanState, freshSyncState } from './mailbox-fresh-state';
@@ -151,13 +144,9 @@ async function adoptCalendarGrant(
   const has = await db.calendarConnection.count({ where: { tenantId, userId, mode: 'TWO_WAY' } });
   if (has > 0) return;
   await db.$transaction(async (tx: any) => {
-    // Same locks, same order, as the calendar connect: the user's connects one at a time, then the
-    // account's grant. What was counted above is counted again under the lock.
+    // The same lock as the calendar connect: the user's connects one at a time. What was counted above
+    // is counted again under the lock.
     await lockCalendarUser(tx, tenantId, userId);
-    await lockGoogleGrant(tx, {
-      providerAccountId: grant.subject,
-      accountAddress: grant.address,
-    });
     const again = await tx.calendarConnection.count({
       where: { tenantId, userId, mode: 'TWO_WAY' },
     });
@@ -169,14 +158,6 @@ async function adoptCalendarGrant(
       select: { id: true },
     });
     if (!mailbox) return;
-    // A grant waiting to be given back is never adopted.
-    if (
-      await hasPendingRevocation(tx, {
-        providerAccountId: grant.subject,
-        accountAddress: grant.address,
-      })
-    )
-      return;
     const credential = await tx.providerConnection.create({
       data: {
         tenantId,
@@ -196,29 +177,9 @@ async function adoptCalendarGrant(
   });
 }
 
-/** A just-minted token that was not stored: a Gmail one is queued to be given back (when nothing holds the account). */
-async function giveBackUnlessInUse(
-  ctx: EmailRouterCtx,
-  provider: string,
-  account: {
-    address: string;
-    oauthAccountId: string | null;
-    refreshToken: string;
-    giveBack: () => Promise<void>;
-  }
-): Promise<void> {
-  if (provider !== 'GMAIL') {
-    await account.giveBack().catch(() => undefined);
-    return;
-  }
-  // Never a call to Google from a request: a marker is recorded, and the background job gives the grant
-  // back later if nothing holds it.
-  await scheduleGoogleGrantRevocation(
-    ctx.prismaWithTenant,
-    ctx.tenant.tenantId,
-    { providerAccountId: account.oauthAccountId, accountAddress: account.address },
-    account.refreshToken
-  );
+/** A just-minted token that was not stored is only dropped (Google's revoke is never called). */
+async function giveBackUnlessInUse(account: { giveBack: () => Promise<void> }): Promise<void> {
+  await account.giveBack().catch(() => undefined);
 }
 
 function stateHash(state: string): string {
@@ -242,35 +203,16 @@ async function writeMailbox(
     assertIdentitiesAllowed(owner.tenantId, written as MailboxIdentity);
   }
   try {
-    // A Google mailbox activates a grant: it is stored under the account's grant lock, the one every
-    // revoke takes, so a revoke's check and its revoke never straddle this write. The lock is taken
-    // with whatever identifies the account (its id when Google gave one, always its address), so a
-    // connect without an id is serialised with a revoke too. Under it, Google must still accept the
-    // token: one revoked while this connect waited is never stored as active.
+    // A Google mailbox is checked first: Google must still accept the token (a connect is never stored
+    // with one it refuses). The check is a network call, so it runs before any transaction.
     const google =
       data.kind === 'GMAIL' && data.status === 'ACTIVE' && typeof data.refreshToken === 'string'
         ? data
         : null;
     if (google) {
-      // Google is asked BEFORE the transaction (no network call inside one, whose time limit a slow
-      // refresh would eat); a rate limit or outage is a retryable error and nothing is stored.
       await assertGrantTokenLive(
         emailRuntimeDeps(ctx).transports.oauth('GMAIL'),
         google.refreshToken as string
-      );
-      const account = {
-        providerAccountId: google.oauthAccountId as string | null,
-        accountAddress: google.accountAddress as string | null,
-      };
-      return await ctx.prismaWithTenant.$transaction(
-        async (tx: any) => {
-          await lockGoogleGrant(tx, account);
-          // A revoke that is under way blocks this activation (retryable); one that has not started is
-          // cancelled, because this connect makes the grant in use again.
-          await prepareGrantActivation(tx, account);
-          return persistMailbox(tx, existing, owner, data);
-        },
-        { timeout: 15_000 }
       );
     }
     return await persistMailbox(ctx.prismaWithTenant, existing, owner, data);
@@ -681,7 +623,7 @@ export const emailMailboxRouter = createTRPCRouter({
 
       // A Google grant is shared with the calendar: it is given back only when nothing else in the tenant
       // (a calendar connection or another mailbox) holds a token for the same account.
-      const giveBack = () => giveBackUnlessInUse(c, input.provider, account);
+      const giveBack = () => giveBackUnlessInUse(account);
 
       const existing = await findMailbox(c, saved.scope);
       try {
@@ -803,20 +745,9 @@ export const emailMailboxRouter = createTRPCRouter({
           }
           throw err;
         });
-      // A Gmail grant is returned only when nothing else in the tenant (the calendar, another mailbox of
-      // any scope) holds a token for the same account (INT-02). Unsure (no id, no address): not returned.
-      if (row.kind === 'GMAIL') {
-        // Never a call to Google from a request: a marker is recorded, and the background job gives the
-        // grant back later if no mailbox or calendar connection holds it.
-        await scheduleGoogleGrantRevocation(
-          c.prismaWithTenant,
-          row.tenantId,
-          { providerAccountId: row.oauthAccountId, accountAddress: row.accountAddress },
-          row.refreshToken
-        );
-      } else {
-        await revokeGrant(emailRuntimeDeps(c).transports, row);
-      }
+      // Only our stored token is deleted (above). A Google grant is never revoked: it is shared by mail,
+      // the calendar and every tenant, so the user ends it in their own Google account (#1654).
+      if (row.kind !== 'GMAIL') await revokeGrant(emailRuntimeDeps(c).transports, row);
       auditEmail(c, 'UPDATE', RESOURCE, row.id, { scope: input.scope, disconnected: true });
       return { disconnected: true };
     }),

@@ -23,7 +23,6 @@ export const EXCLUDED_MODELS: Readonly<Record<string, string>> = {
   EmailOAuthState: CREDENTIAL,
   ProviderConnection: `${CREDENTIAL} (OAuth refresh tokens of connected calendars)`,
   CalendarOAuthState: CREDENTIAL,
-  GoogleGrantRevocation: CREDENTIAL,
   CalendarConnection: PLUMBING,
   Session: CREDENTIAL,
   UserMfaSettings: CREDENTIAL,

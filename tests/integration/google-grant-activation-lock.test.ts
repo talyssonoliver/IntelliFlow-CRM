@@ -1,18 +1,17 @@
 /**
- * INT-02 (ADR-090), round 10: Google's revoke is never called from a request or inside a lock. A
- * disconnect records a marker; a background job revokes later, if nothing holds the grant, and a connect
- * that stores a new token for the account clears the marker. A revoke that is under way blocks connects.
+ * INT-02 (ADR-090), round 10: Aurora never revokes a Google grant (owner 15/12/2026, the rule #1654
+ * set for mailboxes). A disconnect only deletes our stored token. A connect checks the token before its
+ * transaction, and an adoption checks that the mailbox it follows still stands.
  *
  * Real Postgres, real advisory locks: the competing revoke runs on its own connection.
  * Skips cleanly when DATABASE_URL is not set.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../packages/db/generated/prisma/client';
 import { fieldEncryptionExtension } from '../../packages/db/src/field-encryption';
 import { emailMailboxRouter } from '../../apps/api/src/modules/email/email-mailbox.router';
-import { processGrantRevocations } from '../../apps/api/src/modules/calendar/google-grant-revocations';
 
 const DB_URL = process.env.DATABASE_URL;
 const describeDb = DB_URL ? describe : describe.skip;
@@ -24,7 +23,7 @@ const SCOPES = [
 ];
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-describeDb('Google grants are given back by a background job, never from a request', () => {
+describeDb('Google grants are never revoked by Aurora', () => {
   const run = randomUUID().slice(0, 8);
   const tenantId = `grantlock-${run}`;
   const otherTenantId = `grantlock2-${run}`;
@@ -193,13 +192,8 @@ describeDb('Google grants are given back by a background job, never from a reque
     });
   });
 
-  beforeEach(async () => {
-    await plain.googleGrantRevocation.deleteMany({ where: { tenantId } });
-  });
-
   afterAll(async () => {
     const ids = [tenantId, otherTenantId];
-    await plain.googleGrantRevocation.deleteMany({ where: { tenantId: { in: ids } } });
     await plain.emailOAuthState.deleteMany({ where: { tenantId: { in: ids } } });
     await plain.emailMailbox.deleteMany({ where: { tenantId: { in: ids } } });
     await plain.calendarConnection.deleteMany({ where: { tenantId: { in: ids } } });
@@ -210,37 +204,10 @@ describeDb('Google grants are given back by a background job, never from a reque
     vi.unstubAllEnvs();
   });
 
-  const marker = (where: object) => plain.googleGrantRevocation.findMany({ where });
-  const secret = (sub: string) => ['mail', 'token', sub].join('-');
-  const clientOf = (google: ReturnType<typeof googleFor>) => ({
-    oauth: () => google,
-    zoho: null,
-  });
-  const job = (google: ReturnType<typeof googleFor>, revokeDeadlineMs?: number) =>
-    processGrantRevocations({
-      prisma: plain,
-      transports: clientOf(google) as never,
-      now: () => new Date(),
-      onlyTenantId: tenantId,
-      revokeDeadlineMs,
-    });
-  const queue = (sub: string, address: string, status = 'PENDING', startedAt?: Date) =>
-    plain.googleGrantRevocation.create({
-      data: {
-        tenantId,
-        providerAccountId: sub,
-        accountAddress: address,
-        refreshToken: secret(sub),
-        status,
-        startedAt,
-      },
-    });
-
-  it('a disconnect records a marker and never calls Google', async () => {
+  it('a mailbox disconnect deletes our token and never calls Google revoke (owner 15/12/2026)', async () => {
     const userId = await addUser();
     const sub = `sub-disc-${run}`;
-    const address = `disc-${run}@example.invalid`;
-    const google = googleFor(sub, address);
+    const google = googleFor(sub, `disc-${run}@example.invalid`);
     await connectMailbox(userId, google, encrypted);
 
     await emailMailboxRouter
@@ -248,99 +215,36 @@ describeDb('Google grants are given back by a background job, never from a reque
       .disconnect({ scope: 'USER' });
 
     expect(google.revoke).not.toHaveBeenCalled();
-    const rows = await marker({ tenantId, accountAddress: address });
+    const row = await plain.emailMailbox.findFirstOrThrow({ where: { tenantId, userId } });
+    expect(row).toMatchObject({ status: 'DISCONNECTED', refreshToken: null });
+  });
+
+  it('a refused connect drops its token without revoking it', async () => {
+    const userId = await addUser();
+    const sub = `sub-refused-${run}`;
+    const google = googleFor(sub, `refused-${run}@example.invalid`, undefined, {
+      failWith: Object.assign(new Error('invalid_grant'), { code: 'TOKEN_REVOKED' }),
+    });
+
+    await expect(connectMailbox(userId, google, encrypted)).rejects.toThrow(/AUTH_FAILED/);
+
+    expect(google.revoke).not.toHaveBeenCalled();
+  });
+
+  it('two connects of the same account racing leave one active mailbox', async () => {
+    const userId = await addUser();
+    const sub = `sub-race-${run}`;
+    const address = `race-${run}@example.invalid`;
+
+    const results = await Promise.allSettled([
+      connectMailbox(userId, googleFor(sub, address), encrypted),
+      connectMailbox(userId, googleFor(sub, address), encrypted),
+    ]);
+
+    expect(results.some((r) => r.status === 'fulfilled')).toBe(true);
+    const rows = await plain.emailMailbox.findMany({ where: { tenantId, userId } });
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ providerAccountId: sub, status: 'PENDING' });
-    expect(rows[0].requestedAt).toBeInstanceOf(Date);
-  });
-
-  it('the job revokes a grant nothing holds, then clears the marker', async () => {
-    const sub = `sub-job-${run}`;
-    const google = googleFor(sub, `job-${run}@example.invalid`);
-    await queue(sub, `job-${run}@example.invalid`);
-
-    const report = await job(google);
-
-    expect(google.revoke).toHaveBeenCalledTimes(1);
-    expect(google.revoke).toHaveBeenCalledWith(secret(sub));
-    expect(report).toMatchObject({ revoked: 1, cleared: 0 });
-    expect(await marker({ providerAccountId: sub })).toHaveLength(0);
-  });
-
-  it('the job clears the marker without revoking when a connection holds the grant', async () => {
-    const userId = await addUser();
-    const sub = `sub-held-${run}`;
-    const address = `held-${run}@example.invalid`;
-    const google = googleFor(sub, address);
-    await connectMailbox(userId, google, encrypted);
-    await queue(sub, address);
-
-    const report = await job(google);
-
-    expect(google.revoke).not.toHaveBeenCalled();
-    expect(report).toMatchObject({ revoked: 0, cleared: 1 });
-    expect(await marker({ providerAccountId: sub })).toHaveLength(0);
-  });
-
-  it('a reconnect between the disconnect and the job clears the marker, so nothing is revoked', async () => {
-    const userId = await addUser();
-    const sub = `sub-back-${run}`;
-    const address = `back-${run}@example.invalid`;
-    const google = googleFor(sub, address);
-    await queue(sub, address);
-
-    await connectMailbox(userId, google, encrypted);
-
-    expect(await marker({ providerAccountId: sub })).toHaveLength(0);
-    await job(google);
-    expect(google.revoke).not.toHaveBeenCalled();
-    expect(await plain.emailMailbox.count({ where: { tenantId, userId, status: 'ACTIVE' } })).toBe(
-      1
-    );
-  });
-
-  it('HIGH revoke-outlives-grant-lock: a connect cannot store a token while a revoke is still in flight', async () => {
-    const userId = await addUser();
-    const sub = `sub-fly-${run}`;
-    const address = `fly-${run}@example.invalid`;
-    let release: () => void = () => undefined;
-    const google = googleFor(sub, address);
-    google.revoke.mockImplementation(
-      () => new Promise<void>((resolve) => (release = () => resolve()))
-    );
-    await queue(sub, address);
-
-    // The job's deadline passes while Google has not answered.
-    const report = await job(google, 50);
-    expect(report.unresolved).toBe(1);
-    expect((await marker({ providerAccountId: sub }))[0].status).toBe('REVOKING');
-
-    // Between the deadline and the end of the call, no active credential can be stored.
-    await expect(connectMailbox(userId, googleFor(sub, address), encrypted)).rejects.toThrow(
-      /TEMPORARY/
-    );
-    expect(await plain.emailMailbox.count({ where: { tenantId, userId } })).toBe(0);
-
-    // The call ends: the marker goes, and the connect is accepted again.
-    release();
-    await pause(300);
-    // (The refused connect queued its own marker for the token it was given; that one is only waiting.)
-    expect(await marker({ providerAccountId: sub, status: 'REVOKING' })).toHaveLength(0);
-    await connectMailbox(userId, googleFor(sub, address), encrypted);
-    expect(await plain.emailMailbox.count({ where: { tenantId, userId, status: 'ACTIVE' } })).toBe(
-      1
-    );
-  });
-
-  it('a revoke that was sent long ago and never reported does not block connects for ever', async () => {
-    const userId = await addUser();
-    const sub = `sub-stale-${run}`;
-    const address = `stale-${run}@example.invalid`;
-    await queue(sub, address, 'REVOKING', new Date(Date.now() - 3_600_000));
-
-    await connectMailbox(userId, googleFor(sub, address), encrypted);
-
-    expect(await marker({ providerAccountId: sub })).toHaveLength(0);
+    expect(rows[0]).toMatchObject({ status: 'ACTIVE' });
   });
 
   it('MEDIUM google-refresh-expires-connect-transaction: a slow valid refresh does not fail the connect', async () => {
@@ -374,7 +278,7 @@ describeDb('Google grants are given back by a background job, never from a reque
     expect(await plain.emailMailbox.count({ where: { tenantId, userId } })).toBe(0);
   });
 
-  /** Runs `before` once, just ahead of the second transaction (the calendar adoption's). */
+  /** Runs `before` once, just ahead of the first transaction (the calendar adoption's). */
   function gap(before: () => Promise<void>) {
     let calls = 0;
     return new Proxy(encrypted, {
@@ -382,7 +286,7 @@ describeDb('Google grants are given back by a background job, never from a reque
         if (prop === '$transaction') {
           return async (fn: (tx: unknown) => Promise<unknown>, options?: unknown) => {
             calls += 1;
-            if (calls === 2) await before();
+            if (calls === 1) await before();
             return (target.$transaction as any)(fn, options);
           };
         }
@@ -409,18 +313,7 @@ describeDb('Google grants are given back by a background job, never from a reque
     expect(await plain.providerConnection.count({ where: { tenantId, userId } })).toBe(0);
   });
 
-  it('MEDIUM revoked-grant-adopted: a grant with a pending revoke is not adopted', async () => {
-    const userId = await addUser();
-    const sub = `sub-adopt2-${run}`;
-    const address = `adopt2-${run}@example.invalid`;
-    const db = gap(async () => void (await queue(sub, address)));
-
-    await connectMailbox(userId, googleFor(sub, address), db);
-
-    expect(await plain.calendarConnection.count({ where: { tenantId, userId } })).toBe(0);
-  });
-
-  it('a grant that is not pending and whose mailbox stands is adopted as before', async () => {
+  it('a grant whose mailbox stands is adopted as before', async () => {
     const userId = await addUser();
     const sub = `sub-adopt3-${run}`;
     const address = `adopt3-${run}@example.invalid`;

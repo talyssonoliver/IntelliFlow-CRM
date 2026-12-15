@@ -211,7 +211,7 @@ describe('disconnecting mail and the calendar grant (INT-02)', () => {
     (prismaMock.emailMailbox.update as any).mockResolvedValue(gmailRow());
   });
 
-  it('leaves what the calendar still uses to the job: nothing is revoked here', async () => {
+  it('keeps the Google grant when the calendar still uses it', async () => {
     (prismaMock.providerConnection.count as any).mockResolvedValue(1);
 
     await caller().disconnect({ scope: 'USER' });
@@ -222,14 +222,11 @@ describe('disconnecting mail and the calendar grant (INT-02)', () => {
     );
   });
 
-  it('queues the Google grant for the job, which checks what else uses it', async () => {
+  it('never revokes the Google grant at Google: the user ends it in their Google account', async () => {
     (prismaMock.providerConnection.count as any).mockResolvedValue(0);
 
     await caller().disconnect({ scope: 'USER' });
 
     expect(google.revoke).not.toHaveBeenCalled();
-    expect(
-      (prismaMock.googleGrantRevocation.create as any).mock.calls.map(([a]: any) => a.data)
-    ).toEqual([expect.objectContaining({ refreshToken: REFRESH })]);
   });
 });

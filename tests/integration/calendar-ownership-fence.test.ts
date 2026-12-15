@@ -733,7 +733,6 @@ describeDb(
           ...(console.warn as any).mock.calls,
           ...(console.error as any).mock.calls,
         ]);
-        expect(logged).toContain(mine.credentialId);
         expect(logged).not.toContain(mine.token);
       });
 
