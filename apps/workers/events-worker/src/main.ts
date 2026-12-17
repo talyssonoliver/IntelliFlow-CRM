@@ -786,8 +786,19 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
             paidAt: Date | null;
             stripeInvoiceId: string | null;
             hostedInvoiceUrl: string | null;
+            authorisedAt: Date | null;
+            authorisedAmountCents: number | null;
+            authorisedCurrency: string | null;
+            authorisedCustomerEmail: string | null;
+            authorisedCustomerId: string | null;
           }>
         >;
+        recordAuthorisedCustomer(args: {
+          opportunityId: string;
+          tenantId: string;
+          email: string;
+          customerId: string;
+        }): Promise<void>;
         setStripeInvoiceId(args: {
           opportunityId: string;
           tenantId: string;

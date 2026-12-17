@@ -245,4 +245,26 @@ describe('deposit matching on a paid invoice (LAOS WP-W1-05)', () => {
     expect(prisma.dealRelease.upsert).toHaveBeenCalled();
     expect(eventTypes()).toEqual([]);
   });
+
+  describe('recordAuthorisedCustomer', () => {
+    it('fills only the authorisations still waiting for that email', async () => {
+      (mockPrisma.setupInstalment.updateMany as any).mockResolvedValue({ count: 2 });
+      await new PrismaSetupInstalmentRepository(mockPrisma).recordAuthorisedCustomer({
+        opportunityId: OPP,
+        tenantId: TENANT,
+        email: 'client@example.invalid',
+        customerId: 'cus_1',
+      });
+
+      expect(mockPrisma.setupInstalment.updateMany).toHaveBeenCalledWith({
+        where: {
+          opportunityId: OPP,
+          tenantId: TENANT,
+          authorisedCustomerEmail: 'client@example.invalid',
+          authorisedCustomerId: null,
+        },
+        data: { authorisedCustomerId: 'cus_1' },
+      });
+    });
+  });
 });

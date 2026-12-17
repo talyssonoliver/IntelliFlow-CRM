@@ -43,6 +43,11 @@ export class InMemorySetupInstalmentRepository implements SetupInstalmentReposit
         paidAt: null,
         stripeInvoiceId: null,
         hostedInvoiceUrl: null,
+        authorisedAt: null,
+        authorisedAmountCents: null,
+        authorisedCurrency: null,
+        authorisedCustomerEmail: null,
+        authorisedCustomerId: null,
       });
     }
   }
@@ -71,6 +76,24 @@ export class InMemorySetupInstalmentRepository implements SetupInstalmentReposit
     if (row) {
       row.stripeInvoiceId = args.stripeInvoiceId;
       if (args.hostedInvoiceUrl !== undefined) row.hostedInvoiceUrl = args.hostedInvoiceUrl;
+    }
+  }
+
+  async recordAuthorisedCustomer(args: {
+    opportunityId: string;
+    tenantId: string;
+    email: string;
+    customerId: string;
+  }): Promise<void> {
+    for (const row of this.store) {
+      if (
+        row.opportunityId === args.opportunityId &&
+        row.tenantId === args.tenantId &&
+        row.authorisedCustomerEmail === args.email &&
+        row.authorisedCustomerId === null
+      ) {
+        row.authorisedCustomerId = args.customerId;
+      }
     }
   }
 

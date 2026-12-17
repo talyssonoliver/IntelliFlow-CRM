@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-14T20:30:09.628Z",
+  "timestamp": "2026-12-17T16:27:35.784Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1546,7 +1546,7 @@
   },
   "database_inventory": {
     "total_tables": 230,
-    "total_fields": 3447,
+    "total_fields": 3453,
     "total_indexes": 1002,
     "total_relations": 341,
     "tables_with_embeddings": 4,
@@ -1744,6 +1744,13 @@
       {
         "name": "AutoResponseDraft",
         "fields": 23,
+        "indexes": 6,
+        "relations": 2,
+        "hasEmbedding": false
+      },
+      {
+        "name": "SetupInstalment",
+        "fields": 21,
         "indexes": 6,
         "relations": 2,
         "hasEmbedding": false
@@ -1984,13 +1991,6 @@
         "fields": 15,
         "indexes": 3,
         "relations": 1,
-        "hasEmbedding": false
-      },
-      {
-        "name": "SetupInstalment",
-        "fields": 15,
-        "indexes": 6,
-        "relations": 2,
         "hasEmbedding": false
       },
       {
@@ -3531,8 +3531,8 @@
     "total_schemas": 707,
     "by_complexity": {
       "complex": 39,
-      "moderate": 28,
-      "simple": 10
+      "moderate": 29,
+      "simple": 9
     },
     "validators": [
       {
@@ -3905,7 +3905,7 @@
         "name": "deal-release",
         "file": "deal-release.ts",
         "schemas": 2,
-        "complexity": "simple"
+        "complexity": "moderate"
       },
       {
         "name": "mailbox-fields",

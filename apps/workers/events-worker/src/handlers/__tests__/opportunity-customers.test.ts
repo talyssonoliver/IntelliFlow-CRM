@@ -16,7 +16,6 @@ describe('createPrismaOpportunityCustomers.getLink', () => {
     const { prisma, findFirst } = makePrisma({
       stripeCustomerId: 'cus_opp',
       name: 'Opp name',
-      owner: { stripeCustomerId: 'cus_owner' },
       contact: { email: 'a@b.co' },
       account: { name: 'Acme Ltd' },
     });
@@ -25,7 +24,6 @@ describe('createPrismaOpportunityCustomers.getLink', () => {
     expect(findFirst.mock.calls[0][0].where).toEqual({ id: 'opp_1', tenantId: 'ten_1' });
     expect(link).toEqual({
       stripeCustomerId: 'cus_opp',
-      ownerStripeCustomerId: 'cus_owner',
       email: 'a@b.co',
       name: 'Acme Ltd',
     });
@@ -35,14 +33,12 @@ describe('createPrismaOpportunityCustomers.getLink', () => {
     const { prisma } = makePrisma({
       stripeCustomerId: null,
       name: 'Solo Opp',
-      owner: null,
       contact: null,
       account: null,
     });
     const link = await createPrismaOpportunityCustomers(prisma).getLink('opp_2', 'ten_1');
     expect(link).toEqual({
       stripeCustomerId: null,
-      ownerStripeCustomerId: null,
       email: null,
       name: 'Solo Opp',
     });

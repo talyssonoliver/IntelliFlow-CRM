@@ -22,9 +22,19 @@ function makeInstalment(
     status: 'due' | 'paid' | 'overdue';
     dueAt: Date | null;
     stripeInvoiceId: string | null;
+    authorisedAt: Date | null;
+    authorisedAmountCents: number | null;
+    authorisedCurrency: string | null;
+    authorisedCustomerEmail: string | null;
+    authorisedCustomerId: string | null;
   }> = {}
 ) {
   return {
+    authorisedAt: NOW,
+    authorisedAmountCents: over.amountCents ?? 16700,
+    authorisedCurrency: over.currency ?? 'GBP',
+    authorisedCustomerEmail: 'a@b.co',
+    authorisedCustomerId: 'cus_opp',
     n: 1,
     amountCents: 16700,
     currency: 'GBP',
@@ -44,9 +54,11 @@ function makeDeps(
 ): SetupFeeInvoicingDeps & {
   _setInvoice: ReturnType<typeof vi.fn>;
   _setCustomer: ReturnType<typeof vi.fn>;
+  _recordCustomer: ReturnType<typeof vi.fn>;
 } {
   const setInvoice = vi.fn(async () => {});
   const setCustomer = vi.fn(async () => {});
+  const recordCustomer = vi.fn(async () => {});
   let invoiceSeq = 0;
   const billing: SetupFeeInvoicingDeps['billing'] = {
     createCustomer: vi.fn(async () => ok({ id: 'cus_new' })),
@@ -59,13 +71,13 @@ function makeDeps(
     instalments: {
       findByOpportunity: vi.fn(async () => over.instalmentRows ?? [makeInstalment()]),
       setStripeInvoiceId: setInvoice,
+      recordAuthorisedCustomer: recordCustomer,
     },
     customers: {
       getLink: vi.fn(async () =>
         over.link === undefined
           ? {
               stripeCustomerId: 'cus_opp',
-              ownerStripeCustomerId: null,
               email: 'a@b.co',
               name: 'Acme',
             }
@@ -78,6 +90,7 @@ function makeDeps(
     now: () => NOW,
     _setInvoice: setInvoice,
     _setCustomer: setCustomer,
+    _recordCustomer: recordCustomer,
   };
 }
 
@@ -123,46 +136,103 @@ describe('invoiceSetupInstalments', () => {
     );
   });
 
-  it('uses Opportunity.stripeCustomerId directly (no create, no owner)', async () => {
+  it('uses the authorised customer (no create)', async () => {
     const deps = makeDeps();
-    await invoiceSetupInstalments(deps, ARGS);
+
+    await invoiceSetupInstalments(deps, { opportunityId: 'opp_1', tenantId: 't_1' });
+
     expect(deps.billing.createCustomer).not.toHaveBeenCalled();
     expect(deps._setCustomer).not.toHaveBeenCalled();
-    expect(deps.billing.createInvoiceItem).toHaveBeenCalledWith(
+    expect(deps.billing.createInvoice).toHaveBeenCalledWith(
       expect.objectContaining({ customerId: 'cus_opp' })
     );
   });
 
-  it('falls back to the owner customer and stamps it onto the opportunity', async () => {
+  it('setup-fee-invoicing.requires-owner-authorisation-record', async () => {
+    const unauthorised = [
+      { authorisedAt: null, authorisedAmountCents: null, authorisedCurrency: null },
+      { authorisedAmountCents: 100 },
+      { authorisedCurrency: 'USD' },
+    ];
+    for (const over of unauthorised) {
+      const deps = makeDeps({ instalmentRows: [makeInstalment(over)] });
+
+      const r = await invoiceSetupInstalments(deps, { opportunityId: 'opp_1', tenantId: 't_1' });
+
+      expect(r).toEqual({ invoiced: 0 });
+      expect(deps.billing.createCustomer).not.toHaveBeenCalled();
+      expect(deps.billing.createInvoiceItem).not.toHaveBeenCalled();
+      expect(deps.billing.createInvoice).not.toHaveBeenCalled();
+    }
+  });
+
+  it('setup-fee-invoicing.no-deal-owner-customer-fallback', async () => {
+    // A deal owner with their own Stripe customer is not even read.
+    const link = {
+      stripeCustomerId: null,
+      ownerStripeCustomerId: 'cus_owner',
+      email: 'A@B.co ',
+      name: 'Acme',
+    } as OpportunityCustomerLink;
     const deps = makeDeps({
-      link: {
-        stripeCustomerId: null,
-        ownerStripeCustomerId: 'cus_owner',
-        email: 'a@b.co',
-        name: 'Acme',
-      },
+      link,
+      instalmentRows: [makeInstalment({ authorisedCustomerId: null })],
     });
-    await invoiceSetupInstalments(deps, ARGS);
-    expect(deps.billing.createCustomer).not.toHaveBeenCalled();
-    expect(deps._setCustomer).toHaveBeenCalledWith('opp_1', 'cus_owner');
+
+    await invoiceSetupInstalments(deps, { opportunityId: 'opp_1', tenantId: 't_1' });
+
+    expect(deps.billing.createCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'a@b.co' })
+    );
+    expect(deps._recordCustomer).toHaveBeenCalledWith({
+      opportunityId: 'opp_1',
+      tenantId: 't_1',
+      email: 'a@b.co',
+      customerId: 'cus_new',
+    });
+    expect(deps._setCustomer).toHaveBeenCalledWith('opp_1', 'cus_new');
     expect(deps.billing.createInvoice).toHaveBeenCalledWith(
-      expect.objectContaining({ customerId: 'cus_owner', collectionMethod: 'send_invoice' })
+      expect.objectContaining({ customerId: 'cus_new' })
     );
   });
 
-  it('creates a customer when neither opportunity nor owner has one, then stamps it', async () => {
-    const deps = makeDeps({
-      link: { stripeCustomerId: null, ownerStripeCustomerId: null, email: 'a@b.co', name: 'Acme' },
-    });
-    await invoiceSetupInstalments(deps, ARGS);
-    expect(deps.billing.createCustomer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        email: 'a@b.co',
-        name: 'Acme',
-        metadata: { opportunityId: 'opp_1' },
-      })
-    );
-    expect(deps._setCustomer).toHaveBeenCalledWith('opp_1', 'cus_new');
+  it('refuses a client that changed since authorisation', async () => {
+    const cases = [
+      // another Stripe customer now on the deal
+      { link: { stripeCustomerId: 'cus_other', email: 'a@b.co', name: 'Acme' }, over: {} },
+      // authorised by email, but the contact email changed
+      {
+        link: { stripeCustomerId: null, email: 'new@b.co', name: 'Acme' },
+        over: { authorisedCustomerId: null },
+      },
+      // authorised by email, but a customer appeared on the deal from elsewhere
+      {
+        link: { stripeCustomerId: 'cus_other', email: 'a@b.co', name: 'Acme' },
+        over: { authorisedCustomerId: null },
+      },
+    ];
+    for (const c of cases) {
+      const deps = makeDeps({ link: c.link, instalmentRows: [makeInstalment(c.over)] });
+
+      const r = await invoiceSetupInstalments(deps, { opportunityId: 'opp_1', tenantId: 't_1' });
+
+      expect(r).toEqual({ invoiced: 0 });
+      expect(deps.billing.createCustomer).not.toHaveBeenCalled();
+      expect(deps.billing.createInvoice).not.toHaveBeenCalled();
+      expect(deps.logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'invoice_customer_mismatch' }),
+        expect.any(String)
+      );
+    }
+  });
+
+  it('restores the authorised customer onto a deal that lost it', async () => {
+    const deps = makeDeps({ link: { stripeCustomerId: null, email: null, name: 'Acme' } });
+
+    await invoiceSetupInstalments(deps, { opportunityId: 'opp_1', tenantId: 't_1' });
+
+    expect(deps.billing.createCustomer).not.toHaveBeenCalled();
+    expect(deps._setCustomer).toHaveBeenCalledWith('opp_1', 'cus_opp');
   });
 
   it('is idempotent: skips PAID and already-invoiced instalments', async () => {
@@ -194,7 +264,8 @@ describe('invoiceSetupInstalments', () => {
 
   it('customer creation failure → invoices nothing, never throws', async () => {
     const deps = makeDeps({
-      link: { stripeCustomerId: null, ownerStripeCustomerId: null, email: null, name: 'Acme' },
+      instalmentRows: [makeInstalment({ authorisedCustomerId: null })],
+      link: { stripeCustomerId: null, email: 'a@b.co', name: 'Acme' },
       billing: { createCustomer: vi.fn(async () => fail('stripe down')) },
     });
     const res = await invoiceSetupInstalments(deps, ARGS);
@@ -248,5 +319,20 @@ describe('invoiceSetupInstalments, deposit only', () => {
     expect(deps.instalments.setStripeInvoiceId).toHaveBeenCalledWith(
       expect.objectContaining({ n: 1 })
     );
+  });
+});
+
+describe('invoiceSetupInstalments, several instalments authorised before a customer exists', () => {
+  it('invoices them all against the one customer it creates', async () => {
+    const byEmail = { authorisedCustomerId: null, authorisedCustomerEmail: 'a@b.co' };
+    const deps = makeDeps({
+      instalmentRows: [1, 2, 3].map((n) => makeInstalment({ n, ...byEmail })),
+      link: { stripeCustomerId: null, email: 'a@b.co', name: 'Acme' },
+    });
+
+    const res = await invoiceSetupInstalments(deps, { opportunityId: 'opp_1', tenantId: 't_1' });
+
+    expect(res).toEqual({ invoiced: 3 });
+    expect(deps.billing.createCustomer).toHaveBeenCalledTimes(1);
   });
 });

@@ -41,6 +41,21 @@ export const dealReleaseRecordSchema = z
   .strict()
   .refine((v) => Object.keys(v).some((k) => k !== 'opportunityId'), 'Nothing to record');
 
+/**
+ * One setup-fee invoice authorisation. Amount, currency and client (contact email and Stripe
+ * customer, null when there is none) are what the owner saw: any difference refuses it.
+ */
+export const setupInvoiceAuthorisationSchema = z
+  .object({
+    opportunityId: z.string().min(1),
+    n: z.number().int().positive(),
+    amountCents: z.number().int().positive(),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    customerEmail: z.string().max(320).nullable(),
+    stripeCustomerId: z.string().min(1).nullable(),
+  })
+  .strict();
+
 export const dealReleaseStartUnpaidSchema = z
   .object({ opportunityId: z.string().min(1), approvalId: reference })
   .strict();

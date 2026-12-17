@@ -127,6 +127,22 @@ describe('processStripeWebhook', () => {
         dueAt: null,
         paidAt: null,
         hostedInvoiceUrl: 'https://invoice.stripe.com/i/in_43',
+        stripeInvoiceId: 'in_43',
+        authorisedAt: new Date(),
+        authorisedAmountCents: 16700,
+        authorisedCurrency: 'GBP',
+      },
+      {
+        // not authorised: must not reach the portal
+        n: 3,
+        amountCents: 16700,
+        currency: 'GBP',
+        status: 'due',
+        dueAt: null,
+        paidAt: null,
+        hostedInvoiceUrl: null,
+        stripeInvoiceId: null,
+        authorisedAt: null,
       },
     ]);
     const { deps } = makeDeps({
@@ -141,6 +157,7 @@ describe('processStripeWebhook', () => {
     );
     expect(res.statusCode).toBe(200);
     expect(findByOpportunity).toHaveBeenCalledWith('opp_1', 'ten_1');
+    expect(pushDelivery.mock.calls[0][0].setupInstalments).toHaveLength(2);
     // The paid instalment carries NO payment URL (contract: null once paid);
     // a still-due instalment keeps its hosted invoice URL.
     expect(pushDelivery).toHaveBeenCalledWith(

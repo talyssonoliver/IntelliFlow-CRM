@@ -32,8 +32,49 @@ export interface SetupInstalmentSpec {
   dueAt: Date;
 }
 
+/**
+ * The owner's authorisation of one instalment invoice (RUL-018 D3): the amount and the client it
+ * was given for. An invoice is only raised, and only shown as due, against this record.
+ */
+export interface SetupInstalmentAuthorisation {
+  authorisedAt: Date | null;
+  authorisedAmountCents: number | null;
+  authorisedCurrency: string | null;
+  /** Lower-cased contact email at authorisation time. */
+  authorisedCustomerEmail: string | null;
+  /** Stripe customer; null until one exists for that email. */
+  authorisedCustomerId: string | null;
+}
+
+/** True when the authorisation still covers the instalment's amount and currency. */
+export function isSetupInstalmentAuthorised(
+  i: Pick<
+    SetupInstalmentAuthorisation,
+    'authorisedAt' | 'authorisedAmountCents' | 'authorisedCurrency'
+  > & { amountCents: number; currency: string }
+): boolean {
+  return (
+    i.authorisedAt != null &&
+    i.authorisedAmountCents === i.amountCents &&
+    i.authorisedCurrency === i.currency
+  );
+}
+
+/**
+ * May this instalment be sent to the client portal? A `due` one only once its invoice is
+ * authorised and finalised: the portal emails the client about every `due` row it receives.
+ */
+export function isSetupInstalmentPortalVisible(
+  i: Parameters<typeof isSetupInstalmentAuthorised>[0] & {
+    status: SetupInstalmentStatus;
+    stripeInvoiceId: string | null;
+  }
+): boolean {
+  return i.status === 'paid' || (isSetupInstalmentAuthorised(i) && i.stripeInvoiceId != null);
+}
+
 /** A persisted instalment as read back from the store. */
-export interface SetupInstalmentRecord {
+export interface SetupInstalmentRecord extends SetupInstalmentAuthorisation {
   n: number;
   amountCents: number;
   currency: string;
@@ -135,6 +176,16 @@ export interface SetupInstalmentRepository {
     n: number;
     stripeInvoiceId: string;
     hostedInvoiceUrl?: string | null;
+  }): Promise<void>;
+
+  /**
+   * Fill the Stripe customer on this deal's authorisations given for `email` before one existed.
+   */
+  recordAuthorisedCustomer(args: {
+    opportunityId: string;
+    tenantId: string;
+    email: string;
+    customerId: string;
   }): Promise<void>;
 
   /**

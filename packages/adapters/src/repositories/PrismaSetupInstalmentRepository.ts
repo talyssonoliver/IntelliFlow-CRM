@@ -76,6 +76,11 @@ export class PrismaSetupInstalmentRepository implements SetupInstalmentRepositor
       paidAt: row.paidAt,
       stripeInvoiceId: row.stripeInvoiceId,
       hostedInvoiceUrl: row.hostedInvoiceUrl,
+      authorisedAt: row.authorisedAt,
+      authorisedAmountCents: row.authorisedAmountCents,
+      authorisedCurrency: row.authorisedCurrency,
+      authorisedCustomerEmail: row.authorisedCustomerEmail,
+      authorisedCustomerId: row.authorisedCustomerId,
     }));
   }
 
@@ -95,6 +100,23 @@ export class PrismaSetupInstalmentRepository implements SetupInstalmentRepositor
         stripeInvoiceId: args.stripeInvoiceId,
         ...(args.hostedInvoiceUrl !== undefined ? { hostedInvoiceUrl: args.hostedInvoiceUrl } : {}),
       },
+    });
+  }
+
+  async recordAuthorisedCustomer(args: {
+    opportunityId: string;
+    tenantId: string;
+    email: string;
+    customerId: string;
+  }): Promise<void> {
+    await this.prisma.setupInstalment.updateMany({
+      where: {
+        opportunityId: args.opportunityId,
+        tenantId: args.tenantId,
+        authorisedCustomerEmail: args.email,
+        authorisedCustomerId: null,
+      },
+      data: { authorisedCustomerId: args.customerId },
     });
   }
 

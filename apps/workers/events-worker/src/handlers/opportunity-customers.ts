@@ -15,14 +15,12 @@ export interface OpportunityCustomersPrisma {
       select: {
         stripeCustomerId: true;
         name: true;
-        owner: { select: { stripeCustomerId: true } };
         contact: { select: { email: true } };
         account: { select: { name: true } };
       };
     }): Promise<{
       stripeCustomerId: string | null;
       name: string;
-      owner: { stripeCustomerId: string | null } | null;
       contact: { email: string | null } | null;
       account: { name: string } | null;
     } | null>;
@@ -32,7 +30,6 @@ export interface OpportunityCustomersPrisma {
 
 export interface OpportunityCustomerLinkRow {
   stripeCustomerId: string | null;
-  ownerStripeCustomerId: string | null;
   email: string | null;
   name: string;
 }
@@ -48,7 +45,6 @@ export function createPrismaOpportunityCustomers(prisma: OpportunityCustomersPri
         select: {
           stripeCustomerId: true,
           name: true,
-          owner: { select: { stripeCustomerId: true } },
           contact: { select: { email: true } },
           account: { select: { name: true } },
         },
@@ -56,7 +52,6 @@ export function createPrismaOpportunityCustomers(prisma: OpportunityCustomersPri
       if (!o) return null;
       return {
         stripeCustomerId: o.stripeCustomerId,
-        ownerStripeCustomerId: o.owner?.stripeCustomerId ?? null,
         email: o.contact?.email ?? null,
         name: o.account?.name ?? o.name,
       };
