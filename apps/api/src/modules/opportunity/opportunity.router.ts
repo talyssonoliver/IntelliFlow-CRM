@@ -31,6 +31,7 @@ import {
   bulkDeleteDealsSchema,
 } from '@intelliflow/validators/opportunity';
 import { executeMoveStage } from './move-stage';
+import { queueSurveyForWonDeal, type SurveyDb } from '../feedback/survey-service';
 import {
   performDealReassign,
   emitDealReassignSideEffects,
@@ -38,11 +39,19 @@ import {
 } from './deal-reassign';
 import { OPPORTUNITY_STAGES } from '@intelliflow/domain';
 import { mapOpportunityToResponse } from '../../shared/mappers';
-import { calculateForecastAccuracy } from '../../shared/forecast-algorithm';
 import { type Context } from '../../context';
 import { getTenantContext, createTenantWhereClause } from '../../security/tenant-context';
 import { createNotification } from '../notifications/notifications.router';
 import { getAuditLogger } from '../../security/audit-logger';
+import { RBACService } from '../../security/rbac';
+import type { RoleName } from '../../security/types';
+import { recordForecastAdjustmentSchema } from '@intelliflow/validators';
+import { forecastPeriodKey } from '@intelliflow/domain';
+import {
+  loadPeriodForecasts,
+  loadTrackedAccuracy,
+  resolveAdjustablePeriod,
+} from './forecast-tracking';
 import { recordStageMove } from './stage-move-record';
 import {
   loadDealAutomation,
@@ -588,6 +597,25 @@ export function buildWinRateTrend(
 /** dealForecast input: the opportunity's record id (a cuid). */
 const dealForecastInputSchema = z.object({ id: recordIdSchema });
 
+/**
+ * MVP-012: queues the NPS survey for deals that just moved into CLOSED_WON, whichever mutation
+ * moved them (moveStage, update, bulkUpdateStage). One deal at a time in the background, so two
+ * deals of one contact cannot both pass the 30-day throttle, and it never delays or fails the call.
+ */
+function queueSurveysForWonDeals(ctx: Context, tenantId: string, ids: string[]): void {
+  if (ids.length === 0) return;
+  (async () => {
+    for (const id of ids) {
+      await queueSurveyForWonDeal(
+        ctx.prismaWithTenant as unknown as SurveyDb,
+        ctx.adapters?.notificationService,
+        tenantId,
+        id
+      );
+    }
+  })().catch((err) => console.error('[opportunity.router] Survey queue failed:', err));
+}
+
 export const opportunityRouter = createTRPCRouter({
   /**
    * Create a new opportunity
@@ -955,6 +983,11 @@ export const opportunityRouter = createTRPCRouter({
       );
     }
 
+    // MVP-012: an edit that wins the deal queues the survey, as the stage move does.
+    if (before && before.stage !== 'CLOSED_WON' && result.value.stage === 'CLOSED_WON') {
+      queueSurveysForWonDeals(ctx, typedCtx.tenant.tenantId, [id]);
+    }
+
     // IFC-281: Fire-and-forget audit logging
     const auditLogger = getAuditLogger(ctx.prisma);
     auditLogger
@@ -1158,6 +1191,11 @@ export const opportunityRouter = createTRPCRouter({
 
     // IFC-281 audit row plus the deal's activity entry (#31); never fails the move itself.
     await recordStageMove(ctx, result.value, previousStage, input.targetStage, typedCtx.tenant);
+
+    // MVP-012: a won deal queues a satisfaction survey (tenant switch, one per contact per 30 days).
+    if (input.targetStage === 'CLOSED_WON' && previousStage !== 'CLOSED_WON') {
+      queueSurveysForWonDeals(ctx, typedCtx.tenant.tenantId, [input.id]);
+    }
 
     return mapOpportunityToResponse(result.value);
   }),
@@ -1400,8 +1438,24 @@ export const opportunityRouter = createTRPCRouter({
       accountName: opp.account?.name || null,
     }));
 
-    // Calculate forecast accuracy from real historical monthly data
-    const forecastAccuracy = calculateForecastAccuracy(monthlyRevenue, weightedValue, winRate);
+    // PG-079: accuracy of the stored forecasts against what was won; null until a month has closed
+    // with snapshots, never a synthetic number.
+    const forecastAccuracy = await loadTrackedAccuracy(
+      typedCtx.prismaWithTenant,
+      typedCtx.tenant.tenantId,
+      now
+    );
+    const periodForecasts = await loadPeriodForecasts(
+      typedCtx.prismaWithTenant,
+      typedCtx.tenant.tenantId,
+      activeOpps.map((opp) => ({
+        value: Number(opp.value) || 0,
+        probability: opp.probability ?? 0,
+        stage: opp.stage,
+        expectedCloseDate: opp.expectedCloseDate ?? null,
+      })),
+      now
+    );
 
     return {
       // Summary metrics
@@ -1409,8 +1463,11 @@ export const opportunityRouter = createTRPCRouter({
       weightedValue: Math.round(weightedValue).toString(),
       totalPipelineValue: Math.round(totalPipelineValue),
 
-      // Forecast accuracy
+      // Forecast accuracy (tracked; null until a closed month has snapshots)
       forecastAccuracy,
+
+      // This month and next: the system forecast next to the latest manual adjustment
+      periodForecasts,
 
       // Win rate metrics
       winRate,
@@ -1440,6 +1497,64 @@ export const opportunityRouter = createTRPCRouter({
       winRateTrend,
     };
   }),
+
+  /**
+   * Record a manual adjustment of one month's forecast (PG-079): the value the manager believes
+   * and why. Append-only; the latest one standing is shown next to the system forecast and scored
+   * as "adjusted" once the month closes. Needs opportunity:manage (managers and admins).
+   */
+  recordForecastAdjustment: tenantProcedure
+    .input(recordForecastAdjustmentSchema)
+    .mutation(async ({ ctx, input }) => {
+      const typedCtx = getTenantContext(ctx);
+      const { tenantId, userId, role } = typedCtx.tenant;
+      const rbac = new RBACService(ctx.prisma);
+      const auditLogger = getAuditLogger(ctx.prisma);
+
+      const allowed = await rbac.can({
+        userId,
+        userRole: role as RoleName,
+        resourceType: 'opportunity',
+        action: 'manage',
+      });
+      if (!allowed.granted) {
+        await auditLogger.logPermissionDenied('opportunity', '', 'opportunity:manage', tenantId, {
+          actorId: userId,
+        });
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: allowed.reason ?? 'Adjusting the forecast needs the manage permission',
+        });
+      }
+
+      const period = resolveAdjustablePeriod(input.period, new Date());
+      const created = await typedCtx.prismaWithTenant.forecastAdjustment.create({
+        data: {
+          tenantId,
+          period,
+          adjustedValue: input.adjustedValue,
+          reason: input.reason,
+          createdById: userId,
+        },
+      });
+
+      auditLogger
+        .logAction('CREATE', 'opportunity', created.id, tenantId, {
+          actorId: userId,
+          resourceName: `Forecast adjustment ${input.period}`,
+          afterState: { period: input.period, adjustedValue: input.adjustedValue },
+        })
+        .catch((err) => console.error('[opportunity.router] Audit log failed:', err));
+
+      return {
+        id: created.id,
+        period: forecastPeriodKey(created.period),
+        adjustedValue: Number(created.adjustedValue),
+        reason: created.reason,
+        createdAt: created.createdAt.toISOString(),
+        createdById: created.createdById,
+      };
+    }),
 
   /**
    * Get deal-specific forecast with risk factors, recommendations, history
@@ -1571,10 +1686,24 @@ export const opportunityRouter = createTRPCRouter({
     // Dedupe IDs before the in: query
     const uniqueIds = [...new Set(input.ids)];
 
+    // MVP-012: remember which deals were not yet won, to survey only those.
+    const notYetWon =
+      input.stage === 'CLOSED_WON'
+        ? (
+            await ctx.prismaWithTenant.opportunity.findMany({
+              where: { id: { in: uniqueIds }, tenantId, deletedAt: null },
+              select: { id: true, stage: true },
+            })
+          )
+            .filter((deal) => deal.stage !== 'CLOSED_WON')
+            .map((deal) => deal.id)
+        : [];
+
     const result = await ctx.prismaWithTenant.opportunity.updateMany({
       where: { id: { in: uniqueIds }, tenantId, deletedAt: null },
       data: { stage: input.stage },
     });
+    queueSurveysForWonDeals(ctx, tenantId, notYetWon);
 
     // IFC-281: Fire-and-forget audit logging
     const auditLogger = getAuditLogger(ctx.prisma);

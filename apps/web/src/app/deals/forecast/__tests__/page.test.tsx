@@ -19,6 +19,7 @@ let mockQueryState = {
 let mockAuthState = {
   isLoading: false,
   isAuthenticated: true,
+  user: undefined as { role: string } | undefined,
 };
 
 const mockPush = vi.fn();
@@ -28,9 +29,13 @@ const mockReplace = vi.fn();
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({ opportunity: { forecast: { invalidate: vi.fn() } } }),
     opportunity: {
       forecast: {
         useQuery: vi.fn((_input: unknown, _opts: unknown) => mockQueryState),
+      },
+      recordForecastAdjustment: {
+        useMutation: () => ({ mutate: vi.fn(), isPending: false }),
       },
     },
   },
@@ -128,7 +133,43 @@ const mockForecastData = {
   totalOpportunities: 12,
   weightedValue: '225000',
   totalPipelineValue: 450000,
-  forecastAccuracy: { accuracy: 88, target: 85, isAtRisk: false },
+  forecastAccuracy: {
+    accuracy: 88,
+    target: 85,
+    isAtRisk: false,
+    leadTime: 'thirtyDays',
+    periods: 2,
+    biasPct: -4,
+    absErrorPct: 12,
+    adjusted: null,
+    rows: [
+      {
+        period: '2026-10-01',
+        leadTime: 'thirtyDays',
+        snapshotDay: '2026-10-02',
+        forecast: 9000,
+        committed: 4000,
+        actual: 10000,
+        errorValue: -1000,
+        errorPct: -10,
+        adjusted: null,
+      },
+    ],
+  },
+  periodForecasts: [
+    {
+      period: '2026-12',
+      systemForecast: 40000,
+      committed: 25000,
+      openDeals: 3,
+      adjustment: {
+        adjustedValue: 52000,
+        reason: 'Renewal signed early',
+        createdAt: '2026-12-10T09:00:00.000Z',
+        createdById: 'u1',
+      },
+    },
+  ],
   winRate: 35,
   avgDealSize: 50000,
   avgSalesCycle: 45,
@@ -165,7 +206,7 @@ describe('DealForecastPage', () => {
       isLoading: false,
       error: null,
     };
-    mockAuthState = { isLoading: false, isAuthenticated: true };
+    mockAuthState = { isLoading: false, isAuthenticated: true, user: undefined };
   });
 
   it('renders loading skeletons while query is loading', () => {
@@ -227,11 +268,37 @@ describe('DealForecastPage', () => {
     }
   });
 
-  it('says there is not enough history instead of a 0% accuracy', () => {
-    mockQueryState.data = { ...mockForecastData, monthlyRevenue: [] };
+  it('says accuracy appears after the first full month of snapshots, never a number', () => {
+    mockQueryState.data = { ...mockForecastData, forecastAccuracy: null };
     render(<DealForecastPage />);
 
-    expect(screen.getByText('No history yet')).toBeInTheDocument();
+    expect(screen.getByText('Not yet tracked')).toBeInTheDocument();
+    expect(
+      screen.getByText('Accuracy appears after the first full month of snapshots')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('forecast-accuracy-card')).not.toBeInTheDocument();
+  });
+
+  it('shows tracked accuracy with its bias and lead time, and the months behind it', () => {
+    mockQueryState.data = mockForecastData;
+    render(<DealForecastPage />);
+
+    expect(screen.getByText('On target')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Ran 4% low · forecast 30 days before month end, 2 months/)
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('forecast-accuracy-card')).toBeInTheDocument();
+  });
+
+  it('shows the system forecast next to the manual adjustment on /deals/forecast', () => {
+    mockQueryState.data = mockForecastData;
+    render(<DealForecastPage />);
+
+    const december = screen.getByRole('row', { name: /Dec 2026/ });
+    expect(december).toHaveTextContent('£40,000');
+    expect(december).toHaveTextContent('£52,000');
+    expect(december).toHaveTextContent('Renewal signed early');
   });
 
   it('treats the old API shape (rate filled in for empty months) as no history', () => {
@@ -282,6 +349,18 @@ describe('DealForecastPage', () => {
     // Pipeline value (en-GB GBP: £450,000).
     expect(screen.getByText('£450,000')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('$');
+  });
+
+  it('gives managers and admins the adjust form, and nobody else', () => {
+    mockQueryState.data = mockForecastData;
+    mockAuthState = { isLoading: false, isAuthenticated: true, user: { role: 'MANAGER' } };
+    const { unmount } = render(<DealForecastPage />);
+    expect(screen.getByRole('form', { name: 'Adjust forecast' })).toBeInTheDocument();
+    unmount();
+
+    mockAuthState = { isLoading: false, isAuthenticated: true, user: { role: 'SALES_REP' } };
+    render(<DealForecastPage />);
+    expect(screen.queryByRole('form', { name: 'Adjust forecast' })).not.toBeInTheDocument();
   });
 
   it('renders auth loading skeleton', () => {

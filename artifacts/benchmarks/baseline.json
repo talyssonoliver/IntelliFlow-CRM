@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-13T16:02:37.245Z",
+  "timestamp": "2026-12-17T16:34:33.448Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1015,10 +1015,10 @@
     ]
   },
   "api_inventory": {
-    "total_routers": 86,
-    "total_endpoints": 630,
-    "total_queries": 270,
-    "total_mutations": 360,
+    "total_routers": 87,
+    "total_endpoints": 638,
+    "total_queries": 273,
+    "total_mutations": 365,
     "routers": [
       {
         "name": "contact",
@@ -1040,9 +1040,9 @@
       },
       {
         "name": "opportunity",
-        "endpoints": 20,
+        "endpoints": 21,
         "queries": 10,
-        "mutations": 10
+        "mutations": 11
       },
       {
         "name": "appointments",
@@ -1069,6 +1069,12 @@
         "mutations": 7
       },
       {
+        "name": "helpArticle",
+        "endpoints": 16,
+        "queries": 8,
+        "mutations": 8
+      },
+      {
         "name": "ticket",
         "endpoints": 16,
         "queries": 5,
@@ -1085,12 +1091,6 @@
         "endpoints": 15,
         "queries": 5,
         "mutations": 10
-      },
-      {
-        "name": "helpArticle",
-        "endpoints": 15,
-        "queries": 7,
-        "mutations": 8
       },
       {
         "name": "autoresponse",
@@ -1237,6 +1237,12 @@
         "mutations": 5
       },
       {
+        "name": "feedbackSurvey",
+        "endpoints": 7,
+        "queries": 5,
+        "mutations": 2
+      },
+      {
         "name": "ticketConfig",
         "endpoints": 7,
         "queries": 2,
@@ -1351,12 +1357,6 @@
         "mutations": 3
       },
       {
-        "name": "feedbackSurvey",
-        "endpoints": 4,
-        "queries": 4,
-        "mutations": 0
-      },
-      {
         "name": "subscription",
         "endpoints": 4,
         "queries": 2,
@@ -1415,6 +1415,12 @@
         "endpoints": 3,
         "queries": 2,
         "mutations": 1
+      },
+      {
+        "name": "publicSurvey",
+        "endpoints": 3,
+        "queries": 1,
+        "mutations": 2
       },
       {
         "name": "appointmentSettings",
@@ -1539,16 +1545,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 226,
-    "total_fields": 3403,
-    "total_indexes": 990,
-    "total_relations": 337,
+    "total_tables": 230,
+    "total_fields": 3447,
+    "total_indexes": 1002,
+    "total_relations": 341,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 202,
+        "fields": 206,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1652,6 +1658,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "FeedbackSurvey",
+        "fields": 31,
+        "indexes": 9,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "ChainVersion",
         "fields": 30,
         "indexes": 4,
@@ -1733,13 +1746,6 @@
         "fields": 23,
         "indexes": 6,
         "relations": 2,
-        "hasEmbedding": false
-      },
-      {
-        "name": "FeedbackSurvey",
-        "fields": 22,
-        "indexes": 6,
-        "relations": 1,
         "hasEmbedding": false
       },
       {
@@ -2394,6 +2400,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "ForecastSnapshot",
+        "fields": 11,
+        "indexes": 3,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "TaskAutomationRun",
         "fields": 11,
         "indexes": 1,
@@ -2856,6 +2869,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "ForecastAdjustment",
+        "fields": 8,
+        "indexes": 2,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "ApprovalPolicyAssignment",
         "fields": 8,
         "indexes": 3,
@@ -3024,6 +3044,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "FeedbackSurveySetting",
+        "fields": 7,
+        "indexes": 2,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "HealthCheck",
         "fields": 7,
         "indexes": 4,
@@ -3112,6 +3139,13 @@
         "fields": 5,
         "indexes": 2,
         "relations": 0,
+        "hasEmbedding": false
+      },
+      {
+        "name": "FeedbackSurveyOptOut",
+        "fields": 5,
+        "indexes": 2,
+        "relations": 1,
         "hasEmbedding": false
       },
       {
@@ -3493,11 +3527,11 @@
     ]
   },
   "validators_inventory": {
-    "total_validators": 76,
-    "total_schemas": 702,
+    "total_validators": 77,
+    "total_schemas": 707,
     "by_complexity": {
       "complex": 39,
-      "moderate": 27,
+      "moderate": 28,
       "simple": 10
     },
     "validators": [
@@ -3730,6 +3764,12 @@
         "complexity": "complex"
       },
       {
+        "name": "feedback-survey",
+        "file": "feedback-survey.ts",
+        "schemas": 7,
+        "complexity": "moderate"
+      },
+      {
         "name": "email-mailbox",
         "file": "email-mailbox.ts",
         "schemas": 6,
@@ -3832,12 +3872,6 @@
         "complexity": "simple"
       },
       {
-        "name": "feedback-survey",
-        "file": "feedback-survey.ts",
-        "schemas": 3,
-        "complexity": "simple"
-      },
-      {
         "name": "user",
         "file": "user.ts",
         "schemas": 3,
@@ -3908,6 +3942,12 @@
         "file": "base-schemas.ts",
         "schemas": 1,
         "complexity": "moderate"
+      },
+      {
+        "name": "forecast-adjustment",
+        "file": "forecast-adjustment.ts",
+        "schemas": 1,
+        "complexity": "simple"
       },
       {
         "name": "activity-text",
@@ -5628,9 +5668,41 @@
         "description": "Get sentiment breakdown"
       },
       {
+        "name": "feedbackSurvey.recentComments",
+        "method": "GET",
+        "description": "Recent comments"
+      },
+      {
         "name": "feedbackSurvey.exportData",
         "method": "GET",
         "description": "Export data"
+      },
+      {
+        "name": "feedbackSurvey.searchContacts",
+        "method": "POST",
+        "description": "Search contacts"
+      },
+      {
+        "name": "feedbackSurvey.getSettings",
+        "method": "POST",
+        "description": "Get settings"
+      }
+    ],
+    "publicSurvey": [
+      {
+        "name": "publicSurvey.get",
+        "method": "GET",
+        "description": "Get"
+      },
+      {
+        "name": "publicSurvey.submit",
+        "method": "POST",
+        "description": "Submit"
+      },
+      {
+        "name": "publicSurvey.unsubscribe",
+        "method": "POST",
+        "description": "Unsubscribe"
       }
     ],
     "helpArticle": [
@@ -5708,6 +5780,11 @@
         "name": "helpArticle.recordSearchNoResult",
         "method": "POST",
         "description": "Record search no result"
+      },
+      {
+        "name": "helpArticle.getAnalytics",
+        "method": "GET",
+        "description": "Get analytics"
       }
     ],
     "home": [
@@ -6760,6 +6837,11 @@
         "method": "GET",
         "description": "Forecast",
         "critical": true
+      },
+      {
+        "name": "opportunity.recordForecastAdjustment",
+        "method": "POST",
+        "description": "Record forecast adjustment"
       },
       {
         "name": "opportunity.dealForecast",

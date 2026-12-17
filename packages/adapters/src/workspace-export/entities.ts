@@ -34,6 +34,8 @@ contacts|Contact|Contacts (people), their company link, status and tags.
 accounts|Account|Accounts (companies): industry, size, region, tags and parent account.
 deals|Opportunity|Deals (opportunities): value, stage, probability, expected and actual close dates.
 deal_products|DealProduct|Line items (products) on each deal.
+forecast_snapshots|ForecastSnapshot|Daily forecast snapshots: per month and owner (owner empty = the whole workspace), the weighted forecast and the committed value as they were that day.
+forecast_adjustments|ForecastAdjustment|Manual forecast adjustments: the month, the value a manager set, the reason and who recorded it.
 tasks|Task|Tasks with owner, assignee, due date, status and the lead, contact or deal they belong to.
 case_tasks|CaseTask|Tasks that belong to a case.
 lead_notes|LeadNote|Notes written on leads.
@@ -84,6 +86,8 @@ ticket_categories|TicketCategory|Ticket categories (with nested parents and a de
 ticket_next_steps|TicketNextStep|Next steps recorded on tickets.
 related_tickets|RelatedTicket|Links between related tickets.
 feedback_surveys|FeedbackSurvey|Customer feedback surveys and the answers received.
+feedback_survey_settings|FeedbackSurveySetting|Whether surveys are sent automatically when a deal is won or a ticket is resolved.
+feedback_survey_optouts|FeedbackSurveyOptOut|Email addresses that asked to get no more surveys.
 article_feedback|ArticleFeedback|Reader feedback on help articles.
 deal_renewals|DealRenewal|Renewal records of deals.
 document_shares|DocumentShare|Who each document was shared with, and with what permission.

@@ -32,7 +32,13 @@ vi.mock('../../notifications/notifications.router', () => ({
     (createNotificationSpy as unknown as (...a: unknown[]) => Promise<unknown>)(...args),
 }));
 
+// MVP-012: every path that wins a deal queues the NPS survey; the tests check which deals.
+vi.mock('../../feedback/survey-service', () => ({
+  queueSurveyForWonDeal: vi.fn(async () => 'queued'),
+}));
+
 import { opportunityRouter } from '../opportunity.router';
+import { queueSurveyForWonDeal } from '../../feedback/survey-service';
 import {
   prismaMock,
   createTestContext,
@@ -1076,6 +1082,72 @@ describe('Opportunity Router', () => {
   // ============================================
   // NP-024/025: Bulk endpoints
   // ============================================
+
+  describe('won-deal survey on every stage path (MVP-012)', () => {
+    const queued = () => vi.mocked(queueSurveyForWonDeal).mock.calls.map((call) => call[3]);
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const updateTo = (stage: string) =>
+      (ctx.services!.opportunity!.updateOpportunity = vi.fn().mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: createMockDomainOpportunity({ stage }),
+      }));
+
+    beforeEach(() => vi.mocked(queueSurveyForWonDeal).mockClear());
+
+    it('update that moves a deal into CLOSED_WON queues the survey once', async () => {
+      (prismaMock.opportunity.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+        ...mockOpportunity,
+        stage: 'NEGOTIATION',
+      });
+      updateTo('CLOSED_WON');
+      await caller.update({ id: TEST_UUIDS.opportunity1, stage: 'CLOSED_WON' });
+      await flush();
+      expect(queued()).toEqual([TEST_UUIDS.opportunity1]);
+    });
+
+    it('update of a deal already CLOSED_WON, or to another stage, queues nothing', async () => {
+      (prismaMock.opportunity.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+        ...mockOpportunity,
+        stage: 'CLOSED_WON',
+      });
+      updateTo('CLOSED_WON');
+      await caller.update({ id: TEST_UUIDS.opportunity1, name: 'Renamed' });
+      (prismaMock.opportunity.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+        ...mockOpportunity,
+        stage: 'PROPOSAL',
+      });
+      updateTo('NEGOTIATION');
+      await caller.update({ id: TEST_UUIDS.opportunity1, stage: 'NEGOTIATION' });
+      await flush();
+      expect(queued()).toEqual([]);
+    });
+
+    it('bulkUpdateStage to CLOSED_WON surveys only the deals that were not already won', async () => {
+      (prismaMock.opportunity.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([
+        { id: TEST_UUIDS.opportunity1, stage: 'NEGOTIATION' },
+        { id: TEST_UUIDS.opportunity2, stage: 'CLOSED_WON' },
+      ]);
+      (prismaMock.opportunity.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
+        count: 2,
+      });
+      await caller.bulkUpdateStage({
+        ids: [TEST_UUIDS.opportunity1, TEST_UUIDS.opportunity2],
+        stage: 'CLOSED_WON',
+      });
+      await flush();
+      expect(queued()).toEqual([TEST_UUIDS.opportunity1]);
+    });
+
+    it('bulkUpdateStage to another stage queues nothing', async () => {
+      (prismaMock.opportunity.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
+        count: 1,
+      });
+      await caller.bulkUpdateStage({ ids: [TEST_UUIDS.opportunity1], stage: 'PROPOSAL' });
+      await flush();
+      expect(queued()).toEqual([]);
+    });
+  });
 
   describe('bulkUpdateStage', () => {
     it('should call updateMany once with id:{in:ids} and the target stage', async () => {
