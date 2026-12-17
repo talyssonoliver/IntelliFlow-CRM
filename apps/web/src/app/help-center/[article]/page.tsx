@@ -7,6 +7,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { ArticleRenderer, type RenderableArticle } from '@/components/support/article-renderer';
 import { FeedbackWidget } from '@/components/support/feedback-widget';
 import { DEFAULT_HELP_CATEGORIES } from '@/lib/support/help-categories';
+import { useRecordArticleView } from '@/lib/support/use-help-analytics';
 import { trpc } from '@/lib/trpc';
 
 // ─── DB → renderer adapter ──────────────────────────────────────────────────
@@ -111,6 +112,8 @@ function ArticleDetailView({ slug }: Readonly<{ slug: string }>) {
     { id: article?.id ?? '' },
     { enabled: !!article?.id }
   );
+  // One view per load, sent after render. A draft an admin is previewing is not a reader's view.
+  useRecordArticleView(article?.status === 'PUBLISHED' ? article.id : undefined);
 
   if (articleQuery.isLoading) {
     return <LoadingState label="Loading article" />;
