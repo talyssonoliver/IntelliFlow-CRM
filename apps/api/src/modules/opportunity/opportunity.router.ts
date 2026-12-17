@@ -40,11 +40,19 @@ import {
 import { OPPORTUNITY_STAGES } from '@intelliflow/domain';
 import { Decimal } from '@intelliflow/db';
 import { mapOpportunityToResponse } from '../../shared/mappers';
-import { calculateForecastAccuracy } from '../../shared/forecast-algorithm';
 import { type Context } from '../../context';
 import { getTenantContext, createTenantWhereClause } from '../../security/tenant-context';
 import { createNotification } from '../notifications/notifications.router';
 import { getAuditLogger } from '../../security/audit-logger';
+import { RBACService } from '../../security/rbac';
+import type { RoleName } from '../../security/types';
+import { recordForecastAdjustmentSchema } from '@intelliflow/validators';
+import { forecastPeriodKey } from '@intelliflow/domain';
+import {
+  loadPeriodForecasts,
+  loadTrackedAccuracy,
+  resolveAdjustablePeriod,
+} from './forecast-tracking';
 import { recordStageMove } from './stage-move-record';
 import {
   loadDealAutomation,
@@ -1425,8 +1433,24 @@ export const opportunityRouter = createTRPCRouter({
       accountName: opp.account?.name || null,
     }));
 
-    // Calculate forecast accuracy from real historical monthly data
-    const forecastAccuracy = calculateForecastAccuracy(monthlyRevenue, weightedValue, winRate);
+    // PG-079: accuracy of the stored forecasts against what was won; null until a month has closed
+    // with snapshots, never a synthetic number.
+    const forecastAccuracy = await loadTrackedAccuracy(
+      typedCtx.prismaWithTenant,
+      typedCtx.tenant.tenantId,
+      now
+    );
+    const periodForecasts = await loadPeriodForecasts(
+      typedCtx.prismaWithTenant,
+      typedCtx.tenant.tenantId,
+      activeOpps.map((opp) => ({
+        value: Number(opp.value) || 0,
+        probability: opp.probability ?? 0,
+        stage: opp.stage,
+        expectedCloseDate: opp.expectedCloseDate ?? null,
+      })),
+      now
+    );
 
     return {
       // Summary metrics
@@ -1434,8 +1458,11 @@ export const opportunityRouter = createTRPCRouter({
       weightedValue: Math.round(weightedValue).toString(),
       totalPipelineValue: Math.round(totalPipelineValue),
 
-      // Forecast accuracy
+      // Forecast accuracy (tracked; null until a closed month has snapshots)
       forecastAccuracy,
+
+      // This month and next: the system forecast next to the latest manual adjustment
+      periodForecasts,
 
       // Win rate metrics
       winRate,
@@ -1465,6 +1492,64 @@ export const opportunityRouter = createTRPCRouter({
       winRateTrend,
     };
   }),
+
+  /**
+   * Record a manual adjustment of one month's forecast (PG-079): the value the manager believes
+   * and why. Append-only; the latest one standing is shown next to the system forecast and scored
+   * as "adjusted" once the month closes. Needs opportunity:manage (managers and admins).
+   */
+  recordForecastAdjustment: tenantProcedure
+    .input(recordForecastAdjustmentSchema)
+    .mutation(async ({ ctx, input }) => {
+      const typedCtx = getTenantContext(ctx);
+      const { tenantId, userId, role } = typedCtx.tenant;
+      const rbac = new RBACService(ctx.prisma);
+      const auditLogger = getAuditLogger(ctx.prisma);
+
+      const allowed = await rbac.can({
+        userId,
+        userRole: role as RoleName,
+        resourceType: 'opportunity',
+        action: 'manage',
+      });
+      if (!allowed.granted) {
+        await auditLogger.logPermissionDenied('opportunity', '', 'opportunity:manage', tenantId, {
+          actorId: userId,
+        });
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: allowed.reason ?? 'Adjusting the forecast needs the manage permission',
+        });
+      }
+
+      const period = resolveAdjustablePeriod(input.period, new Date());
+      const created = await typedCtx.prismaWithTenant.forecastAdjustment.create({
+        data: {
+          tenantId,
+          period,
+          adjustedValue: input.adjustedValue,
+          reason: input.reason,
+          createdById: userId,
+        },
+      });
+
+      auditLogger
+        .logAction('CREATE', 'opportunity', created.id, tenantId, {
+          actorId: userId,
+          resourceName: `Forecast adjustment ${input.period}`,
+          afterState: { period: input.period, adjustedValue: input.adjustedValue },
+        })
+        .catch((err) => console.error('[opportunity.router] Audit log failed:', err));
+
+      return {
+        id: created.id,
+        period: forecastPeriodKey(created.period),
+        adjustedValue: Number(created.adjustedValue),
+        reason: created.reason,
+        createdAt: created.createdAt.toISOString(),
+        createdById: created.createdById,
+      };
+    }),
 
   /**
    * Get deal-specific forecast with risk factors, recommendations, history

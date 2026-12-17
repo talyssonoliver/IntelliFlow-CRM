@@ -114,7 +114,7 @@ export const uploadRouter = createTRPCRouter({
     const normalizedFilename = normalizeFilename(filename, automationFlags);
 
     // Get ingestion orchestrator from container
-    const orchestrator = ctx.container!.get<IngestionOrchestrator>('IngestionOrchestrator');
+    const orchestrator = ctx.container!.get<IngestionOrchestrator>('ingestionOrchestrator');
 
     // Ingest file
     const result = await orchestrator.ingestFile(fileBuffer, {
@@ -157,7 +157,7 @@ export const uploadRouter = createTRPCRouter({
     .input(z.object({ documentId: z.string() }))
     .query(async ({ input, ctx }) => {
       // Typed, so the compiler checks the tenant-scoped signature (#1075 review).
-      const repository = ctx.container!.get<CaseDocumentRepository>('CaseDocumentRepository');
+      const repository: CaseDocumentRepository = ctx.container!.adapters.caseDocumentRepository;
       // Another tenant's document is answered exactly like a missing one, so the
       // reply never confirms that a foreign document id exists.
       const document = await repository.findById(input.documentId, ctx.user.tenantId);
