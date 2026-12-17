@@ -162,14 +162,23 @@ describe('opportunity.forecast tracked accuracy (PG-079)', () => {
         committedValue: { toString: () => '600' },
       },
     ] as never);
-    prismaMock.opportunity.findMany.mockResolvedValue([
-      { value: '1000', closedAt: new Date('2026-10-10T00:00:00.000Z') },
+    // PG-074: the closed month is scored against what the worker froze for it, not live deals.
+    prismaMock.forecastPeriodActual.findMany.mockResolvedValue([
+      {
+        period: new Date('2026-10-01T00:00:00.000Z'),
+        wins: [{ closedAt: '2026-10-10T00:00:00.000Z', wonValue: 1000 }],
+      },
     ] as never);
     const caller = opportunityRouter.createCaller(createManagerContext());
 
     const result = await caller.forecast();
 
     expect(result.forecastAccuracy).toMatchObject({ accuracy: 80, biasPct: 20, isAtRisk: true });
+    expect(prismaMock.forecastPeriodActual.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ tenantId: expect.any(String) }),
+      })
+    );
   });
 
   it('lists this month and next beside any recorded adjustment', async () => {

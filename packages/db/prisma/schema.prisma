@@ -89,6 +89,7 @@ model Tenant {
   dealReleases         DealRelease[]              @ignore
   forecastSnapshots    ForecastSnapshot[]         @ignore
   forecastAdjustments  ForecastAdjustment[]       @ignore
+  forecastActuals      ForecastPeriodActual[]     @ignore
   dealFiles            DealFile[]                 @ignore
   agentActions         AgentAction[]              @ignore
   activityEvents       ActivityEvent[]            @ignore
@@ -1653,6 +1654,29 @@ model ForecastAdjustment {
 
   @@index([tenantId, period, createdAt])
   @@map("forecast_adjustments")
+}
+
+/// PG-074 — what a closed month won, frozen once by the events-worker the first run after the month
+/// ends. Forecast accuracy scores a closed month from this row only, so archiving, unarchiving or
+/// editing a deal afterwards never changes a month already scored. `wins` holds each counted win as
+/// { closedAt, wonValue }: the close time tells what was already won when a snapshot was taken.
+/// Inserted once, never updated. SQL-only objects (migration 20261217130000_forecast_period_actuals):
+/// CHECKs on the period and the values, and RLS.
+model ForecastPeriodActual {
+  id           String   @id @default(cuid())
+  tenantId     String
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// First day (UTC) of the closed month.
+  period       DateTime @db.Date
+  /// Sum of the counted wins' values.
+  actualValue  Decimal  @db.Decimal(15, 2)
+  wonDealCount Int
+  /// [{ closedAt: ISO string, wonValue: number }], one per counted win.
+  wins         Json
+  frozenAt     DateTime @default(now())
+
+  @@unique([tenantId, period])
+  @@map("forecast_period_actuals")
 }
 
 // IFC-314: persisted Stripe subscription status (the audit's step 4). Today the

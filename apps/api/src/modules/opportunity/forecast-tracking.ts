@@ -3,7 +3,8 @@
  *
  * Replaces the synthetic back-test that used to fill `forecastAccuracy`. Accuracy now compares the
  * snapshots the events-worker stored (`forecast_snapshots`) with what was actually closed-won once
- * a month ended. With no closed month to compare yet it is `null`, never a made-up number.
+ * a month ended, as the worker froze it (`forecast_period_actuals`). A closed month not frozen yet
+ * is not scored. With no closed month to compare yet it is `null`, never a made-up number.
  *
  * Reads go through the caller's tenant-scoped client and also name the tenant explicitly.
  */
@@ -23,7 +24,7 @@ import {
   type ForecastLeadTime,
   type PeriodAccuracy,
 } from '@intelliflow/domain';
-import { ACTIVE_OPPORTUNITY, type PrismaClient } from '@intelliflow/db';
+import type { PrismaClient } from '@intelliflow/db';
 
 type DecimalLike = { toString(): string } | number | string | null | undefined;
 
@@ -31,6 +32,22 @@ function toNumber(value: DecimalLike): number {
   if (value === null || value === undefined) return 0;
   const n = Number(String(value));
   return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * The wins stored on a frozen month ([{ closedAt, wonValue }]). A row the worker wrote always has
+ * this shape; anything else in it is skipped rather than counted as a made-up value.
+ */
+export function frozenWins(wins: unknown): Array<{ closedAt: Date; wonValue: number }> {
+  if (!Array.isArray(wins)) return [];
+  return wins.flatMap((win: unknown) => {
+    if (!win || typeof win !== 'object') return [];
+    const { closedAt, wonValue } = win as { closedAt?: unknown; wonValue?: unknown };
+    const at = typeof closedAt === 'string' ? new Date(closedAt) : null;
+    if (!at || Number.isNaN(at.getTime())) return [];
+    if (typeof wonValue !== 'number' || !Number.isFinite(wonValue)) return [];
+    return [{ closedAt: at, wonValue }];
+  });
 }
 
 export interface TrackedAccuracy {
@@ -105,22 +122,13 @@ export async function loadTrackedAccuracy(
     snapshots[0].period
   );
 
-  const [won, adjustments] = await Promise.all([
-    db.opportunity.findMany({
-      where: {
-        tenantId,
-        stage: 'CLOSED_WON',
-        deletedAt: null,
-        closedAt: { gte: firstPeriod, lt: currentPeriod },
-        // PG-074: a won deal counts for its month unless it was archived before the month ended
-        // (the tracker applies that per month). One archived before the first scored month ended
-        // can count for no month, so it is not read.
-        OR: [
-          { ...ACTIVE_OPPORTUNITY },
-          { archivedAt: { gte: nextForecastPeriodStart(firstPeriod) } },
-        ],
-      },
-      select: { value: true, closedAt: true, archivedAt: true },
+  // PG-074 (owner 17/12, "freeze closed months"): a closed month is scored only against what the
+  // events-worker froze for it after it ended, never against the deals as they are now, so a later
+  // archive, restore or edit of a deal cannot move a month already scored.
+  const [actuals, adjustments] = await Promise.all([
+    db.forecastPeriodActual.findMany({
+      where: { tenantId, period: { gte: firstPeriod, lt: currentPeriod } },
+      select: { period: true, wins: true },
     }),
     db.forecastAdjustment.findMany({
       where: { tenantId, period: { gte: firstPeriod, lt: currentPeriod } },
@@ -128,23 +136,18 @@ export async function loadTrackedAccuracy(
     }),
   ]);
 
-  // One entry per won deal, with its close time: the tracker needs it to tell what was already
+  const frozenMonths = new Set((actuals ?? []).map((a) => forecastDay(a.period)));
+  const scored = snapshots.filter((s) => frozenMonths.has(forecastDay(s.period)));
+  if (scored.length === 0) return null;
+
+  // One entry per frozen win, with its close time: the tracker needs it to tell what was already
   // won when a snapshot was captured.
-  const closedWon = (won ?? []).flatMap((deal) =>
-    deal.closedAt
-      ? [
-          {
-            period: startOfForecastPeriod(deal.closedAt),
-            wonValue: toNumber(deal.value),
-            closedAt: deal.closedAt,
-            archivedAt: deal.archivedAt ?? null,
-          },
-        ]
-      : []
+  const closedWon = (actuals ?? []).flatMap((actual) =>
+    frozenWins(actual.wins).map((win) => ({ period: actual.period, ...win }))
   );
 
   const report = trackForecastAccuracy({
-    snapshots: snapshots.map((s) => ({
+    snapshots: scored.map((s) => ({
       period: s.period,
       ownerId: s.ownerId,
       snapshotDay: s.snapshotDay,

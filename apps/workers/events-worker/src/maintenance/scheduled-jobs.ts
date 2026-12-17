@@ -20,6 +20,7 @@ import type { Logger } from 'pino';
 import { writeStaleLeadDigests } from './stale-lead-digest';
 import { alertOverdueDepositInvoices } from './deposit-invoice-alert';
 import { captureForecastSnapshots, type SnapshotDb } from './forecast-snapshots';
+import { freezeClosedMonthActuals, type ActualsDb } from './forecast-actuals';
 import { sendDueTaskReminders, type ReminderCursor } from './due-task-reminders';
 import type { PrismaClient, EncryptedPrismaClient } from '@intelliflow/db';
 import { runWithEgressJob } from '@intelliflow/db';
@@ -560,7 +561,21 @@ export class MaintenanceScheduler {
   // ==========================================================================
 
   private async captureForecastSnapshotsJob(): Promise<void> {
-    const result = await captureForecastSnapshots(this.prisma as unknown as SnapshotDb, new Date());
+    const now = new Date();
+    // PG-074: freeze what last month won before it can be changed (runs on the same interval; a
+    // failure here must not cost today's snapshots, and the next run retries it).
+    try {
+      const frozen = await freezeClosedMonthActuals(this.prisma as unknown as ActualsDb, now);
+      if (frozen.frozen > 0) {
+        this.logger.info(frozen, 'Closed-month forecast actuals frozen');
+      }
+    } catch (error) {
+      this.logger.error(
+        { error: error instanceof Error ? error.message : String(error) },
+        'Freezing closed-month forecast actuals failed'
+      );
+    }
+    const result = await captureForecastSnapshots(this.prisma as unknown as SnapshotDb, now);
     if (result.inserted > 0) {
       this.logger.info(result, 'Forecast snapshots captured');
     }

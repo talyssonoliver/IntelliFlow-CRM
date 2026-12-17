@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-17T11:56:58.712Z",
+  "timestamp": "2026-12-17T18:27:29.940Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1539,16 +1539,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 228,
-    "total_fields": 3426,
-    "total_indexes": 996,
-    "total_relations": 339,
+    "total_tables": 229,
+    "total_fields": 3433,
+    "total_indexes": 997,
+    "total_relations": 340,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 204,
+        "fields": 205,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -3084,6 +3084,13 @@
         "fields": 6,
         "indexes": 3,
         "relations": 0,
+        "hasEmbedding": false
+      },
+      {
+        "name": "ForecastPeriodActual",
+        "fields": 6,
+        "indexes": 1,
+        "relations": 1,
         "hasEmbedding": false
       },
       {
