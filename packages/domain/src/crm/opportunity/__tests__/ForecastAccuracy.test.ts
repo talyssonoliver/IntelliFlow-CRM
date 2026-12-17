@@ -376,6 +376,48 @@ describe('trackForecastAccuracy: wins already booked at capture', () => {
   });
 });
 
+describe('trackForecastAccuracy: archived won deals (PG-074)', () => {
+  // October is scored: tracking starts on 20 Oct with 5,000 open; 10,000 was won on 5 Oct.
+  const won = (archivedAt: string | null) => ({
+    period: d('2026-10-01'),
+    wonValue: 10000,
+    closedAt: new Date('2026-10-05T10:00:00.000Z'),
+    archivedAt: archivedAt === null ? null : new Date(archivedAt),
+  });
+  const score = (archivedAt: string | null) =>
+    trackForecastAccuracy({
+      snapshots: [snap('2026-10-01', '2026-10-20', 5000)],
+      adjustments: [
+        {
+          period: d('2026-10-01'),
+          createdAt: new Date('2026-10-20T05:00:00.000Z'),
+          adjustedValue: 4000,
+        },
+      ],
+      closedWon: [won(archivedAt), { ...won(null), wonValue: 5000, closedAt: d('2026-10-25') }],
+      now: NOW,
+    }).first.rows[0];
+
+  it('keeps a scored month as it was when a won deal is archived after the month ended', () => {
+    const live = score(null);
+    const archivedLater = score('2026-11-15T09:00:00.000Z');
+
+    expect(archivedLater).toEqual(live);
+    expect(archivedLater).toMatchObject({ actual: 15000, alreadyWon: 10000, forecast: 15000 });
+  });
+
+  it('counts a deal archived on the first instant of the next month as still in its month', () => {
+    expect(score('2026-11-01T00:00:00.000Z')).toEqual(score(null));
+  });
+
+  it('leaves a won deal archived before its month ended out of actual and already won', () => {
+    const row = score('2026-10-28T09:00:00.000Z');
+
+    expect(row).toMatchObject({ actual: 5000, alreadyWon: 0, forecast: 5000 });
+    expect(row.adjusted).toEqual({ value: 4000, errorValue: -1000, errorPct: -20 });
+  });
+});
+
 describe('trackForecastAccuracy: adjusted forecasts', () => {
   const base = {
     snapshots: [snap('2026-10-01', '2026-09-05', 1200)],

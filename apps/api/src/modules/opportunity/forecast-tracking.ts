@@ -111,11 +111,16 @@ export async function loadTrackedAccuracy(
         tenantId,
         stage: 'CLOSED_WON',
         deletedAt: null,
-        // PG-074: an archived won deal is left out, as the revenue figures leave it out.
-        ...ACTIVE_OPPORTUNITY,
         closedAt: { gte: firstPeriod, lt: currentPeriod },
+        // PG-074: a won deal counts for its month unless it was archived before the month ended
+        // (the tracker applies that per month). One archived before the first scored month ended
+        // can count for no month, so it is not read.
+        OR: [
+          { ...ACTIVE_OPPORTUNITY },
+          { archivedAt: { gte: nextForecastPeriodStart(firstPeriod) } },
+        ],
       },
-      select: { value: true, closedAt: true },
+      select: { value: true, closedAt: true, archivedAt: true },
     }),
     db.forecastAdjustment.findMany({
       where: { tenantId, period: { gte: firstPeriod, lt: currentPeriod } },
@@ -132,6 +137,7 @@ export async function loadTrackedAccuracy(
             period: startOfForecastPeriod(deal.closedAt),
             wonValue: toNumber(deal.value),
             closedAt: deal.closedAt,
+            archivedAt: deal.archivedAt ?? null,
           },
         ]
       : []

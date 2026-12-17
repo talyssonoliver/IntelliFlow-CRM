@@ -6,8 +6,10 @@
  * archived deals again. This fails until each production `opportunity.findMany/count/groupBy/
  * aggregate` call either names the archive filter in its arguments (`archivedAt`,
  * `ACTIVE_OPPORTUNITY`, `activeOpportunityWhere`) or is listed below with the reason it is safe.
+ * A relation read of every deal (`opportunities: true`, as in `_count: { select: { ... } }` or an
+ * include) counts as an unfiltered read too: filter it with `opportunities: { where: ... }`.
  *
- * A listed file allows exactly the number of calls given. A new unfiltered call in it fails too.
+ * A listed file allows exactly the number of reads given. A new unfiltered read in it fails too.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -24,6 +26,8 @@ const roots = [
 ];
 
 const CALL = /\bopportunity\s*\.\s*(findMany|count|groupBy|aggregate)\s*\(/g;
+/** A relation read of every deal of a record: a count or include with no filter at all. */
+const EVERY_RELATED_DEAL = /\bopportunities\s*:\s*true\b/g;
 /** The archive filter's own field, read from the shared constant, or the helpers that apply it. */
 const [ARCHIVE_FIELD] = Object.keys(ACTIVE_OPPORTUNITY);
 const NAMES_ARCHIVE_FILTER = new RegExp(
@@ -78,13 +82,19 @@ const ALLOWED: Record<string, { calls: number; why: string }> = {
     calls: 1,
     why: 'DSAR erasure of one data subject must reach archived deals',
   },
+  'apps/api/src/modules/contact/contact.router.ts': {
+    calls: 1,
+    why: 'bulk delete counts every deal of each contact, archived included, before deleting it',
+  },
 };
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) {
-      return ['__tests__', 'node_modules', 'dist', 'generated'].includes(name) ? [] : files(path);
+      return ['__tests__', 'test', 'node_modules', 'dist', 'generated'].includes(name)
+        ? []
+        : files(path);
     }
     return /\.ts$/.test(name) && !/\.(test|spec)\.ts$/.test(name) ? [path] : [];
   });
@@ -108,7 +118,7 @@ function unfilteredDealReads(source: string): number {
     const openParen = (match.index ?? 0) + match[0].length - 1;
     if (!NAMES_ARCHIVE_FILTER.test(argumentsOf(source, openParen))) count++;
   }
-  return count;
+  return count + [...source.matchAll(EVERY_RELATED_DEAL)].length;
 }
 
 describe('archived deal reads (PG-074)', () => {
@@ -125,6 +135,15 @@ describe('archived deal reads (PG-074)', () => {
       unfilteredDealReads(
         'db.opportunity\n  .groupBy({ by: ["x"], where: { ...ACTIVE_OPPORTUNITY, f: g(1) } })'
       )
+    ).toBe(0);
+  });
+
+  it('counts a relation count of every deal, and not a filtered one', () => {
+    expect(unfilteredDealReads('_count: { select: { contacts: true, opportunities: true } }')).toBe(
+      1
+    );
+    expect(
+      unfilteredDealReads('_count: { select: { opportunities: { where: ACTIVE_OPPORTUNITY } } }')
     ).toBe(0);
   });
 

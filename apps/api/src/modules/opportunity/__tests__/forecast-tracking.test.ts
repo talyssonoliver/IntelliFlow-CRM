@@ -193,10 +193,42 @@ describe('loadTrackedAccuracy', () => {
     expect(db.forecastAdjustment.findMany.mock.calls[0][0].where.tenantId).toBe('ten-1');
   });
 
-  it('counts no archived won deal as actual, as the revenue figures leave it out (PG-074)', async () => {
+  it('reads won deals still live or archived after the first scored month ended (PG-074)', async () => {
     const db = makeDb({ snapshots: [snapshot('2026-10-01', '2026-09-05', 1)] });
     await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
-    expect(db.opportunity.findMany.mock.calls[0][0].where.archivedAt).toBeNull();
+    const { where, select } = db.opportunity.findMany.mock.calls[0][0];
+    expect(where.OR).toEqual([{ archivedAt: null }, { archivedAt: { gte: d('2026-11-01') } }]);
+    expect(select).toMatchObject({ archivedAt: true });
+  });
+
+  it('keeps a scored month when a won deal is archived after it, and drops one archived inside it', async () => {
+    const wonOn = (archivedAt: Date | null) => ({
+      value: '10000',
+      closedAt: new Date('2026-10-05T10:00:00.000Z'),
+      archivedAt,
+    });
+    const score = async (archivedAt: Date | null) =>
+      (
+        await loadTrackedAccuracy(
+          asPrisma(
+            makeDb({
+              snapshots: [snapshot('2026-10-01', '2026-10-20', 0)],
+              won: [
+                wonOn(archivedAt),
+                { ...wonOn(null), value: '5000', closedAt: d('2026-10-25') },
+              ],
+            })
+          ),
+          'ten-1',
+          NOW
+        )
+      )?.rows[0];
+
+    expect(await score(new Date('2026-11-20T09:00:00.000Z'))).toEqual(await score(null));
+    expect(await score(new Date('2026-10-28T09:00:00.000Z'))).toMatchObject({
+      actual: 5000,
+      alreadyWon: 0,
+    });
   });
 
   it('includes the adjustment standing when the snapshot was captured as the adjusted score', async () => {

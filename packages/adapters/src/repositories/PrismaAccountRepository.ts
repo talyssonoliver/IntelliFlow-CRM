@@ -1,4 +1,5 @@
 import {
+  ACTIVE_OPPORTUNITY,
   PrismaClient,
   Decimal,
   type Account as PrismaAccount,
@@ -37,6 +38,12 @@ function toWebsiteUrl(url: string | null): WebsiteUrl | undefined {
   }
   return result.value;
 }
+
+/** The hierarchy's counts per account. PG-074: an archived deal is not counted. */
+const HIERARCHY_COUNTS = {
+  contacts: true,
+  opportunities: { where: { ...ACTIVE_OPPORTUNITY } },
+} as const;
 
 /**
  * Prisma Account Repository
@@ -194,7 +201,7 @@ export class PrismaAccountRepository implements AccountRepository {
     return {
       childAccounts: {
         include: {
-          _count: { select: { contacts: true, opportunities: true } },
+          _count: { select: HIERARCHY_COUNTS },
           ...this.buildChildrenInclude(depth - 1),
         },
       },
@@ -207,7 +214,7 @@ export class PrismaAccountRepository implements AccountRepository {
     tenantId: string
   ): Promise<AccountHierarchyRecord | null> {
     const include = {
-      _count: { select: { contacts: true, opportunities: true } },
+      _count: { select: HIERARCHY_COUNTS },
       ...this.buildChildrenInclude(maxDepth),
     };
 
