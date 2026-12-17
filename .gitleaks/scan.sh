@@ -34,7 +34,12 @@ work=$(mktemp -d) || { echo "secret-scan: no temp folder; blocking." >&2; exit 1
 trap 'rm -rf "$work"' EXIT
 report="$work/report"
 conf="$root/.gitleaks.toml"
+shared="$root/.gitleaks/shared.toml"
 tmpl="$root/.gitleaks/report.tmpl"
+rundir=$root
+# A replace ref can stand in for any commit and hide what is really sent.
+GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_REPLACE_OBJECTS
 
 # gitleaks reads a .gitleaksignore from the folder it scans whatever it is told,
 # so its presence blocks. The ignore path it is given is an empty folder.
@@ -73,7 +78,8 @@ findings_help() {
 # as well: any error line blocks.
 gl() {
   : >"$report"
-  GIT_ATTR_SOURCE=$attr gitleaks "$@" \
+  # The config's [extend] path is relative to the folder gitleaks runs in.
+  (cd "$rundir" && GIT_ATTR_SOURCE=$attr gitleaks "$@" \
     --config "$conf" \
     --gitleaks-ignore-path "$ignore" \
     --ignore-gitleaks-allow \
@@ -83,7 +89,7 @@ gl() {
     --log-level error \
     --report-format template \
     --report-template "$tmpl" \
-    --report-path "$report" 2>"$work/err"
+    --report-path "$report") 2>"$work/err"
   status=$?
   if [ -s "$report" ] && grep -q '\[' "$report"; then
     findings_help
@@ -103,10 +109,10 @@ gl() {
 # A remerge diff is empty for a merge of three or more parents, so those are
 # scanned again against their first parent.
 scan_commits() {
-  gl git "--log-opts=--diff-merges=remerge $*" . || return 1
+  gl git "--log-opts=--diff-merges=remerge $*" "$root" || return 1
   octopus=$(git rev-list --min-parents=3 "$@") || { echo "secret-scan: cannot list the merges; blocking." >&2; return 1; }
   for c in $octopus; do
-    gl git "--log-opts=--diff-merges=first-parent -1 $c" . || return 1
+    gl git "--log-opts=--diff-merges=first-parent -1 $c" "$root" || return 1
   done
 }
 
@@ -125,19 +131,25 @@ scan_dir() {
       close $h or die "close: $!\n";
     } }, $ARGV[0]);' "$1" ||
     { echo "secret-scan: cannot prepare the files for scanning; blocking." >&2; return 1; }
-  { cp "$root/.gitleaks.toml" "$1/.gitleaks.toml" && mkdir -p "$1/.gitleaks" &&
-    cp "$root/.gitleaks/shared.toml" "$root/.gitleaks/report.tmpl" "$1/.gitleaks/"; } || return 1
+  { mkdir -p "$1/.gitleaks" && cp "$conf" "$1/.gitleaks.toml" &&
+    cp "$shared" "$1/.gitleaks/shared.toml" && cp "$tmpl" "$1/.gitleaks/report.tmpl"; } || return 1
   rm -f "$1/.gitleaksignore"
-  (cd "$1" || exit 1; conf=.gitleaks.toml; tmpl=.gitleaks/report.tmpl; gl dir .)
+  (rundir=$1; conf=.gitleaks.toml; tmpl=$1/.gitleaks/report.tmpl; gl dir .)
 }
 
 # A file git will not show as text (UTF-16, a NUL byte) is missing from every
 # diff. Each one is scanned whole, with the NUL bytes removed. gitleaks also
-# skips some file names (images, fonts, documents, archives, .bin) whatever they
-# hold, so a text file with such a name is scanned under a .txt name; a file
-# git calls binary keeps its name, unless it is UTF-16 text. An archive
-# extension counts anywhere in the name, and no dot may stay in the copy's name.
-skipped='[.](bmp|gif|jpe?g|png|svg|tiff?|eot|[ot]tf|woff2?|docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|pdb|exe|gltf)"?$|[.](zip|gz|tgz|tar|rar|7z|bz2|xz|zst|lz4|br|sz|zz)'
+# skips some paths whatever they hold (its default allowlist: images, fonts,
+# documents, lock files, node_modules, anything with gitleaks.toml in it, ...),
+# so those are scanned whole too. A skipped name is flattened into one with no
+# folder and no dot, which none of those patterns matches. An archive extension
+# counts anywhere in the name. The patterns are matched against the lower-cased
+# path, so they are wider than the originals, never narrower.
+skipped_ext='[.](bmp|gif|jpe?g|png|svg|tiff?|eot|[ot]tf|woff2?|docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|dll|pdb|exe|gltf|gem)"?$|[.].?dll"?$|[.](zip|gz|tgz|tar|rar|7z|bz2|xz|zst|lz4|br|sz|zz)'
+skipped_name='gitleaks[.]toml|go[.](mod|sum|work([.]sum)?)"?$|(^|/)(gradlew([.]bat)?|gradle[.]lockfile|mvnw([.]cmd)?|deno[.]lock|npm-shrinkwrap[.]json|package-lock[.]json|pnpm-lock[.]yaml|yarn[.]lock|javascript[.]json|pipfile[.]lock|poetry[.]lock|[.]git)"?$'
+skipped_dir='(^|/)(node_modules|bower_components)(/|"?$)|(^|/)vendor/(modules[.]txt|bundle|ruby|github[.]com|golang[.]org/x|google[.]golang[.]org|gopkg[.]in|istio[.]io|k8s[.]io|sigs[.]k8s[.]io)|(^|/)[.]mvn/wrapper/mavenwrapperdownloader[.]java|(^|/)v?env/lib|(^|/)virtualenv/lib|(^|/)lib(64)?/python[23]([.][0-9]+)+|(^|/)python/[23]([.][0-9]+)+/lib|[.]dist-info(/|"?$)'
+skipped_other='(^|/)(angular|bootstrap|jquery(-?ui)?|plotly|swagger-?ui)[a-z0-9.-]*[.]js([.]map)?"?$|verification-metadata[.]xml|database.refactorlog'
+skipped="$skipped_ext|$skipped_name|$skipped_dir|$skipped_other"
 # Turns numstat lines into "<commit> TAB <b|t> TAB <path>" for the files to scan.
 pick_files() {
   awk -F'\t' -v skipped="$skipped" '
@@ -157,10 +169,17 @@ add_blob() {
   { mkdir -p "$3/$(dirname "$2")" && git cat-file blob "$1:$2" >"$work/blob"; } ||
     { echo "secret-scan: cannot read $2; blocking." >&2; return 1; }
   dest="$3/$2"
-  if printf '%s' "$2" | tr 'A-Z' 'a-z' | grep -qE "$skipped"; then
-    case "$4:$(head -c 2 "$work/blob" | od -An -tx1 | tr -d ' \n')" in
-      t:* | b:fffe | b:feff) dest="$3/$(dirname -- "$2")/$(basename -- "$2" | tr . _).scanned-as-text.txt" ;;
-    esac
+  lower=$(printf '%s' "$2" | tr 'A-Z' 'a-z')
+  if printf '%s' "$lower" | grep -qE "$skipped"; then
+    # Flattened and dot-free, with a hash so two paths cannot share a copy. The
+    # end of a real extension is kept: some rules only look at .yml or .ts.
+    flat=$(printf '%s' "$2" | tr '/.' '~_' | tail -c 120)
+    hash=$(printf '%s' "$2" | git hash-object --stdin | cut -c1-8) || return 1
+    ext=txt
+    printf '%s' "$lower" | grep -qE "$skipped_ext" || case "${lower##*/}" in *.*) ext=${lower##*.} ;; esac
+    # An extension gitleaks would skip again is not kept.
+    printf '%s' "scanned-as-text.$ext" | grep -qE "$skipped" && ext=txt
+    dest="$3/f~$flat~$hash~scanned-as-text.$ext"
   fi
   tr -d '\000' <"$work/blob" >"$dest" || { echo "secret-scan: cannot write a copy of $2; blocking." >&2; return 1; }
 }
@@ -187,8 +206,59 @@ scan_binary_staged() {
   scan_dir "$work/blobs"
 }
 
-# A push or range is judged by the committed config: an edit that is only on disk
-# could exempt anything.
+# The allowlist, the rules and the report template come from the index, never
+# from the files on disk: an edit that is not staged could exempt anything. A
+# config outside the repository (the maintained hooks' copy for old branches) is
+# read where it is.
+load_config() {
+  # staged and message scans judge what is about to be committed (the index); the
+  # others judge commits already made, so only the committed config counts.
+  case "${1:-}" in
+    staged | message) cfg_rev=: cfg_where="the index" ;;
+    *) cfg_rev=HEAD: cfg_where="the last commit" ;;
+  esac
+  mkdir -p "$work/cfg/.gitleaks" || return 1
+  for f in "$conf:.gitleaks.toml" "$shared:.gitleaks/shared.toml" "$tmpl:.gitleaks/report.tmpl"; do
+    name=${f##*:}
+    path=${f%:*}
+    case "$path" in
+      "$root"/*)
+        git cat-file blob "$cfg_rev$name" >"$work/cfg/$name" 2>/dev/null ||
+          { echo "secret-scan: $name is not in $cfg_where (commit or git add it); blocking." >&2; return 1; } ;;
+      *) cp "$path" "$work/cfg/$name" || return 1 ;;
+    esac
+  done
+  rundir="$work/cfg"
+  conf="$work/cfg/.gitleaks.toml"
+  shared="$work/cfg/.gitleaks/shared.toml"
+  tmpl="$work/cfg/.gitleaks/report.tmpl"
+}
+
+# The commits the remote already has are asked of the remote itself. The local
+# refs/remotes/* are just files: a forged one would take commits out of the scan.
+# Writes to $work/have the edge of what the remote has, as ^<sha> lines.
+remote_has() {
+  git remote get-url --push --all "$1" >"$work/urls" 2>/dev/null || printf '%s\n' "$1" >"$work/urls"
+  [ -s "$work/urls" ] || { echo "secret-scan: no push URL for $1; blocking." >&2; return 1; }
+  # A remote with several push URLs sends to all of them, and the hook is told
+  # only the name: a commit is left out only when every URL already has it.
+  : >"$work/have"
+  first=1
+  while IFS= read -r url; do
+    GIT_TERMINAL_PROMPT=0 git ls-remote -- "$url" >"$work/remote" 2>"$work/err" ||
+      { cat "$work/err" >&2; echo "secret-scan: cannot ask the remote which commits it has; blocking." >&2; return 1; }
+    # Without the remote's default branch here, a new branch would be scanned from
+    # the first commit. Fetch it; no ref is written.
+    head=$(awk '$2 == "HEAD" { print $1 }' "$work/remote")
+    if [ -n "$head" ] && ! git cat-file -e "$head" 2>/dev/null; then
+      GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags --no-write-fetch-head -- "$url" HEAD >/dev/null 2>&1
+    fi
+    awk '{ print $1 "^{commit}" }' "$work/remote" | git cat-file --batch-check='%(objectname) %(objecttype)' |
+      awk '$2 == "commit" { print "^" $1 }' | sort -u >"$work/have.one"
+    if [ "$first" = 1 ]; then cp "$work/have.one" "$work/have"; first=0; else comm -12 "$work/have" "$work/have.one" >"$work/have.new" && mv "$work/have.new" "$work/have"; fi
+  done <"$work/urls"
+}
+
 config_is_committed() {
   git diff --quiet HEAD -- .gitleaks.toml .gitleaks/shared.toml && return 0
   echo "secret-scan: .gitleaks.toml or shared.toml has uncommitted changes; commit or undo them. Blocking." >&2
@@ -205,6 +275,8 @@ scan_messages() {
   done
   return 1
 }
+
+load_config "${1:-}" || exit 1
 
 # A config with no rules makes every scan pass. Prove this one still finds a
 # value, built here from parts, before trusting any result.
@@ -227,10 +299,10 @@ case "$mode" in
       tip=$(GIT_AUTHOR_NAME=secret-scan GIT_AUTHOR_EMAIL=secret-scan@example.invalid \
         GIT_COMMITTER_NAME=secret-scan GIT_COMMITTER_EMAIL=secret-scan@example.invalid \
         git commit-tree "$tree" -p "$merge_head" -m "secret-scan merge diff") || exit 2
-      gl git "--log-opts=$merge_head..$tip" . || exit 1
+      gl git "--log-opts=$merge_head..$tip" "$root" || exit 1
       scan_binary_commits "$merge_head..$tip" || exit 1
     else
-      gl git --pre-commit --staged . || exit 1
+      gl git --pre-commit --staged "$root" || exit 1
       scan_binary_staged || exit 1
     fi
     ;;
@@ -261,6 +333,7 @@ case "$mode" in
     remote=${2:-origin}
     cat >"$work/refs" || { echo "secret-scan: cannot read the pushed refs; blocking." >&2; exit 1; }
     bad=0
+    asked=0
     while read -r lref lsha rref rsha; do
       [ -z "$lref" ] && continue
       if [ -z "$rsha" ]; then echo "secret-scan: unreadable ref line; blocking." >&2; exit 1; fi
@@ -277,12 +350,15 @@ case "$mode" in
       done
       tip=$(git rev-parse -q --verify "$lsha^{commit}") || { echo "secret-scan: $lref is not a commit; blocking." >&2; bad=1; continue; }
       # Commits the remote does not have yet.
-      set -- "$tip" --not
-      # A URL or path given instead of a remote name has no tracking refs.
-      if git config --get "remote.$remote.url" >/dev/null 2>&1; then set -- "$@" "--remotes=$remote"; fi
-      if known=$(git rev-parse -q --verify "$rsha^{commit}"); then set -- "$@" "$known"; fi
-      count=$(git rev-list --count "$@") || { echo "secret-scan: cannot list the commits for $lref; blocking." >&2; bad=1; continue; }
-      [ "$count" = 0 ] && continue
+      if [ "$asked" = 0 ]; then remote_has "$remote" || exit 1; asked=1; fi
+      { printf '%s\n' "$tip"; cat "$work/have"; if known=$(git rev-parse -q --verify "$rsha^{commit}"); then printf '^%s\n' "$known"; fi; } >"$work/revs"
+      git rev-list --boundary --stdin <"$work/revs" >"$work/walk" ||
+        { echo "secret-scan: cannot list the commits for $lref; blocking." >&2; bad=1; continue; }
+      grep -q '^[^-]' "$work/walk" || continue
+      # The boundary commits stand for everything excluded, in few enough words
+      # to fit a command line.
+      set -- "$tip"
+      for edge in $(sed -n 's/^-//p' "$work/walk"); do set -- "$@" "^$edge"; done
       scan_commits "$@" || bad=1
       scan_binary_commits "$@" || bad=1
       scan_messages "$@" || bad=1
