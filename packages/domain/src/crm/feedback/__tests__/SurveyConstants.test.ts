@@ -3,6 +3,8 @@ import {
   calculateNPS,
   calculateCSAT,
   calculateCES,
+  npsFromCounts,
+  csatFromCounts,
   SURVEY_TYPES,
   SURVEY_STATUSES,
   SURVEY_SCORE_RANGES,
@@ -17,6 +19,25 @@ import {
 } from '../SurveyEvents';
 
 describe('SurveyConstants', () => {
+  describe('score from bucket counts', () => {
+    it('rounds counts exactly like the score arrays (23 of 40 is 58)', () => {
+      expect(npsFromCounts(23, 0, 40)).toBe(
+        calculateNPS([...Array(23).fill(10), ...Array(17).fill(7)])
+      );
+      // 23 net promoters of 40 is exactly 57.5, which rounds to 58 (not 57.49999999999999).
+      expect(npsFromCounts(23, 0, 40)).toBe(58);
+      expect(csatFromCounts(23, 40)).toBe(58);
+      expect(csatFromCounts(23, 40)).toBe(
+        calculateCSAT([...Array(23).fill(5), ...Array(17).fill(2)])
+      );
+    });
+
+    it('is 0 for an empty bucket', () => {
+      expect(npsFromCounts(0, 0, 0)).toBe(0);
+      expect(csatFromCounts(0, 0)).toBe(0);
+    });
+  });
+
   describe('SURVEY_TYPES', () => {
     it('has 4 values: NPS, CSAT, CES, CUSTOM', () => {
       expect(SURVEY_TYPES).toEqual(['NPS', 'CSAT', 'CES', 'CUSTOM']);

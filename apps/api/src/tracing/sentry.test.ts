@@ -228,3 +228,74 @@ describe('Sentry integration (sentry.ts)', () => {
     expect(ok).toBe(false);
   });
 });
+
+describe('survey link tokens (MVP-012)', () => {
+  it('scrubs the token from a public survey query URL, encoded or not', async () => {
+    const { scrubSensitiveUrl } = await import('./sentry.js');
+    const token = 'q'.repeat(43);
+    const encoded = `https://api.example.invalid/trpc/publicSurvey.get?batch=1&input=${encodeURIComponent(
+      JSON.stringify({ 0: { json: { token } } })
+    )}`;
+    expect(scrubSensitiveUrl(encoded)).not.toContain(token);
+    expect(scrubSensitiveUrl(encoded)).toContain('publicSurvey.get');
+    // A batch that lists the survey procedure after another one, or twice, is covered too.
+    const batch = `/trpc/contact.list,publicSurvey.get?batch=1&input=${token}`;
+    expect(scrubSensitiveUrl(batch)).not.toContain(token);
+    const event: any = {
+      request: {
+        url: `https://api.example.invalid/trpc/publicSurvey.get,publicSurvey.get?batch=1&input=${token}`,
+        query_string: `batch=1&input=${token}`,
+      },
+      spans: [{ data: { 'url.query': `batch=1&input=${token}` } }],
+    };
+    const { scrubSensitiveEventUrls } = await import('./sentry.js');
+    scrubSensitiveEventUrls(event);
+    expect(JSON.stringify(event)).not.toContain(token);
+    // Other procedures keep their query inputs untouched.
+    expect(scrubSensitiveUrl('/trpc/contact.list?input=abc')).toBe('/trpc/contact.list?input=abc');
+  });
+
+  it('scrubs the token from a transaction the way the SDK builds it: http.query, trace data, request data', async () => {
+    const { scrubSensitiveEventUrls } = await import('./sentry.js');
+    const token = 'k'.repeat(43);
+    const query = `?batch=1&input=${encodeURIComponent(JSON.stringify({ 0: { json: { token } } }))}`;
+    const event: any = {
+      type: 'transaction',
+      transaction: 'GET /trpc/publicSurvey.get',
+      request: {
+        url: `https://api.example.invalid/trpc/publicSurvey.get${query}`,
+        query_string: query.slice(1),
+        data: { 0: { json: { token } } },
+      },
+      contexts: {
+        trace: {
+          data: {
+            'http.query': query,
+            'url.query': query,
+            'url.full': `https://api.example.invalid/trpc/publicSurvey.get${query}`,
+          },
+        },
+      },
+      spans: [
+        {
+          description: `GET /trpc/publicSurvey.get${query}`,
+          data: { 'http.query': query, 'url.query': query },
+        },
+      ],
+    };
+    scrubSensitiveEventUrls(event);
+    expect(JSON.stringify(event)).not.toContain(token);
+    expect(JSON.stringify(event)).not.toContain(encodeURIComponent(token));
+    expect(event.transaction).toBe('GET /trpc/publicSurvey.get');
+    // The survey is recognised from the span alone, with the request URL already clean.
+    const bySpan: any = {
+      type: 'transaction',
+      spans: [
+        { description: 'GET /trpc/publicSurvey.submit', data: { 'http.query': `?input=${token}` } },
+      ],
+      contexts: { trace: { data: { 'http.query': `?input=${token}` } } },
+    };
+    scrubSensitiveEventUrls(bySpan);
+    expect(JSON.stringify(bySpan)).not.toContain(token);
+  });
+});
