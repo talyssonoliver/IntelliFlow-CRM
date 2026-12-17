@@ -75,6 +75,7 @@ export class PrismaSetupInstalmentRepository implements SetupInstalmentRepositor
       dueAt: row.dueAt,
       paidAt: row.paidAt,
       stripeInvoiceId: row.stripeInvoiceId,
+      invoiceFinalizedAt: row.invoiceFinalizedAt,
       hostedInvoiceUrl: row.hostedInvoiceUrl,
       authorisedAt: row.authorisedAt,
       authorisedAmountCents: row.authorisedAmountCents,
@@ -118,6 +119,38 @@ export class PrismaSetupInstalmentRepository implements SetupInstalmentRepositor
       },
       data: { authorisedCustomerId: args.customerId },
     });
+  }
+
+  async markInvoiceFinalized(args: {
+    stripeInvoiceId: string;
+    finalizedAt: Date;
+    hostedInvoiceUrl: string | null;
+  }): Promise<{ opportunityId: string; tenantId: string; tenantSlug: string | null } | null> {
+    const row = await this.prisma.setupInstalment.findFirst({
+      where: { stripeInvoiceId: args.stripeInvoiceId },
+      select: {
+        opportunityId: true,
+        tenantId: true,
+        opportunity: { select: { tenantSlug: true } },
+      },
+    });
+    if (!row) return null;
+    // The first finalisation time stands; a redelivered event only refreshes the URL.
+    await this.prisma.setupInstalment.updateMany({
+      where: { stripeInvoiceId: args.stripeInvoiceId, invoiceFinalizedAt: null },
+      data: { invoiceFinalizedAt: args.finalizedAt },
+    });
+    if (args.hostedInvoiceUrl) {
+      await this.prisma.setupInstalment.updateMany({
+        where: { stripeInvoiceId: args.stripeInvoiceId },
+        data: { hostedInvoiceUrl: args.hostedInvoiceUrl },
+      });
+    }
+    return {
+      opportunityId: row.opportunityId,
+      tenantId: row.tenantId,
+      tenantSlug: row.opportunity?.tenantSlug ?? null,
+    };
   }
 
   async markPaidByStripeInvoiceId(args: {

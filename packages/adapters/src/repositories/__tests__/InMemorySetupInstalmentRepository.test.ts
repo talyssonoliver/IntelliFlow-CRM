@@ -103,4 +103,31 @@ describe('InMemorySetupInstalmentRepository', () => {
     const rows = await repo.findByOpportunity(OPP, TENANT);
     expect(rows.every((r) => r.authorisedCustomerId === null)).toBe(true);
   });
+
+  it('records finalisation once and keeps the first time', async () => {
+    await repo.createForOpportunity({ opportunityId: OPP, tenantId: TENANT, instalments: plan() });
+    await repo.setStripeInvoiceId({
+      opportunityId: OPP,
+      tenantId: TENANT,
+      n: 1,
+      stripeInvoiceId: 'in_1',
+    });
+    const first = new Date('2026-06-02T00:00:00.000Z');
+    for (const finalizedAt of [first, new Date('2026-06-03T00:00:00.000Z')]) {
+      await repo.markInvoiceFinalized({
+        stripeInvoiceId: 'in_1',
+        finalizedAt,
+        hostedInvoiceUrl: null,
+      });
+    }
+    const [row] = await repo.findByOpportunity(OPP, TENANT);
+    expect(row.invoiceFinalizedAt).toEqual(first);
+    await expect(
+      repo.markInvoiceFinalized({
+        stripeInvoiceId: 'in_unknown',
+        finalizedAt: first,
+        hostedInvoiceUrl: null,
+      })
+    ).resolves.toBeNull();
+  });
 });

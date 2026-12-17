@@ -57,7 +57,7 @@ describe('StripeAdapter', () => {
     const params = { email: 'test@example.com', name: 'Test' };
     mockHandlers.createCustomer.mockReturnValue('result');
     const result = adapter.createCustomer(params);
-    expect(mockHandlers.createCustomer).toHaveBeenCalledWith(config, params);
+    expect(mockHandlers.createCustomer).toHaveBeenCalledWith(config, params, undefined);
     expect(result).toBe('result');
   });
 
@@ -231,7 +231,7 @@ describe('StripeAdapter', () => {
   it('should delegate finalizeInvoice to handler', () => {
     mockHandlers.finalizeInvoice.mockReturnValue('result');
     const result = adapter.finalizeInvoice('in_123');
-    expect(mockHandlers.finalizeInvoice).toHaveBeenCalledWith(config, 'in_123');
+    expect(mockHandlers.finalizeInvoice).toHaveBeenCalledWith(config, 'in_123', undefined);
     expect(result).toBe('result');
   });
 

@@ -17,7 +17,9 @@ export async function makeRequest(
   config: StripeConfig,
   method: string,
   endpoint: string,
-  body?: URLSearchParams
+  body?: URLSearchParams,
+  /** Sent as `Idempotency-Key`: a repeat of the same request returns the first result. */
+  idempotencyKey?: string
 ): Promise<Result<Record<string, unknown>, DomainError>> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${config.secretKey}`,
@@ -26,6 +28,9 @@ export async function makeRequest(
 
   if (config.apiVersion) {
     headers['Stripe-Version'] = config.apiVersion;
+  }
+  if (idempotencyKey) {
+    headers['Idempotency-Key'] = idempotencyKey;
   }
 
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {

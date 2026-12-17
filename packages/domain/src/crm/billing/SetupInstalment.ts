@@ -67,10 +67,10 @@ export function isSetupInstalmentAuthorised(
 export function isSetupInstalmentPortalVisible(
   i: Parameters<typeof isSetupInstalmentAuthorised>[0] & {
     status: SetupInstalmentStatus;
-    stripeInvoiceId: string | null;
+    invoiceFinalizedAt: Date | null;
   }
 ): boolean {
-  return i.status !== 'due' || (isSetupInstalmentAuthorised(i) && i.stripeInvoiceId != null);
+  return i.status !== 'due' || (isSetupInstalmentAuthorised(i) && i.invoiceFinalizedAt != null);
 }
 
 /** A persisted instalment as read back from the store. */
@@ -82,6 +82,8 @@ export interface SetupInstalmentRecord extends SetupInstalmentAuthorisation {
   dueAt: Date | null;
   paidAt: Date | null;
   stripeInvoiceId: string | null;
+  /** Set once Stripe has finalised the invoice; until then it cannot be paid or sent. */
+  invoiceFinalizedAt: Date | null;
   /** Stripe-hosted payment page URL (invoice hosted_invoice_url); null until finalized. */
   hostedInvoiceUrl: string | null;
 }
@@ -187,6 +189,16 @@ export interface SetupInstalmentRepository {
     email: string;
     customerId: string;
   }): Promise<void>;
+
+  /**
+   * Record that the instalment's invoice is finalised, with its payment page URL. Safe to repeat.
+   * Resolves the same context as {@link markPaidByStripeInvoiceId}, or null on no match.
+   */
+  markInvoiceFinalized(args: {
+    stripeInvoiceId: string;
+    finalizedAt: Date;
+    hostedInvoiceUrl: string | null;
+  }): Promise<{ opportunityId: string; tenantId: string; tenantSlug: string | null } | null>;
 
   /**
    * Mark the instalment carrying this Stripe invoice as PAID. Looked up by the

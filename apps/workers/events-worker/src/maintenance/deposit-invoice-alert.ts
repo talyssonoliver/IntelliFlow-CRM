@@ -29,7 +29,7 @@ export async function alertOverdueDepositInvoices(
         tenantId,
         stage: 'CLOSED_WON',
         activities: { none: { title: ALERT_TITLE } },
-        setupInstalments: { none: { n: 1, stripeInvoiceId: { not: null } } },
+        setupInstalments: { none: { n: 1, invoiceFinalizedAt: { not: null } } },
         release: { is: { depositInvoiceRef: null, releasedAt: null } },
       },
       select: { name: true, ownerId: true },

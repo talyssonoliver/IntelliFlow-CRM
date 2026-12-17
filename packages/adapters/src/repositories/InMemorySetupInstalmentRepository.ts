@@ -42,6 +42,7 @@ export class InMemorySetupInstalmentRepository implements SetupInstalmentReposit
         dueAt: inst.dueAt,
         paidAt: null,
         stripeInvoiceId: null,
+        invoiceFinalizedAt: null,
         hostedInvoiceUrl: null,
         authorisedAt: null,
         authorisedAmountCents: null,
@@ -95,6 +96,18 @@ export class InMemorySetupInstalmentRepository implements SetupInstalmentReposit
         row.authorisedCustomerId = args.customerId;
       }
     }
+  }
+
+  async markInvoiceFinalized(args: {
+    stripeInvoiceId: string;
+    finalizedAt: Date;
+    hostedInvoiceUrl: string | null;
+  }): Promise<{ opportunityId: string; tenantId: string; tenantSlug: string | null } | null> {
+    const row = this.store.find((r) => r.stripeInvoiceId === args.stripeInvoiceId);
+    if (!row) return null;
+    row.invoiceFinalizedAt ??= args.finalizedAt;
+    if (args.hostedInvoiceUrl) row.hostedInvoiceUrl = args.hostedInvoiceUrl;
+    return { opportunityId: row.opportunityId, tenantId: row.tenantId, tenantSlug: null };
   }
 
   async markPaidByStripeInvoiceId(args: {

@@ -123,7 +123,7 @@ interface DealReleaseOutcome {
 }
 
 interface InstalmentRow extends SetupInstalmentAuthorisation {
-  stripeInvoiceId: string | null;
+  invoiceFinalizedAt: Date | null;
   n: number;
   amountCents: number;
   currency: string;

@@ -35,12 +35,12 @@ const SUBSCRIPTION_EVENTS = [
 ];
 
 // IFC-314 step 8: a paid setup-fee invoice marks its instalment PAID.
-const INVOICE_EVENTS = ['invoice.paid'];
+const INVOICE_EVENTS = ['invoice.paid', 'invoice.finalized', 'invoice.sent'];
 const ALLOWED_EVENTS = [...SUBSCRIPTION_EVENTS, ...INVOICE_EVENTS];
 
 /** One persisted instalment row (the subset the paid re-push needs). */
 interface InstalmentRow extends SetupInstalmentAuthorisation {
-  stripeInvoiceId: string | null;
+  invoiceFinalizedAt: Date | null;
   n: number;
   amountCents: number;
   currency: string;
@@ -63,6 +63,12 @@ interface SetupInstalmentPaidWriter {
     amountPaidCents: number | null;
     currency: string | null;
     paymentRef: string | null;
+  }): Promise<{ opportunityId: string; tenantId: string; tenantSlug: string | null } | null>;
+  /** Optional: record `invoice.finalized` (the portal shows a due row only after it). */
+  markInvoiceFinalized?(args: {
+    stripeInvoiceId: string;
+    finalizedAt: Date;
+    hostedInvoiceUrl: string | null;
   }): Promise<{ opportunityId: string; tenantId: string; tenantSlug: string | null } | null>;
   /** Optional: re-read the whole set so the paid status reflects on the portal. */
   findByOpportunity?(opportunityId: string, tenantId: string): Promise<InstalmentRow[]>;
@@ -149,8 +155,18 @@ export function buildStripeWebhookHandler(deps: StripeWebhookDeps): WebhookHandl
 
   handler.getRouter().onAll(async (event) => {
     // IFC-314 step 8: a paid setup-fee invoice → mark its instalment PAID.
-    if (INVOICE_EVENTS.includes(event.type)) {
+    if (event.type === 'invoice.paid') {
       await handleInvoicePaid(deps, event, logger);
+      return;
+    }
+    if (event.type === 'invoice.finalized') {
+      await handleInvoiceFinalized(deps, event, logger);
+      return;
+    }
+    // The portal sends the client's email, so a Stripe send is only worth a trace: the Stripe
+    // customer email for these invoices is meant to be off (RUL-018 D3).
+    if (event.type === 'invoice.sent') {
+      logger.info({ eventId: event.id }, '[stripe-webhook] Stripe reports an invoice sent');
       return;
     }
 
@@ -240,6 +256,38 @@ async function handleInvoicePaid(
   // Re-push so the portal reflects the payment immediately. No-op when ctx is
   // null (rePushPaidToPortal guards on it internally).
   await rePushPaidToPortal(deps, ctx, event.id, logger);
+}
+
+/**
+ * Handle `invoice.finalized`: record it on the matching setup-fee instalment and re-push, so the
+ * portal shows it. Covers a worker that stopped between finalising and recording. Invoices that
+ * match no instalment (subscription renewals) are ignored by the writer.
+ */
+async function handleInvoiceFinalized(
+  deps: Pick<StripeWebhookDeps, 'setupInstalments' | 'portalSync'>,
+  event: { id: string; payload: unknown },
+  logger: Logger
+): Promise<void> {
+  const invoice = (
+    event.payload as {
+      object?: {
+        id?: string;
+        hosted_invoice_url?: string | null;
+        status_transitions?: { finalized_at?: number | null };
+      };
+    }
+  ).object;
+  if (!invoice?.id) {
+    logger.warn({ eventId: event.id }, '[stripe-webhook] invoice event without object.id');
+    return;
+  }
+  const at = invoice.status_transitions?.finalized_at;
+  const ctx = await deps.setupInstalments?.markInvoiceFinalized?.({
+    stripeInvoiceId: invoice.id,
+    finalizedAt: typeof at === 'number' ? new Date(at * 1000) : new Date(),
+    hostedInvoiceUrl: invoice.hosted_invoice_url ?? null,
+  });
+  await rePushPaidToPortal(deps, ctx ?? null, event.id, logger);
 }
 
 /**

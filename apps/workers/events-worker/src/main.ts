@@ -785,6 +785,7 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
             dueAt: Date | null;
             paidAt: Date | null;
             stripeInvoiceId: string | null;
+            invoiceFinalizedAt: Date | null;
             hostedInvoiceUrl: string | null;
             authorisedAt: Date | null;
             authorisedAmountCents: number | null;
@@ -793,6 +794,11 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
             authorisedCustomerId: string | null;
           }>
         >;
+        markInvoiceFinalized(args: {
+          stripeInvoiceId: string;
+          finalizedAt: Date;
+          hostedInvoiceUrl: string | null;
+        }): Promise<unknown>;
         recordAuthorisedCustomer(args: {
           opportunityId: string;
           tenantId: string;
@@ -820,21 +826,28 @@ export class EventsWorker extends BaseWorker<EventJobData, EventJobResult> {
           email?: string;
           name?: string;
           metadata?: Record<string, string>;
+          idempotencyKey: string;
         }): BillingCall<{ id: string }>;
         createInvoiceItem(p: {
           customerId: string;
-          amount: number;
+          invoiceId: string;
+          amountCents: number;
           currency: string;
           description?: string;
+          idempotencyKey: string;
         }): BillingCall<{ id: string }>;
         createInvoice(p: {
           customerId: string;
-          collectionMethod?: string;
+          collectionMethod?: 'charge_automatically' | 'send_invoice';
           daysUntilDue?: number;
           autoAdvance?: boolean;
           description?: string;
+          idempotencyKey: string;
         }): BillingCall<{ id: string }>;
-        finalizeInvoice(id: string): BillingCall<{ id: string; hostedInvoiceUrl?: string | null }>;
+        finalizeInvoice(
+          id: string,
+          options: { autoAdvance: boolean; idempotencyKey: string }
+        ): BillingCall<{ id: string; hostedInvoiceUrl?: string | null }>;
       };
     };
     const { PrismaSetupInstalmentRepository, HttpPortalDeliverySyncAdapter, StripeAdapter } =

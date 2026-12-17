@@ -100,9 +100,15 @@ export interface CreateInvoiceItemParams {
   amountCents: number;
   currency: string;
   description?: string;
+  /**
+   * The draft invoice to add the line to. Without it the item stays pending: Stripe no longer
+   * pulls pending items into a new invoice by default.
+   */
+  invoiceId?: string;
+  idempotencyKey?: string;
 }
 
-/** POST /invoice_items — a pending line item billed on the customer's next invoice. */
+/** POST /invoice_items — a line item on a draft invoice. */
 export async function createInvoiceItem(
   config: StripeConfig,
   params: CreateInvoiceItemParams
@@ -114,8 +120,15 @@ export async function createInvoiceItem(
       currency: params.currency.toLowerCase(),
     });
     if (params.description) body.set('description', params.description);
+    if (params.invoiceId) body.set('invoice', params.invoiceId);
 
-    const response = await makeRequest(config, 'POST', '/invoice_items', body);
+    const response = await makeRequest(
+      config,
+      'POST',
+      '/invoice_items',
+      body,
+      params.idempotencyKey
+    );
     if (response.isFailure) return Result.fail(response.error);
 
     return Result.ok({ id: (response.value.id as string | null | undefined) ?? '' });
@@ -134,9 +147,10 @@ export interface CreateInvoiceParams {
   collectionMethod?: 'charge_automatically' | 'send_invoice';
   /** Required by Stripe when collectionMethod is 'send_invoice'. */
   daysUntilDue?: number;
+  idempotencyKey?: string;
 }
 
-/** POST /invoices — create a draft invoice that pulls the customer's pending items. */
+/** POST /invoices — create a draft invoice. */
 export async function createInvoice(
   config: StripeConfig,
   params: CreateInvoiceParams
@@ -150,7 +164,7 @@ export async function createInvoice(
     if (params.collectionMethod) body.set('collection_method', params.collectionMethod);
     if (params.daysUntilDue !== undefined) body.set('days_until_due', String(params.daysUntilDue));
 
-    const response = await makeRequest(config, 'POST', '/invoices', body);
+    const response = await makeRequest(config, 'POST', '/invoices', body, params.idempotencyKey);
     if (response.isFailure) return Result.fail(response.error);
 
     return Result.ok(mapToInvoice(response.value));
@@ -161,13 +175,29 @@ export async function createInvoice(
   }
 }
 
+export interface FinalizeInvoiceOptions {
+  autoAdvance?: boolean;
+  idempotencyKey?: string;
+}
+
 /** POST /invoices/{id}/finalize — move a draft invoice to `open` (payable/sendable). */
 export async function finalizeInvoice(
   config: StripeConfig,
-  invoiceId: string
+  invoiceId: string,
+  options: FinalizeInvoiceOptions = {}
 ): Promise<Result<StripeInvoice, DomainError>> {
   try {
-    const response = await makeRequest(config, 'POST', `/invoices/${invoiceId}/finalize`);
+    const body =
+      options.autoAdvance === undefined
+        ? undefined
+        : new URLSearchParams({ auto_advance: String(options.autoAdvance) });
+    const response = await makeRequest(
+      config,
+      'POST',
+      `/invoices/${invoiceId}/finalize`,
+      body,
+      options.idempotencyKey
+    );
     if (response.isFailure) return Result.fail(response.error);
 
     return Result.ok(mapToInvoice(response.value));

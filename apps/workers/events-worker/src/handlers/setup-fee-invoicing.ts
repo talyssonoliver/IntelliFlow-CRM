@@ -42,6 +42,7 @@ interface InstalmentRow extends SetupInstalmentAuthorisation {
   status: 'due' | 'paid' | 'overdue';
   dueAt: Date | null;
   stripeInvoiceId: string | null;
+  invoiceFinalizedAt: Date | null;
 }
 
 interface LoggerLike {
@@ -68,6 +69,11 @@ export interface SetupFeeInvoicingDeps {
       /** Stripe-hosted payment page URL (hosted_invoice_url), pushed to the portal. */
       hostedInvoiceUrl?: string | null;
     }): Promise<void>;
+    markInvoiceFinalized(args: {
+      stripeInvoiceId: string;
+      finalizedAt: Date;
+      hostedInvoiceUrl: string | null;
+    }): Promise<unknown>;
     recordAuthorisedCustomer(args: {
       opportunityId: string;
       tenantId: string;
@@ -84,12 +90,15 @@ export interface SetupFeeInvoicingDeps {
       email?: string;
       name?: string;
       metadata?: Record<string, string>;
+      idempotencyKey: string;
     }): Promise<BillingResult<{ id: string }>>;
     createInvoiceItem(params: {
       customerId: string;
-      amount: number;
+      amountCents: number;
       currency: string;
       description?: string;
+      invoiceId: string;
+      idempotencyKey: string;
     }): Promise<BillingResult<{ id: string }>>;
     createInvoice(params: {
       customerId: string;
@@ -97,9 +106,11 @@ export interface SetupFeeInvoicingDeps {
       daysUntilDue?: number;
       autoAdvance?: boolean;
       description?: string;
+      idempotencyKey: string;
     }): Promise<BillingResult<{ id: string }>>;
     finalizeInvoice(
-      invoiceId: string
+      invoiceId: string,
+      options: { autoAdvance: boolean; idempotencyKey: string }
     ): Promise<BillingResult<{ id: string; hostedInvoiceUrl?: string | null }>>;
   };
   logger: LoggerLike;
@@ -146,6 +157,7 @@ async function resolveAuthorisedCustomer(
     email,
     name: link.name,
     metadata: { opportunityId },
+    idempotencyKey: `setup-fee-customer:${opportunityId}`,
   });
   if (created.isFailure || !created.value) {
     deps.logger.error(
@@ -162,56 +174,93 @@ async function resolveAuthorisedCustomer(
   return customerId;
 }
 
-/** Raise, finalise and record one instalment's invoice. False when Stripe refused a step. */
-async function raiseInvoice(
-  deps: SetupFeeInvoicingDeps,
-  args: {
-    opportunityId: string;
-    tenantId: string;
-    customerId: string;
-    inst: InstalmentRow;
-    total: number;
-    now: Date;
-  }
-): Promise<boolean> {
-  const { opportunityId, tenantId, customerId, inst, total, now } = args;
-  const daysUntilDue = inst.dueAt
-    ? Math.max(0, Math.round((inst.dueAt.getTime() - now.getTime()) / MS_PER_DAY))
-    : 0;
-  const label = `Leangency setup fee — instalment ${inst.n}/${total}`;
-  const failed = (step: string, error: string | undefined) => {
-    deps.logger.error({ opportunityId, n: inst.n, error }, `[setup-fee] ${step} failed`);
-    return false;
-  };
+interface RaiseInvoiceArgs {
+  opportunityId: string;
+  tenantId: string;
+  customerId: string;
+  inst: InstalmentRow;
+  total: number;
+  now: Date;
+}
 
-  // One pending invoice item → one invoice (createInvoice pulls the customer's
-  // pending items, so item-then-invoice keeps each invoice to a single line).
-  const item = await deps.billing.createInvoiceItem({
-    customerId,
-    amount: inst.amountCents,
-    currency: inst.currency,
-    description: label,
-  });
-  if (item.isFailure) return failed('createInvoiceItem', item.error?.message);
+/**
+ * Draft one instalment's invoice with its single line, and store the id before anything can make
+ * the invoice payable. Every call carries a key from opportunity and instalment, so a repeat
+ * returns the same objects. The draft has auto-advance off: one orphaned by a crash stays inert.
+ */
+async function draftInvoice(
+  deps: SetupFeeInvoicingDeps,
+  args: RaiseInvoiceArgs
+): Promise<string | null> {
+  const { opportunityId, tenantId, customerId, inst, total } = args;
+  const key = `setup-fee:${opportunityId}:${inst.n}`;
+  const label = `Leangency setup fee — instalment ${inst.n}/${total}`;
+  // Counted from the authorisation, not from today: a retry must send the same parameters.
+  const daysUntilDue =
+    inst.dueAt && inst.authorisedAt
+      ? Math.max(0, Math.round((inst.dueAt.getTime() - inst.authorisedAt.getTime()) / MS_PER_DAY))
+      : 0;
+
   const invoice = await deps.billing.createInvoice({
     customerId,
     collectionMethod: 'send_invoice',
     daysUntilDue,
-    autoAdvance: true,
+    autoAdvance: false,
     description: label,
+    idempotencyKey: key,
   });
   if (invoice.isFailure || !invoice.value) {
-    return failed('createInvoice', invoice.error?.message);
+    return stepFailed(deps, args, 'createInvoice', invoice.error?.message);
   }
-  const finalized = await deps.billing.finalizeInvoice(invoice.value.id);
-  if (finalized.isFailure) return failed('finalizeInvoice', finalized.error?.message);
+  const item = await deps.billing.createInvoiceItem({
+    customerId,
+    invoiceId: invoice.value.id,
+    amountCents: inst.amountCents,
+    currency: inst.currency,
+    description: label,
+    idempotencyKey: `${key}:item`,
+  });
+  if (item.isFailure) return stepFailed(deps, args, 'createInvoiceItem', item.error?.message);
+
   await deps.instalments.setStripeInvoiceId({
     opportunityId,
     tenantId,
     n: inst.n,
     stripeInvoiceId: invoice.value.id,
-    // The finalized invoice carries the Stripe-hosted payment page URL; persist
-    // it so the deal-won handler can push it to the portal's Pay button.
+  });
+  return invoice.value.id;
+}
+
+function stepFailed(
+  deps: SetupFeeInvoicingDeps,
+  args: RaiseInvoiceArgs,
+  step: string,
+  error: string | undefined
+): null {
+  deps.logger.error(
+    { opportunityId: args.opportunityId, n: args.inst.n, error },
+    `[setup-fee] ${step} failed`
+  );
+  return null;
+}
+
+/** Raise (or resume) and finalise one instalment's invoice. False when Stripe refused a step. */
+async function raiseInvoice(deps: SetupFeeInvoicingDeps, args: RaiseInvoiceArgs): Promise<boolean> {
+  const invoiceId = args.inst.stripeInvoiceId ?? (await draftInvoice(deps, args));
+  if (!invoiceId) return false;
+
+  const finalized = await deps.billing.finalizeInvoice(invoiceId, {
+    autoAdvance: true,
+    idempotencyKey: `setup-fee-finalize:${invoiceId}`,
+  });
+  if (finalized.isFailure) {
+    stepFailed(deps, args, 'finalizeInvoice', finalized.error?.message);
+    return false;
+  }
+  await deps.instalments.markInvoiceFinalized({
+    stripeInvoiceId: invoiceId,
+    finalizedAt: args.now,
+    // The Stripe-hosted payment page, pushed to the portal's Pay button.
     hostedInvoiceUrl: finalized.value?.hostedInvoiceUrl ?? null,
   });
   return true;
@@ -230,7 +279,7 @@ export async function invoiceSetupInstalments(
   try {
     const rows = await deps.instalments.findByOpportunity(opportunityId, tenantId);
     const open = rows
-      .filter((r) => r.status === 'due' && !r.stripeInvoiceId)
+      .filter((r) => r.status === 'due' && !r.invoiceFinalizedAt)
       .filter((r) => onlyInstalment === undefined || r.n === onlyInstalment);
     const pending = open.filter(isSetupInstalmentAuthorised).sort((a, b) => a.n - b.n);
     if (pending.length < open.length) {

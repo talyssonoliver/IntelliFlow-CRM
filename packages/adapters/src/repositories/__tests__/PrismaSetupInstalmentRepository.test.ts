@@ -267,4 +267,44 @@ describe('deposit matching on a paid invoice (LAOS WP-W1-05)', () => {
       });
     });
   });
+
+  describe('markInvoiceFinalized', () => {
+    const args = {
+      stripeInvoiceId: 'in_1',
+      finalizedAt: new Date('2026-06-02Z'),
+      hostedInvoiceUrl: 'https://invoice.example.invalid/in_1',
+    };
+
+    it('stamps the first finalisation only and returns the portal context', async () => {
+      (mockPrisma.setupInstalment.findFirst as any).mockResolvedValue({
+        opportunityId: OPP,
+        tenantId: TENANT,
+        opportunity: { tenantSlug: 'acme' },
+      });
+      const repo = new PrismaSetupInstalmentRepository(mockPrisma);
+
+      await expect(repo.markInvoiceFinalized(args)).resolves.toEqual({
+        opportunityId: OPP,
+        tenantId: TENANT,
+        tenantSlug: 'acme',
+      });
+      expect(mockPrisma.setupInstalment.updateMany).toHaveBeenCalledWith({
+        where: { stripeInvoiceId: 'in_1', invoiceFinalizedAt: null },
+        data: { invoiceFinalizedAt: args.finalizedAt },
+      });
+      expect(mockPrisma.setupInstalment.updateMany).toHaveBeenCalledWith({
+        where: { stripeInvoiceId: 'in_1' },
+        data: { hostedInvoiceUrl: args.hostedInvoiceUrl },
+      });
+    });
+
+    it('writes nothing for an invoice that is not a setup instalment', async () => {
+      (mockPrisma.setupInstalment.findFirst as any).mockResolvedValue(null);
+      (mockPrisma.setupInstalment.updateMany as any).mockClear();
+      const repo = new PrismaSetupInstalmentRepository(mockPrisma);
+
+      await expect(repo.markInvoiceFinalized(args)).resolves.toBeNull();
+      expect(mockPrisma.setupInstalment.updateMany).not.toHaveBeenCalled();
+    });
+  });
 });

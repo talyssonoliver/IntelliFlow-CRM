@@ -80,6 +80,7 @@ function makeDeps(): {
       dueAt: new Date('2026-06-01T00:00:00.000Z'),
       paidAt: null,
       stripeInvoiceId: 'in_1',
+      invoiceFinalizedAt: new Date('2026-05-31T00:00:00.000Z'),
       authorisedAt: new Date('2026-05-31T00:00:00.000Z'),
       authorisedAmountCents: 16700,
       authorisedCurrency: 'GBP',
@@ -165,10 +166,17 @@ describe('createPortalDeliverySyncHandler', () => {
       authorisedCurrency: 'GBP',
     };
     h.findByOpportunity.mockResolvedValue([
-      { ...due, n: 1, stripeInvoiceId: 'in_1', authorisedAt: null },
-      { ...due, n: 2, stripeInvoiceId: null, ...authorised },
-      { ...due, n: 3, stripeInvoiceId: 'in_3', ...authorised, authorisedAmountCents: 1 },
-      { ...due, n: 4, stripeInvoiceId: 'in_4', ...authorised },
+      { ...due, n: 1, stripeInvoiceId: 'in_1', invoiceFinalizedAt: new Date(), authorisedAt: null },
+      { ...due, n: 2, stripeInvoiceId: 'in_2', ...authorised, invoiceFinalizedAt: null },
+      {
+        ...due,
+        n: 3,
+        stripeInvoiceId: 'in_3',
+        invoiceFinalizedAt: new Date(),
+        ...authorised,
+        authorisedAmountCents: 1,
+      },
+      { ...due, n: 4, stripeInvoiceId: 'in_4', invoiceFinalizedAt: new Date(), ...authorised },
     ]);
 
     await createPortalDeliverySyncHandler(h.deps)(makeEvent());

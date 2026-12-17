@@ -1539,6 +1539,7 @@ model SetupInstalment {
   authorisedCurrency      String?
   authorisedCustomerEmail String?
   authorisedCustomerId    String?
+  invoiceFinalizedAt      DateTime?
   createdAt       DateTime              @default(now())
   updatedAt       DateTime              @updatedAt
 
