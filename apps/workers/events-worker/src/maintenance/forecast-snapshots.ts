@@ -29,6 +29,7 @@ import {
   nextForecastPeriodStart,
   startOfForecastPeriod,
 } from '@intelliflow/domain';
+import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 
 export const SNAPSHOT_INSERT_BATCH = 500;
 
@@ -184,6 +185,8 @@ export async function captureForecastSnapshots(db: SnapshotDb, now: Date): Promi
       by: ['tenantId', 'ownerId', 'stage', 'probability'],
       where: {
         deletedAt: null,
+        // PG-074: an archived deal leaves the live forecast, so it leaves the stored one too.
+        ...ACTIVE_OPPORTUNITY,
         stage: { notIn: [...CLOSED_STAGES] },
         expectedCloseDate: { gte: period, lt: nextForecastPeriodStart(period) },
       },

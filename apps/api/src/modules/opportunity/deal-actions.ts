@@ -253,7 +253,12 @@ export const dealActionProcedures = {
   listFiles: tenantProcedure.input(opportunityFilesQuerySchema).query(({ ctx, input }) => {
     const { tenant, prismaWithTenant } = getTenantContext(ctx);
     return prismaWithTenant.dealFile.findMany({
-      where: { opportunityId: input.opportunityId, tenantId: tenant.tenantId },
+      where: {
+        opportunityId: input.opportunityId,
+        tenantId: tenant.tenantId,
+        // a deleted deal takes its files out of reach, as fileUrl does
+        opportunity: { deletedAt: null },
+      },
       orderBy: { uploadedAt: 'desc' },
     });
   }),

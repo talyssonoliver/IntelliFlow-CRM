@@ -23,7 +23,7 @@ import {
   type ForecastLeadTime,
   type PeriodAccuracy,
 } from '@intelliflow/domain';
-import type { PrismaClient } from '@intelliflow/db';
+import { ACTIVE_OPPORTUNITY, type PrismaClient } from '@intelliflow/db';
 
 type DecimalLike = { toString(): string } | number | string | null | undefined;
 
@@ -111,6 +111,8 @@ export async function loadTrackedAccuracy(
         tenantId,
         stage: 'CLOSED_WON',
         deletedAt: null,
+        // PG-074: an archived won deal is left out, as the revenue figures leave it out.
+        ...ACTIVE_OPPORTUNITY,
         closedAt: { gte: firstPeriod, lt: currentPeriod },
       },
       select: { value: true, closedAt: true },

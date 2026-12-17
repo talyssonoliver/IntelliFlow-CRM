@@ -193,6 +193,12 @@ describe('loadTrackedAccuracy', () => {
     expect(db.forecastAdjustment.findMany.mock.calls[0][0].where.tenantId).toBe('ten-1');
   });
 
+  it('counts no archived won deal as actual, as the revenue figures leave it out (PG-074)', async () => {
+    const db = makeDb({ snapshots: [snapshot('2026-10-01', '2026-09-05', 1)] });
+    await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
+    expect(db.opportunity.findMany.mock.calls[0][0].where.archivedAt).toBeNull();
+  });
+
   it('includes the adjustment standing when the snapshot was captured as the adjusted score', async () => {
     const db = makeDb({
       snapshots: [snapshot('2026-10-01', '2026-09-05', 1200)],

@@ -423,11 +423,11 @@ describe('opportunity deal actions (PG-074)', () => {
   describe('files', () => {
     const b64 = (text: string) => Buffer.from(text).toString('base64');
 
-    it('lists the deal files for this tenant, newest first', async () => {
+    it('lists the deal files for this tenant, newest first, and none of a deleted deal', async () => {
       db.dealFile.findMany.mockResolvedValue([{ id: 'f1', name: 'a.pdf' }]);
       const rows = await caller.listFiles({ opportunityId: OPP });
       expect(db.dealFile.findMany).toHaveBeenCalledWith({
-        where: { opportunityId: OPP, tenantId: TENANT },
+        where: { opportunityId: OPP, tenantId: TENANT, opportunity: { deletedAt: null } },
         orderBy: { uploadedAt: 'desc' },
       });
       expect(rows).toEqual([{ id: 'f1', name: 'a.pdf' }]);
