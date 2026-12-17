@@ -50,7 +50,7 @@ describe('freezeClosedMonthActuals (PG-074: freeze closed months)', () => {
 
     const result = await freezeClosedMonthActuals(db, now);
 
-    expect(result).toEqual({ period: '2026-11-01', frozen: 2 });
+    expect(result).toEqual({ period: '2026-11-01', frozen: 2, failed: [] });
     expect(created).toEqual([
       {
         tenantId: 't1',
@@ -111,6 +111,7 @@ describe('freezeClosedMonthActuals (PG-074: freeze closed months)', () => {
     expect(await freezeClosedMonthActuals(none.db, now)).toEqual({
       period: '2026-11-01',
       frozen: 0,
+      failed: [],
     });
     expect(none.db.forecastPeriodActual.findMany).not.toHaveBeenCalled();
     expect(none.db.opportunity.findMany).not.toHaveBeenCalled();
@@ -119,6 +120,7 @@ describe('freezeClosedMonthActuals (PG-074: freeze closed months)', () => {
     expect(await freezeClosedMonthActuals(done.db, now)).toEqual({
       period: '2026-11-01',
       frozen: 0,
+      failed: [],
     });
     expect(done.db.opportunity.findMany).not.toHaveBeenCalled();
     expect(done.db.forecastPeriodActual.createMany).not.toHaveBeenCalled();
@@ -126,8 +128,42 @@ describe('freezeClosedMonthActuals (PG-074: freeze closed months)', () => {
 
   it('reports the rows the database inserted, not the rows offered', async () => {
     const { db } = makeDb({ scoredTenants: ['t1', 't2'] });
-    db.forecastPeriodActual.createMany.mockResolvedValueOnce({ count: 1 });
+    db.forecastPeriodActual.createMany.mockResolvedValueOnce({ count: 0 });
 
-    expect(await freezeClosedMonthActuals(db, now)).toEqual({ period: '2026-11-01', frozen: 1 });
+    expect(await freezeClosedMonthActuals(db, now)).toEqual({
+      period: '2026-11-01',
+      frozen: 1,
+      failed: [],
+    });
+  });
+
+  it("freezes each tenant on its own, so one tenant's bad row never blocks the others", async () => {
+    const { db, created } = makeDb({
+      scoredTenants: ['t1', 'bad', 't3'],
+      won: [{ tenantId: 't3', value: 50, closedAt: new Date('2026-11-05T10:00:00Z') }],
+    });
+    const realInsert = db.forecastPeriodActual.createMany.getMockImplementation()!;
+    db.forecastPeriodActual.createMany.mockImplementation(async (args) => {
+      if (args.data.some((row: FrozenActualRow) => row.tenantId === 'bad')) {
+        throw new Error('numeric field overflow');
+      }
+      return realInsert(args);
+    });
+
+    const result = await freezeClosedMonthActuals(db, now);
+
+    expect(result).toEqual({
+      period: '2026-11-01',
+      frozen: 2,
+      failed: [{ tenantId: 'bad', reason: 'numeric field overflow' }],
+    });
+    expect(created.map((r) => r.tenantId)).toEqual(['t1', 't3']);
+    expect(created.find((r) => r.tenantId === 't3')?.actualValue).toBe(50);
+    // One insert per tenant: a failure rolls back only that tenant's row.
+    expect(db.forecastPeriodActual.createMany).toHaveBeenCalledTimes(3);
+    for (const call of db.forecastPeriodActual.createMany.mock.calls) {
+      expect(call[0].data).toHaveLength(1);
+      expect(call[0].skipDuplicates).toBe(true);
+    }
   });
 });

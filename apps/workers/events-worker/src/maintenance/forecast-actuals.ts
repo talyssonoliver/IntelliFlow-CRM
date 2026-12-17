@@ -63,6 +63,8 @@ export interface FreezeResult {
   readonly period: string;
   /** Rows actually inserted this run. */
   readonly frozen: number;
+  /** Tenants whose row the database refused; they stay unfrozen and are retried next run. */
+  readonly failed: ReadonlyArray<{ readonly tenantId: string; readonly reason: string }>;
 }
 
 function money(value: unknown): number {
@@ -85,7 +87,11 @@ function lastClosedMonth(now: Date): Date {
 export async function freezeClosedMonthActuals(db: ActualsDb, now: Date): Promise<FreezeResult> {
   const period = lastClosedMonth(now);
   const periodEnd = nextForecastPeriodStart(period);
-  const result = (frozen: number): FreezeResult => ({ period: forecastDay(period), frozen });
+  const result = (frozen: number, failed: FreezeResult['failed'] = []): FreezeResult => ({
+    period: forecastDay(period),
+    frozen,
+    failed,
+  });
 
   const scored = await db.forecastSnapshot.findMany({
     where: { period, ownerId: null },
@@ -136,6 +142,23 @@ export async function freezeClosedMonthActuals(db: ActualsDb, now: Date): Promis
     };
   });
 
-  const inserted = await db.forecastPeriodActual.createMany({ data: rows, skipDuplicates: true });
-  return result(inserted.count);
+  // One insert per tenant: a row the database rejects (a sum past the column's precision, a failed
+  // CHECK) leaves that tenant unfrozen for the next run and never blocks the others' months.
+  let frozen = 0;
+  const failed: Array<{ tenantId: string; reason: string }> = [];
+  for (const row of rows) {
+    try {
+      const inserted = await db.forecastPeriodActual.createMany({
+        data: [row],
+        skipDuplicates: true,
+      });
+      frozen += inserted.count;
+    } catch (error) {
+      failed.push({
+        tenantId: row.tenantId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return result(frozen, failed);
 }

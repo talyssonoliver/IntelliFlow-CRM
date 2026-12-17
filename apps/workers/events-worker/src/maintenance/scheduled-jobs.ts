@@ -567,7 +567,16 @@ export class MaintenanceScheduler {
     try {
       const frozen = await freezeClosedMonthActuals(this.prisma as unknown as ActualsDb, now);
       if (frozen.frozen > 0) {
-        this.logger.info(frozen, 'Closed-month forecast actuals frozen');
+        this.logger.info(
+          { period: frozen.period, frozen: frozen.frozen },
+          'Closed-month forecast actuals frozen'
+        );
+      }
+      if (frozen.failed.length > 0) {
+        this.logger.error(
+          { period: frozen.period, failed: frozen.failed },
+          'Some tenants could not freeze closed-month forecast actuals; retried next run'
+        );
       }
     } catch (error) {
       this.logger.error(
