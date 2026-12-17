@@ -51,3 +51,13 @@ describe('NpsTrendChart', () => {
     expect(screen.getAllByTestId('chart').length).toBeGreaterThan(0);
   });
 });
+
+describe('formatPeriodLabel', () => {
+  it('reads the API bucket text as a month or a day', async () => {
+    const { formatPeriodLabel } = await import('../NpsTrendChart');
+    expect(formatPeriodLabel('2026-09-01 00:00:00', 'month')).toBe('Sep 2026');
+    expect(formatPeriodLabel('2026-11-03 00:00:00+00', 'week')).toBe('3 Nov');
+    expect(formatPeriodLabel('2026-11-28 00:00:00', 'day')).toBe('28 Nov');
+    expect(formatPeriodLabel('Nov', 'month')).toBe('Nov');
+  });
+});

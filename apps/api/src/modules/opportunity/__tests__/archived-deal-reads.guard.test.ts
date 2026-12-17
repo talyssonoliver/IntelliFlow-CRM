@@ -41,10 +41,11 @@ const ALLOWED: Record<string, { calls: number; why: string }> = {
     why: 'its where comes from buildOpportunityWhere, which starts from ACTIVE_OPPORTUNITY',
   },
   'apps/api/src/modules/opportunity/opportunity.router.ts': {
-    calls: 9,
+    calls: 10,
     why:
       'list and count use buildOpportunityWhereClause (archived: exclude by default); ' +
-      'the owner groupBy and the stats where set archivedAt: null; the trash list reads deleted deals',
+      'the owner groupBy and the stats where set archivedAt: null; the trash list reads deleted deals; ' +
+      "bulk stage change (main's MVP-012) reads the same ids its updateMany writes, to survey new wins",
   },
   'apps/api/src/modules/account/account.router.ts': {
     calls: 1,

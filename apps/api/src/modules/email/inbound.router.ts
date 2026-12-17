@@ -14,7 +14,7 @@
  * @artifact apps/api/src/modules/email/inbound.router.ts
  */
 
-import { Prisma } from '@intelliflow/db';
+import { Prisma, emailDraftRuleWhere } from '@intelliflow/db';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { timingSafeEqual } from 'node:crypto';
@@ -38,11 +38,14 @@ import {
   emailAttachmentStorage,
   emailRuntimeDeps,
   ownMail,
+  emailViewerOf,
   visibleMail,
   type EmailRouterCtx,
 } from './email-access';
+import { createTenantWhereClause } from '../../security/tenant-context';
 import { sanitizeEmailHtml } from './email-html-sanitizer';
 import { dispatchUserMail } from './mailbox-sender';
+import { directionOf } from './email-direction';
 import { sendComposedEmail } from '../contact/reply-draft-compose';
 const InboundEmailParser = (adapters as any).InboundEmailParser;
 
@@ -90,6 +93,8 @@ const ProcessEmailInputSchema = z.object({
   forwardTo: z.email().optional(),
 });
 
+const EXCLUDABLE_FOLDERS = ['drafts', 'trash', 'spam'] as const;
+
 const ListEmailsInputSchema = z.object({
   folder: z.string().optional(),
   label: z.string().optional(),
@@ -100,8 +105,23 @@ const ListEmailsInputSchema = z.object({
   caseId: z.string().optional(),
   threadId: z.string().optional(),
   contactId: z.string().optional(),
+  /** PG-084: only the mail logged to this lead (email_records.metadata.leadId; no column). */
+  leadId: z.string().min(1).max(64).optional(),
+  /**
+   * PG-084: folders whose mail is left out, by the database, before the page is cut. A lead's or a
+   * contact's history asks for drafts, trash and spam; archived mail stays. `total` and `hasMore`
+   * count only the rows that are returned.
+   */
+  excludeFolders: z.array(z.enum(EXCLUDABLE_FOLDERS)).max(EXCLUDABLE_FOLDERS.length).optional(),
   limit: z.number().int().min(1).max(100).default(20),
   offset: z.number().int().min(0).default(0),
+  /**
+   * PG-084: the next page of a lead's or contact's history (with excludeFolders), as the
+   * `nextCursor` of the page before: strictly behind this (createdAt, id) in the newest-first
+   * order. A cursor, not an offset, so mail that left the list meanwhile (moved to Trash) cannot
+   * make the next page skip mail nobody has seen.
+   */
+  before: z.object({ createdAt: z.string().datetime(), id: z.string().min(1).max(64) }).optional(),
 });
 
 // ============================================================================
@@ -137,6 +157,10 @@ export interface ParsedEmailResponse {
     onDemand: boolean;
   }>;
   threadId?: string;
+  /** PG-084: the lead timeline entry this mail was logged as (Log to contact, sync, Compose). */
+  leadActivityId?: string;
+  /** PG-084: which way the mail went, by the rule "Log to contact" uses (never guessed from To). */
+  direction: 'inbound' | 'outbound';
   isReply: boolean;
   isForward: boolean;
   isDraft: boolean;
@@ -186,6 +210,9 @@ export function mapEmailRecord(record: any): ParsedEmailResponse {
       onDemand: Boolean(a.providerAttachmentId),
     })),
     threadId: metadata.threadId,
+    leadActivityId:
+      typeof metadata.leadActivityId === 'string' ? metadata.leadActivityId : undefined,
+    direction: directionOf(record),
     isReply: !!metadata.isReply,
     isForward: !!metadata.isForward,
     isDraft: !!metadata.isDraft,
@@ -213,6 +240,84 @@ function parseRecipients(str: string): Array<{ address: string; name?: string }>
 // Helpers: Build listEmails where-clause filters
 // ============================================================================
 
+/**
+ * One page of mail plus its total, limited to what the caller may read (register #64).
+ *
+ * A lead or contact page runs in ONE repeatable-read transaction: the caller's access to that lead
+ * (and contact) is checked with the transaction's own client, and the page and the total are read
+ * in the same snapshot, so a reassignment before or during the read cannot leak the old owner
+ * anything. Every row of such a page is logged to that person, so once the caller may open them
+ * the only per-row rule left is the draft rule, which goes into the page and the count as a plain
+ * predicate: no id list, no cap, so the total and hasMore count every qualifying mail.
+ * Out of scope in that snapshot, the page is empty.
+ */
+async function readVisiblePage(
+  ctx: unknown,
+  where: any,
+  input: {
+    leadId?: string;
+    contactId?: string;
+    limit: number;
+    offset: number;
+    before?: { createdAt: string; id: string };
+  },
+  /** A history page: cursor-paged, one extra row read to know whether more follows. */
+  history = false
+): Promise<[any[], number]> {
+  const prisma = (ctx as any).prisma;
+  // The history cursor: strictly behind (createdAt, id) in the (createdAt desc, id desc) order.
+  const behind = input.before
+    ? (() => {
+        const at = new Date(input.before.createdAt);
+        return {
+          OR: [{ createdAt: { lt: at } }, { createdAt: at, id: { lt: input.before.id } }],
+        };
+      })()
+    : null;
+  const page = (db: any, scoped: any): Promise<[any[], number]> =>
+    Promise.all([
+      db.emailRecord.findMany({
+        where: history && behind ? { ...scoped, AND: [...scoped.AND, behind] } : scoped,
+        include: { attachments: true },
+        // id breaks ties: mail sync stores the provider's receive time, so two mails can share one
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: input.limit + (history ? 1 : 0),
+        ...(history ? {} : { skip: input.offset }),
+      }),
+      db.emailRecord.count({ where: scoped }),
+    ]);
+
+  if (!input.leadId && !input.contactId) {
+    const visible = await visibleMail(ctx);
+    return page(prisma, { ...where, AND: [...(where.AND ?? []), visible] });
+  }
+
+  const tenant = (ctx as any).tenant;
+  return prisma.$transaction(
+    async (tx: any): Promise<[any[], number]> => {
+      // The caller's own scope, read in the page's snapshot: a lead or contact of a colleague (or
+      // another tenant) opens nothing, whatever mail was linked to it meanwhile.
+      if (input.leadId) {
+        const lead = await tx.lead.findFirst({
+          where: createTenantWhereClause(tenant, { id: input.leadId }),
+          select: { id: true },
+        });
+        if (!lead) return [[], 0];
+      }
+      if (input.contactId) {
+        const contact = await tx.contact.findFirst({
+          where: createTenantWhereClause(tenant, { id: input.contactId }),
+          select: { id: true },
+        });
+        if (!contact) return [[], 0];
+      }
+      const draftRule = emailDraftRuleWhere(emailViewerOf(ctx).userId);
+      return page(tx, { ...where, AND: [...(where.AND ?? []), draftRule] });
+    },
+    { isolationLevel: 'RepeatableRead' }
+  );
+}
+
 function applyFolderFilter(where: any, folder: string, userId: string): void {
   const folderLower = folder.toLowerCase();
   if (folderLower === 'sent') {
@@ -232,6 +337,36 @@ function applyFolderFilter(where: any, folder: string, userId: string): void {
   }
   // 'inbox' needs no DB-level filter; app-layer filtering below
   // excludes archived, trashed, spam, and draft emails
+}
+
+/** The metadata flag each excludable folder is made of. */
+const FOLDER_FLAG: Record<(typeof EXCLUDABLE_FOLDERS)[number], string> = {
+  drafts: 'isDraft',
+  trash: 'isTrashed',
+  spam: 'isSpam',
+};
+
+/**
+ * Leaves the given folders out in the query itself. A flag counts as not set when its key is
+ * missing or false: Prisma's JSON path NOT drops rows whose key is missing (SQL NULL), so this is
+ * said in positive terms (AnyNull matches a missing key and a null metadata column).
+ */
+function applyExcludeFolders(
+  where: any,
+  folders: ReadonlyArray<(typeof EXCLUDABLE_FOLDERS)[number]>
+): void {
+  for (const folder of new Set(folders)) {
+    const flag = FOLDER_FLAG[folder];
+    where.AND = [
+      ...(where.AND ?? []),
+      {
+        OR: [
+          { metadata: { path: [flag], equals: Prisma.AnyNull } },
+          { metadata: { path: [flag], equals: false } },
+        ],
+      },
+    ];
+  }
 }
 
 function applyLabelFilter(where: any, label: string): void {
@@ -296,6 +431,18 @@ function verifyInboundEmailWebhookSignature(
   } catch {
     return false;
   }
+}
+
+/** PG-084: one page of a lead's or contact's history, with the cursor on its last row. */
+function historyPage(emails: any[], total: number, more: boolean) {
+  const last = emails[emails.length - 1];
+  return {
+    emails: emails.map(mapEmailRecord),
+    total,
+    hasMore: more,
+    nextCursor:
+      more && last ? { createdAt: new Date(last.createdAt).toISOString(), id: last.id } : null,
+  };
 }
 
 // ============================================================================
@@ -415,6 +562,8 @@ export const inboundEmailRouter = createTRPCRouter({
       emails: ParsedEmailResponse[];
       total: number;
       hasMore: boolean;
+      /** PG-084: where the next page of a lead's or contact's history starts; null at the end. */
+      nextCursor?: { createdAt: string; id: string } | null;
     }> => {
       const tenantId = (ctx as any).tenant.tenantId;
       const where: any = { tenantId };
@@ -448,20 +597,29 @@ export const inboundEmailRouter = createTRPCRouter({
       if (input.contactId) where.contactId = input.contactId;
       if (input.threadId) where.metadata = { path: ['threadId'], equals: input.threadId };
 
-      // Register #64: the rows AND the total only count mail this user may read. The logged-mail
-      // id list this adds is capped (LOGGED_PERSONAL_MAIL_ID_CAP, newest first, fails closed).
-      where.AND = [...(where.AND ?? []), await visibleMail(ctx)];
+      // PG-084: a lead has no email_records column; mail is linked to it by metadata.leadId (what
+      // "Log to contact" and the sent-reply link write). The lead must be the caller's tenant's, so
+      // another tenant's lead id reads nothing. Kept in AND so it never replaces a thread filter.
+      if (input.leadId) {
+        where.AND = [
+          ...(where.AND ?? []),
+          { metadata: { path: ['leadId'], equals: input.leadId } },
+        ];
+      }
 
-      const [emails, total] = await Promise.all([
-        (ctx as any).prisma.emailRecord.findMany({
-          where,
-          include: { attachments: true },
-          orderBy: { createdAt: 'desc' },
-          take: input.limit,
-          skip: input.offset,
-        }),
-        (ctx as any).prisma.emailRecord.count({ where }),
-      ]);
+      // PG-084: drafts, trash and spam are left out before the page is cut, so the page, the total,
+      // hasMore and the cursor all count the same rows (a page of only drafts cannot hide older mail).
+      if (input.excludeFolders?.length) applyExcludeFolders(where, input.excludeFolders);
+
+      // Register #64: the rows AND the total only count mail this user may read.
+      const history = Boolean(input.excludeFolders?.length);
+      const [read, total] = await readVisiblePage(ctx, where, input, history);
+      const emails = history ? read.slice(0, input.limit) : read;
+
+      // PG-084: with excludeFolders the database has already left those out and archived mail stays,
+      // so the page is returned as read and paged by a cursor on its last row (one extra row was
+      // read to know whether more follows).
+      if (history) return historyPage(emails, total, read.length > input.limit);
 
       // For inbox: exclude archived, trashed, spam, and draft emails in app layer
       // (Prisma JSON path NOT filters have SQL NULL issues with missing keys)

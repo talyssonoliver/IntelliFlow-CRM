@@ -156,12 +156,25 @@ export const sendUserEmailInputSchema = z
     /** MVP-012: the Compose draft being sent, so a reply drafted by Aurora can be linked. */
     draftId: z.string().max(64).optional(),
     /**
+     * PG-084: the lead or the contact whose page Compose was opened from. The sent mail is linked
+     * to them (as "Log to contact" does) when it went to their address; at most one of the two.
+     */
+    leadId: z.string().min(1).max(64).optional(),
+    contactId: z.string().min(1).max(64).optional(),
+    /**
      * IFC-315: MARKETING skips recipients who objected to direct marketing; SERVICE is sent to
      * them. Absent: refused (PURPOSE_REQUIRED) when any recipient objected.
      */
     purpose: emailSendPurposeSchema.optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.leadId && data.contactId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Link the mail to a lead or a contact, not both',
+        path: ['leadId'],
+      });
+    }
     const total = data.to.length + (data.cc?.length ?? 0) + (data.bcc?.length ?? 0);
     if (total > EMAIL_LIMITS.maxRecipients) {
       ctx.addIssue({
