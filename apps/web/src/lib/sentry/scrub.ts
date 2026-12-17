@@ -18,10 +18,14 @@ const REDACTED_HEADERS = new Set([
   'x-supabase-auth',
 ]);
 
-/** Drop the query string and fragment from a URL or relative path. */
+/** The survey answer and unsubscribe links carry a 43-character token as the last path segment. */
+const SURVEY_TOKEN_PATH = /(\/feedback\/)[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+
+/** Drop the query string and fragment from a URL or relative path, and hide a survey link token. */
 export function stripQuery(url: string): string {
   const cut = url.search(/[?#]/);
-  return cut === -1 ? url : url.slice(0, cut);
+  const path = cut === -1 ? url : url.slice(0, cut);
+  return path.replace(SURVEY_TOKEN_PATH, '$1[token]');
 }
 
 function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb {

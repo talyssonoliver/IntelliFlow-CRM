@@ -12,6 +12,15 @@ describe('stripQuery', () => {
     );
   });
 
+  it('hides the survey link token kept in the path (MVP-012)', () => {
+    const token = 'Z'.repeat(43);
+    expect(stripQuery(`/feedback/${token}`)).toBe('/feedback/[token]');
+    expect(stripQuery(`https://app.example.invalid/feedback/${token}?unsubscribe=1`)).toBe(
+      'https://app.example.invalid/feedback/[token]'
+    );
+    expect(stripQuery('/feedback/short')).toBe('/feedback/short');
+  });
+
   it('leaves a clean URL alone', () => {
     expect(stripQuery('/leads/42')).toBe('/leads/42');
   });
@@ -65,6 +74,18 @@ describe('scrubEvent', () => {
     expect(JSON.stringify(event)).not.toContain(token);
     expect(event.request?.url).toBe('https://app.example.invalid/dsar/smith-law/verify');
     expect(event.transaction).toBe('/dsar/smith-law/verify');
+  });
+
+  it('never reports a survey link token from the request, transaction or breadcrumbs (MVP-012)', () => {
+    const token = 'Y'.repeat(43);
+    const link = `https://app.example.invalid/feedback/${token}`;
+    const scrubbed = scrubEvent({
+      type: undefined,
+      request: { url: link },
+      transaction: `/feedback/${token}`,
+      breadcrumbs: [{ category: 'navigation', data: { from: '/', to: link } }],
+    } as never);
+    expect(JSON.stringify(scrubbed)).not.toContain(token);
   });
 
   it('copes with a request that has no url or headers', () => {
