@@ -35,6 +35,8 @@ import {
   dealReleaseBlockedReason,
   evaluateDealRelease,
   isContractInForce,
+  isSetupInstalmentPortalVisible,
+  type SetupInstalmentAuthorisation,
   type DealReleaseDecision,
   type DealReleaseFacts,
 } from '@intelliflow/domain';
@@ -120,7 +122,8 @@ interface DealReleaseOutcome {
   releaseBasis?: string;
 }
 
-interface InstalmentRow {
+interface InstalmentRow extends SetupInstalmentAuthorisation {
+  invoiceFinalizedAt: Date | null;
   n: number;
   amountCents: number;
   currency: string;
@@ -470,9 +473,12 @@ async function recordRelease(
   });
 }
 
-/** Map persisted instalment rows to the portal push payload (whole set, not deltas). */
+/**
+ * Map persisted instalment rows to the portal push payload (whole set, not deltas). A `due` row
+ * goes only once its invoice is authorised and raised (RUL-018 D3).
+ */
 function toPortalInstalments(xs: InstalmentRow[]) {
-  return xs.map((r) => ({
+  return xs.filter(isSetupInstalmentPortalVisible).map((r) => ({
     n: r.n,
     amountCents: r.amountCents,
     currency: r.currency,

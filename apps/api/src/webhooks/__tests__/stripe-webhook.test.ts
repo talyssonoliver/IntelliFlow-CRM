@@ -104,6 +104,46 @@ describe('processStripeWebhook', () => {
     expect(h.upsertFromWebhook).not.toHaveBeenCalled();
   });
 
+  it('stripe-webhook.handles-invoice-finalized-and-sent', async () => {
+    const pushDelivery = vi.fn().mockResolvedValue({ isFailure: false });
+    const markInvoiceFinalized = vi
+      .fn()
+      .mockResolvedValue({ opportunityId: 'opp_1', tenantId: 'ten_1', tenantSlug: 'acme' });
+    const findByOpportunity = vi.fn().mockResolvedValue([]);
+    const info = vi.fn();
+    const { deps, markPaidByStripeInvoiceId } = makeDeps({
+      portalSync: { pushDelivery } as any,
+      setupInstalments: { markInvoiceFinalized, findByOpportunity } as any,
+      logger: { info, warn: vi.fn(), error: vi.fn() },
+    });
+    const send = (id: string, type: string, object: Record<string, unknown>) => {
+      const body = JSON.stringify({ id, type, data: { object } });
+      return processStripeWebhook(body, { 'stripe-signature': stripeSignature(body) }, deps);
+    };
+
+    const finalized = await send('evt_f', 'invoice.finalized', {
+      id: 'in_42',
+      hosted_invoice_url: 'https://invoice.stripe.com/i/in_42',
+      status_transitions: { finalized_at: 1_780_000_000 },
+    });
+    expect(finalized.statusCode).toBe(200);
+    expect(markInvoiceFinalized).toHaveBeenCalledWith({
+      stripeInvoiceId: 'in_42',
+      finalizedAt: new Date(1_780_000_000 * 1000),
+      hostedInvoiceUrl: 'https://invoice.stripe.com/i/in_42',
+    });
+    expect(pushDelivery).toHaveBeenCalledWith(expect.objectContaining({ slug: 'acme' }));
+
+    const sent = await send('evt_s', 'invoice.sent', { id: 'in_42' });
+    expect(sent.statusCode).toBe(200);
+    expect(info).toHaveBeenCalledWith(
+      { eventId: 'evt_s' },
+      '[stripe-webhook] Stripe reports an invoice sent'
+    );
+    expect(markPaidByStripeInvoiceId).not.toHaveBeenCalled();
+    expect(pushDelivery).toHaveBeenCalledTimes(1);
+  });
+
   it('re-pushes the paid instalment set to the portal so it reflects immediately', async () => {
     const pushDelivery = vi.fn().mockResolvedValue({ isFailure: false });
     const markPaidByStripeInvoiceId = vi
@@ -127,6 +167,23 @@ describe('processStripeWebhook', () => {
         dueAt: null,
         paidAt: null,
         hostedInvoiceUrl: 'https://invoice.stripe.com/i/in_43',
+        stripeInvoiceId: 'in_43',
+        invoiceFinalizedAt: new Date(),
+        authorisedAt: new Date(),
+        authorisedAmountCents: 16700,
+        authorisedCurrency: 'GBP',
+      },
+      {
+        // not authorised: must not reach the portal
+        n: 3,
+        amountCents: 16700,
+        currency: 'GBP',
+        status: 'due',
+        dueAt: null,
+        paidAt: null,
+        hostedInvoiceUrl: null,
+        stripeInvoiceId: null,
+        authorisedAt: null,
       },
     ]);
     const { deps } = makeDeps({
@@ -141,6 +198,7 @@ describe('processStripeWebhook', () => {
     );
     expect(res.statusCode).toBe(200);
     expect(findByOpportunity).toHaveBeenCalledWith('opp_1', 'ten_1');
+    expect(pushDelivery.mock.calls[0][0].setupInstalments).toHaveLength(2);
     // The paid instalment carries NO payment URL (contract: null once paid);
     // a still-due instalment keeps its hosted invoice URL.
     expect(pushDelivery).toHaveBeenCalledWith(

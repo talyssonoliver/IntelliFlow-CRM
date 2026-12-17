@@ -36,7 +36,7 @@ describe('alertOverdueDepositInvoices', () => {
     expect(prisma.notification.create).not.toHaveBeenCalled();
     expect(prisma.opportunity.findFirst.mock.calls[0][0].where).toMatchObject({
       tenantId: 'ten_1',
-      setupInstalments: { none: { n: 1, stripeInvoiceId: { not: null } } },
+      setupInstalments: { none: { n: 1, invoiceFinalizedAt: { not: null } } },
       release: { is: { depositInvoiceRef: null, releasedAt: null } },
       activities: { none: { title: 'Deposit invoice overdue' } },
     });

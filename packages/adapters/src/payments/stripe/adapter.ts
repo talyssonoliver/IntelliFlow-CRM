@@ -53,7 +53,11 @@ import {
   constructWebhookEvent as constructWebhookEventHandler,
   checkConnection as checkConnectionHandler,
 } from './handlers';
-import type { CreateInvoiceItemParams, CreateInvoiceParams } from './handlers';
+import type {
+  CreateInvoiceItemParams,
+  CreateInvoiceParams,
+  FinalizeInvoiceOptions,
+} from './handlers';
 
 /**
  * Payment Service Port Interface
@@ -63,6 +67,7 @@ export interface PaymentServicePort {
     email?: string;
     name?: string;
     metadata?: Record<string, string>;
+    idempotencyKey?: string;
   }): Promise<Result<StripeCustomer, DomainError>>;
   getCustomer(customerId: string): Promise<Result<StripeCustomer | null, DomainError>>;
   updateCustomer(
@@ -127,7 +132,10 @@ export interface PaymentServicePort {
   retrieveUpcomingInvoice(customerId: string): Promise<Result<StripeInvoice | null, DomainError>>;
   createInvoiceItem(params: CreateInvoiceItemParams): Promise<Result<{ id: string }, DomainError>>;
   createInvoice(params: CreateInvoiceParams): Promise<Result<StripeInvoice, DomainError>>;
-  finalizeInvoice(invoiceId: string): Promise<Result<StripeInvoice, DomainError>>;
+  finalizeInvoice(
+    invoiceId: string,
+    options?: FinalizeInvoiceOptions
+  ): Promise<Result<StripeInvoice, DomainError>>;
   constructWebhookEvent(
     payload: string,
     signature: string
@@ -148,8 +156,14 @@ export class StripeAdapter implements PaymentServicePort {
   }
 
   // Customer Operations
-  createCustomer(params: { email?: string; name?: string; metadata?: Record<string, string> }) {
-    return createCustomerHandler(this.config, params);
+  createCustomer(params: {
+    email?: string;
+    name?: string;
+    metadata?: Record<string, string>;
+    idempotencyKey?: string;
+  }) {
+    const { idempotencyKey, ...customer } = params;
+    return createCustomerHandler(this.config, customer, idempotencyKey);
   }
 
   getCustomer(customerId: string) {
@@ -264,8 +278,8 @@ export class StripeAdapter implements PaymentServicePort {
     return createInvoiceHandler(this.config, params);
   }
 
-  finalizeInvoice(invoiceId: string) {
-    return finalizeInvoiceHandler(this.config, invoiceId);
+  finalizeInvoice(invoiceId: string, options?: FinalizeInvoiceOptions) {
+    return finalizeInvoiceHandler(this.config, invoiceId, options);
   }
 
   retrieveUpcomingInvoice(customerId: string) {

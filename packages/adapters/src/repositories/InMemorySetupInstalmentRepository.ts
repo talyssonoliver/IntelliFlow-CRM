@@ -42,7 +42,13 @@ export class InMemorySetupInstalmentRepository implements SetupInstalmentReposit
         dueAt: inst.dueAt,
         paidAt: null,
         stripeInvoiceId: null,
+        invoiceFinalizedAt: null,
         hostedInvoiceUrl: null,
+        authorisedAt: null,
+        authorisedAmountCents: null,
+        authorisedCurrency: null,
+        authorisedCustomerEmail: null,
+        authorisedCustomerId: null,
       });
     }
   }
@@ -72,6 +78,36 @@ export class InMemorySetupInstalmentRepository implements SetupInstalmentReposit
       row.stripeInvoiceId = args.stripeInvoiceId;
       if (args.hostedInvoiceUrl !== undefined) row.hostedInvoiceUrl = args.hostedInvoiceUrl;
     }
+  }
+
+  async recordAuthorisedCustomer(args: {
+    opportunityId: string;
+    tenantId: string;
+    email: string;
+    customerId: string;
+  }): Promise<void> {
+    for (const row of this.store) {
+      if (
+        row.opportunityId === args.opportunityId &&
+        row.tenantId === args.tenantId &&
+        row.authorisedCustomerEmail === args.email &&
+        row.authorisedCustomerId === null
+      ) {
+        row.authorisedCustomerId = args.customerId;
+      }
+    }
+  }
+
+  async markInvoiceFinalized(args: {
+    stripeInvoiceId: string;
+    finalizedAt: Date;
+    hostedInvoiceUrl: string | null;
+  }): Promise<{ opportunityId: string; tenantId: string; tenantSlug: string | null } | null> {
+    const row = this.store.find((r) => r.stripeInvoiceId === args.stripeInvoiceId);
+    if (!row) return null;
+    row.invoiceFinalizedAt ??= args.finalizedAt;
+    if (args.hostedInvoiceUrl) row.hostedInvoiceUrl = args.hostedInvoiceUrl;
+    return { opportunityId: row.opportunityId, tenantId: row.tenantId, tenantSlug: null };
   }
 
   async markPaidByStripeInvoiceId(args: {

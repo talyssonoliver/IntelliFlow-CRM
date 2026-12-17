@@ -34,7 +34,11 @@ export {
   createInvoice,
   finalizeInvoice,
 } from './invoices';
-export type { CreateInvoiceItemParams, CreateInvoiceParams } from './invoices';
+export type {
+  CreateInvoiceItemParams,
+  CreateInvoiceParams,
+  FinalizeInvoiceOptions,
+} from './invoices';
 
 export { findActivePromotionCode, getPriceProductId } from './promotion-codes';
 export type { ActivePromotionCode } from './promotion-codes';

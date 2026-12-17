@@ -79,6 +79,11 @@ function makeDeps(): {
       status: 'due',
       dueAt: new Date('2026-06-01T00:00:00.000Z'),
       paidAt: null,
+      stripeInvoiceId: 'in_1',
+      invoiceFinalizedAt: new Date('2026-05-31T00:00:00.000Z'),
+      authorisedAt: new Date('2026-05-31T00:00:00.000Z'),
+      authorisedAmountCents: 16700,
+      authorisedCurrency: 'GBP',
     },
     {
       n: 2,
@@ -151,6 +156,33 @@ describe('createPortalDeliverySyncHandler', () => {
       paidAt: null,
     });
     expect(pushArg.setupInstalments[1].paidAt).toBe('2026-06-08T09:00:00.000Z');
+  });
+
+  it('never pushes a due instalment that is unauthorised or not yet invoiced', async () => {
+    const due = { currency: 'GBP', amountCents: 16700, status: 'due', dueAt: null, paidAt: null };
+    const authorised = {
+      authorisedAt: new Date('2026-05-31T00:00:00.000Z'),
+      authorisedAmountCents: 16700,
+      authorisedCurrency: 'GBP',
+    };
+    h.findByOpportunity.mockResolvedValue([
+      { ...due, n: 1, stripeInvoiceId: 'in_1', invoiceFinalizedAt: new Date(), authorisedAt: null },
+      { ...due, n: 2, stripeInvoiceId: 'in_2', ...authorised, invoiceFinalizedAt: null },
+      {
+        ...due,
+        n: 3,
+        stripeInvoiceId: 'in_3',
+        invoiceFinalizedAt: new Date(),
+        ...authorised,
+        authorisedAmountCents: 1,
+      },
+      { ...due, n: 4, stripeInvoiceId: 'in_4', invoiceFinalizedAt: new Date(), ...authorised },
+    ]);
+
+    await createPortalDeliverySyncHandler(h.deps)(makeEvent());
+
+    const pushed = h.pushDelivery.mock.calls[0][0].setupInstalments;
+    expect(pushed.map((i: { n: number }) => i.n)).toEqual([4]);
   });
 
   it('provisions before pushing (order)', async () => {

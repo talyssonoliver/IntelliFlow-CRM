@@ -184,6 +184,144 @@ describe('approveStartUnpaid', () => {
   });
 });
 
+describe('authoriseSetupInvoice', () => {
+  const input = {
+    opportunityId: ID,
+    n: 1,
+    amountCents: 16700,
+    currency: 'GBP',
+    customerEmail: 'client@example.invalid',
+    stripeCustomerId: null,
+  };
+  const row = {
+    id: 'si_1',
+    n: 1,
+    amountCents: 16700,
+    currency: 'GBP',
+    status: 'DUE',
+    stripeInvoiceId: null,
+    authorisedAt: null,
+    authorisedAmountCents: null,
+    authorisedCurrency: null,
+  };
+
+  beforeEach(() => {
+    mocks.opportunity.findFirst.mockResolvedValue({
+      stage: 'CLOSED_WON',
+      stripeCustomerId: null,
+      contact: { email: ' Client@Example.invalid ' },
+    });
+    mocks.setupInstalment.findFirst.mockResolvedValue(row);
+    mocks.setupInstalment.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  const expectNotAuthorised = () => {
+    expect(mocks.setupInstalment.updateMany).not.toHaveBeenCalled();
+    expect(mocks.domainEvent.create).not.toHaveBeenCalled();
+  };
+
+  it('records who, the amount and the client, then asks for the gate to run', async () => {
+    await expect(owner().authoriseSetupInvoice(input)).resolves.toEqual({ authorised: true });
+
+    const arg = mocks.setupInstalment.updateMany.mock.calls[0][0];
+    expect(arg.where).toEqual({ id: 'si_1', tenantId: TEST_UUIDS.tenant, authorisedAt: null });
+    expect(arg.data).toMatchObject({
+      authorisedById: TEST_UUIDS.admin1,
+      authorisedAt: expect.any(Date),
+      authorisedAmountCents: 16700,
+      authorisedCurrency: 'GBP',
+      authorisedCustomerEmail: 'client@example.invalid',
+      authorisedCustomerId: null,
+    });
+    expect(mocks.domainEvent.create.mock.calls[0][0].data.eventType).toBe(
+      'opportunity.release_requested'
+    );
+  });
+
+  it('refuses a tenant ADMIN who is not on the platform list', async () => {
+    await expect(tenantAdmin().authoriseSetupInvoice(input)).rejects.toThrow();
+    expectNotAuthorised();
+  });
+
+  it('refuses everyone when the list is not configured', async () => {
+    vi.stubEnv('PLATFORM_ADMIN_EMAILS', '');
+    await expect(owner().authoriseSetupInvoice(input)).rejects.toThrow();
+    expectNotAuthorised();
+  });
+
+  it.each([
+    ['another amount', { amountCents: 100 }],
+    ['another currency', { currency: 'USD' }],
+    ['a lower-case currency', { currency: 'gbp' }],
+    ['instalment zero', { n: 0 }],
+    ['a smuggled customer', { authorisedCustomerId: 'cus_x' }],
+  ])('refuses %s', async (_label, extra) => {
+    await expect(owner().authoriseSetupInvoice({ ...input, ...extra } as any)).rejects.toThrow();
+    expectNotAuthorised();
+  });
+
+  it.each([
+    ['a paid instalment', { status: 'PAID' }],
+    ['an instalment already invoiced', { stripeInvoiceId: 'in_1' }],
+  ])('refuses %s', async (_label, extra) => {
+    mocks.setupInstalment.findFirst.mockResolvedValue({ ...row, ...extra });
+    await expect(owner().authoriseSetupInvoice(input)).rejects.toThrow('already invoiced');
+    expectNotAuthorised();
+  });
+
+  it('refuses a deal with no client to invoice', async () => {
+    mocks.opportunity.findFirst.mockResolvedValue({
+      stage: 'CLOSED_WON',
+      stripeCustomerId: null,
+      contact: null,
+    });
+    await expect(owner().authoriseSetupInvoice({ ...input, customerEmail: null })).rejects.toThrow(
+      'contact email'
+    );
+    expectNotAuthorised();
+  });
+
+  it.each([
+    ['a contact email changed since the owner saw it', { customerEmail: 'old@example.invalid' }],
+    ['a Stripe customer the owner did not see', { stripeCustomerId: 'cus_other' }],
+  ])('refuses %s', async (_label, extra) => {
+    await expect(owner().authoriseSetupInvoice({ ...input, ...extra })).rejects.toThrow(
+      'client differs'
+    );
+    expectNotAuthorised();
+  });
+
+  it('refuses a deal stamped with a team member’s Stripe customer', async () => {
+    mocks.opportunity.findFirst.mockResolvedValue({
+      stage: 'CLOSED_WON',
+      stripeCustomerId: 'cus_owner',
+      contact: { email: 'client@example.invalid' },
+    });
+    mocks.user.findFirst.mockResolvedValueOnce({ id: TEST_UUIDS.admin1 });
+    await expect(
+      owner().authoriseSetupInvoice({ ...input, stripeCustomerId: 'cus_owner' })
+    ).rejects.toThrow('team member');
+    expectNotAuthorised();
+  });
+
+  it('authorises each invoice once', async () => {
+    mocks.setupInstalment.findFirst.mockResolvedValue({
+      ...row,
+      authorisedAt: new Date(),
+      authorisedAmountCents: 16700,
+      authorisedCurrency: 'GBP',
+    });
+    await expect(owner().authoriseSetupInvoice(input)).resolves.toEqual({ authorised: false });
+    expectNotAuthorised();
+
+    // and the loser of two simultaneous requests asks for no run
+    mocks.setupInstalment.findFirst.mockResolvedValue(row);
+    mocks.setupInstalment.updateMany.mockResolvedValue({ count: 0 });
+    await expect(owner().authoriseSetupInvoice(input)).resolves.toEqual({ authorised: false });
+    expect(mocks.domainEvent.create).not.toHaveBeenCalled();
+  });
+});
+
 describe('get', () => {
   it('reads the record with what is still missing', async () => {
     mocks.dealRelease.findFirst.mockResolvedValue({ termsVersion: 't1' });
