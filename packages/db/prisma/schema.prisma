@@ -186,6 +186,8 @@ model Tenant {
   dealRequiredFields     DealRequiredField[]      @ignore
   dealTags               DealTag[]                @ignore
   dealAutomationSettings DealAutomationSetting[]  @ignore
+  feedbackSurveySettings FeedbackSurveySetting[]  @ignore
+  feedbackSurveyOptOuts  FeedbackSurveyOptOut[]   @ignore
   ticketDuplicateRules   TicketDuplicateRule[]    @ignore
   ticketRequiredFields   TicketRequiredField[]    @ignore
   ticketTags             TicketTag[]              @ignore
@@ -5342,18 +5344,65 @@ model FeedbackSurvey {
   followUpAt  DateTime?
   followUpBy  String?
   followUpNote String? @db.Text
+  /// MVP-012 — SHA-256 hex of the single-use answer link token. The token itself is never stored.
+  tokenHash   String?  @unique
+  /// MVP-012 — set when the row is claimed for a send. Status stays PENDING with no sentAt until the provider accepts the message (then SENT). A claim never confirmed is stale and ignored.
+  sendingAt   DateTime?
+  /// MVP-012 — written in its own statement as soon as the mail provider accepts the message, before the SENT confirm. Counts toward the 30-day throttle and is never swept.
+  providerAcceptedAt DateTime?
+  /// MVP-012 — the link stops working at this time (14 days after sending).
+  tokenExpiresAt DateTime?
+  /// MVP-012 — set once, atomically, when the answer is stored; a second answer is refused.
+  tokenUsedAt DateTime?
+  /// MVP-012 — SHA-256 hex of the token in the email's unsubscribe link. No expiry: an old email must still work.
+  unsubscribeTokenHash String? @unique
+  accountId   String?
+  /// MVP-012 — what queued the survey: MANUAL, DEAL_WON or TICKET_RESOLVED.
+  trigger     String   @default("MANUAL")
+  sentById    String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   tenantId    String
   tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
+  @@index([tenantId, contactId, createdAt])
   @@index([tenantId, createdAt])
   @@index([tenantId, type])
   @@index([tenantId, type, createdAt])
   @@index([tenantId, status])
   @@index([contactId])
   @@map("feedback_surveys")
+}
+
+/// MVP-012 — per-tenant switches for the automatic surveys. No row = both OFF (owner ruling: surveys
+/// stay off until a tenant enables them).
+model FeedbackSurveySetting {
+  id                       String   @id @default(cuid())
+  autoSendOnDealWon        Boolean  @default(false)
+  autoSendOnTicketResolved Boolean  @default(false)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  tenantId String @unique
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("feedback_survey_settings")
+}
+
+/// MVP-012 — an address that used the unsubscribe link in a survey email. No survey (manual or
+/// automatic) goes to it again for this tenant. Stored lower-cased (SQL CHECK), like email_suppressions;
+/// kept apart from it because that table also stops all one-to-one mail to the address.
+model FeedbackSurveyOptOut {
+  id        String   @id @default(cuid())
+  email     String   @db.VarChar(320)
+  createdAt DateTime @default(now())
+
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, email])
+  @@map("feedback_survey_optouts")
 }
 
 enum FeedbackType {
@@ -7044,7 +7093,7 @@ model ArticleFeedback {
 }
 
 // ─── Help Article Analytics (IFC-304 PR A) ──────────────────────────────────
-// Privacy-preserving daily aggregates. No user/session identity is retained.
+// Privacy-preserving daily aggregates. No user id or session is retained; reader guards in the dedup table hold only keyed hashes (HMAC with a server secret, unrelated across terms) and expire 90 days after the reader's last search.
 // Writes are atomic (DB-side `{ increment: 1 }` under upsert) and idempotent
 // when the caller supplies an opaque `idempotencyKey` (see the dedup guard).
 
@@ -7081,7 +7130,7 @@ model HelpArticleSearchNoResultDaily {
   id             String    @id @default(cuid())
 
   /// Normalized term: trimmed, whitespace-collapsed, lowercased, PII-redacted,
-  /// length-limited. Never the raw user input; never tied to a user.
+  /// length-limited. Never the raw user input; never tied to a user id (distinct readers are counted by hashed guard rows).
   normalizedTerm String    @db.VarChar(120)
   /// UTC day bucket (date-only).
   day            DateTime  @db.Date
@@ -7110,7 +7159,8 @@ model HelpArticleSearchNoResultDaily {
 model HelpArticleAnalyticsDedup {
   id             String   @id @default(cuid())
 
-  /// Namespaced opaque nonce (`view:<key>` / `search:<key>`). Not an identity.
+  /// Namespaced opaque nonce (`view:<key>` / `search:<key>`), or a reader guard
+  /// (`reader:<term hash>:<reader HMAC>`: keyed hashes, expiring 90 days after the reader's last search, like the stored terms).
   idempotencyKey String   @db.VarChar(128)
   /// When this guard row becomes eligible for purge.
   expiresAt      DateTime

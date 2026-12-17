@@ -126,6 +126,8 @@ vi.mock('@/lib/api', () => ({
         useMutation: () => ({ mutate: vi.fn(), isPending: false }),
       },
     },
+    // The Emails tab's count reads the same email.listEmails as its list.
+    email: { listEmails: { useQuery: () => ({ data: undefined }) } },
     // The profile card's open rate also reads the CRM's own email records for the lead.
     emailLog: {
       engagementForLead: {

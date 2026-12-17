@@ -53,15 +53,18 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/components/email/EmailCompose', () => ({
   EmailCompose: ({
     initialTo,
+    link,
     onDiscard,
     onSent,
   }: {
     initialTo?: Array<{ name: string; email: string }>;
+    link?: { leadId?: string; contactId?: string };
     onDiscard: () => void;
     onSent?: () => void;
   }) => (
     <div data-testid="email-compose">
       <span data-testid="email-compose-to">{initialTo?.[0]?.email ?? ''}</span>
+      <span data-testid="email-compose-link">{JSON.stringify(link)}</span>
       <button type="button" onClick={onDiscard}>
         Discard
       </button>
@@ -110,6 +113,16 @@ describe('ContactQuickActions (IFC-257) — Email', () => {
     const dialog = screen.getByRole('dialog', { name: /Email Jane Smith/i });
     expect(dialog).toBeInTheDocument();
     expect(within(dialog).getByTestId('email-compose-to')).toHaveTextContent('jane@example.com');
+  });
+
+  it('links what is sent from the sheet to this contact (PG-084) and describes the sheet', () => {
+    renderActions();
+    fireEvent.click(screen.getByRole('button', { name: /Email/i }));
+    const dialog = screen.getByRole('dialog', { name: /Email Jane Smith/i });
+    expect(within(dialog).getByTestId('email-compose-link')).toHaveTextContent(
+      '{"contactId":"contact-1"}'
+    );
+    expect(dialog).toHaveAccessibleDescription(/jane@example\.com/);
   });
 
   it('closes the email sheet when EmailCompose is discarded', () => {

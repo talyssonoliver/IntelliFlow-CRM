@@ -17,6 +17,17 @@ vi.mock('next/link', () => ({
   ),
 }));
 
+// The email list has its own tests; here it only shows what the contact page gave it.
+vi.mock('@/components/email/EntityEmailsPanel', () => ({
+  EntityEmailsPanel: ({
+    entity,
+    name,
+    address,
+  }: Readonly<{ entity: object; name: string; address?: string | null }>) => (
+    <div data-testid="contact-emails-panel">{`${JSON.stringify(entity)}|${name}|${address ?? ''}`}</div>
+  ),
+}));
+
 import { ContactRelatedTabs } from '../ContactRelatedTabs';
 
 const contact = {
@@ -70,6 +81,27 @@ describe('ContactRelatedTabs', () => {
     expect(screen.getByTestId('contact-documents-tab')).toBeInTheDocument();
     expect(screen.getByText('Enterprise License Proposal')).toBeInTheDocument();
     expect(screen.queryByTestId('contact-tickets-tab')).not.toBeInTheDocument();
+  });
+
+  it("renders the contact's email list on the Emails tab (PG-084)", () => {
+    render(
+      <ContactRelatedTabs
+        activeTab="emails"
+        contact={contact}
+        timezone="UTC"
+        contactId="contact-1"
+        contactName="Jane Smith"
+        contactEmail="jane@example.invalid"
+      />
+    );
+    expect(screen.getByTestId('contact-emails-panel')).toHaveTextContent(
+      '{"contactId":"contact-1"}|Jane Smith|jane@example.invalid'
+    );
+  });
+
+  it('names the contact generically when the page has no name for them', () => {
+    render(<ContactRelatedTabs activeTab="emails" contact={null} timezone="UTC" contactId="c-2" />);
+    expect(screen.getByTestId('contact-emails-panel')).toHaveTextContent('this contact');
   });
 
   it('renders nothing for any other tab', () => {

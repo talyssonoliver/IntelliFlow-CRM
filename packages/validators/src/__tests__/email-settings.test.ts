@@ -135,6 +135,16 @@ describe('sendUserEmailInputSchema', () => {
     );
   });
 
+  it('takes the lead or the contact the mail is about, never both (PG-084)', () => {
+    expect(sendUserEmailInputSchema.parse(base).leadId).toBeUndefined();
+    expect(sendUserEmailInputSchema.parse({ ...base, leadId: 'lead-1' }).leadId).toBe('lead-1');
+    expect(sendUserEmailInputSchema.parse({ ...base, contactId: 'c-1' }).contactId).toBe('c-1');
+    expect(
+      sendUserEmailInputSchema.safeParse({ ...base, leadId: 'lead-1', contactId: 'c-1' }).success
+    ).toBe(false);
+    expect(sendUserEmailInputSchema.safeParse({ ...base, leadId: '' }).success).toBe(false);
+  });
+
   it('rejects CR/LF in the subject and an over-long subject', () => {
     expect(
       sendUserEmailInputSchema.safeParse({ ...base, subject: 'a\r\nBcc: x@y.example' }).success

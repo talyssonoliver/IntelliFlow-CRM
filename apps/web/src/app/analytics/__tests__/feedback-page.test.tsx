@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 
 // Mock Recharts
@@ -41,10 +41,41 @@ vi.mock('recharts', () => ({
 const mockDashboardData = {
   data: undefined as unknown,
   isLoading: false,
+  isError: false,
+  isPlaceholderData: false,
+  refetch: vi.fn(),
 };
 
+const dashboardFilters: unknown[] = [];
 vi.mock('@/lib/feedback-survey/hooks', () => ({
-  useFeedbackSurveyDashboard: () => mockDashboardData,
+  useFeedbackSurveyDashboard: (filters: unknown) => {
+    dashboardFilters.push(filters);
+    return mockDashboardData;
+  },
+}));
+// The written answers come from their own query; the page asks it too, to decide on the empty page.
+const mockComments = {
+  data: [] as unknown[] | undefined,
+  isLoading: false,
+  isSuccess: true,
+  isError: false,
+  isPlaceholderData: false,
+  refetch: () => {},
+};
+vi.mock('@/lib/api', () => ({
+  api: { feedbackSurvey: { recentComments: { useQuery: () => mockComments } } },
+}));
+vi.mock('@/components/feedback-analytics/RecentComments', () => ({
+  RecentComments: () => <div data-testid="recent-comments" />,
+}));
+
+// The send dialog and settings card talk to tRPC; they have their own tests.
+vi.mock('@/components/feedback-analytics/SendSurveyDialog', () => ({
+  SendSurveyDialog: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="send-dialog">Send survey dialog</div> : null,
+}));
+vi.mock('@/components/feedback-analytics/AutoSurveySettings', () => ({
+  AutoSurveySettings: () => <div data-testid="auto-survey-settings" />,
 }));
 
 // Mock export utilities
@@ -60,6 +91,49 @@ describe('FeedbackAnalyticsPage', () => {
     vi.resetAllMocks();
     mockDashboardData.data = undefined;
     mockDashboardData.isLoading = false;
+    mockDashboardData.isError = false;
+    mockDashboardData.isPlaceholderData = false;
+    mockComments.data = [];
+    mockComments.isLoading = false;
+    mockComments.isSuccess = true;
+    mockComments.isError = false;
+    mockComments.isPlaceholderData = false;
+  });
+
+  it('keeps the same query filters across re-renders, so the stats do not refetch in a loop', () => {
+    dashboardFilters.length = 0;
+    mockDashboardData.isLoading = true;
+    const { rerender } = render(<FeedbackAnalyticsPage />);
+    rerender(<FeedbackAnalyticsPage />);
+    rerender(<FeedbackAnalyticsPage />);
+    expect(dashboardFilters.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(dashboardFilters).size).toBe(1);
+  });
+
+  it('has no upper date bound, so a survey sent after the page opened still counts', () => {
+    dashboardFilters.length = 0;
+    mockDashboardData.isLoading = true;
+    render(<FeedbackAnalyticsPage />);
+    const filters = dashboardFilters[0] as { dateFrom?: Date; dateTo?: Date };
+    expect(filters.dateFrom).toBeInstanceOf(Date);
+    expect(filters.dateTo).toBeUndefined();
+  });
+
+  it('moves the start of a rolling period forward while the page stays open', () => {
+    vi.useFakeTimers();
+    try {
+      dashboardFilters.length = 0;
+      mockDashboardData.isLoading = true;
+      render(<FeedbackAnalyticsPage />);
+      const first = (dashboardFilters.at(-1) as { dateFrom: Date }).dateFrom.getTime();
+      act(() => {
+        vi.advanceTimersByTime(5 * 60_000);
+      });
+      const later = (dashboardFilters.at(-1) as { dateFrom: Date }).dateFrom.getTime();
+      expect(later - first).toBeGreaterThanOrEqual(4 * 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders loading skeleton during data fetch', () => {
@@ -84,10 +158,132 @@ describe('FeedbackAnalyticsPage', () => {
 
     render(<FeedbackAnalyticsPage />);
 
-    // feedback/page.tsx:98 renders `<EmptyState entity="insights" />` —
-    // canonical title 'No insights yet'. Semantic misuse noted (feedback
-    // responses) worth source-side follow-up.
-    expect(screen.getByText('No insights yet')).toBeInTheDocument();
+    expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
+  });
+
+  const NO_SUMMARY = {
+    hasData: false,
+    nps: null,
+    csat: null,
+    ces: null,
+    sentiment: null,
+    trends: [],
+    responseRates: [],
+  };
+
+  it('still shows written answers the endpoint returns when the score summary has no data', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockComments.data = [{ id: 's1', comment: 'Quick and clear.' }];
+    render(<FeedbackAnalyticsPage />);
+    expect(screen.getByTestId('recent-comments')).toBeInTheDocument();
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+    expect(screen.getByTestId('auto-survey-settings')).toBeInTheDocument();
+  });
+
+  it('shows the page-wide empty message only once both the summary and the comments are empty', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockComments.isLoading = true;
+    mockComments.isSuccess = false;
+    mockComments.data = undefined;
+    const { rerender } = render(<FeedbackAnalyticsPage />);
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+    mockComments.isLoading = false;
+    mockComments.isSuccess = true;
+    mockComments.data = [];
+    rerender(<FeedbackAnalyticsPage />);
+    expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
+    expect(screen.queryByTestId('recent-comments')).not.toBeInTheDocument();
+  });
+
+  it('does not say there are no responses while the comments are placeholder data for old filters', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    // TanStack reports success with the previous (empty) result while the new filters load.
+    mockComments.isPlaceholderData = true;
+    render(<FeedbackAnalyticsPage />);
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+  });
+
+  it('does not say there are no responses while the summary is placeholder data for old filters', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockDashboardData.isPlaceholderData = true;
+    render(<FeedbackAnalyticsPage />);
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+  });
+
+  it('keeps the survey-type tabs on a tab with no answers, so the user can go back to All', () => {
+    mockDashboardData.data = { ...NO_SUMMARY, hasData: true };
+    const { rerender } = render(<FeedbackAnalyticsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'CES' }));
+    mockDashboardData.data = NO_SUMMARY;
+    rerender(<FeedbackAnalyticsPage />);
+
+    expect(screen.getByText('No CES responses in this period')).toBeInTheDocument();
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+    dashboardFilters.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    const filters = dashboardFilters.at(-1) as { surveyType?: string };
+    expect(filters.surveyType).toBeUndefined();
+  });
+
+  it('keeps the empty message while a clock tick refetches the same period and tab', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    const { rerender } = render(<FeedbackAnalyticsPage />);
+    expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
+
+    // The minute tick gives the queries a new key; TanStack serves the last result as placeholder.
+    mockComments.isPlaceholderData = true;
+    mockDashboardData.isPlaceholderData = true;
+    rerender(<FeedbackAnalyticsPage />);
+    expect(screen.getByText('No survey responses yet')).toBeInTheDocument();
+
+    // A new period is a real change: the old empty result is not shown as the answer for it.
+    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '30d' } });
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+  });
+
+  it('Try again refetches the summary when only the summary failed', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockDashboardData.isError = true;
+    const commentsRefetch = vi.fn();
+    mockComments.refetch = commentsRefetch;
+    render(<FeedbackAnalyticsPage />);
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    expect(mockDashboardData.refetch).toHaveBeenCalledOnce();
+    expect(commentsRefetch).not.toHaveBeenCalled();
+  });
+
+  it('shows an error with a retry, not the empty message, when the comments request failed', () => {
+    mockDashboardData.data = NO_SUMMARY;
+    mockComments.isError = true;
+    mockComments.isSuccess = false;
+    mockComments.data = undefined;
+    render(<FeedbackAnalyticsPage />);
+    expect(screen.queryByText('No survey responses yet')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+  });
+
+  it('shows the shared hero with breadcrumbs, and the empty state offers "Send a survey"', () => {
+    mockDashboardData.data = {
+      hasData: false,
+      nps: null,
+      csat: null,
+      ces: null,
+      sentiment: null,
+      trends: [],
+      responseRates: [],
+    };
+
+    render(<FeedbackAnalyticsPage />);
+
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Feedback Analytics' })
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('Dashboard').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Analytics').length).toBeGreaterThan(0);
+    expect(screen.getByTestId('auto-survey-settings')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send a survey' }));
+    expect(screen.getByTestId('send-dialog')).toBeInTheDocument();
   });
 
   it('renders NPS gauge when data is available', async () => {
@@ -126,14 +322,12 @@ describe('FeedbackAnalyticsPage', () => {
 
     render(<FeedbackAnalyticsPage />);
 
-    expect(screen.getByText('7d')).toBeInTheDocument();
-    expect(screen.getByText('30d')).toBeInTheDocument();
-    expect(screen.getByText('90d')).toBeInTheDocument();
-    expect(screen.getByText('YTD')).toBeInTheDocument();
+    const picker = screen.getByLabelText('Period') as HTMLSelectElement;
+    expect(Array.from(picker.options).map((o) => o.value)).toEqual(['7d', '30d', '90d', 'ytd']);
+    expect(picker.value).toBe('90d');
 
-    // Click 30d
-    fireEvent.click(screen.getByText('30d'));
-    // Should not crash — state updates internally
+    fireEvent.change(picker, { target: { value: '30d' } });
+    expect(picker.value).toBe('30d');
   });
 
   it('renders survey type tabs (NPS/CSAT/CES/CUSTOM/All)', () => {
@@ -169,7 +363,7 @@ describe('FeedbackAnalyticsPage', () => {
 
     render(<FeedbackAnalyticsPage />);
 
-    expect(screen.getByText('Export CSV')).toBeInTheDocument();
+    expect(screen.getAllByText('Export CSV').length).toBeGreaterThan(0);
   });
 
   it('renders CSAT and CES scores when available', () => {

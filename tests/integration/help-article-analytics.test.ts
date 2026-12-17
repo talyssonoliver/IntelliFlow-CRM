@@ -8,7 +8,7 @@
  *
  * Exercises PrismaHelpArticleAnalyticsRepository against the real test DB:
  * atomic increment, genuine transaction-rollback idempotency, two-tenant
- * isolation, PII-redacted term storage, and batched retention purge. The test
+ * isolation, term storage, and batched retention purge. The test
  * DB connects as `postgres` (BYPASSRLS) so isolation here is proven by the
  * repository's explicit `tenantId` filtering — the primary app-level guarantee;
  * DB-level RLS is exercised separately by `rls-tenant-isolation.test.ts`.
@@ -21,6 +21,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 // Relative source imports: the top-level `resolve.alias` is not inherited by the
 // `integration` vitest project, so `@intelliflow/*` package names don't resolve
 // here (see the other tests/integration files, which do the same).
+import { readerGuardPrefix } from '../../packages/adapters/src/repositories/help-analytics-reader-key';
 import { PrismaHelpArticleAnalyticsRepository } from '../../packages/adapters/src/repositories/PrismaHelpArticleAnalyticsRepository';
 import {
   dedupExpiry,
@@ -170,12 +171,163 @@ describeDb('HelpArticleAnalytics integration (real DB)', () => {
   it('records a no-result search term and isolates it per tenant', async () => {
     await repo.recordSearchNoResult({
       tenantId: TENANT_A,
-      normalizedTerm: 'ifc304 refund [redacted]',
+      normalizedTerm: 'ifc304 refund policy',
       occurredAt: OCCURRED,
     });
-    expect(await repo.getSearchNoResultTotal(TENANT_A, 'ifc304 refund [redacted]')).toBe(1);
-    expect(await repo.getSearchNoResultTotal(TENANT_B, 'ifc304 refund [redacted]')).toBe(0);
+    expect(await repo.getSearchNoResultTotal(TENANT_A, 'ifc304 refund policy')).toBe(1);
+    expect(await repo.getSearchNoResultTotal(TENANT_B, 'ifc304 refund policy')).toBe(0);
   });
+
+  it('counts distinct readers of a term: a repeat adds a search, not a reader', async () => {
+    const term = 'ifc304 readers topic';
+    for (const readerKey of ['r1', 'r1', 'r1', 'r2']) {
+      await repo.recordSearchNoResult({
+        tenantId: TENANT_A,
+        normalizedTerm: term,
+        occurredAt: OCCURRED,
+        readerKey,
+      });
+    }
+    await repo.recordSearchNoResult({
+      tenantId: TENANT_B,
+      normalizedTerm: term,
+      occurredAt: OCCURRED,
+      readerKey: 'r9',
+    });
+    const since = new Date('2026-07-01T00:00:00Z');
+    const a = (await repo.getNoResultSearchTerms(TENANT_A, since, 50)).find((t) => t.term === term);
+    const b = (await repo.getNoResultSearchTerms(TENANT_B, since, 50)).find((t) => t.term === term);
+    expect(a).toEqual({ term, searches: 4, readers: 2 });
+    expect(b).toEqual({ term, searches: 1, readers: 1 });
+  });
+
+  it('counts a reader in a window by their latest search, not their first', async () => {
+    const term = 'ifc304 rolling topic';
+    const early = new Date('2026-07-02T10:00:00Z');
+    for (const [readerKey, occurredAt] of [
+      ['w1', early],
+      ['w1', OCCURRED],
+      ['w2', early],
+    ] as const) {
+      await repo.recordSearchNoResult({
+        tenantId: TENANT_A,
+        normalizedTerm: term,
+        occurredAt,
+        readerKey,
+      });
+    }
+    const narrow = new Date('2026-07-20T00:00:00Z');
+    const wide = new Date('2026-07-01T00:00:00Z');
+    const inNarrow = (await repo.getNoResultSearchTerms(TENANT_A, narrow, 100)).find(
+      (t) => t.term === term
+    );
+    const inWide = (await repo.getNoResultSearchTerms(TENANT_A, wide, 100)).find(
+      (t) => t.term === term
+    );
+    expect(inNarrow).toEqual({ term, searches: 1, readers: 1 });
+    expect(inWide).toEqual({ term, searches: 3, readers: 2 });
+  });
+
+  it('counts only readers under the current key id: a rotation restarts the counts, never doubles them', async () => {
+    const term = 'ifc304 rotation topic';
+    for (const readerKey of ['k1', 'k2', 'k3']) {
+      await repo.recordSearchNoResult({
+        tenantId: TENANT_A,
+        normalizedTerm: term,
+        occurredAt: OCCURRED,
+        readerKey,
+        readerKeyId: 'oldkey01',
+      });
+    }
+    // After the rotation the same three people search again, under the new key id.
+    for (const readerKey of ['n1', 'n2']) {
+      await repo.recordSearchNoResult({
+        tenantId: TENANT_A,
+        normalizedTerm: term,
+        occurredAt: OCCURRED,
+        readerKey,
+        readerKeyId: 'newkey01',
+      });
+    }
+    const since = new Date('2026-07-01T00:00:00Z');
+    const readers = async (readerKeyId: string) =>
+      (await repo.getNoResultSearchTerms(TENANT_A, since, 200, { readerKeyId })).find(
+        (t) => t.term === term
+      )?.readers;
+    expect(await readers('newkey01')).toBe(2);
+    expect(await readers('oldkey01')).toBe(3);
+    expect(await readers('neverkey')).toBe(0);
+  });
+
+  it('eligibility is decided in the database before the limit: qualifying terms below many non-qualifying ones are returned', async () => {
+    // No digit run in a term: the privacy rule would drop it as a phone number.
+    const prefix = `ifc304 elig ${RUN.replace(/[0-9]/g, 'x')}`;
+    const since = new Date('2026-07-01T00:00:00Z');
+    // 2,100 busy terms searched 4 times each by NO distinct reader (no guards at all).
+    await prisma.helpArticleSearchNoResultDaily.createMany({
+      data: Array.from({ length: 2100 }, (_, i) => ({
+        tenantId: TENANT_B,
+        normalizedTerm: `${prefix} busy ${String(i).padStart(4, '0')}`,
+        day: new Date('2026-07-20T00:00:00Z'),
+        searchCount: 4,
+      })),
+    });
+    // 12 real topics: 3 searches from 3 readers each, ranked BELOW every busy term.
+    for (let t = 0; t < 12; t += 1) {
+      for (const readerKey of ['r1', 'r2', 'r3']) {
+        await repo.recordSearchNoResult({
+          tenantId: TENANT_B,
+          normalizedTerm: `${prefix} topic ${String.fromCharCode(97 + t)}`,
+          occurredAt: OCCURRED,
+          readerKey,
+          readerKeyId: 'elig0001',
+        });
+      }
+    }
+    const out = await repo.getNoResultSearchTerms(TENANT_B, since, 10, {
+      readerKeyId: 'elig0001',
+      minReaders: 3,
+    });
+    const mine = out.filter((r) => r.term.startsWith(prefix));
+    expect(mine.map((r) => r.term)).toEqual(
+      Array.from({ length: 10 }, (_, t) => `${prefix} topic ${String.fromCharCode(97 + t)}`)
+    );
+    expect(mine.every((r) => r.readers === 3 && r.searches === 3)).toBe(true);
+    // The key id applies: under another key none of them has a reader.
+    const other = await repo.getNoResultSearchTerms(TENANT_B, since, 10, {
+      readerKeyId: 'elig0002',
+      minReaders: 3,
+    });
+    expect(other.filter((r) => r.term.startsWith(prefix))).toEqual([]);
+  });
+
+  it('100,000 reader guards for one term do not throw, and cost one row to the caller', async () => {
+    const term = `ifc304 many readers ${RUN.replace(/[0-9]/g, 'x')}`;
+    const since = new Date('2026-07-01T00:00:00Z');
+    await repo.recordSearchNoResult({
+      tenantId: TENANT_A,
+      normalizedTerm: term,
+      occurredAt: OCCURRED,
+      readerKey: 'first',
+      readerKeyId: 'bulk0001',
+    });
+    const prefix = readerGuardPrefix(TENANT_A, term, 'bulk0001');
+    await prisma.$executeRaw`
+      INSERT INTO help_article_analytics_dedup (id, "idempotencyKey", "expiresAt", "tenantId", "createdAt")
+      SELECT ${`${RUN}_bulk_`} || n, ${prefix} || 'k' || n,
+             now() + interval '80 days', ${TENANT_A}, now()
+      FROM generate_series(1, 100000) AS n`;
+    const out = await repo.getNoResultSearchTerms(TENANT_A, since, 10, {
+      readerKeyId: 'bulk0001',
+      minReaders: 3,
+    });
+    const row = out.find((r) => r.term === term);
+    expect(row?.readers).toBe(100001);
+    expect(out.length).toBeLessThanOrEqual(10);
+    await prisma.helpArticleAnalyticsDedup.deleteMany({
+      where: { id: { startsWith: `${RUN}_bulk_` } },
+    });
+  }, 120_000);
 
   it('purges expired dedup guards and out-of-retention aggregates', async () => {
     const now = new Date('2026-07-26T00:00:00Z');
