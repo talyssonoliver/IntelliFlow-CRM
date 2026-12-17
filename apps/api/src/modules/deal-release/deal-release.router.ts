@@ -166,6 +166,26 @@ export const dealReleaseRouter = createTRPCRouter({
           throw new TRPCError({ code: 'CONFLICT', message: 'This instalment is already invoiced' });
         }
         const email = deal.contact?.email?.trim().toLowerCase() || null;
+        const seenEmail = input.customerEmail?.trim().toLowerCase() || null;
+        if (email !== seenEmail || deal.stripeCustomerId !== input.stripeCustomerId) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'The client differs from the one being authorised',
+          });
+        }
+        // Older deals were stamped with the deal owner's own Stripe customer.
+        if (
+          deal.stripeCustomerId &&
+          (await tx.user.findFirst({
+            where: { stripeCustomerId: deal.stripeCustomerId },
+            select: { id: true },
+          }))
+        ) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'The deal points at a team member’s Stripe customer, not the client’s',
+          });
+        }
         if (!deal.stripeCustomerId && !email) {
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',

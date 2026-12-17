@@ -70,7 +70,7 @@ export function isSetupInstalmentPortalVisible(
     invoiceFinalizedAt: Date | null;
   }
 ): boolean {
-  return i.status !== 'due' || (isSetupInstalmentAuthorised(i) && i.invoiceFinalizedAt != null);
+  return i.status === 'paid' || (isSetupInstalmentAuthorised(i) && i.invoiceFinalizedAt != null);
 }
 
 /** A persisted instalment as read back from the store. */

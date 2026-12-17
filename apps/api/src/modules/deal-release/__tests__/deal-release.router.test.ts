@@ -185,7 +185,14 @@ describe('approveStartUnpaid', () => {
 });
 
 describe('authoriseSetupInvoice', () => {
-  const input = { opportunityId: ID, n: 1, amountCents: 16700, currency: 'GBP' };
+  const input = {
+    opportunityId: ID,
+    n: 1,
+    amountCents: 16700,
+    currency: 'GBP',
+    customerEmail: 'client@example.invalid',
+    stripeCustomerId: null,
+  };
   const row = {
     id: 'si_1',
     n: 1,
@@ -268,7 +275,32 @@ describe('authoriseSetupInvoice', () => {
       stripeCustomerId: null,
       contact: null,
     });
-    await expect(owner().authoriseSetupInvoice(input)).rejects.toThrow('contact email');
+    await expect(owner().authoriseSetupInvoice({ ...input, customerEmail: null })).rejects.toThrow(
+      'contact email'
+    );
+    expectNotAuthorised();
+  });
+
+  it.each([
+    ['a contact email changed since the owner saw it', { customerEmail: 'old@example.invalid' }],
+    ['a Stripe customer the owner did not see', { stripeCustomerId: 'cus_other' }],
+  ])('refuses %s', async (_label, extra) => {
+    await expect(owner().authoriseSetupInvoice({ ...input, ...extra })).rejects.toThrow(
+      'client differs'
+    );
+    expectNotAuthorised();
+  });
+
+  it('refuses a deal stamped with a team member’s Stripe customer', async () => {
+    mocks.opportunity.findFirst.mockResolvedValue({
+      stage: 'CLOSED_WON',
+      stripeCustomerId: 'cus_owner',
+      contact: { email: 'client@example.invalid' },
+    });
+    mocks.user.findFirst.mockResolvedValueOnce({ id: TEST_UUIDS.admin1 });
+    await expect(
+      owner().authoriseSetupInvoice({ ...input, stripeCustomerId: 'cus_owner' })
+    ).rejects.toThrow('team member');
     expectNotAuthorised();
   });
 
