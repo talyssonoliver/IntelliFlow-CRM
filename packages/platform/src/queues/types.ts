@@ -168,6 +168,8 @@ export const QUEUE_NAMES = {
   AI_ENRICHMENT: 'ai-enrichment',
   AI_ENTITY_INSIGHT: 'ai-entity-insight',
   AI_REPLY_DRAFT: 'ai-reply-draft',
+  // IFC-333 — inbound mail triage: class + job details of a mail from an unknown sender.
+  AI_ENQUIRY_TRIAGE: 'ai-enquiry-triage',
   AI_ACCOUNT_SCORING: 'ai-account-scoring',
   AI_TAG_SUGGESTION: 'ai-tag-suggestion',
   EMAIL_NOTIFICATIONS: 'intelliflow-notifications-email',
@@ -285,6 +287,16 @@ export const DEFAULT_QUEUE_CONFIGS: Record<string, QueueConfig> = {
   },
   [QUEUE_NAMES.AI_REPLY_DRAFT]: {
     name: QUEUE_NAMES.AI_REPLY_DRAFT,
+    defaultJobOptions: {
+      attempts: 2,
+      backoff: { type: 'exponential', delay: 2000, maxDelay: 30000 },
+      removeOnComplete: 86400000,
+      removeOnFail: 604800000,
+    },
+    concurrency: 3,
+  },
+  [QUEUE_NAMES.AI_ENQUIRY_TRIAGE]: {
+    name: QUEUE_NAMES.AI_ENQUIRY_TRIAGE,
     defaultJobOptions: {
       attempts: 2,
       backoff: { type: 'exponential', delay: 2000, maxDelay: 30000 },

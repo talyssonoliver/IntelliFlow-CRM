@@ -42,6 +42,8 @@ import {
   processEnrichmentJob,
   processEntityInsightJob,
   processReplyDraftJob,
+  processEnquiryTriageJob,
+  type EnquiryTriageJobData,
   processAccountScoringJob,
   processTagSuggestionJob,
   type EnrichmentJobData,
@@ -1304,6 +1306,11 @@ export class AIWorker extends BaseWorker<AIJobData, AIJobResult> {
         case 'ai-reply-draft':
           result = (await processReplyDraftJob(
             job as unknown as Job<ReplyDraftJobData>
+          )) as unknown as AIJobResult;
+          break;
+        case 'ai-enquiry-triage':
+          result = (await processEnquiryTriageJob(
+            job as unknown as Job<EnquiryTriageJobData>
           )) as unknown as AIJobResult;
           break;
         case 'ai-account-scoring':
