@@ -115,7 +115,8 @@ async function resolveAuthorisedCustomer(
   deps: SetupFeeInvoicingDeps,
   ids: { opportunityId: string; tenantId: string },
   link: OpportunityCustomerLink,
-  inst: InstalmentRow
+  inst: InstalmentRow,
+  rows: InstalmentRow[]
 ): Promise<string | null> {
   const { opportunityId, tenantId } = ids;
   const refuse = () => {
@@ -159,6 +160,12 @@ async function resolveAuthorisedCustomer(
   await deps.instalments.recordAuthorisedCustomer({ opportunityId, tenantId, email, customerId });
   await deps.customers.setStripeCustomerId(opportunityId, customerId);
   link.stripeCustomerId = customerId;
+  // The rows read before the customer existed: the others authorised for this email share it.
+  for (const row of rows) {
+    if (!row.authorisedCustomerId && row.authorisedCustomerEmail === email) {
+      row.authorisedCustomerId = customerId;
+    }
+  }
   return customerId;
 }
 
@@ -254,7 +261,8 @@ export async function invoiceSetupInstalments(
         deps,
         { opportunityId, tenantId },
         link,
-        inst
+        inst,
+        rows
       );
       if (!customerId) continue;
       const raised = await raiseInvoice(deps, {

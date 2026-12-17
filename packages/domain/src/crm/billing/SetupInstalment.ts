@@ -70,7 +70,7 @@ export function isSetupInstalmentPortalVisible(
     stripeInvoiceId: string | null;
   }
 ): boolean {
-  return i.status !== 'due' || (isSetupInstalmentAuthorised(i) && i.stripeInvoiceId != null);
+  return i.status === 'paid' || (isSetupInstalmentAuthorised(i) && i.stripeInvoiceId != null);
 }
 
 /** A persisted instalment as read back from the store. */

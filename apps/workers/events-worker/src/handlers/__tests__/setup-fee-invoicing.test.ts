@@ -321,3 +321,18 @@ describe('invoiceSetupInstalments, deposit only', () => {
     );
   });
 });
+
+describe('invoiceSetupInstalments, several instalments authorised before a customer exists', () => {
+  it('invoices them all against the one customer it creates', async () => {
+    const byEmail = { authorisedCustomerId: null, authorisedCustomerEmail: 'a@b.co' };
+    const deps = makeDeps({
+      instalmentRows: [1, 2, 3].map((n) => makeInstalment({ n, ...byEmail })),
+      link: { stripeCustomerId: null, email: 'a@b.co', name: 'Acme' },
+    });
+
+    const res = await invoiceSetupInstalments(deps, { opportunityId: 'opp_1', tenantId: 't_1' });
+
+    expect(res).toEqual({ invoiced: 3 });
+    expect(deps.billing.createCustomer).toHaveBeenCalledTimes(1);
+  });
+});
