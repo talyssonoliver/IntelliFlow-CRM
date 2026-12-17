@@ -48,6 +48,10 @@ describe('eraseCommunications (IFC-316)', () => {
     expect(tx.feedbackSurvey.updateMany.mock.calls[0][0].data).toMatchObject({
       comment: null,
       followUpNote: null,
+      // The answer and unsubscribe links of an erased person stop working (MVP-012).
+      tokenHash: null,
+      unsubscribeTokenHash: null,
+      tokenExpiresAt: INPUT.now,
     });
     expect(tx.calendarEvent.updateMany.mock.calls[0][0]).toMatchObject({
       where: { tenantId: 't1', contactId: { in: ['c1'] } },

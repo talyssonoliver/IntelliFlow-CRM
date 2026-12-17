@@ -70,8 +70,9 @@ describe('Sitemap Reconciliation', () => {
     // Workspace business type: +1, /settings/workspace → 222.
     // MVP-012: +2, Analytics Sales Reports and Pipeline Analysis (analytics/(list)/sales, /pipeline) → 224.
     // IFC-317: +1, the public Art 20(2) transfer download (public)/dsar/transfer → 225.
-    // IFC-333: +1, the enquiry triage page (email/triage) → 226.
-    expect(pageFiles.length).toBe(226);
+    // MVP-012: +1, the public survey answer page ((public)/feedback/[token]) → 226.
+    // IFC-333: +1, the enquiry triage page (email/triage) → 227.
+    expect(pageFiles.length).toBe(227);
   });
 
   // TC-26

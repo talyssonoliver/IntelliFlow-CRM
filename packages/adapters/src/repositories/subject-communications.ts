@@ -341,6 +341,10 @@ export async function eraseCommunications(
       comment: null,
       followUpNote: null,
       tags: Prisma.DbNull,
+      // The answer and unsubscribe links stop working: no new answer can be written to the row.
+      tokenHash: null,
+      unsubscribeTokenHash: null,
+      tokenExpiresAt: now,
       updatedAt: now,
     },
   });

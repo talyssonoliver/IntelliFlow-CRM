@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-14T17:27:02.389Z",
+  "timestamp": "2026-12-17T16:47:09.156Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1015,10 +1015,10 @@
     ]
   },
   "api_inventory": {
-    "total_routers": 87,
-    "total_endpoints": 635,
-    "total_queries": 273,
-    "total_mutations": 362,
+    "total_routers": 88,
+    "total_endpoints": 641,
+    "total_queries": 275,
+    "total_mutations": 366,
     "routers": [
       {
         "name": "contact",
@@ -1237,6 +1237,12 @@
         "mutations": 5
       },
       {
+        "name": "feedbackSurvey",
+        "endpoints": 7,
+        "queries": 5,
+        "mutations": 2
+      },
+      {
         "name": "ticketConfig",
         "endpoints": 7,
         "queries": 2,
@@ -1357,12 +1363,6 @@
         "mutations": 1
       },
       {
-        "name": "feedbackSurvey",
-        "endpoints": 4,
-        "queries": 4,
-        "mutations": 0
-      },
-      {
         "name": "subscription",
         "endpoints": 4,
         "queries": 2,
@@ -1421,6 +1421,12 @@
         "endpoints": 3,
         "queries": 2,
         "mutations": 1
+      },
+      {
+        "name": "publicSurvey",
+        "endpoints": 3,
+        "queries": 1,
+        "mutations": 2
       },
       {
         "name": "appointmentSettings",
@@ -1545,16 +1551,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 228,
-    "total_fields": 3435,
-    "total_indexes": 997,
-    "total_relations": 339,
+    "total_tables": 230,
+    "total_fields": 3458,
+    "total_indexes": 1004,
+    "total_relations": 341,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 204,
+        "fields": 206,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1658,6 +1664,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "FeedbackSurvey",
+        "fields": 31,
+        "indexes": 9,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "ChainVersion",
         "fields": 30,
         "indexes": 4,
@@ -1739,13 +1752,6 @@
         "fields": 23,
         "indexes": 6,
         "relations": 2,
-        "hasEmbedding": false
-      },
-      {
-        "name": "FeedbackSurvey",
-        "fields": 22,
-        "indexes": 6,
-        "relations": 1,
         "hasEmbedding": false
       },
       {
@@ -3044,6 +3050,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "FeedbackSurveySetting",
+        "fields": 7,
+        "indexes": 2,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "HealthCheck",
         "fields": 7,
         "indexes": 4,
@@ -3132,6 +3145,13 @@
         "fields": 5,
         "indexes": 2,
         "relations": 0,
+        "hasEmbedding": false
+      },
+      {
+        "name": "FeedbackSurveyOptOut",
+        "fields": 5,
+        "indexes": 2,
+        "relations": 1,
         "hasEmbedding": false
       },
       {
@@ -3514,11 +3534,11 @@
   },
   "validators_inventory": {
     "total_validators": 77,
-    "total_schemas": 703,
+    "total_schemas": 707,
     "by_complexity": {
       "complex": 39,
-      "moderate": 27,
-      "simple": 11
+      "moderate": 28,
+      "simple": 10
     },
     "validators": [
       {
@@ -3750,6 +3770,12 @@
         "complexity": "complex"
       },
       {
+        "name": "feedback-survey",
+        "file": "feedback-survey.ts",
+        "schemas": 7,
+        "complexity": "moderate"
+      },
+      {
         "name": "email-mailbox",
         "file": "email-mailbox.ts",
         "schemas": 6,
@@ -3848,12 +3874,6 @@
       {
         "name": "email",
         "file": "email.ts",
-        "schemas": 3,
-        "complexity": "simple"
-      },
-      {
-        "name": "feedback-survey",
-        "file": "feedback-survey.ts",
         "schemas": 3,
         "complexity": "simple"
       },
@@ -5676,9 +5696,41 @@
         "description": "Get sentiment breakdown"
       },
       {
+        "name": "feedbackSurvey.recentComments",
+        "method": "GET",
+        "description": "Recent comments"
+      },
+      {
         "name": "feedbackSurvey.exportData",
         "method": "GET",
         "description": "Export data"
+      },
+      {
+        "name": "feedbackSurvey.searchContacts",
+        "method": "POST",
+        "description": "Search contacts"
+      },
+      {
+        "name": "feedbackSurvey.getSettings",
+        "method": "POST",
+        "description": "Get settings"
+      }
+    ],
+    "publicSurvey": [
+      {
+        "name": "publicSurvey.get",
+        "method": "GET",
+        "description": "Get"
+      },
+      {
+        "name": "publicSurvey.submit",
+        "method": "POST",
+        "description": "Submit"
+      },
+      {
+        "name": "publicSurvey.unsubscribe",
+        "method": "POST",
+        "description": "Unsubscribe"
       }
     ],
     "helpArticle": [
