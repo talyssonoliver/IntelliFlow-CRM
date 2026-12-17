@@ -16,7 +16,7 @@ import type {
   SentimentBreakdown,
   ResponseRate,
 } from '@intelliflow/application';
-import type { SurveyType } from '@intelliflow/domain';
+import { npsFromCounts, csatFromCounts, type SurveyType } from '@intelliflow/domain';
 
 // Responded statuses for analytics queries
 const RESPONDED_STATUSES: FeedbackStatus[] = ['RESPONDED', 'FOLLOWED_UP', 'CLOSED'];
@@ -141,16 +141,24 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
     const result = await this.prisma.$queryRawUnsafe<
       Array<{
         period: string;
-        avg_nps: number | null;
-        avg_csat: number | null;
-        avg_ces: number | null;
+        nps_promoters: bigint | number;
+        nps_detractors: bigint | number;
+        nps_total: bigint | number;
+        csat_satisfied: bigint | number;
+        csat_total: bigint | number;
+        avg_ces: number | string | null;
         response_count: bigint;
       }>
     >(
       `SELECT
         date_trunc('${granularity}', "createdAt")::text AS period,
-        AVG(CASE WHEN type = 'NPS' THEN score END) AS avg_nps,
-        AVG(CASE WHEN type = 'CSAT' THEN score END) AS avg_csat,
+        -- Counts only: the scores are worked out in code with the same functions as the cards above
+        -- the chart (domain npsFromCounts / csatFromCounts), so a bucket and its card round alike.
+        COUNT(*) FILTER (WHERE type = 'NPS' AND score >= 9) AS nps_promoters,
+        COUNT(*) FILTER (WHERE type = 'NPS' AND score <= 6) AS nps_detractors,
+        COUNT(*) FILTER (WHERE type = 'NPS') AS nps_total,
+        COUNT(*) FILTER (WHERE type = 'CSAT' AND score >= 4) AS csat_satisfied,
+        COUNT(*) FILTER (WHERE type = 'CSAT') AS csat_total,
         AVG(CASE WHEN type = 'CES' THEN score END) AS avg_ces,
         COUNT(*) AS response_count
       FROM "feedback_surveys"
@@ -168,9 +176,21 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
 
     return result.map((row) => ({
       period: row.period,
-      nps: row.avg_nps === null ? null : Math.round(row.avg_nps),
-      csat: row.avg_csat === null ? null : Math.round(row.avg_csat),
-      ces: row.avg_ces === null ? null : Number(row.avg_ces.toFixed(2)),
+      // COUNT arrives as a BigInt, so every value goes through Number(). No answers of a type in the
+      // bucket: no score for it (null), not a zero.
+      nps:
+        Number(row.nps_total) === 0
+          ? null
+          : npsFromCounts(
+              Number(row.nps_promoters),
+              Number(row.nps_detractors),
+              Number(row.nps_total)
+            ),
+      csat:
+        Number(row.csat_total) === 0
+          ? null
+          : csatFromCounts(Number(row.csat_satisfied), Number(row.csat_total)),
+      ces: row.avg_ces === null ? null : Number(Number(row.avg_ces).toFixed(2)),
       responseCount: Number(row.response_count),
     }));
   }
@@ -208,12 +228,14 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
 
     for (const row of result) {
       const count = Number(row.count);
-      switch (row.sentiment) {
-        case 'positive':
-          positive = count;
+      // The column is the Prisma enum Sentiment (POSITIVE, NEUTRAL, NEGATIVE); upper-casing keeps
+      // any older lowercase rows counted too.
+      switch (row.sentiment?.toUpperCase()) {
+        case 'POSITIVE':
+          positive += count;
           break;
-        case 'negative':
-          negative = count;
+        case 'NEGATIVE':
+          negative += count;
           break;
         default:
           neutral += count;
@@ -230,7 +252,8 @@ export class PrismaFeedbackSurveyRepository implements FeedbackSurveyRepositoryP
     >`
       SELECT
         type,
-        COUNT(*) AS total_sent,
+        -- A row whose email failed stays PENDING with no sentAt: it was never sent.
+        COUNT(*) FILTER (WHERE "sentAt" IS NOT NULL) AS total_sent,
         COUNT(*) FILTER (WHERE status IN ('RESPONDED', 'FOLLOWED_UP', 'CLOSED')) AS total_responded
       FROM "feedback_surveys"
       WHERE "tenantId" = ${tenantId}
