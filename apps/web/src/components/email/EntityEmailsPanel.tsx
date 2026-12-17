@@ -50,6 +50,11 @@ function badgeClass(label: string): string {
   return 'bg-slate-100 text-slate-600';
 }
 
+// Numbers every "Show older emails" request in this browser tab. It lives outside the
+// component so a closed and reopened panel never reuses a key whose request is still pending.
+let olderPageRequests = 0;
+const nextOlderPageRequest = () => ++olderPageRequests;
+
 export function EntityEmailsPanel({
   entity,
   name,
@@ -86,7 +91,6 @@ export function EntityEmailsPanel({
     entity.leadId === undefined ? `contact:${entity.contactId}` : `lead:${entity.leadId}`;
   const scope = useRef({ key: entityKey, generation: 0 });
   const inFlight = useRef(false);
-  const attempt = useRef(0);
   const queryClient = useQueryClient();
   useEffect(() => {
     scope.current = { key: entityKey, generation: scope.current.generation + 1 };
@@ -111,7 +115,7 @@ export function EntityEmailsPanel({
       // cursor (perhaps started before the first page refreshed) never answers it. It still runs
       // through the app's query cache, whose error handler sends an expired sign-in to log in
       // and clears a workspace the user was removed from.
-      attempt.current += 1;
+      const request = nextOlderPageRequest();
       const input = {
         ...entity,
         excludeFolders: ENTITY_EMAIL_EXCLUDED_FOLDERS,
@@ -119,7 +123,7 @@ export function EntityEmailsPanel({
         ...(nextCursor ? { before: nextCursor } : {}),
       };
       const page = await queryClient.fetchQuery({
-        queryKey: ['entity-emails-older', key, nextCursor, attempt.current],
+        queryKey: ['entity-emails-older', key, nextCursor, request],
         queryFn: () => utils.client.email.listEmails.query(input),
         staleTime: 0,
         gcTime: 0,

@@ -109,11 +109,16 @@ const mail = (over: Record<string, unknown> = {}) => ({
 
 // The app wires session recovery (sign-in redirect, stale workspace reset) into the
 // QueryCache's onError; cacheErrors stands in for it here.
-const renderPanel = (props: Partial<Parameters<typeof EntityEmailsPanel>[0]> = {}) => {
-  const client = new QueryClient({
+const newClient = () =>
+  new QueryClient({
     queryCache: new QueryCache({ onError: (error) => cacheErrors(error) }),
     defaultOptions: { queries: { retry: false } },
   });
+
+const renderPanel = (
+  props: Partial<Parameters<typeof EntityEmailsPanel>[0]> = {},
+  client: QueryClient = newClient()
+) => {
   // As a wrapper, the provider stays in place when a test rerenders the panel.
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -280,6 +285,21 @@ describe('EntityEmailsPanel (PG-084)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
       fireEvent.click(await screen.findByRole('button', { name: /try again|show older emails/i }));
+      await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
+    });
+
+    it('starts a new request after the tab is closed and reopened mid-load, never the old one', async () => {
+      query.current = page(['a'], true, 1);
+      fetchPage.mockReturnValueOnce(new Promise(() => undefined));
+      fetchPage.mockResolvedValueOnce({ emails: [], hasMore: false, nextCursor: null });
+      const client = newClient();
+      const first = renderPanel({}, client);
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+      first.unmount();
+
+      renderPanel({}, client);
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
     });
 
