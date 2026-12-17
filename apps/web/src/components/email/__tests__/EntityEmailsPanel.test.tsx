@@ -7,13 +7,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-const { query, invalidate, fetchPage, cachedFetch, listEmails } = vi.hoisted(() => ({
+const { query, invalidate, fetchPage, cachedFetch, listEmails, cacheErrors } = vi.hoisted(() => ({
   query: { current: {} as Record<string, unknown> },
   invalidate: vi.fn(async () => undefined),
   fetchPage: vi.fn(),
   cachedFetch: vi.fn(),
   listEmails: vi.fn(),
+  cacheErrors: vi.fn(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -105,16 +107,28 @@ const mail = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const renderPanel = (props: Partial<Parameters<typeof EntityEmailsPanel>[0]> = {}) =>
-  render(
+// The app wires session recovery (sign-in redirect, stale workspace reset) into the
+// QueryCache's onError; cacheErrors stands in for it here.
+const renderPanel = (props: Partial<Parameters<typeof EntityEmailsPanel>[0]> = {}) => {
+  const client = new QueryClient({
+    queryCache: new QueryCache({ onError: (error) => cacheErrors(error) }),
+    defaultOptions: { queries: { retry: false } },
+  });
+  // As a wrapper, the provider stays in place when a test rerenders the panel.
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return render(
     <EntityEmailsPanel
       entity={{ leadId: 'lead-1' }}
       name="Ada Lovelace"
       address={ADA}
       timezone="Europe/London"
       {...props}
-    />
+    />,
+    { wrapper }
   );
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -247,6 +261,26 @@ describe('EntityEmailsPanel (PG-084)', () => {
       await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
       // A cached or in-flight query could be one started before the first page refreshed.
       expect(cachedFetch).not.toHaveBeenCalled();
+    });
+
+    it('hands an older-page failure to the app session recovery, such as an expired sign-in', async () => {
+      query.current = page(['a'], true, 1);
+      const expired = Object.assign(new Error('UNAUTHORIZED'), { data: { code: 'UNAUTHORIZED' } });
+      fetchPage.mockRejectedValueOnce(expired);
+      renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      await waitFor(() => expect(cacheErrors).toHaveBeenCalledWith(expired));
+    });
+
+    it('asks the server again on every click for the same page, never a shared answer', async () => {
+      query.current = page(['a'], true, 1);
+      fetchPage.mockRejectedValueOnce(new Error('network'));
+      fetchPage.mockResolvedValueOnce({ emails: [], hasMore: false, nextCursor: null });
+      renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
+      await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+      fireEvent.click(await screen.findByRole('button', { name: /try again|show older emails/i }));
+      await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
     });
 
     it('reads the next page from where the last stopped and adds it below, without repeats', async () => {

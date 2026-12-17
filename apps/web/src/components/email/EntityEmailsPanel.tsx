@@ -9,6 +9,7 @@
  * load is an error with a retry, never an empty list.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Card, EmptyState } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { formatRelativeTime } from '@/lib/leads/lead-format';
@@ -85,6 +86,8 @@ export function EntityEmailsPanel({
     entity.leadId === undefined ? `contact:${entity.contactId}` : `lead:${entity.leadId}`;
   const scope = useRef({ key: entityKey, generation: 0 });
   const inFlight = useRef(false);
+  const attempt = useRef(0);
+  const queryClient = useQueryClient();
   useEffect(() => {
     scope.current = { key: entityKey, generation: scope.current.generation + 1 };
     inFlight.current = false;
@@ -104,13 +107,23 @@ export function EntityEmailsPanel({
     setLoadingMore(true);
     setMoreFailed(false);
     try {
-      // A plain request, outside the query cache: a cached or still-pending query for the same
-      // cursor may have started before the first page refreshed, and must never answer this click.
-      const page = await utils.client.email.listEmails.query({
+      // Each click gets its own query key, so a cached or still-pending answer for the same
+      // cursor (perhaps started before the first page refreshed) never answers it. It still runs
+      // through the app's query cache, whose error handler sends an expired sign-in to log in
+      // and clears a workspace the user was removed from.
+      attempt.current += 1;
+      const input = {
         ...entity,
         excludeFolders: ENTITY_EMAIL_EXCLUDED_FOLDERS,
         limit: PAGE_SIZE,
         ...(nextCursor ? { before: nextCursor } : {}),
+      };
+      const page = await queryClient.fetchQuery({
+        queryKey: ['entity-emails-older', key, nextCursor, attempt.current],
+        queryFn: () => utils.client.email.listEmails.query(input),
+        staleTime: 0,
+        gcTime: 0,
+        retry: false,
       });
       if (!isCurrent()) return;
       setMore((prev) => ({
