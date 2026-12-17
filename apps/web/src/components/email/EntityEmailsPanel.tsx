@@ -104,17 +104,14 @@ export function EntityEmailsPanel({
     setLoadingMore(true);
     setMoreFailed(false);
     try {
-      const page = await utils.email.listEmails.fetch(
-        {
-          ...entity,
-          excludeFolders: ENTITY_EMAIL_EXCLUDED_FOLDERS,
-          limit: PAGE_SIZE,
-          ...(nextCursor ? { before: nextCursor } : {}),
-        },
-        // The app caches queries for 5 minutes; an older page must reflect the history as it is now,
-        // not as it was when this cursor was last read.
-        { staleTime: 0 }
-      );
+      // A plain request, outside the query cache: a cached or still-pending query for the same
+      // cursor may have started before the first page refreshed, and must never answer this click.
+      const page = await utils.client.email.listEmails.query({
+        ...entity,
+        excludeFolders: ENTITY_EMAIL_EXCLUDED_FOLDERS,
+        limit: PAGE_SIZE,
+        ...(nextCursor ? { before: nextCursor } : {}),
+      });
       if (!isCurrent()) return;
       setMore((prev) => ({
         emails: [...(prev?.emails ?? []), ...(page.emails as EntityEmail[])],

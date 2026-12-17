@@ -8,18 +8,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
-// Older pages are always read from the server.
-const FRESH = { staleTime: 0 };
-const { query, invalidate, fetchPage, listEmails } = vi.hoisted(() => ({
+const { query, invalidate, fetchPage, cachedFetch, listEmails } = vi.hoisted(() => ({
   query: { current: {} as Record<string, unknown> },
   invalidate: vi.fn(async () => undefined),
   fetchPage: vi.fn(),
+  cachedFetch: vi.fn(),
   listEmails: vi.fn(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ email: { listEmails: { invalidate, fetch: fetchPage } } }),
+    useUtils: () => ({
+      email: { listEmails: { invalidate, fetch: cachedFetch } },
+      client: { email: { listEmails: { query: fetchPage } } },
+    }),
     email: {
       listEmails: {
         useQuery: (input: unknown, opts: unknown) => {
@@ -237,13 +239,14 @@ describe('EntityEmailsPanel (PG-084)', () => {
       expect(screen.queryByRole('button', { name: 'Show older emails' })).not.toBeInTheDocument();
     });
 
-    it('reads every older page from the server, never from the 5-minute query cache', async () => {
+    it('reads every older page with its own server request, never through the shared query cache', async () => {
       query.current = page(['a'], true, 1);
       fetchPage.mockResolvedValueOnce({ emails: [], hasMore: false, nextCursor: null });
       renderPanel();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
-      expect(fetchPage.mock.calls[0][1]).toEqual({ staleTime: 0 });
+      // A cached or in-flight query could be one started before the first page refreshed.
+      expect(cachedFetch).not.toHaveBeenCalled();
     });
 
     it('reads the next page from where the last stopped and adds it below, without repeats', async () => {
@@ -256,15 +259,12 @@ describe('EntityEmailsPanel (PG-084)', () => {
       renderPanel();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       expect(await screen.findByText('Mail c')).toBeInTheDocument();
-      expect(fetchPage).toHaveBeenCalledWith(
-        {
-          leadId: 'lead-1',
-          excludeFolders: EXCLUDED,
-          limit: 50,
-          before: cur(3),
-        },
-        FRESH
-      );
+      expect(fetchPage).toHaveBeenCalledWith({
+        leadId: 'lead-1',
+        excludeFolders: EXCLUDED,
+        limit: 50,
+        before: cur(3),
+      });
       expect(screen.getAllByText('Mail b')).toHaveLength(1);
       expect(screen.queryByRole('button', { name: 'Show older emails' })).not.toBeInTheDocument();
     });
@@ -281,7 +281,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
       expect(screen.getAllByTestId('email-row-label')).toHaveLength(1);
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       expect(await screen.findByText('Mail older')).toBeInTheDocument();
-      expect(fetchPage).toHaveBeenCalledWith(expect.objectContaining({ before: cur(1) }), FRESH);
+      expect(fetchPage).toHaveBeenCalledWith(expect.objectContaining({ before: cur(1) }));
       expect(screen.getAllByTestId('email-row-label')).toHaveLength(2);
     });
 
@@ -298,15 +298,12 @@ describe('EntityEmailsPanel (PG-084)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Show older emails' }));
       await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
-      expect(fetchPage).toHaveBeenLastCalledWith(
-        {
-          leadId: 'lead-1',
-          excludeFolders: EXCLUDED,
-          limit: 50,
-          before: cur(2),
-        },
-        FRESH
-      );
+      expect(fetchPage).toHaveBeenLastCalledWith({
+        leadId: 'lead-1',
+        excludeFolders: EXCLUDED,
+        limit: 50,
+        before: cur(2),
+      });
     });
 
     const deferred = <T,>() => {
@@ -331,10 +328,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
       expect(await screen.findByText('Mail b')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
-      expect(fetchPage).toHaveBeenLastCalledWith(
-        expect.objectContaining({ before: cur(2) }),
-        FRESH
-      );
+      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ before: cur(2) }));
 
       // The first page refreshes (a new mail arrived) while page 3 is still in flight.
       query.current = { ...page(['a2', 'a'], true, 2), dataUpdatedAt: 2 };
@@ -365,10 +359,7 @@ describe('EntityEmailsPanel (PG-084)', () => {
       });
       fireEvent.click(screen.getByRole('button', { name: 'Show older emails' }));
       expect(await screen.findByText('Mail z')).toBeInTheDocument();
-      expect(fetchPage).toHaveBeenLastCalledWith(
-        expect.objectContaining({ before: cur(2) }),
-        FRESH
-      );
+      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ before: cur(2) }));
     });
 
     it('drops a page that arrives after switching to another lead or contact', async () => {
