@@ -42,6 +42,16 @@ function sharedRuleRegex(id: string): RegExp {
   return new RegExp(body, flags);
 }
 
+/**
+ * The only two line shapes that may be exempted by pattern, for generated files
+ * whose values change on every run: a "<file path>": "<sha256>" digest entry and
+ * a SonarQube rule "key" UUID. The whole line must match.
+ */
+const LINE_SHAPES = [
+  String.raw`^\s*"[A-Za-z0-9_@()\[\]./-]+\.[A-Za-z0-9]+": "[0-9a-f]{64}",?\s*$`,
+  String.raw`^\s*"key": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",?\s*$`,
+];
+
 /** One `'''...'''` string that opens and closes on the same line. */
 const ITEM = String.raw`'''[^']*(?:'{1,2}[^']+)*'''`;
 
@@ -59,7 +69,7 @@ const OUTSIDE_ARRAY = [
   /^description = "(?:[^"\\]|\\.)*"$/,
   /^targetRules = \["[a-z-]+"\]$/,
   /^condition = "AND"$/,
-  /^regexTarget = "match"$/,
+  /^regexTarget = "(?:match|line)"$/,
   /^(?:paths|regexes) = \[$/,
   new RegExp(String.raw`^(?:paths|regexes) = \[${ITEM}\]$`),
 ];
@@ -139,14 +149,17 @@ describe('repo gitleaks configuration', () => {
     }
   });
 
-  it('narrows matched-text entries to one file AND literal text', () => {
+  it('narrows every entry to exact files AND exact text or a reviewed line shape', () => {
     for (const entry of allowlistEntries(repoToml).slice(1)) {
-      const hasRegexes = /^regexes\s*=/m.test(entry);
-      // without regexes the whole file is exempt: never for the call-pair rule
-      const isCallPair = /^targetRules\s*=.*"password-call-pair"/m.test(entry);
-      expect(hasRegexes || !isCallPair).toBe(true);
-      if (!hasRegexes) continue;
+      // no entry may exempt a whole file
+      expect(/^regexes\s*=/m.test(entry)).toBe(true);
       expect(/^condition\s*=\s*"AND"/m.test(entry)).toBe(true);
+      if (/^regexTarget\s*=\s*"line"/m.test(entry)) {
+        const shapes = items(entry, 'regexes');
+        expect(shapes.length).toBeGreaterThan(0);
+        for (const shape of shapes) expect(LINE_SHAPES).toContain(shape);
+        continue;
+      }
       expect(/^regexTarget\s*=\s*"match"/m.test(entry)).toBe(true);
       expect(items(entry, 'paths')).toHaveLength(1);
       const regexes = items(entry, 'regexes');

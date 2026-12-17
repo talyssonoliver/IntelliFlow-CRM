@@ -6,3 +6,4 @@ export { ArticleRenderer } from './article-renderer';
 export type { ArticleRendererProps } from './article-renderer';
 export { FeedbackWidget } from './feedback-widget';
 export type { FeedbackWidgetProps } from './feedback-widget';
+export { ArticleAnalytics } from './article-analytics';

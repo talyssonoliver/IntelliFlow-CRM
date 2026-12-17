@@ -46,6 +46,8 @@ const SYSTEM_PATHS: Record<string, string> = {
     "reads one mailbox's own conversation to draft that mailbox's reply (never another mailbox)",
   'packages/adapters/src/repositories/PrismaConversionUndoAdapter.ts':
     'counts the rows an undone conversion touched (an integrity check), shows no mail',
+  'apps/api/src/modules/email/entity-email-link.ts':
+    'reads the sent and created times of the mail this send just stored, to date its timeline entry; shows no mail',
   'packages/adapters/src/repositories/subject-communications.ts':
     'DSAR erasure of one data subject (IFC-316): an administrator action that anonymises mail, shows nobody a mail',
   'packages/adapters/src/repositories/PrismaSubjectDataRepository.ts':

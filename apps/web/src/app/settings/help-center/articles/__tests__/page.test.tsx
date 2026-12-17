@@ -30,6 +30,31 @@ vi.mock('@/components/support/article-admin-list', () => ({
   },
 }));
 
+vi.mock('@/components/support/article-analytics', () => ({
+  ArticleAnalytics: function ArticleAnalytics() {
+    return null;
+  },
+}));
+
+type Node = { type?: { name?: string }; props?: { children?: unknown } & Record<string, unknown> };
+
+/** Find the element whose component is named `name` anywhere in a returned React tree. */
+function findByName(tree: unknown, name: string): Node | undefined {
+  if (!tree || typeof tree !== 'object') return undefined;
+  if (Array.isArray(tree)) {
+    for (const child of tree) {
+      const found = findByName(child, name);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const node = tree as Node;
+  if (typeof node.type === 'function' && (node.type as { name?: string }).name === name) {
+    return node;
+  }
+  return findByName(node.props?.children, name);
+}
+
 function makeCaller(role: string) {
   return {
     user: {
@@ -67,14 +92,12 @@ describe('HelpArticleAdminListPage', () => {
     fetchHelpArticlesFirstPageMock.mockResolvedValue(prefetched);
 
     const mod = await import('../page');
-    const result = (await mod.default()) as {
-      type: { name: string };
-      props: { initialData: unknown; role: string };
-    };
+    const tree = await mod.default();
+    const list = findByName(tree, 'ArticleAdminList');
 
-    expect(result.type.name).toBe('ArticleAdminList');
-    expect(result.props.role).toBe('ADMIN');
-    expect(result.props.initialData).toEqual(prefetched);
+    expect(list).toBeDefined();
+    expect(list?.props?.role).toBe('ADMIN');
+    expect(list?.props?.initialData).toEqual(prefetched);
     expect(fetchHelpArticlesFirstPageMock).toHaveBeenCalledWith('tok-admin');
   });
 
@@ -89,12 +112,37 @@ describe('HelpArticleAdminListPage', () => {
       hasMore: false,
     });
     const mod = await import('../page');
-    const result = (await mod.default()) as {
-      type: { name: string };
-      props: { role: string };
-    };
-    expect(result.type.name).toBe('ArticleAdminList');
-    expect(result.props.role).toBe('MANAGER');
+    const tree = await mod.default();
+    const list = findByName(tree, 'ArticleAdminList');
+    expect(list?.props?.role).toBe('MANAGER');
+  });
+
+  it('mounts the analytics dashboard under the article list for ADMIN and MANAGER', async () => {
+    for (const role of ['ADMIN', 'MANAGER']) {
+      getAccessTokenMock.mockResolvedValue('tok');
+      createCallerFromTokenMock.mockResolvedValue(makeCaller(role));
+      fetchHelpArticlesFirstPageMock.mockResolvedValue(null);
+      const mod = await import('../page');
+      const tree = await mod.default();
+      expect(findByName(tree, 'ArticleAnalytics')).toBeDefined();
+    }
+  });
+
+  it('does not mount the analytics dashboard for a USER, an anonymous visitor or a failed profile', async () => {
+    const mod = await import('../page');
+
+    getAccessTokenMock.mockResolvedValue('tok-user');
+    createCallerFromTokenMock.mockResolvedValue(makeCaller('USER'));
+    expect(findByName(await mod.default(), 'ArticleAnalytics')).toBeUndefined();
+
+    getAccessTokenMock.mockResolvedValue(null);
+    expect(findByName(await mod.default(), 'ArticleAnalytics')).toBeUndefined();
+
+    getAccessTokenMock.mockResolvedValue('tok-bad');
+    createCallerFromTokenMock.mockResolvedValue({
+      user: { getProfile: { query: vi.fn().mockRejectedValue(new Error('UNAUTHORIZED')) } },
+    });
+    expect(findByName(await mod.default(), 'ArticleAnalytics')).toBeUndefined();
   });
 
   it('renders ForbiddenSurface for non-privileged USER role without issuing an articles tRPC call', async () => {
@@ -142,13 +190,11 @@ describe('HelpArticleAdminListPage', () => {
     fetchHelpArticlesFirstPageMock.mockRejectedValue(new Error('network down'));
 
     const mod = await import('../page');
-    const result = (await mod.default()) as {
-      type: { name: string };
-      props: { initialData: unknown; role: string };
-    };
+    const tree = await mod.default();
+    const list = findByName(tree, 'ArticleAdminList');
 
-    expect(result.type.name).toBe('ArticleAdminList');
-    expect(result.props.role).toBe('ADMIN');
-    expect(result.props.initialData).toBeNull();
+    expect(list?.props?.role).toBe('ADMIN');
+    expect(list?.props?.initialData).toBeNull();
+    expect(findByName(tree, 'ArticleAnalytics')).toBeDefined();
   });
 });

@@ -9,6 +9,9 @@ path = ".gitleaks/shared.toml"
 [[allowlists]]
 description = "Generated attestation evidence: each flagged line is a \"<repo path>\": \"<hex digest>\" file-hash map entry, not a credential. Files enumerated, one per path."
 targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*"[A-Za-z0-9_@()\[\]./-]+\.[A-Za-z0-9]+": "[0-9a-f]{64}",?\s*$''']
 paths = [
   '''^\.specify/sprints/sprint\-0/attestations/BRAND\-001/attestation\-latest\.json$''',
   '''^\.specify/sprints/sprint\-0/attestations/EXC\-SEC\-001/attestation\-latest\.json$''',
@@ -70,6 +73,9 @@ paths = [
 [[allowlists]]
 description = "Generated attestation evidence: file-hash map entry whose repo path contains the word sentry (path is a file name, value is a hex digest)."
 targetRules = ["sentry-access-token"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*"[A-Za-z0-9_@()\[\]./-]+\.[A-Za-z0-9]+": "[0-9a-f]{64}",?\s*$''']
 paths = [
   '''^\.specify/sprints/sprint-1/attestations/IFC-074/attestation-latest\.json$''',
   '''^\.specify/sprints/sprint-18/attestations/PG-208/attestation-latest\.json$''',
@@ -79,6 +85,9 @@ paths = [
 [[allowlists]]
 description = "Vendored SonarQube rule corpus (rule metadata and UUID rule keys), generated third-party data, not credentials."
 targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*"key": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",?\s*$''']
 paths = ['''^sonar-small-rules\.json$''']
 
 # password-call-pair exemptions. Each needs BOTH the file and the exact matched
