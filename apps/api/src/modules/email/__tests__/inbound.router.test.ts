@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { Prisma } from '@intelliflow/db';
 import {
   createPublicContext,
   createTestContext,
@@ -246,6 +247,504 @@ Hello World`;
       });
 
       expect(result).toBeDefined();
+    });
+  });
+
+  describe('listEmails by lead or contact (PG-084)', () => {
+    beforeEach(() => {
+      (prismaMock.$transaction as any).mockImplementation((fn: any) => fn(prismaMock));
+    });
+
+    const whereOfLastFind = () =>
+      (prismaMock.emailRecord.findMany as any).mock.calls.at(-1)[0].where;
+
+    it('lists only the mail logged to a lead of the caller tenant', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+      await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
+
+      // The lead is looked up inside the tenant before any mail is read.
+      expect((prismaMock.lead.findFirst as any).mock.calls.at(-1)[0].where).toMatchObject({
+        id: 'lead-1',
+        tenantId: TEST_UUIDS.tenant,
+      });
+      const where = whereOfLastFind();
+      expect(where.tenantId).toBe(TEST_UUIDS.tenant);
+      expect(where.AND).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
+    });
+
+    it('reads the lead check, the page and the total in ONE repeatable-read snapshot', async () => {
+      const tx = {
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        lead: { findFirst: vi.fn().mockResolvedValue({ id: 'lead-1' }) },
+        emailRecord: {
+          findMany: vi.fn().mockResolvedValue([]),
+          count: vi.fn().mockResolvedValue(0),
+        },
+      };
+      (prismaMock.$transaction as any).mockImplementation((fn: any, opts: any) => {
+        (tx as any).opts = opts;
+        return fn(tx);
+      });
+      (prismaMock.lead.findFirst as any).mockClear();
+      (prismaMock.$queryRaw as any).mockClear();
+      (prismaMock.emailRecord.findMany as any).mockClear();
+
+      await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
+
+      expect((tx as any).opts).toEqual({ isolationLevel: 'RepeatableRead' });
+      // Nothing outside the transaction checked the lead or read the mail.
+      expect(prismaMock.lead.findFirst).not.toHaveBeenCalled();
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
+      expect(tx.lead.findFirst).toHaveBeenCalledTimes(1);
+      expect(tx.emailRecord.findMany).toHaveBeenCalledTimes(1);
+      expect(tx.emailRecord.count).toHaveBeenCalledTimes(1);
+      // No id list is looked up for a history page, so nothing can cap it.
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('a lead reassigned before the read opens nothing, even for mail in the company mailbox', async () => {
+      // In the page's snapshot the lead is Carol's: the owner-scoped lookup finds nothing.
+      (prismaMock.lead.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockClear();
+      (prismaMock.emailRecord.count as any).mockClear();
+      // A company-mailbox mail linked to that lead would match the page filter if it were read.
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([{ id: 'company-mail' }]);
+
+      const result = await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
+
+      expect(result).toEqual({ emails: [], total: 0, hasMore: false });
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
+      expect(prismaMock.emailRecord.count).not.toHaveBeenCalled();
+    });
+
+    it('a history page carries only the draft rule: no id list, so no cap on the page or the total', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+      (prismaMock.$queryRaw as any).mockClear();
+
+      await protectedCaller.listEmails({ leadId: 'lead-1', limit: 20, offset: 0 });
+
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+      const where = whereOfLastFind();
+      expect(JSON.stringify(where)).not.toContain('"in":[');
+      expect(where.AND).toContainEqual({
+        OR: [
+          { metadata: { path: ['isDraft'], equals: Prisma.AnyNull } },
+          { metadata: { path: ['isDraft'], equals: false } },
+          { userId: TEST_UUIDS.user1 },
+        ],
+      });
+      expect((prismaMock.emailRecord.count as any).mock.calls.at(-1)[0].where).toBe(where);
+    });
+
+    it('counts every qualifying mail of a history: 5001 rows give total 5001 and hasMore on page one', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue(
+        Array.from({ length: 51 }, (_, n) => ({
+          id: `m${n}`,
+          createdAt: new Date(Date.UTC(2026, 11, 1, 0, 0, 59 - n)),
+          subject: 's',
+          body: 'b',
+          fromEmail: 'a@example.invalid',
+          toEmail: 'b@example.invalid',
+          status: 'SENT',
+          userId: 'u1',
+          sentAt: null,
+          attachments: [],
+          metadata: {},
+        }))
+      );
+      (prismaMock.emailRecord.count as any).mockResolvedValue(5001);
+
+      const first = await protectedCaller.listEmails({
+        leadId: 'lead-1',
+        excludeFolders: ['drafts'],
+        limit: 50,
+        offset: 0,
+      });
+      expect(first.total).toBe(5001);
+      expect(first.hasMore).toBe(true);
+    });
+
+    it('orders a history by time, then by id, so mails with the same time page in one fixed order', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockClear();
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+      await protectedCaller.listEmails({ leadId: 'lead-1', limit: 1, offset: 1 });
+
+      expect((prismaMock.emailRecord.findMany as any).mock.calls.at(-1)[0].orderBy).toEqual([
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ]);
+    });
+
+    it('checks a contact page in the snapshot too, and returns nothing for a contact out of scope', async () => {
+      (prismaMock.contact.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockClear();
+
+      const result = await protectedCaller.listEmails({
+        contactId: 'contact-1',
+        limit: 20,
+        offset: 0,
+      });
+
+      expect((prismaMock.contact.findFirst as any).mock.calls.at(-1)[0].where).toMatchObject({
+        id: 'contact-1',
+        tenantId: TEST_UUIDS.tenant,
+        ownerId: TEST_UUIDS.user1,
+      });
+      expect(prismaMock.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'RepeatableRead',
+      });
+      expect(result).toEqual({ emails: [], total: 0, hasMore: false });
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
+    });
+
+    it('needs no transaction for a list that is not a lead or contact page', async () => {
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+      (prismaMock.$transaction as any).mockClear();
+      await protectedCaller.listEmails({ limit: 20, offset: 0 });
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('looks the lead up with the caller owner scope, so a rep cannot group mail under a lead they cannot open', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockClear();
+
+      const result = await protectedCaller.listEmails({
+        leadId: 'lead-of-a-colleague',
+        limit: 20,
+        offset: 0,
+      });
+
+      const where = (prismaMock.lead.findFirst as any).mock.calls.at(-1)[0].where;
+      expect(where).toMatchObject({
+        id: 'lead-of-a-colleague',
+        tenantId: TEST_UUIDS.tenant,
+        ownerId: TEST_UUIDS.user1,
+      });
+      expect(result).toEqual({ emails: [], total: 0, hasMore: false });
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
+    });
+
+    it('returns nothing, and reads no mail, for a lead outside the tenant', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue(null);
+      (prismaMock.emailRecord.findMany as any).mockClear();
+
+      const result = await protectedCaller.listEmails({
+        leadId: 'lead-other',
+        limit: 20,
+        offset: 0,
+      });
+
+      expect(result).toEqual({ emails: [], total: 0, hasMore: false });
+      expect(prismaMock.emailRecord.findMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps a thread filter next to the lead filter', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+      await protectedCaller.listEmails({ leadId: 'lead-1', threadId: 't-1', limit: 20, offset: 0 });
+
+      const where = whereOfLastFind();
+      expect(where.metadata).toEqual({ path: ['threadId'], equals: 't-1' });
+      expect(where.AND).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
+    });
+
+    it('hands on the timeline entry a logged mail is linked to', async () => {
+      (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+      const record = (id: string, metadata: unknown) => ({
+        id,
+        subject: 's',
+        body: 'b',
+        fromEmail: 'a@example.invalid',
+        toEmail: 'b@example.invalid',
+        status: 'SENT',
+        createdAt: new Date('2026-12-01T09:00:00Z'),
+        sentAt: new Date('2026-12-01T09:00:00Z'),
+        attachments: [],
+        metadata,
+      });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+        record('with', { leadId: 'lead-1', leadActivityId: 'act-9' }),
+        record('without', { leadId: 'lead-1' }),
+      ]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(2);
+
+      const { emails } = await protectedCaller.listEmails({
+        leadId: 'lead-1',
+        limit: 20,
+        offset: 0,
+      });
+
+      expect(emails.map((e) => e.leadActivityId)).toEqual(['act-9', undefined]);
+    });
+
+    describe('history of a lead or contact', () => {
+      const record = (id: string, extra: Record<string, unknown> = {}) => ({
+        id,
+        subject: id,
+        body: 'b',
+        fromEmail: 'a@example.invalid',
+        toEmail: 'b@example.invalid',
+        status: 'SENT',
+        userId: 'u1',
+        createdAt: new Date('2026-12-01T09:00:00Z'),
+        sentAt: new Date('2026-12-01T09:00:00Z'),
+        attachments: [],
+        metadata: {},
+        ...extra,
+      });
+
+      const EXCLUDED = ['drafts', 'trash', 'spam'] as const;
+
+      // A flag is "not set" when the key is missing or false. Prisma's JSON path NOT drops rows
+      // whose key is missing (SQL NULL), so the filter must say it in positive terms.
+      const notSet = (flag: string) => ({
+        OR: [
+          { metadata: { path: [flag], equals: Prisma.AnyNull } },
+          { metadata: { path: [flag], equals: false } },
+        ],
+      });
+
+      it('asks the database to leave out drafts, trash and spam, and keeps archived mail', async () => {
+        (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+        await protectedCaller.listEmails({
+          leadId: 'lead-1',
+          excludeFolders: [...EXCLUDED],
+          limit: 20,
+          offset: 0,
+        });
+
+        const where = whereOfLastFind();
+        expect(where.AND).toEqual(
+          expect.arrayContaining([notSet('isDraft'), notSet('isTrashed'), notSet('isSpam')])
+        );
+        // Archived mail stays on the person: nothing asks for it to be left out.
+        expect(JSON.stringify(where)).not.toContain('isArchived');
+        // The same where counts the rows, so total, hasMore and the cursor agree with the page.
+        expect((prismaMock.emailRecord.count as any).mock.calls.at(-1)[0].where).toBe(where);
+      });
+
+      it('keeps the tenant, the lead and the visibility rule next to the exclusion', async () => {
+        (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+        await protectedCaller.listEmails({
+          leadId: 'lead-1',
+          excludeFolders: ['trash'],
+          limit: 20,
+          offset: 0,
+        });
+
+        const where = whereOfLastFind();
+        expect(where.tenantId).toBe(TEST_UUIDS.tenant);
+        expect(where.AND).toContainEqual({ metadata: { path: ['leadId'], equals: 'lead-1' } });
+        expect(where.AND).toContainEqual(notSet('isTrashed'));
+        expect(where.AND).not.toContainEqual(notSet('isSpam'));
+        expect(where.AND!.length).toBeGreaterThanOrEqual(3);
+      });
+
+      describe('a first page that is all drafts and spam', () => {
+        // The rows the database holds for the lead, newest first: 25 drafts and spam, then mail.
+        const NOW = Date.parse('2026-12-01T12:00:00Z');
+        const rowsInDb = [
+          ...Array.from({ length: 15 }, (_, i) =>
+            record(`draft-${i}`, { metadata: { leadId: 'lead-1', isDraft: true } })
+          ),
+          ...Array.from({ length: 10 }, (_, i) =>
+            record(`spam-${i}`, { metadata: { leadId: 'lead-1', isSpam: true } })
+          ),
+          record('real-1', { metadata: { leadId: 'lead-1' } }),
+          record('real-2', { metadata: { leadId: 'lead-1', isArchived: true } }),
+          record('real-3', { metadata: { leadId: 'lead-1', isDraft: false } }),
+        ].map((r, i) => ({ ...r, createdAt: new Date(NOW - i * 1000) }));
+
+        // Evaluates the clauses this query is made of; the tenant and visibility ones are not
+        // under test here and pass.
+        const matches = (row: any, clause: any): boolean => {
+          if (clause.OR) return clause.OR.some((c: any) => matches(row, c));
+          if (clause.AND) return clause.AND.every((c: any) => matches(row, c));
+          const m = clause.metadata;
+          if (m?.path) {
+            const value = row.metadata?.[m.path[0]];
+            if (m.equals === Prisma.AnyNull) return value === undefined || value === null;
+            return value === m.equals;
+          }
+          // The history cursor: strictly behind (createdAt, id) in the newest-first order.
+          if (clause.createdAt !== undefined) {
+            const at = row.createdAt.getTime();
+            const c = clause.createdAt;
+            if (c instanceof Date) return at === c.getTime() && row.id < clause.id.lt;
+            return at < c.lt.getTime();
+          }
+          return true;
+        };
+        const readFromDb = (where: any) => rowsInDb.filter((row) => matches(row, where));
+
+        beforeEach(() => {
+          (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+          (prismaMock.emailRecord.findMany as any).mockImplementation(
+            async ({ where, skip = 0, take }: any) =>
+              readFromDb(where).slice(skip, take === undefined ? undefined : skip + take)
+          );
+          (prismaMock.emailRecord.count as any).mockImplementation(
+            async ({ where }: any) => readFromDb(where).length
+          );
+        });
+
+        it('returns the real mail that lies further back', async () => {
+          const result = await protectedCaller.listEmails({
+            leadId: 'lead-1',
+            excludeFolders: [...EXCLUDED],
+            limit: 20,
+            offset: 0,
+          });
+
+          expect(result.emails.map((e) => e.id)).toEqual(['real-1', 'real-2', 'real-3']);
+          expect(result.total).toBe(3);
+          expect(result.hasMore).toBe(false);
+        });
+
+        it('pages by a cursor on the last row returned: hasMore and nextCursor count only those', async () => {
+          const first = await protectedCaller.listEmails({
+            leadId: 'lead-1',
+            excludeFolders: [...EXCLUDED],
+            limit: 2,
+            offset: 0,
+          });
+          expect(first.emails.map((e) => e.id)).toEqual(['real-1', 'real-2']);
+          expect(first).toMatchObject({ total: 3, hasMore: true });
+          expect(first.nextCursor).toEqual({
+            createdAt: rowsInDb.find((r) => r.id === 'real-2')!.createdAt.toISOString(),
+            id: 'real-2',
+          });
+
+          const second = await protectedCaller.listEmails({
+            leadId: 'lead-1',
+            excludeFolders: [...EXCLUDED],
+            limit: 2,
+            offset: 0,
+            before: first.nextCursor!,
+          });
+          expect(second.emails.map((e) => e.id)).toEqual(['real-3']);
+          expect(second).toMatchObject({ total: 3, hasMore: false, nextCursor: null });
+        });
+
+        it('moving a seen email to Trash between two pages skips nothing', async () => {
+          const first = await protectedCaller.listEmails({
+            leadId: 'lead-1',
+            excludeFolders: [...EXCLUDED],
+            limit: 1,
+            offset: 0,
+          });
+          expect(first.emails.map((e) => e.id)).toEqual(['real-1']);
+          // The caller trashes the mail it just saw, before asking for the next page. An offset of
+          // 1 would now skip real-2 (the first of the remaining rows); the cursor does not.
+          const seen = rowsInDb.find((r) => r.id === 'real-1')!;
+          seen.metadata = { ...seen.metadata, isTrashed: true };
+          try {
+            const second = await protectedCaller.listEmails({
+              leadId: 'lead-1',
+              excludeFolders: [...EXCLUDED],
+              limit: 1,
+              offset: 1,
+              before: first.nextCursor!,
+            });
+            expect(second.emails.map((e) => e.id)).toEqual(['real-2']);
+          } finally {
+            seen.metadata = { leadId: 'lead-1' };
+          }
+        });
+      });
+
+      it('says whether there is more and where the next page starts, from the last row returned', async () => {
+        (prismaMock.contact.findFirst as any).mockResolvedValue({ id: 'c-1' });
+        // limit 2 + the one extra row read to know that more follows.
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+          record('a'),
+          record('b'),
+          record('c'),
+        ]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(7);
+
+        const result = await protectedCaller.listEmails({
+          contactId: 'c-1',
+          excludeFolders: [...EXCLUDED],
+          limit: 2,
+          offset: 0,
+        });
+
+        expect((prismaMock.emailRecord.findMany as any).mock.calls.at(-1)[0]).toMatchObject({
+          take: 3,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+        expect((prismaMock.emailRecord.findMany as any).mock.calls.at(-1)[0].skip).toBeUndefined();
+        expect(result.emails.map((e) => e.id)).toEqual(['a', 'b']);
+        expect(result.hasMore).toBe(true);
+        expect(result.nextCursor).toEqual({ createdAt: '2026-12-01T09:00:00.000Z', id: 'b' });
+      });
+
+      it('reports no more, and a null cursor, on the last page', async () => {
+        (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([record('a')]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(1);
+
+        const result = await protectedCaller.listEmails({
+          leadId: 'lead-1',
+          excludeFolders: [...EXCLUDED],
+          limit: 20,
+          offset: 0,
+        });
+
+        expect(result).toMatchObject({ hasMore: false, nextCursor: null });
+      });
+
+      it('tells which way each mail went, from the record itself', async () => {
+        (prismaMock.lead.findFirst as any).mockResolvedValue({ id: 'lead-1' });
+        (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+          record('out'),
+          record('in', { status: 'DELIVERED', userId: null }),
+          // A delivered mail that names the lead in To is still received when the CRM did not send it.
+          record('synced', { status: 'DELIVERED', userId: 'u1', metadata: { folder: 'inbox' } }),
+        ]);
+        (prismaMock.emailRecord.count as any).mockResolvedValue(3);
+
+        const { emails } = await protectedCaller.listEmails({
+          leadId: 'lead-1',
+          limit: 20,
+          offset: 0,
+        });
+
+        expect(emails.map((e) => e.direction)).toEqual(['outbound', 'inbound', 'inbound']);
+      });
+    });
+
+    it('lists a contact mail through contactId, still inside the tenant', async () => {
+      (prismaMock.contact.findFirst as any).mockResolvedValue({ id: 'contact-1' });
+      (prismaMock.emailRecord.findMany as any).mockResolvedValue([]);
+      (prismaMock.emailRecord.count as any).mockResolvedValue(0);
+
+      await protectedCaller.listEmails({ contactId: 'contact-1', limit: 20, offset: 0 });
+
+      expect(whereOfLastFind()).toMatchObject({
+        tenantId: TEST_UUIDS.tenant,
+        contactId: 'contact-1',
+      });
     });
   });
 

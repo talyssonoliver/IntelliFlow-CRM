@@ -22,6 +22,7 @@ export type TabId =
   | 'deals'
   | 'tickets'
   | 'documents'
+  | 'emails'
   | 'notes'
   | 'ai-insights';
 

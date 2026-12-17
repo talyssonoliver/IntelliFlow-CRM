@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-13T16:29:14.247Z",
+  "generated_at": "2026-12-17T19:17:05.366Z",
   "tool_version": "1.2.0",
   "routes": [
     {
@@ -2153,8 +2153,10 @@
       "response_time_ms": null,
       "http_measurement_method": "pending-runtime",
       "stale_content": {
-        "classification": "none",
-        "patterns_found": [],
+        "classification": "stale",
+        "patterns_found": [
+          "placeholder"
+        ],
         "data_sources": []
       },
       "ghost_links": [],

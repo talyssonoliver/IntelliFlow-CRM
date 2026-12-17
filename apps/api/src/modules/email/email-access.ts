@@ -56,7 +56,7 @@ export function emailViewerOf(ctx: unknown): MailViewer {
  * override. The policy itself is packages/db/src/email-visibility.ts.
  */
 export async function visibleMail(ctx: unknown, only?: readonly string[]) {
-  return visibleEmailWhere((ctx as { prisma: never }).prisma, emailViewerOf(ctx), only);
+  return visibleEmailWhere((ctx as { prisma: unknown }).prisma as never, emailViewerOf(ctx), only);
 }
 
 /**

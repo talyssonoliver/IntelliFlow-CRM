@@ -16,7 +16,10 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from '../../packages/db/generated/prisma/client';
-import { emailVisibleSql } from '../../packages/db/src/email-visibility';
+import {
+  emailVisibleSql,
+  LOGGED_PERSONAL_MAIL_ID_CAP,
+} from '../../packages/db/src/email-visibility';
 import { PrismaActivityFeedRepository } from '../../packages/adapters/src/repositories/PrismaActivityFeedRepository';
 import { inboundEmailRouter } from '../../apps/api/src/modules/email/inbound.router';
 import { emailLogRouter } from '../../apps/api/src/modules/email/email-log.router';
@@ -179,6 +182,22 @@ describeDb('personal mail is private (register #64)', () => {
     }) as never;
   const inbound = (userId: string, role?: string) =>
     inboundEmailRouter.createCaller(ctxFor(userId, role));
+
+  /** A caller whose transaction client is wrapped, to act between two statements of one page. */
+  const inboundWith = (userId: string, wrapTx: (tx: any) => any) =>
+    inboundEmailRouter.createCaller({
+      ...(ctxFor(userId) as object),
+      prisma: new Proxy(prisma, {
+        get(target, prop, receiver) {
+          if (prop === '$transaction') {
+            return (fn: (tx: unknown) => unknown, opts: unknown) =>
+              (target as any).$transaction((tx: unknown) => fn(wrapTx(tx)), opts);
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      }),
+    } as never);
 
   /** Who may read what: the rule, spelled out once. */
   const expected: Record<string, string[]> = {
@@ -409,6 +428,191 @@ describeDb('personal mail is private (register #64)', () => {
     const log = emailLogRouter.createCaller(ctxFor(bob));
     expect((await log.status({ emailId: ids.loggedToBobLead })).logged).toBe(true);
     await expect(log.logToContact({ emailId: ids.loggedToBobLead })).rejects.toThrow(/not found/i);
+  });
+
+  it('a lead or contact history page checks the caller in its own snapshot: a reassignment leaks nothing, not even company-mailbox mail', async () => {
+    const leadId = `${RUN}_lead_race`;
+    const contactId = `${RUN}_contact_race`;
+    await prisma.lead.create({
+      data: {
+        id: leadId,
+        tenantId,
+        ownerId: bob,
+        email: `race.${RUN}@x.example.invalid`,
+        firstName: 'R',
+        lastName: 'L',
+      },
+    });
+    await prisma.contact.create({
+      data: {
+        id: contactId,
+        tenantId,
+        ownerId: bob,
+        email: `racec.${RUN}@x.example.invalid`,
+        firstName: 'R',
+        lastName: 'C',
+      },
+    });
+    const logged = async (over: Record<string, unknown>, metadata: Record<string, unknown>) =>
+      (
+        await prisma.emailRecord.create({
+          data: {
+            tenantId,
+            subject: `race ${RUN}`,
+            body: '<p>x</p>',
+            fromEmail: 'customer@customer.example.invalid',
+            toEmail: `alice.${RUN}@example.invalid`,
+            status: 'DELIVERED',
+            mailboxId: `${RUN}_mb_alice`,
+            metadata,
+            ...over,
+          },
+        })
+      ).id;
+    // Alice's PERSONAL mail and a COMPANY-mailbox mail, both linked to Bob's lead and contact.
+    const leadMail = await logged({}, { leadId });
+    const leadCompany = await logged({ mailboxId: `${RUN}_mb_company` }, { leadId });
+    const contactMail = await logged({ contactId }, {});
+    const contactCompany = await logged({ contactId, mailboxId: `${RUN}_mb_company` }, {});
+    const all = [leadMail, leadCompany, contactMail, contactCompany];
+    const ids = (r: { emails: { id: string }[] }) => r.emails.map((e) => e.id).sort();
+    const EXCLUDE = ['drafts', 'trash', 'spam'] as const;
+
+    try {
+      // Bob owns both, so he reads all four.
+      const before = await inbound(bob).listEmails({
+        leadId,
+        excludeFolders: [...EXCLUDE],
+        limit: 20,
+        offset: 0,
+      });
+      expect(ids(before)).toEqual([leadMail, leadCompany].sort());
+      const beforeContact = await inbound(bob).listEmails({
+        contactId,
+        excludeFolders: [...EXCLUDE],
+        limit: 20,
+        offset: 0,
+      });
+      expect(ids(beforeContact)).toEqual([contactMail, contactCompany].sort());
+
+      // A reassignment that lands right after the check INSIDE the page's transaction cannot
+      // change what that page sees: the snapshot answers consistently (rows and total agree).
+      const racing = inboundWith(bob, (db) =>
+        db.lead.findFirst
+          ? new Proxy(db, {
+              get(target, prop, receiver) {
+                if (prop !== 'lead') return Reflect.get(target, prop, receiver);
+                return new Proxy((target as any).lead, {
+                  get(m, name) {
+                    if (name !== 'findFirst') return (m as any)[name].bind(m);
+                    return async (args: unknown) => {
+                      const found = await (m as any).findFirst(args);
+                      await prisma.lead.update({ where: { id: leadId }, data: { ownerId: carol } });
+                      return found;
+                    };
+                  },
+                });
+              },
+            })
+          : db
+      );
+      const during = await racing.listEmails({
+        leadId,
+        excludeFolders: [...EXCLUDE],
+        limit: 20,
+        offset: 0,
+      });
+      expect(ids(during)).toEqual([leadMail, leadCompany].sort());
+      expect(during.total).toBe(2);
+
+      // The lead is Carol's now: Bob's next read is empty, and the company-mailbox mail linked to
+      // it does not show which lead it is on either.
+      const after = await inbound(bob).listEmails({
+        leadId,
+        excludeFolders: [...EXCLUDE],
+        limit: 20,
+        offset: 0,
+      });
+      expect(after.emails).toEqual([]);
+      expect(after.total).toBe(0);
+
+      await prisma.contact.update({ where: { id: contactId }, data: { ownerId: carol } });
+      const afterContact = await inbound(bob).listEmails({
+        contactId,
+        excludeFolders: [...EXCLUDE],
+        limit: 20,
+        offset: 0,
+      });
+      expect(afterContact.emails).toEqual([]);
+      expect(afterContact.total).toBe(0);
+    } finally {
+      await prisma.emailRecord.deleteMany({ where: { id: { in: all } } });
+    }
+  });
+
+  it('a lead history counts every mail the caller may read: 5001 mails give total 5001 and a correct hasMore', async () => {
+    const leadId = `${RUN}_lead_many`;
+    await prisma.lead.create({
+      data: {
+        id: leadId,
+        tenantId,
+        ownerId: bob,
+        email: `many.${RUN}@x.example.invalid`,
+        firstName: 'M',
+        lastName: 'L',
+      },
+    });
+    // Past the id-list cap (5000): all in Alice's PERSONAL mailbox, logged to Bob's lead.
+    const COUNT = LOGGED_PERSONAL_MAIL_ID_CAP + 1;
+    const base = Date.parse('2026-12-01T00:00:00Z');
+    await prisma.emailRecord.createMany({
+      data: Array.from({ length: COUNT }, (_, i) => ({
+        id: `${RUN}_many_${i}`,
+        tenantId,
+        subject: `many ${i}`,
+        body: '<p>x</p>',
+        fromEmail: 'customer@customer.example.invalid',
+        toEmail: `alice.${RUN}@example.invalid`,
+        status: 'DELIVERED' as const,
+        mailboxId: `${RUN}_mb_alice`,
+        metadata: { leadId },
+        createdAt: new Date(base + i * 1000),
+      })),
+    });
+    const EXCLUDE = ['drafts', 'trash', 'spam'] as const;
+    try {
+      const first = await inbound(bob).listEmails({
+        leadId,
+        excludeFolders: [...EXCLUDE],
+        limit: 50,
+        offset: 0,
+      });
+      expect(first.total).toBe(COUNT);
+      expect(first.hasMore).toBe(true);
+      expect(first.emails).toHaveLength(50);
+
+      expect(first.nextCursor).toEqual({
+        createdAt: new Date(base + (COUNT - 50) * 1000).toISOString(),
+        id: `${RUN}_many_${COUNT - 50}`,
+      });
+
+      // The OLDEST mail (the one an id cap would drop) is on the last page, reached by a cursor
+      // behind the second oldest, and nothing follows.
+      const last = await inbound(bob).listEmails({
+        leadId,
+        excludeFolders: [...EXCLUDE],
+        limit: 50,
+        offset: 0,
+        before: { createdAt: new Date(base + 1000).toISOString(), id: `${RUN}_many_1` },
+      });
+      expect(last.total).toBe(COUNT);
+      expect(last.emails.map((e) => e.id)).toEqual([`${RUN}_many_0`]);
+      expect(last.hasMore).toBe(false);
+      expect(last.nextCursor).toBeNull();
+    } finally {
+      await prisma.emailRecord.deleteMany({ where: { id: { startsWith: `${RUN}_many_` } } });
+      await prisma.lead.delete({ where: { id: leadId } });
+    }
   });
 
   it('the lead timeline entry of a logged mail follows the lead owner, in the feed and its counts', async () => {

@@ -144,10 +144,28 @@ export async function loggedPersonalMailIds(
 }
 
 /**
+ * The one rule that holds for EVERY row of a lead's or contact's history: a draft is its writer's
+ * alone. The rest of the policy (the mailbox rules and "logged to a person the viewer can see") is
+ * decided once for the whole page by the history read itself, which opens the lead or contact in
+ * the page's own snapshot: every row of that history is logged to that person.
+ */
+export function emailDraftRuleWhere(viewerUserId: string) {
+  return {
+    // A draft is the writer's alone.
+    OR: [
+      { metadata: { path: ['isDraft'], equals: Prisma.AnyNull } },
+      { metadata: { path: ['isDraft'], equals: false } },
+      { userId: viewerUserId },
+    ],
+  };
+}
+
+/**
  * The Prisma form of the policy. `loggedIds` is `loggedPersonalMailIds`; without it only the
  * mailbox rules apply, so a caller that cannot look it up fails CLOSED (logged personal mail of
  * others stays hidden). AND it into the caller's where: `{ tenantId, AND: [emailVisibilityWhere(..)] }`.
  */
+
 export function emailVisibilityWhere(viewerUserId: string, loggedIds: readonly string[] = []) {
   const mailboxRules: Record<string, unknown>[] = [
     { mailbox: { is: { scope: 'TENANT' } } },
@@ -163,17 +181,7 @@ export function emailVisibilityWhere(viewerUserId: string, loggedIds: readonly s
   ];
   if (loggedIds.length > 0) mailboxRules.push({ id: { in: [...loggedIds] } });
   return {
-    AND: [
-      {
-        // A draft is the writer's alone.
-        OR: [
-          { metadata: { path: ['isDraft'], equals: Prisma.AnyNull } },
-          { metadata: { path: ['isDraft'], equals: false } },
-          { userId: viewerUserId },
-        ],
-      },
-      { OR: mailboxRules },
-    ],
+    AND: [emailDraftRuleWhere(viewerUserId), { OR: mailboxRules }],
   };
 }
 

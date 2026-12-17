@@ -78,6 +78,19 @@ describe('sendComposedEmail (MVP-012)', () => {
     });
   });
 
+  it('links a mail composed from a lead page to that lead (PG-084), without passing the link on', async () => {
+    (prismaMock.lead.findFirst as any).mockResolvedValue({
+      id: LEAD,
+      email: 'robert@handyman.example.invalid',
+    });
+    await sendComposedEmail(ctx(), { ...message, leadId: LEAD }, deps);
+    expect(dispatch.mock.calls[0]![1]).toEqual(message);
+    expect((prismaMock.leadActivity.create as any).mock.calls[0][0].data).toMatchObject({
+      leadId: LEAD,
+      metadata: { emailRecordId: 'email-7', source: 'compose' },
+    });
+  });
+
   it('links nothing when Compose sent it to someone else instead (codex)', async () => {
     await sendComposedEmail(
       ctx(),
@@ -99,6 +112,23 @@ describe('sendComposedEmail (MVP-012)', () => {
       { ...message, to: [...message.to, 'cc@other.example.invalid'], draftId: 'compose-1' },
       deps
     );
+    expect(prismaMock.leadActivity.create).not.toHaveBeenCalled();
+  });
+
+  it('links nothing when the lead objected to marketing and the mail went only to the other recipient', async () => {
+    dispatch.mockResolvedValueOnce({
+      id: 'email-10',
+      status: 'SENT',
+      skipped: [],
+      rejected: [],
+      objected: ['Robert@handyman.example.invalid'],
+    });
+    await sendComposedEmail(
+      ctx(),
+      { ...message, to: [...message.to, 'cc@other.example.invalid'], draftId: 'compose-1' },
+      deps
+    );
+    expect(dispatch).toHaveBeenCalledTimes(1);
     expect(prismaMock.leadActivity.create).not.toHaveBeenCalled();
   });
 
