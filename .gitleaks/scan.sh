@@ -145,7 +145,7 @@ scan_dir() {
 # folder and no dot, which none of those patterns matches. An archive extension
 # counts anywhere in the name. The patterns are matched against the lower-cased
 # path, so they are wider than the originals, never narrower.
-skipped_ext='[.](bmp|gif|jpe?g|png|svg|tiff?|eot|[ot]tf|woff2?|docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|dll|pdb|exe|gltf|gem)"?$|[.].?dll"?$|[.](zip|gz|tgz|tar|rar|7z|bz2|xz|zst|lz4|br|sz|zz)'
+skipped_ext='[.](bmp|gif|jpe?g|png|svg|tiff?|eot|[ot]tf|woff2?|docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|dll|pdb|exe|gltf|gem)"?$|dll"?$|[.](zip|gz|tgz|tar|rar|7z|bz2|xz|zst|lz4|br|sz|zz)'
 skipped_name='gitleaks[.]toml|go[.](mod|sum|work([.]sum)?)"?$|(^|/)(gradlew([.]bat)?|gradle[.]lockfile|mvnw([.]cmd)?|deno[.]lock|npm-shrinkwrap[.]json|package-lock[.]json|pnpm-lock[.]yaml|yarn[.]lock|javascript[.]json|pipfile[.]lock|poetry[.]lock|[.]git)"?$'
 skipped_dir='(^|/)(node_modules|bower_components)(/|"?$)|(^|/)vendor/(modules[.]txt|bundle|ruby|github[.]com|golang[.]org/x|google[.]golang[.]org|gopkg[.]in|istio[.]io|k8s[.]io|sigs[.]k8s[.]io)|(^|/)[.]mvn/wrapper/mavenwrapperdownloader[.]java|(^|/)v?env/lib|(^|/)virtualenv/lib|(^|/)lib(64)?/python[23]([.][0-9]+)+|(^|/)python/[23]([.][0-9]+)+/lib|[.]dist-info(/|"?$)'
 skipped_other='(^|/)(angular|bootstrap|jquery(-?ui)?|plotly|swagger-?ui)[a-z0-9.-]*[.]js([.]map)?"?$|verification-metadata[.]xml|database.refactorlog'
@@ -180,6 +180,8 @@ add_blob() {
     # An extension gitleaks would skip again is not kept.
     printf '%s' "scanned-as-text.$ext" | grep -qE "$skipped" && ext=txt
     dest="$3/f~$flat~$hash~scanned-as-text.$ext"
+    # A flattened path gitleaks would still skip (Database_refactorlog) is dropped.
+    printf '%s' "${dest##*/}" | tr 'A-Z' 'a-z' | grep -qE "$skipped" && dest="$3/f~$hash~scanned-as-text.$ext"
   fi
   tr -d '\000' <"$work/blob" >"$dest" || { echo "secret-scan: cannot write a copy of $2; blocking." >&2; return 1; }
 }
