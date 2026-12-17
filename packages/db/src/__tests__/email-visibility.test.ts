@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { Prisma } from '../../generated/prisma/client';
 import {
   emailTeamVisibleWhere,
   isTeamVisibleEmail,
   emailVisibilityWhere,
+  emailDraftRuleWhere,
   emailVisibleSql,
   loggedPersonalMailIds,
   LOGGED_PERSONAL_MAIL_ID_CAP,
@@ -92,6 +94,36 @@ describe('loggedPersonalMailIds bound', () => {
     await loggedPersonalMailIds(db as never, { tenantId: 'T', userId: 'U', role: 'ADMIN' });
     expect(seen[0].values).toContain(LOGGED_PERSONAL_MAIL_ID_CAP);
     expect(seen[0].strings.join(' ')).toContain('ORDER BY e."createdAt" DESC');
+  });
+});
+
+describe('emailDraftRuleWhere (the one per-row rule of a lead or contact history)', () => {
+  it("is the draft rule alone: a draft is its writer's, nothing else filters the rows", () => {
+    const rule = emailDraftRuleWhere('U');
+    expect(rule.OR).toEqual([
+      { metadata: { path: ['isDraft'], equals: Prisma.AnyNull } },
+      { metadata: { path: ['isDraft'], equals: false } },
+      { userId: 'U' },
+    ]);
+    // No id list, so no cap can drop a row of the history.
+    expect(JSON.stringify(rule)).not.toContain('"in"');
+  });
+
+  it('is the same fragment emailVisibilityWhere uses for drafts', () => {
+    expect(emailVisibilityWhere('U').AND[0]).toEqual(emailDraftRuleWhere('U'));
+  });
+
+  it('the logged-id lookup takes no lead or contact narrowing any more', async () => {
+    const seen: { strings: string[] }[] = [];
+    const db = {
+      $queryRaw: async (q: { strings: string[] }) => {
+        seen.push(q);
+        return [];
+      },
+    };
+    await loggedPersonalMailIds(db as never, { tenantId: 'T', userId: 'U' });
+    expect(seen[0].strings.join(' ')).not.toContain("e.metadata ->> 'leadId' =");
+    expect(seen[0].strings.join(' ')).not.toContain('e."contactId" =');
   });
 });
 

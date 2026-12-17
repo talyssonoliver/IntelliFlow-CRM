@@ -32,11 +32,14 @@ import {
   type EmailRouterCtx,
 } from './email-access';
 import { leadEmailEngagement } from './lead-email-engagement';
+import { isOutbound } from './email-direction';
 import { mapEmailRecord, type ParsedEmailResponse } from './inbound.router';
 
 const emailIdInput = z.object({ emailId: recordIdSchema });
 const LEAD_EMAILS_LIMIT = 200;
 const LEAD_EMAILS_MAX_PAGES = 5;
+
+export { isOutbound };
 
 export interface EmailLinkDto {
   logged: boolean;
@@ -108,27 +111,12 @@ async function loadEmail(
   return email;
 }
 
-/** Statuses only mail the CRM user sent can have. */
-const OUTBOUND_STATUSES = new Set(['PENDING', 'SENT', 'FAILED', 'BOUNCED', 'OPENED', 'CLICKED']);
-
-/**
- * Whether the user sent this email (then its sender is the user, never the counterparty).
- * DELIVERED is shared: received mail (inbound, or synced from an Outlook inbox) has it too, and
- * there its sender IS the counterparty. A delivered email is the user's own only when it has a
- * user and was not synced from an inbox; received inbound mail has no user.
- */
 /** Outbound statuses of mail that reached nobody: not gone out, failed, or every address bounced. */
 const NOT_SENT_STATUSES: ReadonlySet<string> = new Set(['PENDING', 'FAILED', 'BOUNCED']);
 
 function neverSent(email: Pick<StoredEmail, 'status' | 'userId' | 'metadata'>): boolean {
   if ((email.metadata as { isDraft?: unknown } | null)?.isDraft === true) return true;
   return isOutbound(email) && NOT_SENT_STATUSES.has(email.status);
-}
-
-export function isOutbound(email: Pick<StoredEmail, 'status' | 'userId' | 'metadata'>): boolean {
-  if (OUTBOUND_STATUSES.has(email.status)) return true;
-  if (email.status !== 'DELIVERED' || !email.userId) return false;
-  return (email.metadata as { folder?: unknown } | null)?.folder !== 'inbox';
 }
 
 /** The user's own addresses: the email's mailbox, the sender of their own mail, their login. */

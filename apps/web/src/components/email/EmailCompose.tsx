@@ -62,6 +62,11 @@ interface EmailComposeProps {
   onDraftChanged?: () => void;
   /** Follows a link out of Compose once the draft is saved. Defaults to a page load. */
   onLeave?: (href: string) => void;
+  /**
+   * PG-084: the lead or contact whose page Compose was opened from. Sent with the mail so it is
+   * linked to them and shows on their email list.
+   */
+  link?: { leadId?: string; contactId?: string };
   onDiscard: () => void;
   onSent?: () => void;
   className?: string;
@@ -149,6 +154,7 @@ export function EmailCompose({
   onDraftSaved,
   onDraftChanged,
   onLeave,
+  link,
   onDiscard,
   onSent,
   className,
@@ -419,6 +425,8 @@ export function EmailCompose({
           attachments: uploaded.length > 0 ? uploaded : undefined,
           ...purposeField(isMarketing ? 'MARKETING' : chosen),
           ...(draftIdRef.current ? { draftId: draftIdRef.current } : {}), // MVP-012
+          ...(link?.leadId ? { leadId: link.leadId } : {}), // PG-084
+          ...(link?.contactId && !link.leadId ? { contactId: link.contactId } : {}),
         });
         const notice = partialSendNotice(result);
         setSkippedNotice(notice);
@@ -443,6 +451,8 @@ export function EmailCompose({
       threadId,
       isMarketing,
       removeSentDraft,
+      link?.leadId,
+      link?.contactId,
       onSent,
     ]
   );

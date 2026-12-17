@@ -1,3 +1,4 @@
+import { EntityEmailsPanel } from '@/components/email/EntityEmailsPanel';
 import { ContactDocumentsTab } from './ContactDocumentsTab';
 import { ContactTicketsTab } from './ContactTicketsTab';
 import {
@@ -19,6 +20,9 @@ export interface ContactRelatedTabsProps {
   timezone: string;
   /** The contact's id, for the tabs' create actions (pre-fills the new-ticket form). */
   contactId: string;
+  /** PG-084: the contact's name and address, for the Emails tab's Compose. */
+  contactName?: string;
+  contactEmail?: string | null;
 }
 
 /**
@@ -33,7 +37,19 @@ export function ContactRelatedTabs({
   contact,
   timezone,
   contactId,
+  contactName,
+  contactEmail,
 }: ContactRelatedTabsProps) {
+  if (activeTab === 'emails') {
+    return (
+      <EntityEmailsPanel
+        entity={{ contactId }}
+        name={contactName || 'this contact'}
+        address={contactEmail}
+        timezone={timezone}
+      />
+    );
+  }
   if (activeTab === 'tickets') {
     return (
       <ContactTicketsTab

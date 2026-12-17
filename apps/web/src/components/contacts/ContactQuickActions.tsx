@@ -2,10 +2,6 @@
 
 import { useState } from 'react';
 import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
   Dialog,
   DialogContent,
   DialogHeader,
@@ -16,7 +12,7 @@ import {
 } from '@intelliflow/ui';
 
 import { api } from '@/lib/api';
-import { EmailCompose } from '@/components/email/EmailCompose';
+import { EntityComposeSheet } from '@/components/email/EntityComposeSheet';
 
 import { formatContactFullName } from './contact-detail-actions';
 
@@ -110,22 +106,15 @@ export function ContactQuickActions({ contact }: Readonly<ContactQuickActionsPro
         Log Call
       </button>
 
-      {/* Email compose sheet (PG-141 EmailCompose) */}
-      <Sheet open={emailSheetOpen} onOpenChange={setEmailSheetOpen}>
-        <SheetContent className="w-full sm:max-w-xl overflow-y-auto">
-          <SheetHeader>
-            <SheetTitle>Email {fullName}</SheetTitle>
-          </SheetHeader>
-          <div className="mt-4">
-            <EmailCompose
-              mode="new"
-              initialTo={[{ name: fullName, email: contact.email }]}
-              onDiscard={() => setEmailSheetOpen(false)}
-              onSent={() => setEmailSheetOpen(false)}
-            />
-          </div>
-        </SheetContent>
-      </Sheet>
+      {/* Email compose sheet (PG-141 EmailCompose), shared with the lead page (PG-084): what is
+          sent from it is linked to this contact and shows on the Emails tab. */}
+      <EntityComposeSheet
+        open={emailSheetOpen}
+        onOpenChange={setEmailSheetOpen}
+        name={fullName}
+        email={contact.email}
+        link={{ contactId: contact.id }}
+      />
 
       {/* Log Call dialog → contact.logActivity({ type: 'CALL' }) */}
       <Dialog open={logCallOpen} onOpenChange={setLogCallOpen}>
