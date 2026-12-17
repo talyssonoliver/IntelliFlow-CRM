@@ -61,6 +61,7 @@ import { emailSettingsRouter } from './modules/email/email-settings.router';
 import { emailSignaturesRouter } from './modules/email/email-signatures.router';
 import { emailAttachmentsRouter } from './modules/email/email-attachments.router';
 import { emailLogRouter } from './modules/email/email-log.router';
+import { emailTriageRouter } from './modules/email/email-triage.router';
 import { autoResponseRouter } from './modules/autoresponse';
 import { aiMonitoringRouter } from './modules/ai-monitoring/ai-monitoring.router';
 import { aiReviewRouter } from './modules/ai-review/ai-review.router';
@@ -230,6 +231,8 @@ export const appRouter = createTRPCRouter({
   emailAttachments: emailAttachmentsRouter,
   // #1177: one-click "Log to contact" for mail sent from the CRM
   emailLog: emailLogRouter,
+  // IFC-333: what the AI read of inbound mail from unknown senders, and a person's overrule
+  emailTriage: emailTriageRouter,
 
   // Webhook Infrastructure (IFC-144)
   webhooks: webhooksRouter,

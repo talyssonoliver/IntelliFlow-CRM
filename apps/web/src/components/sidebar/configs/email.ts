@@ -31,6 +31,8 @@ const FOLDER_SECTIONS = (unreadCounts?: Record<string, number>): SidebarConfig['
       { id: 'drafts', label: 'Drafts', icon: 'draft', href: '/email?folder=drafts' },
       { id: 'archive', label: 'Archive', icon: 'archive', href: '/email?folder=archive' },
       { id: 'spam', label: 'Spam', icon: 'report', href: '/email?folder=spam' },
+      // IFC-333: what Aurora's AI did not treat as a new enquiry, and mail that needs a look
+      { id: 'triage', label: 'Enquiry triage', icon: 'filter_alt', href: '/email/triage' },
       { id: 'trash', label: 'Trash', icon: 'delete', href: '/email?folder=trash' },
     ],
   },

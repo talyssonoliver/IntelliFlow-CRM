@@ -90,14 +90,39 @@ describe('eraseCommunications (IFC-316)', () => {
     const tx = db({ emailRecord: ['e1'], ticket: ['k1'], chatConversation: ['h1'] });
     await eraseCommunications(tx as never, INPUT);
     const statements = tx.$executeRaw.mock.calls.map(sqlOf);
-    const mail = statements.find((s: string) => s.includes('UPDATE email_records'))!;
+    const mail = statements.find(
+      (s: string) => s.includes('UPDATE email_records') && s.includes('"toEmail"')
+    )!;
     for (const column of ['"toEmail"', '"ccEmails"', '"bccEmails"', '"fromEmail"']) {
       expect(mail).toContain(column);
     }
-    const mailCall = tx.$executeRaw.mock.calls.find((c: unknown[]) =>
-      sqlOf(c).includes('UPDATE email_records')
+    const mailCall = tx.$executeRaw.mock.calls.find(
+      (c: unknown[]) => sqlOf(c).includes('UPDATE email_records') && sqlOf(c).includes('"toEmail"')
     )!;
     expect(mailCall).toContain(ERASED_NOTE);
+    // IFC-333: what the AI read from the mail (job details, class, reason) goes with it, and the
+    // mail is no longer triaged, so nothing can make a lead from it again.
+    for (const column of [
+      'triageStatus',
+      'triageClass',
+      'triageConfidence',
+      'triageReason',
+      'triageModel',
+      'triageExtracted',
+      'triagedAt',
+      'triageLeadId',
+      'triageOverrideClass',
+      'triageOverriddenBy',
+      'triageOverriddenAt',
+    ]) {
+      expect(mail).toContain(`"${column}" = NULL`);
+    }
+    // A lead is anonymised, not deleted, by an erasure: its source mail is cleared by lead id too.
+    const byLead = tx.$executeRaw.mock.calls.find((c: unknown[]) =>
+      sqlOf(c).includes('"triageLeadId" = ANY')
+    )!;
+    expect(sqlOf(byLead)).toContain('"triageExtracted" = NULL');
+    expect(byLead).toContainEqual(['l1']);
     const activity = statements.find((s: string) => s.includes('UPDATE ticket_activities'))!;
     // The person's photo goes with their name; the rule is read from the ticket row.
     expect(activity).toContain('"authorAvatar"');

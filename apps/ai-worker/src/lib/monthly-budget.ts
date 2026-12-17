@@ -153,8 +153,20 @@ export function monthToDateUsd(now: Date = new Date()): number | null {
  */
 const pending = new Map<string, number>();
 
-/** For tests: forget unwritten spend. */
+/**
+ * Everything this process has billed since it started, in micro-dollars. Unlike the shared month
+ * total, other workers never add to it, so a run can report what its own calls cost.
+ */
+let billedMicros = 0;
+
+/** What this process has billed in total, in USD (process-local; see `billedMicros`). */
+export function billedSpendUsd(): number {
+  return billedMicros / MICROS_PER_USD;
+}
+
+/** For tests: forget unwritten spend and the process-local billed total. */
 export function _resetPendingSpend(): void {
+  billedMicros = 0;
   pending.clear();
   writeQueues.clear();
   lastKnownTotal = null;
@@ -227,6 +239,7 @@ export async function recordMonthlySpend(
   const micros = Math.round(calculateCost(pricingKey, inputTokens, outputTokens) * MICROS_PER_USD);
   if (micros <= 0) return;
   const key = monthlyBudgetKey(now);
+  billedMicros += micros;
   // Counted at once, before any await, so a concurrent check already sees it.
   pending.set(key, (pending.get(key) ?? 0) + micros);
   await serialized(key, () => writePending(key));

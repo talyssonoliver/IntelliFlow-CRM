@@ -40,6 +40,13 @@ import { runLookback, type LookbackState } from './mail-sync-lookback';
 import { messageIdHeader, recordData } from './mail-sync-record';
 import { queueReplyDraftForSyncedMail } from './mail-sync-reply-draft';
 import { queueEnquiryLeadScoring, type QueueLeadAi } from './mail-sync-enquiry-scoring';
+import {
+  enqueueEnquiryTriage,
+  initialTriage,
+  queueTriageDetached,
+  settleTriagedEnquiries,
+  type TriageDeps,
+} from './mail-sync-triage';
 import { enqueueLeadAiById } from '../lead/lead-scoring-enqueue';
 import {
   MAX_ENQUIRIES_PER_RUN,
@@ -80,6 +87,12 @@ export interface InboxSyncDeps {
   queueLeadAi?: QueueLeadAi;
   /** MVP-011: a look-back stores old mail: no reply drafts are queued for it. */
   backfill?: boolean;
+  /**
+   * IFC-333: with it, mail from an unknown sender is stored unclassified and read by the triage
+   * job before any lead exists (mail-sync-triage.ts); without it, the first mail makes a lead at
+   * once, as before.
+   */
+  triage?: TriageDeps;
 }
 
 function readersOf(deps: InboxSyncDeps): Partial<Record<string, MailSyncReader>> {
@@ -95,6 +108,8 @@ export interface InboxSyncReport {
   /** MVP-011: new leads made from unknown senders this run, and mails held back by the cap. */
   leadsCreated: number;
   leadsCapped: number;
+  /** IFC-333: mails from unknown senders stored for triage this run (set only when triage is wired). */
+  triaged?: number;
 }
 
 /** The mailbox row as the encrypted client returns it (the token helper reads its credentials). */
@@ -212,7 +227,7 @@ export async function storeSyncedMessage(
   folder: SyncFolder = 'inbox',
   provider: MailSyncReader['provider'] = 'MICROSOFT',
   /** The run's counters: the cap on new enquiry leads is per run. */
-  enquiries?: Pick<InboxSyncReport, 'leadsCreated'>
+  enquiries?: Pick<InboxSyncReport, 'leadsCreated' | 'triaged'>
 ): Promise<StoreOutcome> {
   if (folder === 'inbox' && !message.fromAddress) return 'own';
   const found = await partyOf(deps, mailbox, message, folder);
@@ -232,12 +247,46 @@ export async function storeSyncedMessage(
   if (content === null) return 'rejected';
   const body = content.text;
   const rich = richOf(content);
+  let triage: ReturnType<typeof initialTriage> | undefined;
   if (enquiry) {
-    const created = await openEnquiry(deps, mailbox, message, enquiries);
-    if (created === 'capped' || created === null) return created === null ? 'unmatched' : 'capped';
-    party = { ...party, leadId: created };
+    const opened = await openOrTriage(deps, { mailbox, message, body, enquiries });
+    if (typeof opened === 'string') return opened;
+    triage = opened.triage;
+    if (opened.leadId) party = { ...party, leadId: opened.leadId };
   }
-  return writeMail(deps, { mailbox, message, folder, provider, party, body, threadId, rich }, rich);
+  return writeMail(
+    deps,
+    { mailbox, message, folder, provider, party, body, threadId, rich },
+    rich,
+    triage
+  );
+}
+
+/**
+ * An enquiry: with triage on (IFC-333) there is no lead yet, the mail waits for its reading (or is
+ * settled by the pre-filter); otherwise the lead is made at once (MVP-011). A string is the outcome
+ * that stops the mail being stored.
+ */
+async function openOrTriage(
+  deps: InboxSyncDeps,
+  input: {
+    mailbox: SyncMailbox;
+    message: SyncedMessage;
+    body: string;
+    enquiries?: Pick<InboxSyncReport, 'leadsCreated' | 'triaged'>;
+  }
+): Promise<StoreOutcome | { triage?: ReturnType<typeof initialTriage>; leadId?: string }> {
+  const { mailbox, message, body, enquiries } = input;
+  if (deps.triage) {
+    if ((enquiries?.triaged ?? 0) >= MAX_ENQUIRIES_PER_RUN) return 'capped';
+    const triage = initialTriage(message, body, deps.now());
+    if (enquiries) enquiries.triaged = (enquiries.triaged ?? 0) + 1;
+    return { triage };
+  }
+  const created = await openEnquiry(deps, mailbox, message, enquiries);
+  if (created === null) return 'unmatched';
+  if (created === 'capped') return 'capped';
+  return { leadId: created };
 }
 
 /** MVP-011: the new lead for an enquiry; 'capped' when this run's cap is reached; null when refused. */
@@ -263,13 +312,14 @@ async function openEnquiry(
 async function writeMail(
   deps: InboxSyncDeps,
   args: Parameters<typeof recordData>[0],
-  rich: RichMail
+  rich: RichMail,
+  triage?: ReturnType<typeof initialTriage>
 ): Promise<StoreOutcome> {
   const { mailbox, message, folder, party } = args;
   const leadId = party.leadId;
   const write = async (db: any): Promise<string> => {
     const record: { id: string } = await db.emailRecord.create({
-      data: recordData(args),
+      data: { ...recordData(args), ...triage?.data },
       select: { id: true },
     });
     // Attachment METADATA only: the files stay with the provider and are fetched on demand.
@@ -286,6 +336,10 @@ async function writeMail(
     // and writes both again, so the lead never misses the entry.
     const atomic = Boolean(leadId) || rich.attachments.length > 0;
     const recordId = await (atomic ? deps.prisma.$transaction(write) : write(deps.prisma));
+    // IFC-333: the stored mail waits for its reading; a failed enqueue is retried by the stale sweep.
+    if (triage?.needsJob) {
+      queueTriageDetached(deps.triage, { recordId, tenantId: mailbox.tenantId });
+    }
     // MVP-012: Aurora drafts a reply to received mail for the user to check; never sent unasked.
     if (!deps.backfill) {
       await queueReplyDraftForSyncedMail(deps, mailbox, message, folder, party, recordId);
@@ -495,6 +549,26 @@ async function syncMailbox(
   }
 }
 
+/** IFC-333: turns classified new enquiries into leads. A failure here never fails the tick. */
+async function settleTriage(deps: InboxSyncDeps, report: InboxSyncReport): Promise<void> {
+  if (!deps.triage || !deps.createLead) return;
+  try {
+    const settled = await settleTriagedEnquiries({
+      prisma: deps.prisma,
+      createLead: deps.createLead,
+      queueLeadAi: deps.queueLeadAi,
+      triage: deps.triage,
+      isRestricted: deps.isRestricted,
+      now: deps.now,
+    });
+    report.leadsCreated += settled.leadsCreated;
+  } catch (error) {
+    console.warn('[email] enquiry triage settle failed', {
+      error: error instanceof Error ? error.name : 'unknown',
+    });
+  }
+}
+
 /** One tick: sync the due readable mailboxes, one claim at a time, within the tick budget. */
 export async function runInboxSync(deps: InboxSyncDeps): Promise<InboxSyncReport> {
   const report: InboxSyncReport = {
@@ -517,12 +591,18 @@ export async function runInboxSync(deps: InboxSyncDeps): Promise<InboxSyncReport
     if (!claim) break;
     await syncMailbox(deps, claim, claimedAt, report);
   }
+  await settleTriage(deps, report);
   return report;
 }
 
 /** EMAIL_INBOX_SYNC=off turns the sync off in this process (the bounce scan keeps running). */
 export function inboxSyncEnabled(env: NodeJS.ProcessEnv): boolean {
   return (env.EMAIL_INBOX_SYNC ?? '').trim().toLowerCase() !== 'off';
+}
+
+/** EMAIL_ENQUIRY_TRIAGE=off turns the AI reading of unknown senders' mail off (a first mail makes a lead at once). */
+export function enquiryTriageEnabled(env: NodeJS.ProcessEnv): boolean {
+  return (env.EMAIL_ENQUIRY_TRIAGE ?? '').trim().toLowerCase() !== 'off';
 }
 
 /** Production wiring: the shared encrypted Prisma client, container transports, restrictions. */
@@ -545,5 +625,8 @@ export async function createInboxSyncDeps(): Promise<InboxSyncDeps> {
       (container as any).leadService.createLeadInTransaction(props, tx)) as CreateLead,
     // MVP-012 #34: the same scoring job a manually created lead gets.
     queueLeadAi: (ref) => enqueueLeadAiById(prisma as never, restrictions, ref),
+    // IFC-333: unknown senders' mail is read by the triage job first; EMAIL_ENQUIRY_TRIAGE=off
+    // goes back to a lead at once.
+    ...(enquiryTriageEnabled(process.env) ? { triage: { queueTriage: enqueueEnquiryTriage } } : {}),
   };
 }
