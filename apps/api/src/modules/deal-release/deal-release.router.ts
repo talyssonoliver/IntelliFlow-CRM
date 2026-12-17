@@ -6,17 +6,25 @@
  * Tenant ADMIN is not enough, because every self-serve sign-up is the ADMIN of its own tenant.
  * Nothing here signs or countersigns anything: the dates record what already happened.
  *
+ * `authoriseSetupInvoice` is the one-time authorisation of a setup-fee invoice (RUL-018 D3),
+ * on the same allow-list. The worker raises no invoice without it.
+ *
  * A write on a won deal enqueues `opportunity.release_requested`, and the events-worker runs the
  * release gate again.
  */
 import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import { dealReleaseState, evaluateDealRelease } from '@intelliflow/domain';
+import {
+  dealReleaseState,
+  evaluateDealRelease,
+  isSetupInstalmentAuthorised,
+} from '@intelliflow/domain';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
 import {
   dealReleaseOpportunitySchema,
   dealReleaseRecordSchema,
   dealReleaseStartUnpaidSchema,
+  setupInvoiceAuthorisationSchema,
 } from '@intelliflow/validators';
 import { createTRPCRouter, platformAdminTenantProcedure, tenantProcedure } from '../../trpc';
 
@@ -129,6 +137,63 @@ export const dealReleaseRouter = createTRPCRouter({
         });
       });
       return { recorded };
+    }),
+
+  authoriseSetupInvoice: platformAdminTenantProcedure
+    .input(setupInvoiceAuthorisationSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { opportunityId, n, amountCents, currency } = input;
+      const { tenantId, userId } = ctx.user;
+      const deal = await ctx.prismaWithTenant.opportunity.findFirst({
+        where: { id: opportunityId, tenantId },
+        select: { stage: true, stripeCustomerId: true, contact: { select: { email: true } } },
+      });
+      if (!deal) throw new TRPCError({ code: 'NOT_FOUND', message: 'Deal not found' });
+
+      return ctx.prismaWithTenant.$transaction(async (tx) => {
+        const inst = await tx.setupInstalment.findFirst({
+          where: { opportunityId, tenantId, n },
+        });
+        if (!inst) throw new TRPCError({ code: 'NOT_FOUND', message: 'Instalment not found' });
+        if (inst.amountCents !== amountCents || inst.currency !== currency) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'The instalment amount differs from the one being authorised',
+          });
+        }
+        if (isSetupInstalmentAuthorised(inst)) return { authorised: false };
+        if (inst.status !== 'DUE' || inst.stripeInvoiceId) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'This instalment is already invoiced' });
+        }
+        const email = deal.contact?.email?.trim().toLowerCase() || null;
+        if (!deal.stripeCustomerId && !email) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'The deal has no client contact email to invoice',
+          });
+        }
+        // The condition repeats in the write, so two requests record one authorisation.
+        const { count } = await tx.setupInstalment.updateMany({
+          where: { id: inst.id, tenantId, authorisedAt: null },
+          data: {
+            authorisedById: userId,
+            authorisedAt: new Date(),
+            authorisedAmountCents: amountCents,
+            authorisedCurrency: currency,
+            authorisedCustomerEmail: email,
+            authorisedCustomerId: deal.stripeCustomerId,
+          },
+        });
+        if (count !== 1) return { authorised: false };
+        await afterWrite(tx, {
+          opportunityId,
+          tenantId,
+          userId,
+          won: deal.stage === 'CLOSED_WON',
+          note: `Setup-fee invoice ${n} authorised: ${currency} ${(amountCents / 100).toFixed(2)}`,
+        });
+        return { authorised: true };
+      });
     }),
 
   approveStartUnpaid: platformAdminTenantProcedure

@@ -1532,6 +1532,13 @@ model SetupInstalment {
   // Stripe-hosted payment page URL (invoice hosted_invoice_url), pushed to the
   // portal so the client can pay a due/overdue instalment. Null until finalized.
   hostedInvoiceUrl String?
+  // RUL-018 D3: the owner authorises each invoice once, for this amount and this client.
+  authorisedById          String?
+  authorisedAt            DateTime?
+  authorisedAmountCents   Int?
+  authorisedCurrency      String?
+  authorisedCustomerEmail String?
+  authorisedCustomerId    String?
   createdAt       DateTime              @default(now())
   updatedAt       DateTime              @updatedAt
 

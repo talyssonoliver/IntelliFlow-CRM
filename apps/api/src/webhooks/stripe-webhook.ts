@@ -19,7 +19,12 @@ import {
   createSubscriptionSyncHandler,
   type SubscriptionWebhookEvent,
 } from '../modules/billing/subscription-sync';
-import type { StripeSubscriptionRepository, PortalSubscriptionStatus } from '@intelliflow/domain';
+import {
+  isSetupInstalmentPortalVisible,
+  type SetupInstalmentAuthorisation,
+  type StripeSubscriptionRepository,
+  type PortalSubscriptionStatus,
+} from '@intelliflow/domain';
 
 const STRIPE_SOURCE = 'stripe';
 
@@ -34,7 +39,8 @@ const INVOICE_EVENTS = ['invoice.paid'];
 const ALLOWED_EVENTS = [...SUBSCRIPTION_EVENTS, ...INVOICE_EVENTS];
 
 /** One persisted instalment row (the subset the paid re-push needs). */
-interface InstalmentRow {
+interface InstalmentRow extends SetupInstalmentAuthorisation {
+  stripeInvoiceId: string | null;
   n: number;
   amountCents: number;
   currency: string;
@@ -257,7 +263,7 @@ async function rePushPaidToPortal(
     const rows = await setup.findByOpportunity(ctx.opportunityId, ctx.tenantId);
     const res = await deps.portalSync.pushDelivery({
       slug: ctx.tenantSlug,
-      setupInstalments: rows.map((r) => ({
+      setupInstalments: rows.filter(isSetupInstalmentPortalVisible).map((r) => ({
         n: r.n,
         amountCents: r.amountCents,
         currency: r.currency,

@@ -41,6 +41,19 @@ export const dealReleaseRecordSchema = z
   .strict()
   .refine((v) => Object.keys(v).some((k) => k !== 'opportunityId'), 'Nothing to record');
 
+/**
+ * One setup-fee invoice authorisation. Amount and currency are what the owner saw: a different
+ * stored value refuses the authorisation.
+ */
+export const setupInvoiceAuthorisationSchema = z
+  .object({
+    opportunityId: z.string().min(1),
+    n: z.number().int().positive(),
+    amountCents: z.number().int().positive(),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+  })
+  .strict();
+
 export const dealReleaseStartUnpaidSchema = z
   .object({ opportunityId: z.string().min(1), approvalId: reference })
   .strict();

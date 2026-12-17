@@ -91,4 +91,16 @@ describe('InMemorySetupInstalmentRepository', () => {
     const rows = await repo.findByOpportunity(OPP, TENANT);
     expect(rows.every((r) => r.status === 'due')).toBe(true);
   });
+
+  it('fills the authorised customer only where one is still awaited', async () => {
+    await repo.createForOpportunity({ opportunityId: OPP, tenantId: TENANT, instalments: plan() });
+    await repo.recordAuthorisedCustomer({
+      opportunityId: OPP,
+      tenantId: TENANT,
+      email: 'client@example.invalid',
+      customerId: 'cus_1',
+    });
+    const rows = await repo.findByOpportunity(OPP, TENANT);
+    expect(rows.every((r) => r.authorisedCustomerId === null)).toBe(true);
+  });
 });
