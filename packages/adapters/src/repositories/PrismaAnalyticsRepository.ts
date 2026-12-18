@@ -106,8 +106,24 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
         createdAt: { lte: asOf },
         AND: [
           { OR: [{ deletedAt: null }, { deletedAt: { gt: asOf } }] },
-          // Archived after asOf still counts as open on asOf, mirroring deletedAt.
-          { OR: [{ archivedAt: null }, { archivedAt: { gt: asOf } }] },
+          // Archived at asOf = an archive period that had begun and not yet ended by then; a deal
+          // archived and restored since is still counted as archived over that period.
+          {
+            archivePeriods: {
+              none: {
+                archivedAt: { lte: asOf },
+                OR: [{ unarchivedAt: null }, { unarchivedAt: { gt: asOf } }],
+              },
+            },
+          },
+          // A deal archived before the periods were recorded has no row: its archivedAt decides.
+          {
+            OR: [
+              { archivedAt: null },
+              { archivedAt: { gt: asOf } },
+              { archivePeriods: { some: {} } },
+            ],
+          },
           {
             OR: [{ stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } }, { closedAt: { gt: asOf } }],
           },

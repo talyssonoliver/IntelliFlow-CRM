@@ -119,6 +119,36 @@ function logDealAction(
     .catch((err) => console.error('[opportunity.deal-actions] Audit log failed:', err));
 }
 
+type TenantPrisma = ReturnType<typeof getTenantContext>['prismaWithTenant'];
+
+/**
+ * Keep when the deal was archived and restored. Opportunity.archivedAt is cleared on unarchive, so
+ * without this a past "open on that date" count would change when a deal is restored. An archive
+ * opens a period; an unarchive closes it. A deal archived before periods were recorded has no open
+ * period to close, so its one period is written whole, from the archive time the deal still carries.
+ */
+async function recordArchivePeriod(
+  tx: Pick<TenantPrisma, 'opportunityArchivePeriod'>,
+  period: { tenantId: string; opportunityId: string },
+  change: { archivedAt: Date } | { unarchivedAt: Date; wasArchivedAt: Date | null }
+): Promise<void> {
+  if ('archivedAt' in change) {
+    await tx.opportunityArchivePeriod.create({
+      data: { ...period, archivedAt: change.archivedAt },
+    });
+    return;
+  }
+  const closed = await tx.opportunityArchivePeriod.updateMany({
+    where: { ...period, unarchivedAt: null },
+    data: { unarchivedAt: change.unarchivedAt },
+  });
+  if (closed.count === 0 && change.wasArchivedAt) {
+    await tx.opportunityArchivePeriod.create({
+      data: { ...period, archivedAt: change.wasArchivedAt, unarchivedAt: change.unarchivedAt },
+    });
+  }
+}
+
 async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
   const { tenant, prismaWithTenant } = getTenantContext(ctx);
   const where = { id, tenantId: tenant.tenantId, deletedAt: null };
@@ -137,9 +167,21 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
   // Only a deal still at the archive revision this request read: every archive or unarchive bumps
   // it, so when requests race one write matches and the others must not overwrite it, not even a
   // newer archive that was stamped with the same millisecond.
-  const { count } = await prismaWithTenant.opportunity.updateMany({
-    where: { ...where, archiveRevision: deal.archiveRevision },
-    data: { archivedAt, archiveRevision: { increment: 1 } },
+  // The archive history is written in the same transaction, so the two never disagree.
+  const { count } = await prismaWithTenant.$transaction(async (tx) => {
+    const changed = await tx.opportunity.updateMany({
+      where: { ...where, archiveRevision: deal.archiveRevision },
+      data: { archivedAt, archiveRevision: { increment: 1 } },
+    });
+    if (changed.count > 0) {
+      const period = { tenantId: tenant.tenantId, opportunityId: id };
+      await recordArchivePeriod(
+        tx,
+        period,
+        archivedAt ? { archivedAt } : { unarchivedAt: new Date(), wasArchivedAt: deal.archivedAt }
+      );
+    }
+    return changed;
   });
   if (count === 0) {
     // Lost the race, or the deal was deleted: look at what is stored now.

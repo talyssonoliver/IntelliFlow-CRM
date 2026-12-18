@@ -90,6 +90,7 @@ model Tenant {
   forecastSnapshots    ForecastSnapshot[]         @ignore
   forecastAdjustments  ForecastAdjustment[]       @ignore
   forecastActuals      ForecastPeriodActual[]     @ignore
+  dealArchivePeriods   OpportunityArchivePeriod[] @ignore
   dealFiles            DealFile[]                 @ignore
   agentActions         AgentAction[]              @ignore
   activityEvents       ActivityEvent[]            @ignore
@@ -1421,6 +1422,7 @@ model Opportunity {
   tasks         Task[]
   products      DealProduct[]
   files         DealFile[]
+  archivePeriods OpportunityArchivePeriod[]
   activities    ActivityEvent[]
 
   // IFC-314: Leangency portal delivery sync (14-day flow) — CRM mirrors billing.
@@ -1686,6 +1688,23 @@ model ForecastPeriodActual {
   @@map("forecast_period_actuals")
 }
 
+// PG-074: when a deal was archived and when it was restored, one row per archive. Opportunity.archivedAt
+// holds only the current state, so unarchiving would erase the fact that the deal was archived at a past
+// moment; this keeps it, and "open as of <date>" counts read it. Written in the transaction that changes
+// the deal's archive state. unarchivedAt null = still archived.
+model OpportunityArchivePeriod {
+  id            String      @id @default(cuid())
+  tenantId      String
+  tenant        Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  opportunityId String
+  opportunity   Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  archivedAt    DateTime
+  unarchivedAt  DateTime?
+
+  @@index([opportunityId])
+  @@index([tenantId, archivedAt])
+  @@map("opportunity_archive_periods")
+}
 // IFC-314: persisted Stripe subscription status (the audit's step 4). Today the
 // CRM reads subscription status live from Stripe with a 5-min cache; this gives
 // an offline-reliable record updated on customer.subscription.* webhooks, and —

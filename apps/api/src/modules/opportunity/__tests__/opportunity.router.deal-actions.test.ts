@@ -82,6 +82,10 @@ describe('opportunity deal actions (PG-074)', () => {
     };
     // The parent-deal row lock: one row back means the deal is live and now locked.
     db.$queryRaw = vi.fn().mockResolvedValue([{ id: OPP }]);
+    db.opportunityArchivePeriod = {
+      create: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    };
     db.caseDocumentACL = { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) };
     db.caseDocument = { delete: vi.fn().mockResolvedValue({}) };
     loadPolicies.mockResolvedValue({ general: { allowedMimeTypes: [], maxUploadSizeMb: 25 } });
@@ -257,6 +261,73 @@ describe('opportunity deal actions (PG-074)', () => {
       });
       expect(result.id).toBe(OPP);
       expect(result.archivedAt).toBeInstanceOf(Date);
+    });
+
+    describe('the archive history behind past open-deal counts', () => {
+      it('records when the archive began, in the same transaction as the archive', async () => {
+        const order: string[] = [];
+        db.$transaction = vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
+          order.push('begin');
+          const out = await work(db);
+          order.push('commit');
+          return out;
+        });
+        db.opportunity.updateMany.mockImplementation(async () => {
+          order.push('update');
+          return { count: 1 };
+        });
+        db.opportunityArchivePeriod.create.mockImplementation(async () => {
+          order.push('period');
+          return {};
+        });
+
+        const { archivedAt } = await caller.archive({ id: OPP });
+
+        expect(order).toEqual(['begin', 'update', 'period', 'commit']);
+        expect(db.opportunityArchivePeriod.create).toHaveBeenCalledWith({
+          data: { tenantId: TENANT, opportunityId: OPP, archivedAt },
+        });
+      });
+
+      it('records no period when the archive lost the race and changed nothing', async () => {
+        db.opportunity.updateMany.mockResolvedValue({ count: 0 });
+        db.opportunity.findFirst
+          .mockResolvedValueOnce(dealRow())
+          .mockResolvedValueOnce(dealRow({ archivedAt: new Date('2026-12-02T10:00:00Z') }));
+        await caller.archive({ id: OPP });
+        expect(db.opportunityArchivePeriod.create).not.toHaveBeenCalled();
+      });
+
+      it('closes the open period when the deal is unarchived', async () => {
+        db.opportunity.findFirst.mockResolvedValue(
+          dealRow({ archivedAt: new Date('2026-11-15T09:00:00Z'), archiveRevision: 1 })
+        );
+
+        await caller.unarchive({ id: OPP });
+
+        expect(db.opportunityArchivePeriod.updateMany).toHaveBeenCalledWith({
+          where: { tenantId: TENANT, opportunityId: OPP, unarchivedAt: null },
+          data: { unarchivedAt: expect.any(Date) },
+        });
+        expect(db.opportunityArchivePeriod.create).not.toHaveBeenCalled();
+      });
+
+      it('keeps the history of a deal archived before periods were recorded', async () => {
+        const archivedAt = new Date('2026-11-15T09:00:00Z');
+        db.opportunity.findFirst.mockResolvedValue(dealRow({ archivedAt, archiveRevision: 1 }));
+        db.opportunityArchivePeriod.updateMany.mockResolvedValue({ count: 0 }); // no open period
+
+        await caller.unarchive({ id: OPP });
+
+        expect(db.opportunityArchivePeriod.create).toHaveBeenCalledWith({
+          data: {
+            tenantId: TENANT,
+            opportunityId: OPP,
+            archivedAt,
+            unarchivedAt: expect.any(Date),
+          },
+        });
+      });
     });
 
     it('is idempotent: an archived deal is not stamped again', async () => {

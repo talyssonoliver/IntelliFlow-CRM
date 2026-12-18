@@ -159,6 +159,7 @@ export const TENANT_MODELS: Readonly<Record<string, TenantModelInfo>> = {
   NotificationPreference: { nullable: false, defaulted: false, relation: 'tenant' },
   NotificationTemplate: { nullable: true, defaulted: false, relation: 'tenant' },
   Opportunity: { nullable: false, defaulted: false, relation: 'tenant' },
+  OpportunityArchivePeriod: { nullable: false, defaulted: false, relation: 'tenant' },
   PartnerLoginGrant: { nullable: false, defaulted: false, relation: 'tenant' },
   PerformanceMetric: { nullable: false, defaulted: false, relation: 'tenant' },
   PipelineSnapshot: { nullable: false, defaulted: false, relation: 'tenant' },
