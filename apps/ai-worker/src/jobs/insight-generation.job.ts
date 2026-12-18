@@ -105,6 +105,8 @@ export const InsightJobDataSchema = z.object({
   staleContactDays: z.number().int().positive().optional(),
   /** The no-update threshold, in days, the caller selected dealsAtRisk by. */
   dealAtRiskDays: z.number().int().positive().optional(),
+  /** The lowest score the caller selected hotLeads by. */
+  hotLeadScore: z.number().int().positive().optional(),
   /** W3C traceparent carrier injected by enqueue-side for distributed trace propagation */
   _otelCarrier: z.record(z.string(), z.string()).optional(),
 });
@@ -472,17 +474,31 @@ const TENANT_STALE_CONTACT_DAYS = 14;
 /** The scheduled tenant job calls a deal at risk after this many days without an update. */
 const TENANT_DEAL_AT_RISK_DAYS = 7;
 
+/** The scheduled tenant job calls a lead hot from this score. */
+const TENANT_HOT_LEAD_SCORE = 60;
+
 async function gatherTenantHeuristicData(prisma: any, tenantId: string) {
   const riskCutoff = new Date(Date.now() - TENANT_DEAL_AT_RISK_DAYS * 24 * 60 * 60 * 1000);
   const staleCutoff = new Date(Date.now() - TENANT_STALE_CONTACT_DAYS * 24 * 60 * 60 * 1000);
   return Promise.all([
     prisma.opportunity.findMany({
-      where: { tenantId, archivedAt: null, deletedAt: null, updatedAt: { lt: riskCutoff } }, // PG-074
+      // PG-074: a deal at risk is open: not archived, trashed, won or lost
+      where: {
+        tenantId,
+        archivedAt: null,
+        deletedAt: null,
+        stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+        updatedAt: { lt: riskCutoff },
+      },
       select: { id: true, name: true, stage: true, value: true, updatedAt: true },
       take: 20,
     }),
     prisma.lead.findMany({
-      where: { tenantId, score: { gte: 60 } },
+      where: {
+        tenantId,
+        score: { gte: TENANT_HOT_LEAD_SCORE },
+        status: { notIn: ['CONVERTED', 'LOST'] },
+      },
       select: {
         id: true,
         firstName: true,
@@ -494,7 +510,11 @@ async function gatherTenantHeuristicData(prisma: any, tenantId: string) {
       take: 20,
     }),
     prisma.task.count({
-      where: { tenantId, dueDate: { lt: new Date() }, status: { not: 'COMPLETED' } },
+      where: {
+        tenantId,
+        dueDate: { lt: new Date() },
+        status: { notIn: ['COMPLETED', 'CANCELLED'] },
+      },
     }),
     prisma.contact.findMany({
       where: { tenantId, lastContactedAt: { lt: staleCutoff } },
@@ -557,6 +577,7 @@ function buildTenantJobPayload(
     })),
     staleContactDays: TENANT_STALE_CONTACT_DAYS,
     dealAtRiskDays: TENANT_DEAL_AT_RISK_DAYS,
+    hotLeadScore: TENANT_HOT_LEAD_SCORE,
     correlationId: `scheduled-insight-${tenantId}-${Date.now()}`,
   };
 }
@@ -687,6 +708,7 @@ async function tryInsightFallbackProvider(
         staleContacts: cappedData.staleContacts,
         staleContactDays: cappedData.staleContactDays,
         dealAtRiskDays: cappedData.dealAtRiskDays,
+        hotLeadScore: cappedData.hotLeadScore,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -723,6 +745,7 @@ async function generateInsightsWithFallback(
         staleContacts: cappedData.staleContacts,
         staleContactDays: cappedData.staleContactDays,
         dealAtRiskDays: cappedData.dealAtRiskDays,
+        hotLeadScore: cappedData.hotLeadScore,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(

@@ -1324,6 +1324,29 @@ describe('Home Router', () => {
     });
 
     describe('getAIInsights edge cases', () => {
+      it('says when a deal at risk was last updated, not when anyone last interacted', async () => {
+        const nineteenDaysAgo = new Date(Date.now() - 19 * 24 * 60 * 60 * 1000);
+        prismaMock.opportunity.findMany.mockResolvedValue([
+          { id: 'deal-1', name: 'Renewal', updatedAt: nineteenDaysAgo },
+        ] as any);
+        prismaMock.lead.findMany.mockResolvedValue([]);
+        prismaMock.task.count.mockResolvedValue(0);
+        prismaMock.contact.findMany.mockResolvedValue([]);
+
+        await caller.getAIInsights();
+
+        expect(prismaMock.notification.createMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.arrayContaining([
+              expect.objectContaining({
+                sourceType: 'deal_at_risk',
+                body: 'Last updated 19 days ago. Consider scheduling a follow-up.',
+              }),
+            ]),
+          })
+        );
+      });
+
       it('should create proactive notification for hot lead with company name only', async () => {
         prismaMock.opportunity.findMany.mockResolvedValue([]);
         prismaMock.lead.findMany.mockResolvedValue([

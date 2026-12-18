@@ -131,7 +131,7 @@ CRM DATA SNAPSHOT:
 DEALS AT RISK (no recent update; the first line gives the threshold when known):
 {dealsData}
 
-HOT LEADS (score >= 80, not yet converted):
+HOT LEADS (by score; the first line gives the threshold when known):
 {leadsData}
 
 OVERDUE TASKS: {overdueTasksCount}

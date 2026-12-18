@@ -509,6 +509,7 @@ async function enqueueInsightGeneration(
         // the thresholds runHeuristicQueries selected these records by, so the model is told them
         staleContactDays: STALE_CONTACT_DAYS,
         dealAtRiskDays: DEAL_RISK_DAYS,
+        hotLeadScore: HOT_LEAD_SCORE,
         correlationId: `insight-${tenantId}-${Date.now()}`,
         _otelCarrier: _otelCarrierInsight,
       },
@@ -843,7 +844,7 @@ function buildProactiveNotificationCandidates(
       sourceType: 'deal_at_risk',
       sourceId: deal.id,
       subject: `Deal at Risk: ${deal.name}`,
-      body: `Last interaction was ${daysSinceUpdate} days ago. Consider scheduling a follow-up.`,
+      body: `Last updated ${daysSinceUpdate} days ago. Consider scheduling a follow-up.`,
       priority: 'HIGH',
       actionUrl: `/deals/${deal.id}`,
     });

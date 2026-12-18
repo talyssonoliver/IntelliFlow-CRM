@@ -530,10 +530,11 @@ describe('Home Router Coverage Tests (PG-163)', () => {
         },
         { timeout: 5000, interval: 50 }
       );
-      // the model is told the thresholds this path selected stale contacts and deals by
+      // the model is told the thresholds this path selected each group by
       expect(mockQueueAdd.mock.calls[0]![1]).toMatchObject({
         staleContactDays: 30,
         dealAtRiskDays: 14,
+        hotLeadScore: 80,
       });
     });
 

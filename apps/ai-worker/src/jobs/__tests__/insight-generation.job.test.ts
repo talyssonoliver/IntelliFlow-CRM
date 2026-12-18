@@ -226,11 +226,12 @@ describe('processInsightJob', () => {
         dealsAtRisk: [{ id: 'deal-1', name: 'Enterprise Deal', daysSinceUpdate: 20 }],
         dealAtRiskDays: 7,
         staleContactDays: 14,
+        hotLeadScore: 60,
       })
     );
 
     expect(mockGenerateInsightsWithMeta).toHaveBeenCalledWith(
-      expect.objectContaining({ dealAtRiskDays: 7, staleContactDays: 14 })
+      expect.objectContaining({ dealAtRiskDays: 7, staleContactDays: 14, hotLeadScore: 60 })
     );
   });
 
@@ -640,6 +641,26 @@ describe('dispatchScheduledInsights — batched user fetch (NP-005/006)', () => 
     const cutoff: Date = mockOpportunityFindMany.mock.calls[0][0].where.updatedAt.lt;
     const days = (before - cutoff.getTime()) / (24 * 60 * 60 * 1000);
     expect(Math.round(days)).toBe(7);
+  });
+
+  it('gathers only open deals, unconverted leads and unfinished tasks', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 2 }]);
+    mockUserFindMany.mockResolvedValueOnce([{ id: 'the-admin-id', tenantId: TENANT_A }]);
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockOpportunityFindMany.mock.calls[0][0].where.stage).toEqual({
+      notIn: ['CLOSED_WON', 'CLOSED_LOST'],
+    });
+    expect(mockLeadFindMany.mock.calls[0][0].where).toMatchObject({
+      score: { gte: 60 },
+      status: { notIn: ['CONVERTED', 'LOST'] },
+    });
+    expect(mockTaskCount.mock.calls[0][0].where.status).toEqual({
+      notIn: ['COMPLETED', 'CANCELLED'],
+    });
+    // and the model is told the score it selected leads by
+    expect(mockQueueAdd.mock.calls[0][1].hotLeadScore).toBe(60);
   });
 
   it('falls back to "system" userId when no users exist for tenant', async () => {

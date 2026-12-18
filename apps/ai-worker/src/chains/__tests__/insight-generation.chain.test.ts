@@ -311,6 +311,84 @@ describe('InsightGenerationChain', () => {
       });
     });
 
+    describe('the model is told the score the caller selected hot leads by', () => {
+      const leads = [{ id: 'l1', name: 'Ada', score: 65 }];
+      const leadsBlock = (prompt: string) =>
+        prompt.slice(prompt.indexOf('HOT LEADS'), prompt.indexOf('OVERDUE TASKS'));
+
+      it.each([60, 80])('states a score of %i or higher, never a fixed 80', async (score) => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ hotLeads: leads, hotLeadScore: score }));
+
+        const block = leadsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain(`Selected: score ${score} or higher.`);
+        expect(block).not.toContain('>=');
+        expect(block).not.toContain('not yet converted');
+      });
+
+      it('claims no threshold when the caller gave none', async () => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ hotLeads: leads }));
+
+        const block = leadsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain('Ada (ID: l1): score 65');
+        expect(block).not.toContain('or higher');
+        expect(block).not.toContain('80');
+      });
+
+      it("drops both claims from a tenant's saved heading", async () => {
+        const { getVersionLoader } = await import('../../versioning/chain-version-loader');
+        const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+          withStructuredOutput: vi.fn(() => ({ invoke })),
+        } as never);
+        vi.mocked(getVersionLoader).mockReturnValueOnce({
+          getChainConfig: vi.fn().mockResolvedValue({
+            prompt:
+              'Deals: {dealsData}\nHOT LEADS (score >= 80, not yet converted):\n{leadsData}\n' +
+              'OVERDUE TASKS: {overdueTasksCount}\nContacts: {contactsData}',
+          }),
+        } as never);
+
+        const tenantChain = new InsightGenerationChain({ tenantId: 'tenant-saved' });
+        await tenantChain.generateInsightsWithMeta(
+          createInput({ hotLeads: leads, hotLeadScore: 60 })
+        );
+
+        const block = leadsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain('HOT LEADS (by score):');
+        expect(block).toContain('Selected: score 60 or higher.');
+      });
+    });
+
+    it('claims nothing the data does not show in the fallback text', () => {
+      const [deal, lead, tasks] = new InsightGenerationChain().generateFallbackInsights(
+        createInput({
+          dealsAtRisk: [{ id: 'd1', name: 'Renewal', daysSinceUpdate: 9 }],
+          hotLeads: [{ id: 'l1', name: 'Ada', score: 65 }],
+          overdueTasksCount: 2,
+        })
+      );
+
+      // days since the last update, not since an interaction
+      expect(deal.description).toBe('Last updated 9 days ago. Consider scheduling a follow-up.');
+      expect(deal.reasoning).toBe('Heuristic: deal not updated recently');
+      // a score of 65 is a score, not a buying signal
+      expect(lead.description).toBe('Lead score is 65. Consider a timely follow-up.');
+      expect(lead.reasoning).toBe('Heuristic: lead score at or above threshold');
+      // the count can cover the whole workspace, not only the reader's tasks
+      expect(tasks.description).toBe(
+        'These tasks are past their due date. Review and update the task list.'
+      );
+    });
+
     it('should fall back to heuristics when LLM throws timeout', async () => {
       const chain = new InsightGenerationChain();
       // Override the model to throw

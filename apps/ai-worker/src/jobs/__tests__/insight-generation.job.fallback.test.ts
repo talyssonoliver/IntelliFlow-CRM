@@ -179,11 +179,13 @@ describe('insight generation — provider fallback (#324)', () => {
       executionTimeMs: 8,
     });
 
-    await processInsightJob(createMockJob({ dealAtRiskDays: 7, staleContactDays: 14 }));
+    await processInsightJob(
+      createMockJob({ dealAtRiskDays: 7, staleContactDays: 14, hotLeadScore: 60 })
+    );
 
     expect(mockFallbackMeta).toHaveBeenCalledOnce();
     expect(mockFallbackMeta).toHaveBeenCalledWith(
-      expect.objectContaining({ dealAtRiskDays: 7, staleContactDays: 14 })
+      expect.objectContaining({ dealAtRiskDays: 7, staleContactDays: 14, hotLeadScore: 60 })
     );
     // Did NOT drop to the per-chain heuristic — the fallback provider recovered.
     expect(mockGenerateFallbackInsights).not.toHaveBeenCalled();
