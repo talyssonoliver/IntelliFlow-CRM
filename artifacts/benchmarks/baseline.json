@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-18T02:57:27.653Z",
+  "timestamp": "2026-12-18T12:33:11.946Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1557,16 +1557,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 234,
-    "total_fields": 3523,
-    "total_indexes": 1020,
-    "total_relations": 349,
+    "total_tables": 235,
+    "total_fields": 3532,
+    "total_indexes": 1023,
+    "total_relations": 351,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 210,
+        "fields": 211,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1635,17 +1635,17 @@
         "hasEmbedding": false
       },
       {
+        "name": "Opportunity",
+        "fields": 34,
+        "indexes": 15,
+        "relations": 4,
+        "hasEmbedding": false
+      },
+      {
         "name": "CaseDocument",
         "fields": 34,
         "indexes": 11,
         "relations": 1,
-        "hasEmbedding": false
-      },
-      {
-        "name": "Opportunity",
-        "fields": 33,
-        "indexes": 15,
-        "relations": 4,
         "hasEmbedding": false
       },
       {
@@ -3004,6 +3004,13 @@
         "fields": 7,
         "indexes": 2,
         "relations": 0,
+        "hasEmbedding": false
+      },
+      {
+        "name": "OpportunityArchivePeriod",
+        "fields": 7,
+        "indexes": 3,
+        "relations": 2,
         "hasEmbedding": false
       },
       {

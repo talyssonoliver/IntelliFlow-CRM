@@ -1787,6 +1787,53 @@ describe('Home Router', () => {
       expect(prismaMock.lead.findMany).not.toHaveBeenCalled();
     });
 
+    it('drops a cached insight about a deal that has since been archived', async () => {
+      const now = new Date();
+      const cached = (id: string, entityId: string) => ({
+        id,
+        type: 'anomaly',
+        title: `Deal at Risk: ${entityId}`,
+        description: 'This deal has been dormant for 20 days.',
+        suggestedActions: ['Schedule a call'],
+        entityType: 'opportunity',
+        entityId,
+        priority: 'high',
+        createdAt: now,
+        confidence: 85,
+        status: 'NEW',
+        expiresAt: new Date(now.getTime() + 12 * 60 * 60 * 1000),
+        metadata: { userId: TEST_UUIDS.user1 },
+        tenantId: TEST_UUIDS.tenant,
+        category: 'risk',
+        actionable: true,
+        viewedAt: null,
+        actedOnAt: null,
+        dismissedAt: null,
+        dismissReason: null,
+      });
+      (prismaMock.aIInsight.findMany as any).mockResolvedValue([
+        cached('ai-insight-open', 'deal-open'),
+        cached('ai-insight-archived', 'deal-archived'),
+      ]);
+      (prismaMock.aIInsight as any).updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      // A store that honours the archive predicate the way the database does.
+      const deals = [
+        { id: 'deal-open', archivedAt: null },
+        { id: 'deal-archived', archivedAt: new Date() },
+      ];
+      prismaMock.opportunity.findMany.mockImplementation((async (args: any) =>
+        deals
+          .filter((d) => args.where.id.in.includes(d.id))
+          .filter((d) => !('archivedAt' in args.where) || d.archivedAt === args.where.archivedAt)
+          .map((d) => ({ id: d.id }))) as any);
+
+      const result = await caller.getAIInsights();
+
+      expect(result.insights.map((i: { title: string }) => i.title)).toEqual([
+        'Deal at Risk: deal-open',
+      ]);
+    });
+
     it('should create proactive notifications and return smart summaries on cache miss', async () => {
       (prismaMock.aIInsight.findMany as any).mockResolvedValue([]);
 

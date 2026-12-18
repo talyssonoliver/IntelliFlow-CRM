@@ -362,8 +362,10 @@ async function filterStaleInsights<
       if (!modelName || !(prisma as any)[modelName]) return;
 
       try {
+        // An archived deal is out of every list, so its cached insight must go with it.
+        const archiveFilter = modelName === 'opportunity' ? ACTIVE_OPPORTUNITY : {};
         const existing = await (prisma as any)[modelName].findMany({
-          where: { tenantId, id: { in: [...ids] } },
+          where: { tenantId, id: { in: [...ids] }, ...archiveFilter },
           select: { id: true },
         });
         for (const row of existing) existingIds.add(row.id);
