@@ -32,6 +32,7 @@ import {
 } from '@intelliflow/validators/opportunity';
 import { executeMoveStage } from './move-stage';
 import { dealActionProcedures } from './deal-actions';
+import { readableDealWhere } from './deal-read-access';
 import { queueSurveyForWonDeal, type SurveyDb } from '../feedback/survey-service';
 import {
   performDealReassign,
@@ -769,7 +770,8 @@ export const opportunityRouter = createTRPCRouter({
   getById: tenantProcedure.input(z.object({ id: idSchema })).query(async ({ ctx, input }) => {
     const typedCtx = getTenantContext(ctx);
     const record = await typedCtx.prismaWithTenant.opportunity.findFirst({
-      where: { id: input.id, deletedAt: null } as any,
+      // the one rule for who can open a deal; the deal's files read through it too
+      where: readableDealWhere(typedCtx.tenant.tenantId, input.id),
       include: {
         owner: { select: { id: true, name: true, email: true } },
         account: { select: { id: true, name: true, website: true } },

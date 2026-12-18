@@ -31,6 +31,7 @@ vi.mock('../../legal/document-automation', () => ({
 }));
 
 import { opportunityRouter } from '../opportunity.router';
+import { readableDealWhere } from '../deal-read-access';
 
 const OPP = TEST_UUIDS.opportunity1;
 const TENANT = TEST_UUIDS.tenant;
@@ -547,7 +548,11 @@ describe('opportunity deal actions (PG-074)', () => {
       db.dealFile.findMany.mockResolvedValue([{ id: 'f1', name: 'a.pdf' }]);
       const rows = await caller.listFiles({ opportunityId: OPP });
       expect(db.dealFile.findMany).toHaveBeenCalledWith({
-        where: { opportunityId: OPP, tenantId: TENANT, opportunity: { deletedAt: null } },
+        where: {
+          opportunityId: OPP,
+          tenantId: TENANT,
+          opportunity: readableDealWhere(TENANT, OPP),
+        },
         orderBy: { uploadedAt: 'desc' },
       });
       expect(rows).toEqual([{ id: 'f1', name: 'a.pdf' }]);
@@ -848,7 +853,7 @@ describe('opportunity deal actions (PG-074)', () => {
               opportunityId: OPP,
               tenantId: TENANT,
               // a file of a deleted deal is gone with it
-              opportunity: { deletedAt: null },
+              opportunity: readableDealWhere(TENANT, OPP),
             },
           })
         );
@@ -902,6 +907,46 @@ describe('opportunity deal actions (PG-074)', () => {
         expect(getSignedUrl).not.toHaveBeenCalled();
       });
 
+      it('opens a file through the same rule that opens the deal page, so the two cannot drift', async () => {
+        starterPlan();
+        await caller.fileUrl({ opportunityId: OPP, fileId: FILE });
+        db.opportunity.findFirst = vi.fn().mockResolvedValue({
+          ...dealRow(),
+          owner: null,
+          account: null,
+          contact: null,
+        });
+        await caller.getById({ id: OPP });
+
+        const dealRule = readableDealWhere(TENANT, OPP);
+        expect(db.dealFile.findFirst.mock.calls[0][0].where.opportunity).toEqual(dealRule);
+        expect(db.opportunity.findFirst.mock.calls[0][0].where).toEqual(dealRule);
+      });
+
+      it('answers NOT_FOUND to a teammate who cannot open the deal, and signs nothing', async () => {
+        starterPlan();
+        // the deal rule matches no deal for this caller (trashed, or not in the caller tenant)
+        db.dealFile.findFirst.mockResolvedValue(null);
+        await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+        });
+        expect(db.dealFile.findFirst.mock.calls[0][0].where.opportunity).toEqual(
+          readableDealWhere(TENANT, OPP)
+        );
+        expect(getSignedUrl).not.toHaveBeenCalled();
+      });
+
+      it('gives a teammate a read link only: no access entry is written, the document is untouched', async () => {
+        starterPlan();
+        stored(OTHER, []);
+        await caller.fileUrl({ opportunityId: OPP, fileId: FILE });
+
+        expect(getSignedUrl).toHaveBeenCalledTimes(1);
+        // the only document calls are the read; nothing grants, edits or deletes
+        expect(Object.keys(db.caseDocument)).toEqual(['findFirst']);
+        expect(db.caseDocumentACL.deleteMany).not.toHaveBeenCalled();
+      });
+
       it('answers NOT_FOUND to another tenant: the file is looked up in the caller tenant only', async () => {
         starterPlan();
         // the row belongs to another tenant, so the tenant-scoped lookup matches nothing
@@ -930,7 +975,7 @@ describe('opportunity deal actions (PG-074)', () => {
           code: 'NOT_FOUND',
         });
         expect(db.dealFile.findFirst.mock.calls[0][0].where).toMatchObject({
-          opportunity: { deletedAt: null },
+          opportunity: readableDealWhere(TENANT, OPP),
         });
         expect(getSignedUrl).not.toHaveBeenCalled();
       });

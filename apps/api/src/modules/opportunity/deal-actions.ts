@@ -25,6 +25,7 @@ import { getAuditLogger } from '../../security/audit-logger';
 import type { Context } from '../../context';
 import type { Container } from '../../container';
 import { assertDealFileAccess } from '../documents/document-access';
+import { readableDealWhere } from './deal-read-access';
 import { enqueueDocumentProcessing } from '../documents/upload.router';
 import { loadDocumentAutomation, normalizeFilename } from '../legal/document-automation';
 import {
@@ -353,8 +354,8 @@ export const dealActionProcedures = {
       where: {
         opportunityId: input.opportunityId,
         tenantId: tenant.tenantId,
-        // a deleted deal takes its files out of reach, as fileUrl does
-        opportunity: { deletedAt: null },
+        // only a deal the caller can open shows its files (the rule opportunity.getById uses)
+        opportunity: readableDealWhere(tenant.tenantId, input.opportunityId),
       },
       orderBy: { uploadedAt: 'desc' },
     });
@@ -364,8 +365,10 @@ export const dealActionProcedures = {
    * A short-lived link to open or download one of the deal's files. It works on CORE_CRM alone:
    * the document page behind the stored link needs the LEGAL module, which a Starter workspace
    * does not have. The file must belong to this tenant and be attached to this live deal, and its
-   * stored document must be in this tenant too. Anyone in the tenant who reaches the deal may
-   * view it (assertDealFileAccess), unless the document's access list says NONE for them.
+   * stored document must be in this tenant too. Whoever can open the deal (readableDealWhere, the
+   * rule the deal page uses) may view the file (assertDealFileAccess), unless the document's
+   * access list says NONE for them. That view is a signed read link only: it writes no access
+   * entry, so editing, deleting or sharing the document still needs a real grant.
    */
   fileUrl: tenantProcedure.input(dealFileLinkSchema).query(async ({ ctx, input }) => {
     const { tenant, prismaWithTenant } = getTenantContext(ctx);
@@ -376,8 +379,8 @@ export const dealActionProcedures = {
         id: input.fileId,
         opportunityId: input.opportunityId,
         tenantId: tenant.tenantId,
-        // a deleted deal takes its files out of reach
-        opportunity: { deletedAt: null },
+        // only a deal the caller can open gives VIEW on its files (the rule getById uses)
+        opportunity: readableDealWhere(tenant.tenantId, input.opportunityId),
       },
       select: { id: true, url: true },
     });
