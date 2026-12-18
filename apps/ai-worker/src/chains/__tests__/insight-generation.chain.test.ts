@@ -152,6 +152,52 @@ describe('InsightGenerationChain', () => {
       expect(prompt).not.toContain('$12,500');
     });
 
+    describe("the model is told each stale contact's own deal status", () => {
+      const contacts = [
+        { id: 'c-yes', name: 'Has Deals', daysSinceContact: 40, hasOpenOpportunities: true },
+        { id: 'c-no', name: 'No Deals', daysSinceContact: 40, hasOpenOpportunities: false },
+        { id: 'c-unk', name: 'Unknown Deals', daysSinceContact: null },
+      ];
+
+      it('marks open deals yes only when the contact has them, no or unknown otherwise', async () => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ staleContacts: contacts }));
+
+        const prompt = String(invoke.mock.calls[0][0]);
+        expect(prompt).toMatch(/Has Deals \(ID: c-yes\):[^\n]*open deals: yes/);
+        expect(prompt).toMatch(/No Deals \(ID: c-no\):[^\n]*open deals: no/);
+        expect(prompt).toMatch(/Unknown Deals \(ID: c-unk\):[^\n]*open deals: unknown/);
+        expect(prompt).not.toContain('with open opportunities');
+      });
+
+      it("drops the blanket claim from a tenant's saved prompt too", async () => {
+        const { getVersionLoader } = await import('../../versioning/chain-version-loader');
+        const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+          withStructuredOutput: vi.fn(() => ({ invoke })),
+        } as never);
+        vi.mocked(getVersionLoader).mockReturnValueOnce({
+          getChainConfig: vi.fn().mockResolvedValue({
+            prompt:
+              'Deals: {dealsData}\nLeads: {leadsData}\nTasks: {overdueTasksCount}\n' +
+              'STALE CONTACTS (30+ days without contact, with open opportunities):\n{contactsData}',
+          }),
+        } as never);
+
+        const tenantChain = new InsightGenerationChain({ tenantId: 'tenant-saved' });
+        await tenantChain.generateInsightsWithMeta(createInput({ staleContacts: contacts }));
+
+        const prompt = String(invoke.mock.calls[0][0]);
+        expect(prompt).toContain('STALE CONTACTS (30+ days without contact):');
+        expect(prompt).not.toContain('with open opportunities');
+        expect(prompt).toMatch(/No Deals \(ID: c-no\):[^\n]*open deals: no/);
+      });
+    });
+
     it('should fall back to heuristics when LLM throws timeout', async () => {
       const chain = new InsightGenerationChain();
       // Override the model to throw

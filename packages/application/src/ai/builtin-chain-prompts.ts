@@ -136,7 +136,7 @@ HOT LEADS (score >= 80, not yet converted):
 
 OVERDUE TASKS: {overdueTasksCount}
 
-STALE CONTACTS (30+ days without contact, with open opportunities):
+STALE CONTACTS (30+ days without contact; each line says whether the contact has open deals: yes, no or unknown):
 {contactsData}
 
 ANALYSIS INSTRUCTIONS:

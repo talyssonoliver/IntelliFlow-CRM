@@ -113,6 +113,36 @@ export const InsightGenerationInputSchema = z.object({
 export type InsightGenerationInput = z.infer<typeof InsightGenerationInputSchema>;
 
 /**
+ * A stale contact's own open-deal status as the model reads it: yes only when the caller knows
+ * the contact has an open deal, no when it knows it has none, unknown when it did not say.
+ */
+function openDealStatus(contact: z.infer<typeof ContactSummarySchema>): 'yes' | 'no' | 'unknown' {
+  if (contact.hasOpenOpportunities === true) return 'yes';
+  return contact.hasOpenOpportunities === false ? 'no' : 'unknown';
+}
+
+/**
+ * Removes the claim that every stale contact has open opportunities from the STALE CONTACTS
+ * heading. The built-in prompt carried it until 2026-12, and a tenant's saved prompt (a
+ * ChainVersion row) may still hold that copy; each contact line now states its own status.
+ */
+export function withoutBlanketOpenDealClaim(prompt: string): string {
+  return prompt.split('\n').map(withoutClaimInHeading).join('\n');
+}
+
+const BLANKET_CLAIM = 'with open opportunities';
+
+function withoutClaimInHeading(line: string): string {
+  const lower = line.toLowerCase();
+  const at = lower.indexOf(BLANKET_CLAIM);
+  if (at < 0 || !lower.trimStart().startsWith('stale contacts (')) return line;
+  let start = at;
+  while (start > 0 && line[start - 1] === ' ') start--;
+  if (start > 0 && (line[start - 1] === ',' || line[start - 1] === ';')) start--;
+  return line.slice(0, start) + line.slice(at + BLANKET_CLAIM.length);
+}
+
+/**
  * Single generated insight from the LLM
  */
 export const GeneratedInsightSchema = z.object({
@@ -212,7 +242,7 @@ export class InsightGenerationChain {
         this.prompt.inputVariables
       );
       // The version is kept with its prompt, so the recorded run names the version it sent.
-      return text ? { text, versionId: chosen.versionId } : null;
+      return text ? { text: withoutBlanketOpenDealClaim(text), versionId: chosen.versionId } : null;
     } catch {
       logger.warn(
         {
@@ -296,7 +326,8 @@ export class InsightGenerationChain {
                   `- ${sanitizeStringField(c.name, 200)} (ID: ${c.id}): ` +
                   (c.daysSinceContact === null
                     ? 'never contacted'
-                    : `${c.daysSinceContact} days since last contact`)
+                    : `${c.daysSinceContact} days since last contact`) +
+                  `, open deals: ${openDealStatus(c)}`
               )
               .join('\n')
           : 'No stale contacts';
