@@ -118,6 +118,30 @@ describe('scopes', () => {
     );
     expect(microsoft.searchParams.get('scope')).toBe(MICROSOFT_MAILBOX_SCOPES.join(' '));
   });
+  it('asks the calendar connection for identity and calendar events only, never mail (INT-02)', () => {
+    const url = new URL(
+      new OAuthMailboxClient('GMAIL', config).authorizationUrl({
+        state: 's'.repeat(43),
+        codeChallenge: 'c'.repeat(43),
+        calendarOnly: true,
+      })
+    );
+    const scopes = (url.searchParams.get('scope') ?? '').split(' ');
+    expect(scopes).toEqual(['openid', 'email', GOOGLE_CALENDAR_EVENTS_SCOPE]);
+    expect(scopes.some((scope) => scope.includes('gmail'))).toBe(false);
+    // A refresh token needs offline access and consent, as for mail.
+    expect(url.searchParams.get('access_type')).toBe('offline');
+    expect(url.searchParams.get('prompt')).toBe('consent');
+    // Microsoft has no calendar-only sign-in yet: the flag changes nothing there.
+    const microsoft = new URL(
+      new OAuthMailboxClient('MICROSOFT', config).authorizationUrl({
+        state: 's'.repeat(43),
+        codeChallenge: 'c'.repeat(43),
+        calendarOnly: true,
+      })
+    );
+    expect(microsoft.searchParams.get('scope')).toBe(MICROSOFT_MAILBOX_SCOPES.join(' '));
+  });
   it('re-tests reading (readCheck): read and calendar only, keeping what was granted', () => {
     const url = new URL(
       new OAuthMailboxClient('GMAIL', config).authorizationUrl({

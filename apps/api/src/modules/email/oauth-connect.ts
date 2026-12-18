@@ -43,13 +43,20 @@ export function connectStartUrl(
     codeChallenge: string;
     sendOnly?: boolean;
     readCheck?: boolean;
+    calendarOnly?: boolean;
     loginHint?: string | null;
   }
 ): string | null {
-  const { sendOnly, readCheck, loginHint, ...pkce } = args;
+  const { sendOnly, readCheck, calendarOnly, loginHint, ...pkce } = args;
   if (provider === 'ZOHO') return transports.zoho?.authorizationUrl(pkce) ?? null;
-  let consent: typeof pkce & { sendOnly?: true; readCheck?: true; loginHint?: string } = pkce;
-  if (provider === 'GMAIL' && sendOnly) consent = { ...pkce, sendOnly: true };
+  let consent: typeof pkce & {
+    sendOnly?: true;
+    readCheck?: true;
+    calendarOnly?: true;
+    loginHint?: string;
+  } = pkce;
+  if (provider === 'GMAIL' && calendarOnly) consent = { ...pkce, calendarOnly: true };
+  else if (provider === 'GMAIL' && sendOnly) consent = { ...pkce, sendOnly: true };
   else if (provider === 'GMAIL' && readCheck) {
     consent = { ...pkce, readCheck: true, ...(loginHint ? { loginHint } : {}) };
   }

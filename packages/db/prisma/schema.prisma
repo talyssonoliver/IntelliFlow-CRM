@@ -180,6 +180,9 @@ model Tenant {
   emailSignatures        EmailSignature[]         @ignore // PG-207
   emailSuppressions      EmailSuppression[]       @ignore // PG-207
   calendarEventLinks     CalendarEventLink[]      @ignore // MVP-013
+  providerConnections    ProviderConnection[]     @ignore // INT-01
+  calendarConnections    CalendarConnection[]     @ignore // INT-01
+  calendarOAuthStates    CalendarOAuthState[]     @ignore // INT-02
   dealWinLossReasons     DealWinLossReason[]      @ignore
   dealScoringRules       DealScoringRule[]        @ignore
   dealDuplicateRules     DealDuplicateRule[]      @ignore
@@ -716,6 +719,8 @@ model User {
   approvalPolicyEscalations   ApprovalPolicy[] @relation("ApprovalPolicyEscalationTarget") // PG-198
   taskAutomationRulesCreated  TaskAutomationRule[] @relation("TaskAutomationRuleCreator") @ignore // PG-208
   emailMailboxes              EmailMailbox[]   // PG-207
+  providerConnections         ProviderConnection[] // INT-01
+  calendarConnections         CalendarConnection[] // INT-01
   emailSignatures             EmailSignature[] // PG-207
   hostedEventTypes            EventType[]      @relation("EventTypeHost")
   dsarRequestsCreated         DsarRequest[]    @relation("DsarCreatedBy")
@@ -4983,8 +4988,17 @@ model CalendarEventLink {
   id                String       @id @default(cuid())
   tenantId          String
   tenant            Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  mailboxId         String
-  mailbox           EmailMailbox @relation(fields: [tenantId, mailboxId], references: [tenantId, id], onDelete: Cascade)
+  /// Legacy (INT-01): the mailbox the link was made under. Null for a link made under a calendar
+  /// connection that never had a mailbox. Nothing reads it after INT-03; INT-13 drops it. The database
+  /// FK is ON DELETE SET NULL ("mailboxId") (PostgreSQL 15 column list: tenantId is NOT NULL), so
+  /// deleting a mailbox no longer deletes the calendar's links.
+  mailboxId         String?
+  mailbox           EmailMailbox? @relation(fields: [tenantId, mailboxId], references: [tenantId, id], onDelete: SetNull)
+  /// INT-01: the calendar connection the link belongs to. For a link that existed before the connection
+  /// tables, this equals mailboxId (the backfill gives a connection the id of its mailbox, so the event
+  /// ids derived from it do not change). Nullable only until INT-13; the sync (INT-03) uses only this.
+  calendarConnectionId String?
+  calendarConnection   CalendarConnection? @relation(fields: [tenantId, calendarConnectionId], references: [tenantId, id], onDelete: Cascade)
   appointmentId     String?
   appointment       Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
   googleEventId     String       @db.VarChar(1024)
@@ -5014,9 +5028,113 @@ model CalendarEventLink {
 
   @@unique([mailboxId, googleAccount, googleEventId])
   @@unique([mailboxId, appointmentId])
+  @@unique([calendarConnectionId, googleAccount, googleEventId])
+  @@unique([calendarConnectionId, appointmentId])
   @@index([tenantId])
   @@index([appointmentId])
   @@map("calendar_event_links")
+}
+
+/// INT-01 (ADR-090): one credential at an outside provider, whatever it is used for. Identity is never
+/// a connection (sign-in stays in Supabase). A calendar, and later mail, hang off it as capabilities.
+/// Only the shape Phase 1 needs is built: provider GOOGLE with OAuth. The CHECKs (scope, status, provider,
+/// auth type, broker), the partial unique index per owner, provider and account, and the composite-key
+/// foreign keys are SQL (migration 20261211100000_provider_and_calendar_connections).
+model ProviderConnection {
+  id                String   @id @default(cuid())
+  tenantId          String
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  scope             String   @default("USER") @db.VarChar(10) // USER | TENANT (SQL CHECK)
+  userId            String?
+  user              User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// GOOGLE | MICROSOFT | ZOHO | IMAP_SMTP | CALDAV | ICS | RESEND (SQL CHECK). Phase 1 writes GOOGLE only.
+  provider          String   @db.VarChar(16)
+  /// OAUTH2 | BASIC (an app password, for CalDAV and IMAP) | URL | API_KEY (SQL CHECK).
+  authType          String   @default("OAUTH2") @db.VarChar(10)
+  /// The account's address as the provider verified it (lower case).
+  accountAddress    String?  @db.VarChar(320)
+  /// The provider's stable account id (Google's `sub`). The calendar sync's identity for the account.
+  providerAccountId String?  @db.VarChar(255)
+  /// Zoho and CalDAV: the account's data centre or server host. Null for Google.
+  apiHost           String?  @db.VarChar(253)
+  /// @encrypted
+  refreshToken      String?  @db.Text
+  grantedScopes     String[] @default([])
+  /// ACTIVE | NEEDS_RECONNECT | DISCONNECTED (SQL CHECK).
+  status            String   @default("ACTIVE") @db.VarChar(16)
+  lastErrorCode     String?  @db.VarChar(32)
+  /// Moves on every save, reconnect, disconnect and rotation: a worker that read older credentials writes nothing back.
+  tokenVersion      Int      @default(0)
+  /// SELF = our own provider adapter. The seam for a later vendor broker (ADR-090); only SELF is used.
+  broker            String   @default("SELF") @db.VarChar(16)
+  brokerRef         String?  @db.VarChar(255)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  calendarConnections CalendarConnection[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId])
+  @@map("provider_connections")
+}
+
+/// INT-01 (ADR-090): a user's calendar at a provider connection, with the sync's own state. Many per
+/// user are allowed by the model; at most one is the TWO_WAY write target (SQL partial unique index).
+model CalendarConnection {
+  id                 String             @id @default(cuid())
+  tenantId           String
+  tenant             Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId             String
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  connectionId       String
+  connection         ProviderConnection @relation(fields: [tenantId, connectionId], references: [tenantId, id], onDelete: Cascade)
+  /// Google: 'primary'.
+  externalCalendarId String             @default("primary") @db.VarChar(255)
+  /// TWO_WAY | BUSY_ONLY (SQL CHECK). Phase 1 writes TWO_WAY only.
+  mode               String             @default("TWO_WAY") @db.VarChar(10)
+  /// ACTIVE | NEEDS_RECONNECT | DISCONNECTED (SQL CHECK): the provider withdrew the calendar permission
+  /// after it was granted, or the user disconnected the calendar.
+  status             String             @default("ACTIVE") @db.VarChar(16)
+  /// Google's incremental sync token plus the sync's own state for the primary calendar (not a credential).
+  syncToken          String?            @db.Text
+  syncedAt           DateTime?
+  /// null = due now; the sync tick claims a connection with lockedUntil as its lease.
+  nextSyncAt         DateTime?
+  lockedUntil        DateTime?
+  failureCount       Int                @default(0)
+  /// The ownership number: moves on every connect, reconnect, disconnect and account switch. A sync round
+  /// reads it when it claims the connection and writes only while it is unchanged.
+  generation         Int                @default(0)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  links CalendarEventLink[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, connectionId, externalCalendarId])
+  @@index([tenantId, userId])
+  @@index([status, nextSyncAt])
+  @@map("calendar_connections")
+}
+
+/// INT-02: single-use OAuth state of a calendar connect (PKCE), separate from the mailbox connect's
+/// states (EmailOAuthState): the two flows never consume each other's rows. Only the sha256 of the state
+/// is stored; the verifier is encrypted. Expires after 10 minutes.
+model CalendarOAuthState {
+  id           String   @id @default(cuid())
+  tenantId     String
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId       String
+  provider     String   @db.VarChar(16)
+  stateHash    String   @unique @db.VarChar(64)
+  /// @encrypted
+  codeVerifier String   @db.Text
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  @@index([tenantId, userId])
+  @@index([expiresAt])
+  @@map("calendar_oauth_states")
 }
 
 /// Single-use OAuth connect state (PKCE). Only the sha256 of the state is

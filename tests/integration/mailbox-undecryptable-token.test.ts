@@ -1,6 +1,7 @@
 /**
  * #1627: one mailbox whose stored token cannot be decrypted (AES-GCM auth failure, e.g. after a key
- * change or a restored row) must not stop the mail, bounce and calendar ticks for every workspace.
+ * change or a restored row) must not stop the mail and bounce ticks for every workspace (the calendar sync reads its token from a
+ * connection now: tests/integration/calendar-token-decryption.test.ts covers it).
  *
  * The failure is at the Prisma read: the sync claims a mailbox with a raw query (which decrypts
  * nothing), then reads the row through the encrypting client, and that read throws. These tests use
@@ -42,11 +43,6 @@ import {
   runBounceScan,
   type BounceReaderDeps,
 } from '../../apps/api/src/modules/email/bounce-reader';
-import {
-  runCalendarSync,
-  type CalendarSyncDeps,
-} from '../../apps/api/src/modules/calendar/google-calendar-sync';
-import { FakeGoogle } from '../../apps/api/src/modules/calendar/__tests__/google-calendar-harness';
 import { resetUndecryptableBreaker } from '../../apps/api/src/modules/email/mailbox-undecryptable';
 import type { MailSyncReader } from '../../apps/api/src/modules/email/mail-sync-reader';
 
@@ -301,30 +297,6 @@ describeDb('an undecryptable mailbox token (#1627)', () => {
     expectOneCleanLogLine('bounce-bad');
     const good = await plain.emailMailbox.findUniqueOrThrow({ where: { id: ids['bounce-good'] } });
     expect(good.status).toBe('ACTIVE');
-  });
-
-  it('calendar sync: the healthy mailbox still syncs, the bad one is marked for reconnect', async () => {
-    const google: Record<string, FakeGoogle> = {
-      [ids['cal-bad']]: new FakeGoogle(),
-      [ids['cal-good']]: new FakeGoogle(),
-    };
-    const deps: CalendarSyncDeps = {
-      prisma: narrowed('"calendarNextSyncAt"'),
-      transports: {} as never,
-      now: () => new Date(),
-      gatewayFor: (mailbox) => google[mailbox.id],
-    };
-
-    const report = await runCalendarSync(deps);
-
-    expect(report.mailboxesSynced).toBe(1);
-    const tokenFor = mocks.getOAuthAccess.mock.calls.map((c) => (c[1] as { id: string }).id);
-    expect(new Set(tokenFor)).toEqual(new Set([ids['cal-good']]));
-    await expectMarkedForReconnect('cal-bad', 'calendarLockedUntil');
-    expectOneCleanLogLine('cal-bad');
-    const good = await plain.emailMailbox.findUniqueOrThrow({ where: { id: ids['cal-good'] } });
-    expect(good.status).toBe('ACTIVE');
-    expect(good.calendarSyncedAt).not.toBeNull();
   });
 
   describe('a wrong or missing encryption key (every mailbox fails)', () => {

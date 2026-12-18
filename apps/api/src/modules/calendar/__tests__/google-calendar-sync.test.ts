@@ -38,7 +38,7 @@ import {
   appointmentRow,
   authFailure,
   createSyncHarness,
-  mailboxRow,
+  connectionRow,
 } from './google-calendar-harness';
 
 const h = createSyncHarness();
@@ -54,19 +54,18 @@ beforeEach(() => {
   warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
-describe('which mailboxes it syncs', () => {
+describe('which calendar connections it syncs', () => {
   it.each([
-    ['an SMTP mailbox', { kind: 'SMTP' }],
-    ['a Microsoft mailbox', { kind: 'MICROSOFT' }],
-    ['the company mailbox', { scope: 'TENANT', userId: null }],
-    ['a Google mailbox without the calendar permission', { grantedScopes: ['openid'] }],
-    ['a mailbox that needs a reconnect', { calendarStatus: 'NEEDS_RECONNECT' }],
-    ['a broken mailbox', { status: 'ERROR' }],
-    ['a disconnected mailbox', { status: 'DISCONNECTED' }],
-    ['a mailbox not due yet', { calendarNextSyncAt: after(60_000) }],
-    ['a mailbox another worker holds', { calendarLockedUntil: after(60_000) }],
+    ['a Microsoft connection (not built yet)', { provider: 'MICROSOFT' }],
+    ['a connection without the calendar permission', { grantedScopes: ['openid'] }],
+    ['a connection that needs a reconnect', { status: 'NEEDS_RECONNECT' }],
+    ['a paused connection', { status: 'PAUSED' }],
+    ['a connection whose credential needs a reconnect', { credentialStatus: 'NEEDS_RECONNECT' }],
+    ['a one-way connection', { mode: 'IMPORT_ONLY' }],
+    ['a connection not due yet', { nextSyncAt: after(60_000) }],
+    ['a connection another worker holds', { lockedUntil: after(60_000) }],
   ])('leaves %s alone', async (_name, over) => {
-    const sync = h.setup({ emailMailbox: [mailboxRow(over)] });
+    const sync = h.setup({ calendarConnection: [connectionRow(over)] });
 
     const report = await runCalendarSync(sync);
 
@@ -74,9 +73,21 @@ describe('which mailboxes it syncs', () => {
     expect(h.google.log).toEqual([]);
   });
 
+  it('syncs a connection with no mailbox anywhere: the calendar does not depend on mail (INT-03)', async () => {
+    // The harness has no mailbox table at all: the sync reads calendar and provider connections only.
+    const sync = h.setup({ calendarConnection: [connectionRow()] });
+
+    const report = await runCalendarSync(sync);
+
+    expect(report.mailboxesSynced).toBe(1);
+    expect(Object.keys(h.db.tables)).not.toContain('emailMailbox');
+  });
+
   it('takes the wider calendar permission as well as events', async () => {
     const sync = h.setup({
-      emailMailbox: [mailboxRow({ grantedScopes: ['https://www.googleapis.com/auth/calendar'] })],
+      calendarConnection: [
+        connectionRow({ grantedScopes: ['https://www.googleapis.com/auth/calendar'] }),
+      ],
     });
 
     const report = await runCalendarSync(sync);
@@ -86,9 +97,9 @@ describe('which mailboxes it syncs', () => {
 
   it('syncs every due mailbox in one tick, oldest due first', async () => {
     const sync = h.setup({
-      emailMailbox: [
-        mailboxRow({ id: 'late', calendarNextSyncAt: after(-1_000) }),
-        mailboxRow({ id: 'early', calendarNextSyncAt: after(-60_000) }),
+      calendarConnection: [
+        connectionRow({ id: 'late', nextSyncAt: after(-1_000) }),
+        connectionRow({ id: 'early', nextSyncAt: after(-60_000) }),
       ],
     });
     const order: string[] = [];
@@ -108,22 +119,22 @@ describe('which mailboxes it syncs', () => {
 
     await runCalendarSync(sync);
 
-    expect(h.mailbox().calendarLockedUntil).toBeNull();
+    expect(h.connection().lockedUntil).toBeNull();
   });
 });
 
 describe('the row changes, or there is no Google client', () => {
   it('does not sync a mailbox that stopped qualifying between the claim and the read', async () => {
     const sync = h.setup();
-    h.db.emailMailbox.findFirst.mockResolvedValueOnce(
-      mailboxRow({ calendarStatus: 'NEEDS_RECONNECT' })
+    h.db.calendarConnection.findFirst.mockResolvedValueOnce(
+      connectionRow({ status: 'NEEDS_RECONNECT' })
     );
 
     const report = await runCalendarSync(sync);
 
     expect(report.mailboxesSynced).toBe(0);
     expect(h.google.log).toEqual([]);
-    expect(h.mailbox().calendarNextSyncAt).toEqual(after(CALENDAR_SYNC_INTERVAL_MS));
+    expect(h.connection().nextSyncAt).toEqual(after(CALENDAR_SYNC_INTERVAL_MS));
   });
 
   it('waits the interval, without counting a failure, when this process has no Google client', async () => {
@@ -134,9 +145,9 @@ describe('the row changes, or there is no Google client', () => {
 
     expect(report).toMatchObject({ mailboxesSynced: 0, failures: 0 });
     expect(h.google.log).toEqual([]);
-    expect(h.mailbox()).toMatchObject({
-      calendarFailureCount: 0,
-      calendarNextSyncAt: after(CALENDAR_SYNC_INTERVAL_MS),
+    expect(h.connection()).toMatchObject({
+      failureCount: 0,
+      nextSyncAt: after(CALENDAR_SYNC_INTERVAL_MS),
     });
     expect(warn).toHaveBeenCalled();
   });
@@ -149,27 +160,34 @@ describe('the row changes, or there is no Google client', () => {
     await runCalendarSync(sync);
 
     // The release is keyed on the credentials it read: no match, so no token and no schedule.
-    expect(h.mailbox().calendarSyncToken).toBeNull();
-    expect(h.mailbox().calendarSyncedAt).toBeNull();
+    expect(h.connection().syncToken).toBeNull();
+    expect(h.connection().syncedAt).toBeNull();
   });
 
   it('leaves the lease to run out when another worker has the mailbox now', async () => {
     const sync = h.setup();
-    h.db.failures.set('emailMailbox.update', Object.assign(new Error('gone'), { code: 'P2025' }));
+    h.db.failures.set(
+      'calendarConnection.update',
+      Object.assign(new Error('gone'), { code: 'P2025' })
+    );
 
-    await expect(runCalendarSync(sync)).resolves.toMatchObject({ mailboxesSynced: 1 });
+    // Nothing was written back, so the round is not counted as a success.
+    await expect(runCalendarSync(sync)).resolves.toMatchObject({ mailboxesSynced: 0 });
   });
 
   it('treats a database error while saving the outcome as a failed round, and backs off', async () => {
     const sync = h.setup();
-    h.db.failures.set('emailMailbox.update', Object.assign(new Error('down'), { code: 'P1001' }));
+    h.db.failures.set(
+      'calendarConnection.update',
+      Object.assign(new Error('down'), { code: 'P1001' })
+    );
 
     const report = await runCalendarSync(sync);
 
     expect(report.failures).toBe(1);
-    expect(h.mailbox()).toMatchObject({
-      calendarFailureCount: 1,
-      calendarNextSyncAt: after(2 * CALENDAR_SYNC_INTERVAL_MS),
+    expect(h.connection()).toMatchObject({
+      failureCount: 1,
+      nextSyncAt: after(2 * CALENDAR_SYNC_INTERVAL_MS),
     });
   });
 });
@@ -183,10 +201,10 @@ describe('Google withdraws the calendar permission', () => {
     const report = await runCalendarSync(sync);
 
     expect(report).toMatchObject({ reconnects: 1, failures: 0 });
-    expect(h.mailbox()).toMatchObject({
-      calendarStatus: 'NEEDS_RECONNECT',
-      calendarFailureCount: 0,
-      calendarLockedUntil: null,
+    expect(h.connection()).toMatchObject({
+      status: 'NEEDS_RECONNECT',
+      failureCount: 0,
+      lockedUntil: null,
     });
     // Not claimed again until the user connects.
     h.google.log.length = 0;
@@ -197,43 +215,43 @@ describe('Google withdraws the calendar permission', () => {
 });
 
 describe('a round that fails', () => {
-  it('backs off, doubling each time, and never changes the mailbox status', async () => {
+  it('backs off, doubling each time, and never changes the connection or credential status', async () => {
     const sync = h.setup();
     h.google.failNext.set('fetchChanges', new CalendarSyncError('google', 'Bad gateway'));
 
     const first = await runCalendarSync(sync);
 
     expect(first.failures).toBe(1);
-    expect(h.mailbox()).toMatchObject({
+    expect(h.connection().connection.status).toBe('ACTIVE');
+    expect(h.connection()).toMatchObject({
       status: 'ACTIVE',
-      calendarStatus: 'ACTIVE',
-      calendarFailureCount: 1,
-      calendarNextSyncAt: after(2 * CALENDAR_SYNC_INTERVAL_MS),
-      calendarLockedUntil: null,
+      failureCount: 1,
+      nextSyncAt: after(2 * CALENDAR_SYNC_INTERVAL_MS),
+      lockedUntil: null,
     });
 
-    h.mailbox().calendarNextSyncAt = null;
+    h.connection().nextSyncAt = null;
     h.google.failNext.set('fetchChanges', new CalendarSyncError('google', 'Bad gateway'));
     await runCalendarSync(sync);
-    expect(h.mailbox().calendarFailureCount).toBe(2);
-    expect(h.mailbox().calendarNextSyncAt).toEqual(after(4 * CALENDAR_SYNC_INTERVAL_MS));
+    expect(h.connection().failureCount).toBe(2);
+    expect(h.connection().nextSyncAt).toEqual(after(4 * CALENDAR_SYNC_INTERVAL_MS));
   });
 
   it('never backs off for more than six hours', async () => {
-    const sync = h.setup({ emailMailbox: [mailboxRow({ calendarFailureCount: 20 })] });
+    const sync = h.setup({ calendarConnection: [connectionRow({ failureCount: 20 })] });
     h.google.failNext.set('fetchChanges', new CalendarSyncError('google', 'down'));
 
     await runCalendarSync(sync);
 
-    expect(h.mailbox().calendarNextSyncAt).toEqual(after(6 * 60 * 60_000));
+    expect(h.connection().nextSyncAt).toEqual(after(6 * 60 * 60_000));
   });
 
   it('starts again from zero after a good round', async () => {
-    const sync = h.setup({ emailMailbox: [mailboxRow({ calendarFailureCount: 3 })] });
+    const sync = h.setup({ calendarConnection: [connectionRow({ failureCount: 3 })] });
 
     await runCalendarSync(sync);
 
-    expect(h.mailbox().calendarFailureCount).toBe(0);
+    expect(h.connection().failureCount).toBe(0);
   });
 
   it('logs the kind of failure, never what was in the calendar', async () => {
@@ -265,15 +283,13 @@ describe('the time budget', () => {
     expect(h.google.log).toEqual([]);
     expect(report.mailboxesSynced).toBe(1);
     // Due again at once: no later than the moment the round ended.
-    expect(h.mailbox().calendarNextSyncAt.getTime()).toBeLessThanOrEqual(
-      after(60 * 60_000).getTime()
-    );
+    expect(h.connection().nextSyncAt.getTime()).toBeLessThanOrEqual(after(60 * 60_000).getTime());
   });
 
   it('does not take another mailbox once the tick’s time is spent', async () => {
     let reads = 0;
     const sync = h.setup(
-      { emailMailbox: [mailboxRow({ id: 'one' }), mailboxRow({ id: 'two' })] },
+      { calendarConnection: [connectionRow({ id: 'one' }), connectionRow({ id: 'two' })] },
       () => {
         reads += 1;
         // The first mailbox is claimed on time; the second claim comes after the tick budget.
@@ -325,5 +341,110 @@ describe('the shared tick (MVP-013)', () => {
 
     expect(log.warn).toHaveBeenCalledWith('[calendar-sync] tick failed', expect.anything());
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain('hunter2');
+  });
+});
+
+describe('the ownership number (generation): a round that lost the connection writes nothing', () => {
+  /** Runs `change` once, the first time the round asks Google for a page. */
+  function onFirstPage(change: () => void) {
+    const real = h.google.fetchChanges.bind(h.google);
+    let armed = true;
+    h.google.fetchChanges = (async (...args: Parameters<typeof real>) => {
+      if (armed) {
+        armed = false;
+        change();
+      }
+      return real(...args);
+    }) as typeof real;
+  }
+  // A connect or disconnect: the number moves on (the new owner's own round is not what these look at).
+  const moveOn = () => {
+    h.connection().generation += 1;
+  };
+
+  it('imports nothing when the connection changed hands while the page was in flight, and counts no failure', async () => {
+    const sync = h.setup({ calendarConnection: [connectionRow()] });
+    h.google.put('evt-1', { title: 'Lunch' });
+    onFirstPage(moveOn);
+
+    const report = await runCalendarSync(sync);
+
+    expect(h.appointments()).toHaveLength(0);
+    expect(h.links()).toHaveLength(0);
+    expect(report).toMatchObject({ failures: 0, itemFailures: 0, mailboxesSynced: 0 });
+    // Not even the outcome is written: the new owner's state stands.
+    expect(h.connection().syncToken).toBeNull();
+    expect(h.connection().failureCount).toBe(0);
+  });
+
+  it('asks for no further page once it lost the connection (the next page would use the old account)', async () => {
+    const sync = h.setup({ calendarConnection: [connectionRow()] });
+    h.google.pageSize = 1;
+    h.google.put('evt-1', { title: 'One' });
+    h.google.put('evt-2', { title: 'Two' });
+    const real = h.google.fetchChanges.bind(h.google);
+    h.google.fetchChanges = (async (...args: Parameters<typeof real>) => {
+      const result = await real(...args);
+      moveOn(); // lost during the first request
+      return result;
+    }) as typeof real;
+
+    await runCalendarSync(sync);
+
+    expect(h.google.log.filter((l) => l.startsWith('fetchChanges'))).toHaveLength(1);
+  });
+
+  it('creates no event in Google, and writes no link, once it lost the connection during the pull', async () => {
+    const sync = h.setup({
+      calendarConnection: [connectionRow()],
+      appointment: [appointmentRow()],
+    });
+    onFirstPage(moveOn);
+
+    await runCalendarSync(sync);
+
+    expect(h.google.log.filter((l) => l.startsWith('createEvent'))).toEqual([]);
+    expect(h.links()).toHaveLength(0);
+  });
+
+  it('does not write the answer of a create that was in flight when the connection changed hands', async () => {
+    const sync = h.setup({
+      calendarConnection: [connectionRow()],
+      appointment: [appointmentRow()],
+    });
+    const real = h.google.createEvent.bind(h.google);
+    h.google.createEvent = (async (...args: Parameters<typeof real>) => {
+      const result = await real(...args);
+      moveOn();
+      return result;
+    }) as typeof real;
+
+    const report = await runCalendarSync(sync);
+
+    // Google has the event; nothing of the answer was kept, and it is not a failed item.
+    expect(h.links().every((l: any) => l.pending === true && l.etag === null)).toBe(true);
+    expect(report.itemFailures).toBe(0);
+    expect(report.pushedCreated).toBe(0);
+  });
+
+  it('a failed token read is a failed round: backed off, flagged on the credential, still ACTIVE', async () => {
+    const sync = h.setup({ calendarConnection: [connectionRow()] });
+    const flagged = vi.fn(async () => ({ count: 1 }));
+    Object.assign(h.db.providerConnection, {
+      findFirst: vi.fn(async () => {
+        throw new Error('[field-encryption] cannot decrypt');
+      }),
+      updateMany: flagged,
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const report = await runCalendarSync(sync);
+
+    expect(report.failures).toBe(1);
+    expect(h.connection()).toMatchObject({ status: 'ACTIVE', failureCount: 1, lockedUntil: null });
+    expect(h.connection().nextSyncAt.getTime()).toBeGreaterThan(NOW.getTime());
+    expect((flagged.mock.calls[0] as any)[0].data).toEqual({ lastErrorCode: 'TOKEN_UNREADABLE' });
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('stored-refresh');
+    errors.mockRestore();
   });
 });
