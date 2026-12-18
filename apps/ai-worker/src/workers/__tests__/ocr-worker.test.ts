@@ -316,6 +316,44 @@ describe('OCRWorker', () => {
       expect(result.confidence).toBeLessThan(0.7);
     });
 
+    describe('stored images (storage:// sources)', () => {
+      const PNG = Buffer.from(new Uint8Array(pngAB));
+
+      it('reads the bytes through the storage adapter, never through fetch', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const download = vi.fn().mockResolvedValue(PNG);
+        const stored = new OCRWorker({ maxRetries: 1, retryDelayMs: 1, storage: { download } });
+
+        const result = await stored.processDocument(
+          makeJobInput({
+            sourceUrl: 'storage://tenant-1/documents/photo.png',
+            format: 'png',
+            tenantId: 'tenant-1',
+          })
+        );
+
+        expect(download).toHaveBeenCalledWith('tenant-1/documents/photo.png');
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(result.status).not.toBe('failed');
+      });
+
+      it("refuses another tenant's key without reading it", async () => {
+        const download = vi.fn().mockResolvedValue(PNG);
+        const stored = new OCRWorker({ maxRetries: 1, retryDelayMs: 1, storage: { download } });
+
+        const result = await stored.processDocument(
+          makeJobInput({
+            sourceUrl: 'storage://tenant-2/documents/photo.png',
+            format: 'png',
+            tenantId: 'tenant-1',
+          })
+        );
+
+        expect(download).not.toHaveBeenCalled();
+        expect(result.status).toBe('failed');
+        expect(result.error).toMatch(/tenant/i);
+      });
+    });
     it('should retry on fetch failure', async () => {
       const retrySpy = vi.fn();
       worker.on('job:retry', retrySpy);

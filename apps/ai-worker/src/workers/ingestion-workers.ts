@@ -281,6 +281,7 @@ async function processOCRJob(
       jobId: job.id ?? `ocr-${Date.now()}`,
       documentId: input.documentId,
       sourceUrl: input.sourceUrl,
+      tenantId: input.tenantId,
       format: ocrFormat,
       language: input.language,
     });
