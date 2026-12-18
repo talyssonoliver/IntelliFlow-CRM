@@ -272,10 +272,10 @@ export const pipelineConfigRouter = createTRPCRouter({
   getStats: tenantProcedure.query(async ({ ctx }) => {
     const typedCtx = getTenantContext(ctx);
 
-    // Get deal counts per stage
+    // Deal counts per stage, over live deals only: not archived and not in the trash.
     const stageStats = await typedCtx.prismaWithTenant.opportunity.groupBy({
       by: ['stage'],
-      where: ACTIVE_OPPORTUNITY,
+      where: { ...ACTIVE_OPPORTUNITY, deletedAt: null },
       _count: true,
       _sum: { value: true },
     });

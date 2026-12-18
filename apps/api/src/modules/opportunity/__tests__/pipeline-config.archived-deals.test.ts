@@ -10,7 +10,9 @@ vi.mock('../../../security/audit-logger', () => ({
 }));
 
 describe('pipeline-config getStats: archived deals (PG-074)', () => {
-  it('groups only live deals by stage', async () => {
+  // PG-074 review (trashed-deals-in-stage-statistics): a live deal is neither archived nor in the
+  // trash, the same as the deal list (opportunity.router.ts list).
+  it('groups only live deals by stage: not archived and not trashed', async () => {
     const db = prismaMock as any;
     db.opportunity.groupBy.mockResolvedValue([]);
     db.pipelineStageConfig.findMany.mockResolvedValue([]);
@@ -18,7 +20,7 @@ describe('pipeline-config getStats: archived deals (PG-074)', () => {
     await pipelineConfigRouter.createCaller(createTestContext()).getStats();
 
     expect(db.opportunity.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ archivedAt: null }) })
+      expect.objectContaining({ where: { archivedAt: null, deletedAt: null } })
     );
   });
 });
