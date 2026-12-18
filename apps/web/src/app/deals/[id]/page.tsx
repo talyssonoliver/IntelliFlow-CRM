@@ -356,11 +356,13 @@ type SheetAction = {
   icon: string;
   onClick: () => void;
   destructive?: boolean;
+  disabled?: boolean;
 };
 
 /** The deal's ⋮ sheet: Clone, Archive (or Unarchive for an archived deal), Undo, Delete. */
 function dealSheetActions({
   archived,
+  cloning,
   onClone,
   onArchive,
   onUnarchive,
@@ -368,6 +370,8 @@ function dealSheetActions({
   conversionUndo,
 }: Readonly<{
   archived: boolean;
+  /** A clone request is in flight: Clone Deal must not make a second deal. */
+  cloning: boolean;
   onClone: () => void;
   onArchive: () => void;
   onUnarchive: () => void;
@@ -375,7 +379,7 @@ function dealSheetActions({
   conversionUndo: SheetAction | null | undefined;
 }>): SheetAction[] {
   return [
-    { label: 'Clone Deal', icon: 'content_copy', onClick: onClone },
+    { label: 'Clone Deal', icon: 'content_copy', onClick: onClone, disabled: cloning },
     archived
       ? { label: 'Unarchive', icon: 'unarchive', onClick: onUnarchive }
       : { label: 'Archive', icon: 'archive', onClick: onArchive },
@@ -640,6 +644,7 @@ export default function DealDetailPage() {
           }}
           extraActions={dealSheetActions({
             archived: Boolean(d.archivedAt),
+            cloning: cloneMutation.isPending,
             onClone: () => cloneMutation.mutate({ id: dealId }),
             onArchive: () => setArchiveConfirmOpen(true),
             onUnarchive: () => unarchiveMutation.mutate({ id: dealId }),

@@ -388,11 +388,18 @@ vi.mock('@/components/shared/activity-feed', () => ({
 vi.mock('@/components/shared/entity-action-sheet', () => ({
   EntityActionSheet: ({ extraActions }: Record<string, unknown>) => (
     <div data-testid="entity-action-sheet">
-      {(extraActions as Array<{ label: string; onClick: () => void }>)?.map((a) => (
-        <button key={a.label} data-testid={`extra-${a.label}`} onClick={() => a.onClick()}>
-          {a.label}
-        </button>
-      ))}
+      {(extraActions as Array<{ label: string; onClick: () => void; disabled?: boolean }>)?.map(
+        (a) => (
+          <button
+            key={a.label}
+            data-testid={`extra-${a.label}`}
+            disabled={a.disabled}
+            onClick={() => a.onClick()}
+          >
+            {a.label}
+          </button>
+        )
+      )}
     </div>
   ),
 }));
@@ -1035,6 +1042,20 @@ describe('DealDetailPage', () => {
       await renderDealPage();
       fireEvent.click(screen.getByTestId('extra-Clone Deal'));
       expect(mockClone).toHaveBeenCalledWith({ id: 'deal-123' });
+    });
+
+    it('disables Clone Deal while a clone is pending, so a second tap cannot make a second deal', async () => {
+      mutationPending.clone = true;
+      await renderDealPage();
+      const clone = screen.getByTestId('extra-Clone Deal') as HTMLButtonElement;
+      expect(clone.disabled).toBe(true);
+      fireEvent.click(clone);
+      expect(mockClone).not.toHaveBeenCalled();
+    });
+
+    it('keeps Clone Deal enabled when no clone is pending', async () => {
+      await renderDealPage();
+      expect((screen.getByTestId('extra-Clone Deal') as HTMLButtonElement).disabled).toBe(false);
     });
 
     it('clone onSuccess confirms, refreshes the list and opens the new deal', async () => {
