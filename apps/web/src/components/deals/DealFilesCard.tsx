@@ -11,7 +11,7 @@
 'use client';
 
 import * as React from 'react';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Card, Skeleton, EmptyState, toast } from '@intelliflow/ui';
 import { DEAL_FILE_MAX_BYTES } from '@intelliflow/validators/opportunity';
 import { api } from '@/lib/api';
@@ -88,6 +88,15 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
   const { timezone } = useTimezoneContext();
   const utils = api.useUtils();
   const inputRef = useRef<HTMLInputElement>(null);
+  // One upload at a time, from the pick until the server answers: the file is read before
+  // attachFile starts, so its isPending alone leaves the button live while the first file is read.
+  // The ref blocks a second pick in the same tick, before the state re-renders the button.
+  const uploadingRef = useRef(false);
+  const [uploading, setUploading] = useState(false);
+  const setBusy = (busy: boolean) => {
+    uploadingRef.current = busy;
+    setUploading(busy);
+  };
   const {
     data: files,
     isLoading,
@@ -103,13 +112,15 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
     onError: (err) => {
       toast({ title: 'Upload failed', description: err.message, variant: 'destructive' });
     },
+    onSettled: () => setBusy(false),
   });
+  const busy = uploading || attachFile.isPending;
 
   const onPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     // Reset so choosing the same file again still fires a change.
     event.target.value = '';
-    if (!file) return;
+    if (!file || uploadingRef.current) return;
 
     if (file.size > DEAL_FILE_MAX_BYTES) {
       toast({
@@ -120,6 +131,7 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
       return;
     }
 
+    setBusy(true);
     try {
       attachFile.mutate({
         opportunityId: dealId,
@@ -128,6 +140,7 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
         content: await readAsBase64(file),
       });
     } catch {
+      setBusy(false);
       toast({
         title: 'Upload failed',
         description: 'The file could not be read.',
@@ -145,12 +158,12 @@ export function DealFilesCard({ dealId }: Readonly<DealFilesCardProps>) {
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          disabled={attachFile.isPending}
+          disabled={busy}
           aria-label="Upload file"
           className="w-6 h-6 flex items-center justify-center rounded bg-primary/10 hover:bg-primary/20 text-primary transition-colors disabled:opacity-50"
         >
           <span className="material-symbols-outlined text-base" aria-hidden="true">
-            {attachFile.isPending ? 'progress_activity' : 'upload'}
+            {busy ? 'progress_activity' : 'upload'}
           </span>
         </button>
         <input

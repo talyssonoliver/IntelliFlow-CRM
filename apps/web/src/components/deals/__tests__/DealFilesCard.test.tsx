@@ -4,7 +4,7 @@
  */
 import * as React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 
 const mockMutate = vi.fn();
 const mockInvalidateFiles = vi.fn();
@@ -12,6 +12,7 @@ const mockToast = vi.fn();
 let capturedConfig: {
   onSuccess?: () => unknown;
   onError?: (err: { message: string }) => void;
+  onSettled?: () => void;
 } = {};
 let pending = false;
 const mockRefetch = vi.fn();
@@ -204,5 +205,63 @@ describe('DealFilesCard', () => {
     pending = true;
     render(<DealFilesCard dealId="deal-1" />);
     expect(screen.getByRole('button', { name: 'Upload file' })).toBeDisabled();
+  });
+
+  // PG-074 review (upload-concurrency-gap): the file is read before attachFile is called, and the
+  // button used to wait for the mutation to start. One upload at a time, from the pick on.
+  describe('one upload at a time', () => {
+    const uploadButton = () => screen.getByRole('button', { name: 'Upload file' });
+
+    it('is busy from the moment a file is picked, while it is still being read', async () => {
+      render(<DealFilesCard dealId="deal-1" />);
+      pick(new File(['hello'], 'hello.txt', { type: 'text/plain' }));
+      expect(uploadButton()).toBeDisabled();
+      expect(mockMutate).not.toHaveBeenCalled(); // still reading
+      // let the read finish here, so it cannot call attachFile during the next test
+      await waitFor(() => expect(mockMutate).toHaveBeenCalled());
+    });
+
+    it('ignores a second file picked while the first is being read', async () => {
+      render(<DealFilesCard dealId="deal-1" />);
+      pick(new File(['first'], 'first.txt', { type: 'text/plain' }));
+      pick(new File(['second'], 'second.txt', { type: 'text/plain' }));
+
+      await waitFor(() => expect(mockMutate).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mockMutate).toHaveBeenCalledTimes(1);
+      expect(mockMutate.mock.calls[0][0].filename).toBe('first.txt');
+    });
+
+    it('is free again once the upload settles, whether it worked or not', async () => {
+      render(<DealFilesCard dealId="deal-1" />);
+      pick(new File(['hello'], 'hello.txt', { type: 'text/plain' }));
+      await waitFor(() => expect(mockMutate).toHaveBeenCalled());
+      expect(uploadButton()).toBeDisabled();
+
+      act(() => {
+        capturedConfig.onSettled?.();
+      });
+
+      expect(uploadButton()).toBeEnabled();
+    });
+
+    it('is free again when the file cannot be read', async () => {
+      const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (
+        this: FileReader
+      ) {
+        setTimeout(() => this.onerror?.(new ProgressEvent('error') as ProgressEvent<FileReader>));
+      });
+      render(<DealFilesCard dealId="deal-1" />);
+      pick(new File(['hello'], 'hello.txt', { type: 'text/plain' }));
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          expect.objectContaining({ description: 'The file could not be read.' })
+        )
+      );
+      expect(uploadButton()).toBeEnabled();
+      expect(mockMutate).not.toHaveBeenCalled();
+      read.mockRestore();
+    });
   });
 });
