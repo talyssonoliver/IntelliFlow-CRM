@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BACKFILL_MONTHS,
+  backfillClosedMonthActuals,
   freezeClosedMonthActuals,
   type ActualsDb,
   type FrozenActualRow,
@@ -165,5 +167,128 @@ describe('freezeClosedMonthActuals (PG-074: freeze closed months)', () => {
       expect(call[0].data).toHaveLength(1);
       expect(call[0].skipDuplicates).toBe(true);
     }
+  });
+});
+
+describe('backfillClosedMonthActuals (PG-074: a month that was never frozen is not lost for good)', () => {
+  const now = new Date('2026-12-01T00:20:00Z');
+  const month = (iso: string) => new Date(`${iso}T00:00:00Z`);
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+
+  /** A database with a stored forecast per month, some months already frozen, some deals touched. */
+  function makeHistory(opts: {
+    forecasts: Record<string, string[]>; // month -> tenants with a tenant-wide snapshot
+    frozen?: Record<string, string[]>; // month -> tenants already frozen
+    touched?: Record<string, string[]>; // month -> tenants with a deal of it edited after it ended
+    won?: Record<string, Array<{ tenantId: string; value: number; closedAt: string }>>;
+  }) {
+    const created: FrozenActualRow[] = [];
+    const db = {
+      forecastSnapshot: {
+        findMany: vi.fn(async ({ where }: { where: { period: Date } }) =>
+          (opts.forecasts[iso(where.period)] ?? []).map((tenantId) => ({ tenantId }))
+        ),
+      },
+      forecastPeriodActual: {
+        findMany: vi.fn(async ({ where }: { where: { period: Date } }) =>
+          (opts.frozen?.[iso(where.period)] ?? []).map((tenantId) => ({ tenantId }))
+        ),
+        createMany: vi.fn(async ({ data }: { data: FrozenActualRow[] }) => {
+          created.push(...data);
+          return { count: data.length };
+        }),
+      },
+      opportunity: {
+        findMany: vi.fn(
+          async ({ where }: { where: { closedAt: { gte: Date }; updatedAt?: unknown } }) => {
+            const key = iso(where.closedAt.gte);
+            if (where.updatedAt)
+              return (opts.touched?.[key] ?? []).map((tenantId) => ({ tenantId }));
+            return (opts.won?.[key] ?? []).map((w) => ({
+              tenantId: w.tenantId,
+              value: w.value,
+              closedAt: new Date(w.closedAt),
+            }));
+          }
+        ),
+      },
+    };
+    return { db: db as unknown as ActualsDb & typeof db, created };
+  }
+
+  it('freezes the older closed months that were missed, up to the bound, never further back', async () => {
+    const { db, created } = makeHistory({
+      forecasts: { '2026-10-01': ['t1'], '2026-09-01': ['t1'], '2026-01-01': ['t1'] },
+      won: { '2026-10-01': [{ tenantId: 't1', value: 700, closedAt: '2026-10-09T10:00:00Z' }] },
+    });
+
+    const results = await backfillClosedMonthActuals(db, now);
+
+    expect(results.map((r) => r.period)).toEqual([
+      '2026-10-01',
+      '2026-09-01',
+      '2026-08-01',
+      '2026-07-01',
+      '2026-06-01',
+    ]);
+    expect(results.length).toBe(BACKFILL_MONTHS - 1); // last month is the regular freeze's job
+    expect(created.map((r) => iso(r.period)).sort()).toEqual(['2026-09-01', '2026-10-01']);
+    expect(created.find((r) => iso(r.period) === '2026-10-01')).toMatchObject({
+      actualValue: 700,
+      wonDealCount: 1,
+    });
+    // January is beyond the bound: its forecasts are never even read.
+    const read = db.forecastSnapshot.findMany.mock.calls.map((c) => iso(c[0].where.period));
+    expect(read).not.toContain('2026-01-01');
+    expect(read).not.toContain('2026-11-01');
+  });
+
+  it('does not touch a month that is already frozen', async () => {
+    const { db, created } = makeHistory({
+      forecasts: { '2026-10-01': ['t1'] },
+      frozen: { '2026-10-01': ['t1'] },
+    });
+    await backfillClosedMonthActuals(db, now);
+    expect(created).toEqual([]);
+    expect(db.opportunity.findMany).not.toHaveBeenCalled();
+  });
+
+  it('leaves a month unfrozen for a tenant whose deals of it changed after it ended', async () => {
+    // Its live deals can no longer show what the month won, so the month stays out of scoring.
+    const { db, created } = makeHistory({
+      forecasts: { '2026-10-01': ['t1', 't2'] },
+      touched: { '2026-10-01': ['t1'] },
+      won: { '2026-10-01': [{ tenantId: 't2', value: 50, closedAt: '2026-10-03T10:00:00Z' }] },
+    });
+
+    const results = await backfillClosedMonthActuals(db, now);
+
+    const october = results.find((r) => r.period === '2026-10-01');
+    expect(october).toMatchObject({ frozen: 1, skipped: ['t1'] });
+    expect(created.map((r) => r.tenantId)).toEqual(['t2']);
+    const touchedQuery = db.opportunity.findMany.mock.calls.find((c) => c[0].where.updatedAt)![0];
+    expect(touchedQuery.where).toMatchObject({
+      tenantId: { in: ['t1', 't2'] },
+      closedAt: { gte: month('2026-10-01'), lt: month('2026-11-01') },
+      updatedAt: { gte: month('2026-11-01') },
+    });
+  });
+
+  it('keeps going when one month fails, and reports it', async () => {
+    const { db, created } = makeHistory({
+      forecasts: { '2026-10-01': ['t1'], '2026-09-01': ['t1'] },
+    });
+    const insert = db.forecastPeriodActual.createMany.getMockImplementation()!;
+    db.forecastPeriodActual.createMany.mockImplementation(async (args) => {
+      if (iso(args.data[0].period) === '2026-10-01') throw new Error('numeric field overflow');
+      return insert(args);
+    });
+
+    const results = await backfillClosedMonthActuals(db, now);
+
+    expect(results.find((r) => r.period === '2026-10-01')?.failed).toEqual([
+      { tenantId: 't1', reason: 'numeric field overflow' },
+    ]);
+    expect(created.map((r) => iso(r.period))).toEqual(['2026-09-01']);
   });
 });

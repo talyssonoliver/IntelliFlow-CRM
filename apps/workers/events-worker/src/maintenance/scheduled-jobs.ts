@@ -20,7 +20,11 @@ import type { Logger } from 'pino';
 import { writeStaleLeadDigests } from './stale-lead-digest';
 import { alertOverdueDepositInvoices } from './deposit-invoice-alert';
 import { captureForecastSnapshots, type SnapshotDb } from './forecast-snapshots';
-import { freezeClosedMonthActuals, type ActualsDb } from './forecast-actuals';
+import {
+  backfillClosedMonthActuals,
+  freezeClosedMonthActuals,
+  type ActualsDb,
+} from './forecast-actuals';
 import { sendDueTaskReminders, type ReminderCursor } from './due-task-reminders';
 import type { PrismaClient, EncryptedPrismaClient } from '@intelliflow/db';
 import { runWithEgressJob } from '@intelliflow/db';
@@ -577,6 +581,23 @@ export class MaintenanceScheduler {
           { period: frozen.period, failed: frozen.failed },
           'Some tenants could not freeze closed-month forecast actuals; retried next run'
         );
+      }
+      // Closed months before last that were never frozen (worker down, or before this job existed).
+      for (const month of await backfillClosedMonthActuals(
+        this.prisma as unknown as ActualsDb,
+        now
+      )) {
+        if (month.frozen > 0 || month.failed.length > 0 || month.skipped) {
+          this.logger.info(
+            {
+              period: month.period,
+              frozen: month.frozen,
+              failed: month.failed,
+              skipped: month.skipped,
+            },
+            'Closed-month forecast actuals backfilled'
+          );
+        }
       }
     } catch (error) {
       this.logger.error(

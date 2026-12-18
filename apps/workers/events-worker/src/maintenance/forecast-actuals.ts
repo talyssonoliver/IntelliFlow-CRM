@@ -14,8 +14,12 @@
  *   snapshot was captured.
  * - Written once: UNIQUE (tenant, month) plus `skipDuplicates`, and tenants already frozen are not
  *   read again, so later runs are cheap no-ops.
- * - A month the worker never reached (down for its whole following month) stays unfrozen and is not
- *   scored: a figure read later from live deals could already have moved.
+ * - A month the worker never reached (down for its whole following month, or one that predates this
+ *   job) is caught up by backfillClosedMonthActuals, up to BACKFILL_MONTHS months back. A
+ *   backfilled month is rebuilt from live deals, so it is frozen only for a tenant none of whose
+ *   deals closed in that month has changed since it ended. A deal edited, archived, deleted or
+ *   reopened later can no longer show what the month won, and a deal that left CLOSED_WON leaves no
+ *   trace to find: those months cannot be reconstructed reliably, stay unfrozen, and are not scored.
  */
 
 import { forecastDay, nextForecastPeriodStart, startOfForecastPeriod } from '@intelliflow/domain';
@@ -53,8 +57,9 @@ export interface ActualsDb {
   opportunity: {
     findMany(args: {
       where: Record<string, unknown>;
-      select: { tenantId: true; value: true; closedAt: true };
-    }): Promise<Array<{ tenantId: string; value: unknown; closedAt: Date | null }>>;
+      select: { tenantId: true; value: true; closedAt: true } | { tenantId: true };
+      distinct?: ['tenantId'];
+    }): Promise<Array<{ tenantId: string; value?: unknown; closedAt?: Date | null }>>;
   };
 }
 
@@ -65,7 +70,12 @@ export interface FreezeResult {
   readonly frozen: number;
   /** Tenants whose row the database refused; they stay unfrozen and are retried next run. */
   readonly failed: ReadonlyArray<{ readonly tenantId: string; readonly reason: string }>;
+  /** Backfill only: tenants whose deals of the month changed after it ended, so it stays unfrozen. */
+  readonly skipped?: readonly string[];
 }
+
+/** How many closed months back the catch-up looks, counting last month (which the regular run owns). */
+export const BACKFILL_MONTHS = 6;
 
 function money(value: unknown): number {
   if (value === null || value === undefined) return 0;
@@ -77,20 +87,67 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** The month that ended most recently before `now`. */
-function lastClosedMonth(now: Date): Date {
+/** The closed month `monthsBack` months before the current one (1 = the month that just ended). */
+function closedMonth(now: Date, monthsBack: number): Date {
   const current = startOfForecastPeriod(now);
-  return new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() - 1, 1));
+  return new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() - monthsBack, 1));
 }
 
 /** Freezes what last month won for every tenant whose forecast for it is stored. Safe to rerun. */
-export async function freezeClosedMonthActuals(db: ActualsDb, now: Date): Promise<FreezeResult> {
-  const period = lastClosedMonth(now);
+export function freezeClosedMonthActuals(db: ActualsDb, now: Date): Promise<FreezeResult> {
+  return freezeMonth(db, closedMonth(now, 1), false);
+}
+
+/**
+ * Catches up the closed months before last month (2 to BACKFILL_MONTHS months back) that were never
+ * frozen, one month at a time, newest first. A failure in one month is reported in its result and
+ * never stops the others. Months it cannot reconstruct reliably stay unfrozen (see the header).
+ */
+export async function backfillClosedMonthActuals(
+  db: ActualsDb,
+  now: Date
+): Promise<FreezeResult[]> {
+  const results: FreezeResult[] = [];
+  for (let back = 2; back <= BACKFILL_MONTHS; back++) {
+    results.push(await freezeMonth(db, closedMonth(now, back), true));
+  }
+  return results;
+}
+
+/** Tenants with a deal that closed in the month and has been changed since the month ended. */
+async function tenantsChangedSince(
+  db: ActualsDb,
+  tenantIds: string[],
+  period: Date,
+  periodEnd: Date
+): Promise<Set<string>> {
+  const touched = await db.opportunity.findMany({
+    where: {
+      tenantId: { in: tenantIds },
+      closedAt: { gte: period, lt: periodEnd },
+      updatedAt: { gte: periodEnd },
+    },
+    select: { tenantId: true },
+    distinct: ['tenantId'],
+  });
+  return new Set(touched.map((t) => t.tenantId));
+}
+
+async function freezeMonth(
+  db: ActualsDb,
+  period: Date,
+  reconstructed: boolean
+): Promise<FreezeResult> {
   const periodEnd = nextForecastPeriodStart(period);
-  const result = (frozen: number, failed: FreezeResult['failed'] = []): FreezeResult => ({
+  const result = (
+    frozen: number,
+    failed: FreezeResult['failed'] = [],
+    skipped: readonly string[] = []
+  ): FreezeResult => ({
     period: forecastDay(period),
     frozen,
     failed,
+    ...(skipped.length > 0 ? { skipped } : {}),
   });
 
   const scored = await db.forecastSnapshot.findMany({
@@ -106,8 +163,16 @@ export async function freezeClosedMonthActuals(db: ActualsDb, now: Date): Promis
     select: { tenantId: true },
   });
   const done = new Set(already.map((a) => a.tenantId));
-  const pending = tenantIds.filter((id) => !done.has(id));
-  if (pending.length === 0) return result(0);
+  const notFrozen = tenantIds.filter((id) => !done.has(id));
+  if (notFrozen.length === 0) return result(0);
+
+  // A month rebuilt long after it ended is trusted only where nothing of it has changed since.
+  const changed = reconstructed
+    ? await tenantsChangedSince(db, notFrozen, period, periodEnd)
+    : new Set<string>();
+  const pending = notFrozen.filter((id) => !changed.has(id));
+  const skipped = notFrozen.filter((id) => changed.has(id));
+  if (pending.length === 0) return result(0, [], skipped);
 
   const won = await db.opportunity.findMany({
     where: {
@@ -160,5 +225,5 @@ export async function freezeClosedMonthActuals(db: ActualsDb, now: Date): Promis
       });
     }
   }
-  return result(frozen, failed);
+  return result(frozen, failed, skipped);
 }
