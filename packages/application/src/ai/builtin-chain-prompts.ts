@@ -128,7 +128,7 @@ Respond with a structured JSON object containing riskScore, confidence, topRiskF
 
 CRM DATA SNAPSHOT:
 
-DEALS AT RISK (no interaction in 14+ days):
+DEALS AT RISK (no recent update; the first line gives the threshold when known):
 {dealsData}
 
 HOT LEADS (score >= 80, not yet converted):

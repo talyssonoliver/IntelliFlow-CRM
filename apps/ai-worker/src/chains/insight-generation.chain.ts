@@ -110,6 +110,8 @@ export const InsightGenerationInputSchema = z.object({
   staleContacts: z.array(ContactSummarySchema).default([]),
   /** The no-contact threshold, in days, the caller selected staleContacts by. */
   staleContactDays: z.number().int().positive().optional(),
+  /** The no-update threshold, in days, the caller selected dealsAtRisk by. */
+  dealAtRiskDays: z.number().int().positive().optional(),
 });
 
 export type InsightGenerationInput = z.infer<typeof InsightGenerationInputSchema>;
@@ -124,29 +126,43 @@ function openDealStatus(contact: z.infer<typeof ContactSummarySchema>): 'yes' | 
 }
 
 /**
- * Removes two fixed claims from the STALE CONTACTS heading, which the built-in prompt carried
- * until 2026-12 and a tenant's saved prompt (a ChainVersion row) may still hold:
- * - "with open opportunities": each contact line now states its own open-deal status;
- * - "30+ days without contact": callers select at different thresholds (the home page at 30,
- *   the scheduled tenant job at 14), so the heading says "without recent contact" and the
- *   contacts block states the threshold this caller used.
+ * Removes fixed claims from two headings, which the built-in prompt carried until 2026-12 and a
+ * tenant's saved prompt (a ChainVersion row) may still hold:
+ * - STALE CONTACTS, "with open opportunities": each contact line now states its own open-deal
+ *   status;
+ * - STALE CONTACTS, "30+ days without contact": callers select at different thresholds (the home
+ *   page at 30, the scheduled tenant job at 14), so the heading says "without recent contact" and
+ *   the contacts block states the threshold this caller used;
+ * - DEALS AT RISK, "no interaction in 14+ days": the same (the home page at 14, the tenant job at
+ *   7), and what they select by is the deal's last update, not an interaction.
  */
-export function withoutBlanketOpenDealClaim(prompt: string): string {
-  return prompt
-    .split('\n')
-    .map((line) => (isStaleContactsHeading(line) ? neutralHeading(line) : line))
-    .join('\n');
+export function withoutFixedHeadingClaims(prompt: string): string {
+  return prompt.split('\n').map(neutralHeading).join('\n');
 }
 
 const BLANKET_CLAIM = 'with open opportunities';
 const FIXED_THRESHOLD = '+ days without contact';
-
-function isStaleContactsHeading(line: string): boolean {
-  return line.trimStart().toLowerCase().startsWith('stale contacts (');
-}
+const FIXED_DEAL_THRESHOLD = { before: 'no interaction in ', after: '+ days' };
 
 function neutralHeading(line: string): string {
-  return withoutFixedThreshold(withoutOpenDealClaim(line));
+  const heading = line.trimStart().toLowerCase();
+  if (heading.startsWith('stale contacts (')) {
+    return withoutFixedThreshold(withoutOpenDealClaim(line));
+  }
+  return heading.startsWith('deals at risk (') ? withoutFixedDealThreshold(line) : line;
+}
+
+/** "no interaction in 14+ days" (any number) becomes "no recent update". */
+function withoutFixedDealThreshold(line: string): string {
+  const { before, after } = FIXED_DEAL_THRESHOLD;
+  const lower = line.toLowerCase();
+  const at = lower.indexOf(before);
+  if (at < 0) return line;
+  const digits = at + before.length;
+  let end = digits;
+  while (line[end] >= '0' && line[end] <= '9') end++;
+  if (end === digits || !lower.startsWith(after, end)) return line;
+  return `${line.slice(0, at)}no recent update${line.slice(end + after.length)}`;
 }
 
 function withoutOpenDealClaim(line: string): string {
@@ -166,6 +182,22 @@ function withoutFixedThreshold(line: string): string {
   while (start > 0 && line[start - 1] >= '0' && line[start - 1] <= '9') start--;
   if (start === at) return line;
   return `${line.slice(0, start)}without recent contact${line.slice(at + FIXED_THRESHOLD.length)}`;
+}
+
+/** The deals-at-risk block: the threshold the caller selected by, when it said, then one line each. */
+function dealsAtRiskBlock(input: InsightGenerationInput): string {
+  if (input.dealsAtRisk.length === 0) return 'No deals at risk';
+  const lines = input.dealsAtRisk.map(
+    (d) =>
+      `- ${sanitizeStringField(d.name, 200)} (ID: ${d.id}): ${d.daysSinceUpdate} days since last update` +
+      (d.stage ? `, stage: ${sanitizeStringField(d.stage, 100)}` : '') +
+      (d.value ? `, value: ${formatPounds(d.value)}` : '')
+  );
+  const threshold =
+    input.dealAtRiskDays === undefined
+      ? []
+      : [`Selected: not updated in ${input.dealAtRiskDays}+ days.`];
+  return [...threshold, ...lines].join('\n');
 }
 
 /** The stale-contact block: the threshold the caller selected by, when it said, then one line each. */
@@ -286,7 +318,7 @@ export class InsightGenerationChain {
         this.prompt.inputVariables
       );
       // The version is kept with its prompt, so the recorded run names the version it sent.
-      return text ? { text: withoutBlanketOpenDealClaim(text), versionId: chosen.versionId } : null;
+      return text ? { text: withoutFixedHeadingClaims(text), versionId: chosen.versionId } : null;
     } catch {
       logger.warn(
         {
@@ -338,17 +370,7 @@ export class InsightGenerationChain {
       const validatedInput = InsightGenerationInputSchema.parse(input);
 
       // Fix #12: sanitize all user-provided text fields interpolated into the prompt.
-      const dealsData =
-        validatedInput.dealsAtRisk.length > 0
-          ? validatedInput.dealsAtRisk
-              .map(
-                (d) =>
-                  `- ${sanitizeStringField(d.name, 200)} (ID: ${d.id}): ${d.daysSinceUpdate} days since last update` +
-                  (d.stage ? `, stage: ${sanitizeStringField(d.stage, 100)}` : '') +
-                  (d.value ? `, value: ${formatPounds(d.value)}` : '')
-              )
-              .join('\n')
-          : 'No deals at risk';
+      const dealsData = dealsAtRiskBlock(validatedInput);
 
       const leadsData =
         validatedInput.hotLeads.length > 0

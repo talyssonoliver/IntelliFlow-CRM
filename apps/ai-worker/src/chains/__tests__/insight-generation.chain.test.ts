@@ -254,6 +254,63 @@ describe('InsightGenerationChain', () => {
       });
     });
 
+    describe('the model is told the threshold the caller selected deals at risk by', () => {
+      const deals = [{ id: 'd1', name: 'Renewal', daysSinceUpdate: 9 }];
+      const dealsBlock = (prompt: string) =>
+        prompt.slice(prompt.indexOf('DEALS AT RISK'), prompt.indexOf('LEADS'));
+
+      it.each([7, 14])('states %i+ days without an update, never a fixed 14', async (days) => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ dealsAtRisk: deals, dealAtRiskDays: days }));
+
+        const block = dealsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain(`not updated in ${days}+ days`);
+        expect(block).not.toContain('no interaction');
+        if (days !== 14) expect(block).not.toContain('14+ days');
+      });
+
+      it('claims no threshold when the caller gave none', async () => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ dealsAtRisk: deals }));
+
+        const block = dealsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain('9 days since last update');
+        expect(block).not.toContain('+ days');
+      });
+
+      it("replaces the fixed threshold in a tenant's saved heading with the real one", async () => {
+        const { getVersionLoader } = await import('../../versioning/chain-version-loader');
+        const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+          withStructuredOutput: vi.fn(() => ({ invoke })),
+        } as never);
+        vi.mocked(getVersionLoader).mockReturnValueOnce({
+          getChainConfig: vi.fn().mockResolvedValue({
+            prompt:
+              'DEALS AT RISK (no interaction in 14+ days):\n{dealsData}\nHOT LEADS:\n{leadsData}\n' +
+              'Tasks: {overdueTasksCount}\nContacts: {contactsData}',
+          }),
+        } as never);
+
+        const tenantChain = new InsightGenerationChain({ tenantId: 'tenant-saved' });
+        await tenantChain.generateInsightsWithMeta(
+          createInput({ dealsAtRisk: deals, dealAtRiskDays: 7 })
+        );
+
+        const block = dealsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain('DEALS AT RISK (no recent update):');
+        expect(block).not.toContain('14+ days');
+        expect(block).toContain('not updated in 7+ days');
+      });
+    });
+
     it('should fall back to heuristics when LLM throws timeout', async () => {
       const chain = new InsightGenerationChain();
       // Override the model to throw

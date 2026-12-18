@@ -179,9 +179,12 @@ describe('insight generation — provider fallback (#324)', () => {
       executionTimeMs: 8,
     });
 
-    await processInsightJob(createMockJob());
+    await processInsightJob(createMockJob({ dealAtRiskDays: 7, staleContactDays: 14 }));
 
     expect(mockFallbackMeta).toHaveBeenCalledOnce();
+    expect(mockFallbackMeta).toHaveBeenCalledWith(
+      expect.objectContaining({ dealAtRiskDays: 7, staleContactDays: 14 })
+    );
     // Did NOT drop to the per-chain heuristic — the fallback provider recovered.
     expect(mockGenerateFallbackInsights).not.toHaveBeenCalled();
     // Persisted insight is the recovered real LLM one (confidence 0.85 → 85).

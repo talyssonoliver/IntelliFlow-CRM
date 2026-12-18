@@ -121,7 +121,7 @@ function getGreeting(timezone: string = 'Europe/London'): string {
 // Constants
 // =============================================================================
 
-/** Days since last interaction before a deal is considered at risk */
+/** Days since its last update before a deal is considered at risk */
 const DEAL_RISK_DAYS = 14;
 
 /** Minimum lead score to be considered a "hot" lead */
@@ -506,8 +506,9 @@ async function enqueueInsightGeneration(
         })),
         overdueTasksCount: data.overdueTasksCount,
         staleContacts: contacts,
-        // the threshold runHeuristicQueries selected these contacts by, so the model is told it
+        // the thresholds runHeuristicQueries selected these records by, so the model is told them
         staleContactDays: STALE_CONTACT_DAYS,
+        dealAtRiskDays: DEAL_RISK_DAYS,
         correlationId: `insight-${tenantId}-${Date.now()}`,
         _otelCarrier: _otelCarrierInsight,
       },

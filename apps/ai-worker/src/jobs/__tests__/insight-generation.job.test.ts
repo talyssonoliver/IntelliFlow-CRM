@@ -220,6 +220,20 @@ describe('processInsightJob', () => {
     expect(firstCall.data.metadata).toHaveProperty('userId', 'user-001');
   });
 
+  it('passes the thresholds the caller selected by on to the model', async () => {
+    await processInsightJob(
+      createMockJob({
+        dealsAtRisk: [{ id: 'deal-1', name: 'Enterprise Deal', daysSinceUpdate: 20 }],
+        dealAtRiskDays: 7,
+        staleContactDays: 14,
+      })
+    );
+
+    expect(mockGenerateInsightsWithMeta).toHaveBeenCalledWith(
+      expect.objectContaining({ dealAtRiskDays: 7, staleContactDays: 14 })
+    );
+  });
+
   it('supersedes older open insights of the same user for the same entity, any type', async () => {
     // Owner 21/11: three "Opportunity" insights for one lead, each worded differently by the
     // model, so the old exact-title check never matched.
@@ -613,6 +627,19 @@ describe('dispatchScheduledInsights — batched user fetch (NP-005/006)', () => 
     const cutoff: Date = mockContactFindMany.mock.calls[0][0].where.lastContactedAt.lt;
     const days = (before - cutoff.getTime()) / (24 * 60 * 60 * 1000);
     expect(Math.round(days)).toBe(14);
+  });
+
+  it('selects deals at risk at 7 days without an update and tells the model that', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 2 }]);
+    mockUserFindMany.mockResolvedValueOnce([{ id: 'the-admin-id', tenantId: TENANT_A }]);
+    const before = Date.now();
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockQueueAdd.mock.calls[0][1].dealAtRiskDays).toBe(7);
+    const cutoff: Date = mockOpportunityFindMany.mock.calls[0][0].where.updatedAt.lt;
+    const days = (before - cutoff.getTime()) / (24 * 60 * 60 * 1000);
+    expect(Math.round(days)).toBe(7);
   });
 
   it('falls back to "system" userId when no users exist for tenant', async () => {

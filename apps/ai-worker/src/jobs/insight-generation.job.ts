@@ -103,6 +103,8 @@ export const InsightJobDataSchema = z.object({
     .default([]),
   /** The no-contact threshold, in days, the caller selected staleContacts by. */
   staleContactDays: z.number().int().positive().optional(),
+  /** The no-update threshold, in days, the caller selected dealsAtRisk by. */
+  dealAtRiskDays: z.number().int().positive().optional(),
   /** W3C traceparent carrier injected by enqueue-side for distributed trace propagation */
   _otelCarrier: z.record(z.string(), z.string()).optional(),
 });
@@ -467,12 +469,15 @@ function capContacts(contacts: InsightJobData['staleContacts'], max: number) {
 /** The scheduled tenant job calls a contact stale after this many days without contact. */
 const TENANT_STALE_CONTACT_DAYS = 14;
 
+/** The scheduled tenant job calls a deal at risk after this many days without an update. */
+const TENANT_DEAL_AT_RISK_DAYS = 7;
+
 async function gatherTenantHeuristicData(prisma: any, tenantId: string) {
-  const SEVEN_DAYS_AGO = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const riskCutoff = new Date(Date.now() - TENANT_DEAL_AT_RISK_DAYS * 24 * 60 * 60 * 1000);
   const staleCutoff = new Date(Date.now() - TENANT_STALE_CONTACT_DAYS * 24 * 60 * 60 * 1000);
   return Promise.all([
     prisma.opportunity.findMany({
-      where: { tenantId, archivedAt: null, deletedAt: null, updatedAt: { lt: SEVEN_DAYS_AGO } }, // PG-074
+      where: { tenantId, archivedAt: null, deletedAt: null, updatedAt: { lt: riskCutoff } }, // PG-074
       select: { id: true, name: true, stage: true, value: true, updatedAt: true },
       take: 20,
     }),
@@ -551,6 +556,7 @@ function buildTenantJobPayload(
         : null,
     })),
     staleContactDays: TENANT_STALE_CONTACT_DAYS,
+    dealAtRiskDays: TENANT_DEAL_AT_RISK_DAYS,
     correlationId: `scheduled-insight-${tenantId}-${Date.now()}`,
   };
 }
@@ -680,6 +686,7 @@ async function tryInsightFallbackProvider(
         overdueTasksCount: cappedData.overdueTasksCount,
         staleContacts: cappedData.staleContacts,
         staleContactDays: cappedData.staleContactDays,
+        dealAtRiskDays: cappedData.dealAtRiskDays,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -715,6 +722,7 @@ async function generateInsightsWithFallback(
         overdueTasksCount: cappedData.overdueTasksCount,
         staleContacts: cappedData.staleContacts,
         staleContactDays: cappedData.staleContactDays,
+        dealAtRiskDays: cappedData.dealAtRiskDays,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
