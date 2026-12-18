@@ -118,7 +118,8 @@ export async function processAccountScoringJob(
     const [contactCount, openDealCount, account] = await Promise.all([
       prisma.contact.count({ where: { tenantId, accountId } }),
       prisma.opportunity.count({
-        where: { tenantId, accountId, closedAt: null, archivedAt: null }, // PG-074: archived deals are not open
+        // PG-074: archived and trashed deals are not open
+        where: { tenantId, accountId, closedAt: null, archivedAt: null, deletedAt: null },
       }),
       prisma.account.findUnique({ where: { tenantId_id: { tenantId, id: accountId } } }),
     ]);

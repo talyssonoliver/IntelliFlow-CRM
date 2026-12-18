@@ -122,7 +122,7 @@ describe('account-scoring.job — NP-017 N+1 fix', () => {
       await processAccountScoringJob({ data: { accountId: 'a-1', tenantId: 't-1' } } as any);
 
       expect(opportunityCountMock).toHaveBeenCalledWith({
-        where: expect.objectContaining({ closedAt: null, archivedAt: null }),
+        where: expect.objectContaining({ closedAt: null, archivedAt: null, deletedAt: null }),
       });
     });
   });
