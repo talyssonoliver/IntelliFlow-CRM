@@ -506,6 +506,8 @@ async function enqueueInsightGeneration(
         })),
         overdueTasksCount: data.overdueTasksCount,
         staleContacts: contacts,
+        // the threshold runHeuristicQueries selected these contacts by, so the model is told it
+        staleContactDays: STALE_CONTACT_DAYS,
         correlationId: `insight-${tenantId}-${Date.now()}`,
         _otelCarrier: _otelCarrierInsight,
       },

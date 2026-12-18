@@ -602,6 +602,19 @@ describe('dispatchScheduledInsights — batched user fetch (NP-005/006)', () => 
     expect(enqueuedPayload.tenantId).toBe(TENANT_A);
   });
 
+  it('selects stale contacts at 14 days and tells the model that threshold', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 2 }]);
+    mockUserFindMany.mockResolvedValueOnce([{ id: 'the-admin-id', tenantId: TENANT_A }]);
+    const before = Date.now();
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockQueueAdd.mock.calls[0][1].staleContactDays).toBe(14);
+    const cutoff: Date = mockContactFindMany.mock.calls[0][0].where.lastContactedAt.lt;
+    const days = (before - cutoff.getTime()) / (24 * 60 * 60 * 1000);
+    expect(Math.round(days)).toBe(14);
+  });
+
   it('falls back to "system" userId when no users exist for tenant', async () => {
     mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 1 }]);
     // No admin and no any-user

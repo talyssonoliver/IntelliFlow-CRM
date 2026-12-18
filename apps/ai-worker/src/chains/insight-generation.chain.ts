@@ -108,6 +108,8 @@ export const InsightGenerationInputSchema = z.object({
   hotLeads: z.array(LeadSummarySchema).default([]),
   overdueTasksCount: z.number().default(0),
   staleContacts: z.array(ContactSummarySchema).default([]),
+  /** The no-contact threshold, in days, the caller selected staleContacts by. */
+  staleContactDays: z.number().int().positive().optional(),
 });
 
 export type InsightGenerationInput = z.infer<typeof InsightGenerationInputSchema>;
@@ -122,24 +124,66 @@ function openDealStatus(contact: z.infer<typeof ContactSummarySchema>): 'yes' | 
 }
 
 /**
- * Removes the claim that every stale contact has open opportunities from the STALE CONTACTS
- * heading. The built-in prompt carried it until 2026-12, and a tenant's saved prompt (a
- * ChainVersion row) may still hold that copy; each contact line now states its own status.
+ * Removes two fixed claims from the STALE CONTACTS heading, which the built-in prompt carried
+ * until 2026-12 and a tenant's saved prompt (a ChainVersion row) may still hold:
+ * - "with open opportunities": each contact line now states its own open-deal status;
+ * - "30+ days without contact": callers select at different thresholds (the home page at 30,
+ *   the scheduled tenant job at 14), so the heading says "without recent contact" and the
+ *   contacts block states the threshold this caller used.
  */
 export function withoutBlanketOpenDealClaim(prompt: string): string {
-  return prompt.split('\n').map(withoutClaimInHeading).join('\n');
+  return prompt
+    .split('\n')
+    .map((line) => (isStaleContactsHeading(line) ? neutralHeading(line) : line))
+    .join('\n');
 }
 
 const BLANKET_CLAIM = 'with open opportunities';
+const FIXED_THRESHOLD = '+ days without contact';
 
-function withoutClaimInHeading(line: string): string {
-  const lower = line.toLowerCase();
-  const at = lower.indexOf(BLANKET_CLAIM);
-  if (at < 0 || !lower.trimStart().startsWith('stale contacts (')) return line;
+function isStaleContactsHeading(line: string): boolean {
+  return line.trimStart().toLowerCase().startsWith('stale contacts (');
+}
+
+function neutralHeading(line: string): string {
+  return withoutFixedThreshold(withoutOpenDealClaim(line));
+}
+
+function withoutOpenDealClaim(line: string): string {
+  const at = line.toLowerCase().indexOf(BLANKET_CLAIM);
+  if (at < 0) return line;
   let start = at;
   while (start > 0 && line[start - 1] === ' ') start--;
   if (start > 0 && (line[start - 1] === ',' || line[start - 1] === ';')) start--;
   return line.slice(0, start) + line.slice(at + BLANKET_CLAIM.length);
+}
+
+/** "30+ days without contact" (any number) becomes "without recent contact". */
+function withoutFixedThreshold(line: string): string {
+  const at = line.toLowerCase().indexOf(FIXED_THRESHOLD);
+  if (at < 0) return line;
+  let start = at;
+  while (start > 0 && line[start - 1] >= '0' && line[start - 1] <= '9') start--;
+  if (start === at) return line;
+  return `${line.slice(0, start)}without recent contact${line.slice(at + FIXED_THRESHOLD.length)}`;
+}
+
+/** The stale-contact block: the threshold the caller selected by, when it said, then one line each. */
+function staleContactsBlock(input: InsightGenerationInput): string {
+  if (input.staleContacts.length === 0) return 'No stale contacts';
+  const lines = input.staleContacts.map(
+    (c) =>
+      `- ${sanitizeStringField(c.name, 200)} (ID: ${c.id}): ` +
+      (c.daysSinceContact === null
+        ? 'never contacted'
+        : `${c.daysSinceContact} days since last contact`) +
+      `, open deals: ${openDealStatus(c)}`
+  );
+  const threshold =
+    input.staleContactDays === undefined
+      ? []
+      : [`Selected: no contact in ${input.staleContactDays}+ days.`];
+  return [...threshold, ...lines].join('\n');
 }
 
 /**
@@ -318,19 +362,7 @@ export class InsightGenerationChain {
               .join('\n')
           : 'No hot leads';
 
-      const contactsData =
-        validatedInput.staleContacts.length > 0
-          ? validatedInput.staleContacts
-              .map(
-                (c) =>
-                  `- ${sanitizeStringField(c.name, 200)} (ID: ${c.id}): ` +
-                  (c.daysSinceContact === null
-                    ? 'never contacted'
-                    : `${c.daysSinceContact} days since last contact`) +
-                  `, open deals: ${openDealStatus(c)}`
-              )
-              .join('\n')
-          : 'No stale contacts';
+      const contactsData = staleContactsBlock(validatedInput);
 
       // Resolve tenant-versioned prompt if tenantId is available; fall back to default
       const chosen = await this.resolveVersionedPrompt();

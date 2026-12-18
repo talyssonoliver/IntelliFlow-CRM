@@ -530,6 +530,8 @@ describe('Home Router Coverage Tests (PG-163)', () => {
         },
         { timeout: 5000, interval: 50 }
       );
+      // the model is told the threshold this path selected stale contacts by
+      expect(mockQueueAdd.mock.calls[0]![1]).toMatchObject({ staleContactDays: 30 });
     });
 
     it('BullMQ failure is silently caught', async () => {

@@ -101,6 +101,8 @@ export const InsightJobDataSchema = z.object({
       })
     )
     .default([]),
+  /** The no-contact threshold, in days, the caller selected staleContacts by. */
+  staleContactDays: z.number().int().positive().optional(),
   /** W3C traceparent carrier injected by enqueue-side for distributed trace propagation */
   _otelCarrier: z.record(z.string(), z.string()).optional(),
 });
@@ -462,9 +464,12 @@ function capContacts(contacts: InsightJobData['staleContacts'], max: number) {
 // Job Handler Helpers
 // ============================================================================
 
+/** The scheduled tenant job calls a contact stale after this many days without contact. */
+const TENANT_STALE_CONTACT_DAYS = 14;
+
 async function gatherTenantHeuristicData(prisma: any, tenantId: string) {
   const SEVEN_DAYS_AGO = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-  const FOURTEEN_DAYS_AGO = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+  const staleCutoff = new Date(Date.now() - TENANT_STALE_CONTACT_DAYS * 24 * 60 * 60 * 1000);
   return Promise.all([
     prisma.opportunity.findMany({
       where: { tenantId, archivedAt: null, deletedAt: null, updatedAt: { lt: SEVEN_DAYS_AGO } }, // PG-074
@@ -487,7 +492,7 @@ async function gatherTenantHeuristicData(prisma: any, tenantId: string) {
       where: { tenantId, dueDate: { lt: new Date() }, status: { not: 'COMPLETED' } },
     }),
     prisma.contact.findMany({
-      where: { tenantId, lastContactedAt: { lt: FOURTEEN_DAYS_AGO } },
+      where: { tenantId, lastContactedAt: { lt: staleCutoff } },
       select: { id: true, firstName: true, lastName: true, lastContactedAt: true },
       take: 20,
     }),
@@ -545,6 +550,7 @@ function buildTenantJobPayload(
         ? Math.floor((Date.now() - c.lastContactedAt.getTime()) / (24 * 60 * 60 * 1000))
         : null,
     })),
+    staleContactDays: TENANT_STALE_CONTACT_DAYS,
     correlationId: `scheduled-insight-${tenantId}-${Date.now()}`,
   };
 }
@@ -673,6 +679,7 @@ async function tryInsightFallbackProvider(
         hotLeads: cappedData.hotLeads,
         overdueTasksCount: cappedData.overdueTasksCount,
         staleContacts: cappedData.staleContacts,
+        staleContactDays: cappedData.staleContactDays,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -707,6 +714,7 @@ async function generateInsightsWithFallback(
         hotLeads: cappedData.hotLeads,
         overdueTasksCount: cappedData.overdueTasksCount,
         staleContacts: cappedData.staleContacts,
+        staleContactDays: cappedData.staleContactDays,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
