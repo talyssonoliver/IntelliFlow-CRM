@@ -60,6 +60,8 @@ vi.mock('bullmq', () => {
 vi.mock('@intelliflow/db', () => ({
   prisma: {
     $executeRaw: (...args: any[]) => mockExecuteRaw(...args),
+    // The live-deal lock before a deal insight is written (PG-074): the deal is live.
+    $queryRaw: vi.fn(async () => [{ id: 'live-deal' }]),
     aIInsight: {
       create: (...args: any[]) => mockCreate(...args),
       findFirst: () => Promise.resolve(null),

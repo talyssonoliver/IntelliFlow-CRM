@@ -156,6 +156,11 @@ vi.mock('@intelliflow/db', () => {
     $queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: string[]) => {
       const text = sql.join('?');
       if (text.includes('dsar_subject_lock(')) return [{ locked: 1 }];
+      // The live-deal lock before an insight about a deal is written (PG-074).
+      if (text.includes('FROM opportunities')) {
+        const dealId = values[0]!;
+        return db.deals.has(dealId) && !db.archivedDeals.has(dealId) ? [{ id: dealId }] : [];
+      }
       const rows = text.includes('FROM contacts') ? db.contacts : db.leads;
       const id = values[0]!;
       if (!rows.has(id)) return [];
@@ -1057,6 +1062,50 @@ describe('deals at risk follow their contact (reviewer must-fix 3)', () => {
       insightsCreated: 0,
     });
     expect(mockAIInsightCreate).not.toHaveBeenCalled();
+  });
+
+  // PG-074 review (archive-check-race): the archive filter ran before the model call, which can
+  // take a while. A deal archived meanwhile must get no insight, notification or task.
+  describe('a deal archived while the insight is being made', () => {
+    const critical = (id: string) => ({ ...aboutDeal(id), priority: 'critical' });
+
+    it('writes no insight, notification or task when it was archived during the model call', async () => {
+      const { prisma } = (await import('@intelliflow/db')) as any;
+      db.deals.set(DEAL_OPEN, null);
+      mockGenerateInsightsWithMeta.mockImplementation(async () => {
+        db.archivedDeals.add(DEAL_OPEN);
+        return { insights: [critical(DEAL_OPEN)], source: 'llm' };
+      });
+
+      await expect(processInsightJob(dealJob([DEAL_OPEN]))).resolves.toMatchObject({
+        insightsCreated: 0,
+      });
+      expect(mockAIInsightCreate).not.toHaveBeenCalled();
+      expect(mockNotificationCreate).not.toHaveBeenCalled();
+      expect(prisma.task.create).not.toHaveBeenCalled();
+      const locks = prisma.$queryRaw.mock.calls
+        .map(([sql]: [TemplateStringsArray]) => sql.join('?'))
+        .filter((sql: string) => sql.includes('FROM opportunities'));
+      expect(locks[0]).toMatch(/"archivedAt" IS NULL.*FOR SHARE/s);
+    });
+
+    it('writes no notification or task when it was archived after the insight was written', async () => {
+      const { prisma } = (await import('@intelliflow/db')) as any;
+      db.deals.set(DEAL_OPEN, null);
+      mockGenerateInsightsWithMeta.mockResolvedValue({
+        insights: [critical(DEAL_OPEN)],
+        source: 'llm',
+      });
+      mockAIInsightCreate.mockImplementation(async () => {
+        db.archivedDeals.add(DEAL_OPEN);
+        return { id: 'ins-1' };
+      });
+
+      await processInsightJob(dealJob([DEAL_OPEN]));
+
+      expect(mockNotificationCreate).not.toHaveBeenCalled();
+      expect(prisma.task.create).not.toHaveBeenCalled();
+    });
   });
 
   it('writes the insight about a deal with no contact as before', async () => {

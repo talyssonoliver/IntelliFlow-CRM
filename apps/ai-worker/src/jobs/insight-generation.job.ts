@@ -378,6 +378,26 @@ async function entityExists(
   }
 }
 
+/**
+ * PG-074: an insight about a deal is written only while the deal is live (not archived, not
+ * deleted). The deals were filtered before the model call, which can take a while: a deal archived
+ * meanwhile must not get an insight, notification or task. Run inside the write's transaction: the
+ * FOR SHARE lock holds an archive back until the write commits, and an archive that committed first
+ * is seen here. Insights about anything other than a deal pass.
+ */
+async function dealStillLive(
+  db: any,
+  insight: GeneratedInsight,
+  tenantId: string
+): Promise<boolean> {
+  const { entityType, entityId } = insight;
+  if (!entityId || (entityType !== 'opportunity' && entityType !== 'deal')) return true;
+  const live = await db.$queryRaw`SELECT id FROM opportunities
+    WHERE id = ${entityId} AND "tenantId" = ${tenantId}
+      AND "archivedAt" IS NULL AND "deletedAt" IS NULL FOR SHARE`;
+  return live.length > 0;
+}
+
 /** Build a link path for an entity, with fallback for aggregate insight types */
 function buildEntityLink(
   entityType: string | undefined,
@@ -947,7 +967,9 @@ async function persistInsightRecord(
   if (existingInsight) return null;
 
   if (insight.entityId && insight.entityType) {
-    const exists = await entityExists(prisma, insight.entityType, insight.entityId, tenantId);
+    const exists =
+      (await entityExists(prisma, insight.entityType, insight.entityId, tenantId)) &&
+      (await dealStillLive(prisma, insight, tenantId));
     if (!exists) {
       logger.info(
         { jobId: job.id, entityType: insight.entityType, entityId: insight.entityId },
@@ -1375,6 +1397,8 @@ export async function processInsightJob(job: Job<InsightJobData>): Promise<Insig
         // a failed side effect never rolls back the insight above.
         if (!isHighPriority(insight)) continue;
         await persistInsightForSubject(prisma, insight, tenantId, eligible, async (db) => {
+          // A deal archived since its insight was written gets no notification or task.
+          if (!(await dealStillLive(db, insight, tenantId))) return false;
           await persistHighPriorityInsightSideEffects(db, insight, tenantId, userId, now, job);
           return true;
         }).catch((err: unknown) => {
