@@ -218,12 +218,24 @@ export const opportunityFilesQuerySchema = z.object({ opportunityId: idSchema })
 /** Open one stored file of a deal: the file must be attached to that deal. */
 export const dealFileLinkSchema = z.object({ opportunityId: idSchema, fileId: idSchema });
 
+/**
+ * Standard base64, checked by shape only: 4-character groups, = padding at the end. z.base64()
+ * decodes the whole string to check it, which would copy an oversized body before the handler
+ * can answer PAYLOAD_TOO_LARGE; a character-class test is linear and allocates nothing.
+ */
+const BASE64_SHAPE = /^[A-Za-z0-9+/]+={0,2}$/;
+
 export const attachDealFileSchema = z.object({
   opportunityId: idSchema,
   filename: z.string().trim().min(1).max(255),
   mimeType: z.string().min(1).max(200),
-  /** Standard base64 file content, checked here; the handler also checks the decoded size. */
-  content: z.base64().min(1),
+  /** Standard base64 file content, checked here; the handler checks the size, then decodes. */
+  content: z
+    .string()
+    .min(1)
+    .refine((value) => value.length % 4 === 0 && BASE64_SHAPE.test(value), {
+      message: 'Invalid base64 string',
+    }),
 });
 
 export type AttachDealFileInput = z.infer<typeof attachDealFileSchema>;

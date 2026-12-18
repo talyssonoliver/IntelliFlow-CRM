@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   addDealProductSchema,
   dealLineAmounts,
@@ -71,6 +71,21 @@ describe('deal action schemas (PG-074)', () => {
       expect(withContent('aGVs bG8=')).toBe(false);
       expect(withContent('aGVs_G8-')).toBe(false); // base64url is not standard base64
       expect(withContent('data:text/plain;base64,aGk=')).toBe(false);
+    });
+
+    it('checks the base64 without decoding it, so an oversized body costs no decoded copy', () => {
+      const decode = vi.spyOn(globalThis, 'atob');
+      // 14 MB of content: over the 10 MB limit, which the handler answers as PAYLOAD_TOO_LARGE.
+      const content = 'QUJD'.repeat((14 * 1024 * 1024) / 4);
+      const parsed = attachDealFileSchema.safeParse({
+        opportunityId: ID,
+        filename: 'big.bin',
+        mimeType: 'application/octet-stream',
+        content,
+      });
+      expect(decode).not.toHaveBeenCalled();
+      expect(parsed.success).toBe(true);
+      decode.mockRestore();
     });
 
     it('the file limit is 10 MB and the files query takes a deal id', () => {
