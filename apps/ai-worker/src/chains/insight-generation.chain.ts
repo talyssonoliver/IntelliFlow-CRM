@@ -435,19 +435,25 @@ export class InsightGenerationChain {
     }
 
     input.staleContacts.forEach((contact) => {
+      // Open deals are mentioned only when the input says the contact has them: the tenant job
+      // also flags contacts with no deals, and unknown is not "yes" (never show false data).
+      const hasOpenDeals = contact.hasOpenOpportunities === true;
+      const lastContact =
+        contact.daysSinceContact === null
+          ? 'Never contacted.'
+          : `No interaction in ${contact.daysSinceContact} days.`;
       insights.push({
         entityId: contact.id,
         entityType: 'contact',
         type: 'warning',
         title: `Stale Contact: ${contact.name}`,
-        description:
-          contact.daysSinceContact === null
-            ? `Never contacted. This contact has open opportunities.`
-            : `No interaction in ${contact.daysSinceContact} days. This contact has open opportunities.`,
+        description: hasOpenDeals
+          ? `${lastContact} This contact has open opportunities.`
+          : lastContact,
         suggestedActions: [
           'Schedule a follow-up',
           'Send a re-engagement email',
-          'Review opportunity status',
+          ...(hasOpenDeals ? ['Review opportunity status'] : []),
         ],
         confidence: 0.4,
         priority: 'medium',

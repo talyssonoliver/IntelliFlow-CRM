@@ -364,6 +364,46 @@ describe('InsightGenerationChain', () => {
       expect(types).toContain('opportunity');
       expect(types).toContain('reminder');
     });
+
+    // The repo rule is never to show false data: the fallback says a stale contact has open deals
+    // only when the input says so. The tenant job flags contacts with no deals too.
+    describe('a stale contact', () => {
+      const staleInsight = (contact: {
+        daysSinceContact: number | null;
+        hasOpenOpportunities?: boolean;
+      }) =>
+        new InsightGenerationChain().generateFallbackInsights(
+          createInput({ staleContacts: [{ id: 'c1', name: 'Contact C', ...contact }] })
+        )[0]!;
+
+      it.each([
+        [false, 40],
+        [false, null],
+        [undefined, 40],
+      ] as const)(
+        'never claims open deals when hasOpenOpportunities is %s (days %s)',
+        (hasOpenOpportunities, daysSinceContact) => {
+          const insight = staleInsight({ daysSinceContact, hasOpenOpportunities });
+
+          expect(insight.description).not.toMatch(/open opportunit/i);
+          expect(insight.suggestedActions).not.toContain('Review opportunity status');
+          expect(insight.description).toBe(
+            daysSinceContact === null
+              ? 'Never contacted.'
+              : `No interaction in ${daysSinceContact} days.`
+          );
+        }
+      );
+
+      it('says it has open deals when it has them', () => {
+        const insight = staleInsight({ daysSinceContact: 40, hasOpenOpportunities: true });
+
+        expect(insight.description).toBe(
+          'No interaction in 40 days. This contact has open opportunities.'
+        );
+        expect(insight.suggestedActions).toContain('Review opportunity status');
+      });
+    });
   });
 
   // ============================================================
