@@ -66,20 +66,52 @@ describe('capitalizeName', () => {
 describe('assertCanDeleteContact', () => {
   it('no-op when toggle is off', () => {
     expect(() =>
-      assertCanDeleteContact({ activeOpportunities: 5 }, { preventDeleteWithOpenDeals: false })
+      assertCanDeleteContact(
+        { activeOpportunities: 5, archivedOpenOpportunities: 0 },
+        { preventDeleteWithOpenDeals: false }
+      )
     ).not.toThrow();
   });
 
   it('allows delete when there are zero active deals', () => {
     expect(() =>
-      assertCanDeleteContact({ activeOpportunities: 0 }, { preventDeleteWithOpenDeals: true })
+      assertCanDeleteContact(
+        { activeOpportunities: 0, archivedOpenOpportunities: 0 },
+        { preventDeleteWithOpenDeals: true }
+      )
     ).not.toThrow();
   });
 
   it('throws PRECONDITION_FAILED when there are active deals and toggle is on', () => {
     expect(() =>
-      assertCanDeleteContact({ activeOpportunities: 2 }, { preventDeleteWithOpenDeals: true })
+      assertCanDeleteContact(
+        { activeOpportunities: 2, archivedOpenOpportunities: 0 },
+        { preventDeleteWithOpenDeals: true }
+      )
     ).toThrow(/associated opportunities/i);
+  });
+
+  it('names archived open deals as archived, and says to restore them first', () => {
+    expect(() =>
+      assertCanDeleteContact(
+        { activeOpportunities: 0, archivedOpenOpportunities: 1 },
+        { preventDeleteWithOpenDeals: true }
+      )
+    ).toThrow(
+      expect.objectContaining({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringMatching(/1 archived open deal.*Restore.*close or reassign/i),
+      })
+    );
+  });
+
+  it('lets archived open deals through when the toggle is off', () => {
+    expect(() =>
+      assertCanDeleteContact(
+        { activeOpportunities: 0, archivedOpenOpportunities: 3 },
+        { preventDeleteWithOpenDeals: false }
+      )
+    ).not.toThrow();
   });
 });
 

@@ -149,7 +149,10 @@ export function capitalizeName(
 // ─── Delete-guard ───────────────────────────────────────────────────────────
 
 interface ActiveDealCount {
+  /** Open deals (not won or lost) that are live: not archived, not trashed. */
   activeOpportunities: number;
+  /** Open deals that are archived: hidden from the contact page, but still in the way. */
+  archivedOpenOpportunities: number;
 }
 
 /**
@@ -163,12 +166,23 @@ export function assertCanDeleteContact(
   flags: Pick<ContactAutomationFlags, 'preventDeleteWithOpenDeals'>
 ): void {
   if (!flags.preventDeleteWithOpenDeals) return;
-  if (counts.activeOpportunities === 0) return;
-
-  throw new TRPCError({
-    code: 'PRECONDITION_FAILED',
-    message: `Contact has ${counts.activeOpportunities} associated opportunities (active). Disable "Prevent delete with open deals" in Contact Settings or close/reassign the deals first.`,
-  });
+  if (counts.activeOpportunities > 0) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: `Contact has ${counts.activeOpportunities} associated opportunities (active). Disable "Prevent delete with open deals" in Contact Settings or close/reassign the deals first.`,
+    });
+  }
+  // Archived deals are hidden from the contact page, so say they are archived (as the account
+  // delete does) rather than name deals the user cannot see.
+  if (counts.archivedOpenOpportunities > 0) {
+    const n = counts.archivedOpenOpportunities;
+    const deals = n === 1 ? 'deal' : 'deals';
+    const them = n === 1 ? 'it' : 'them';
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: `Contact has ${n} archived open ${deals}. Restore ${them}, then close or reassign ${them}, first.`,
+    });
+  }
 }
 
 // ─── Required-fields enforcement ────────────────────────────────────────────

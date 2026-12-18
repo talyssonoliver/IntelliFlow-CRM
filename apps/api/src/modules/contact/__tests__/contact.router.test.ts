@@ -681,6 +681,40 @@ describe('Contact Router', () => {
       );
     });
 
+    it('refuses a contact whose only open deal is archived, and says it is archived', async () => {
+      const ctx = createTestContext();
+      const caller = contactRouter.createCaller(ctx);
+
+      prismaMock.contact.findUnique.mockResolvedValue({
+        ...mockContact,
+        _count: { opportunities: 0 },
+      } as any);
+      prismaMock.opportunity.count.mockResolvedValue(1);
+      const deleteContact = vi.fn();
+      ctx.services!.contact!.deleteContact = deleteContact;
+
+      await expect(caller.delete({ id: TEST_UUIDS.contact1 })).rejects.toThrow(
+        expect.objectContaining({
+          code: 'PRECONDITION_FAILED',
+          message: expect.stringContaining('1 archived open deal'),
+        })
+      );
+      // live open deals and archived open deals are counted apart
+      const live = (prismaMock.contact.findUnique.mock.calls[0]![0] as any).include._count.select
+        .opportunities.where;
+      expect(live).toMatchObject({ archivedAt: null, deletedAt: null });
+      expect(prismaMock.opportunity.count).toHaveBeenCalledWith({
+        where: {
+          contactId: TEST_UUIDS.contact1,
+          tenantId: TEST_UUIDS.tenant,
+          stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+          deletedAt: null,
+          archivedAt: { not: null },
+        },
+      });
+      expect(deleteContact).not.toHaveBeenCalled();
+    });
+
     it('should throw NOT_FOUND for non-existent contact', async () => {
       const ctx = createTestContext();
       const caller = contactRouter.createCaller(ctx);

@@ -1230,10 +1230,12 @@ export const contactRouter = createTRPCRouter({
           select: {
             // PG-182: only count ACTIVE deals (not CLOSED_WON/CLOSED_LOST)
             // so finished pipelines do not block tidy-up deletes.
+            // Archived deals are counted apart below: the contact page hides them.
             opportunities: {
               where: {
                 stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
                 deletedAt: null,
+                archivedAt: null,
               },
             },
           },
@@ -1250,7 +1252,21 @@ export const contactRouter = createTRPCRouter({
 
     // PG-182: gate deletion on the preventDeleteWithOpenDeals toggle
     const flags = await loadContactAutomation(typedCtx);
-    assertCanDeleteContact({ activeOpportunities: existingContact._count.opportunities }, flags);
+    const archivedOpenOpportunities = flags.preventDeleteWithOpenDeals
+      ? await typedCtx.prismaWithTenant.opportunity.count({
+          where: {
+            contactId: input.id,
+            tenantId: typedCtx.tenant.tenantId,
+            stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+            deletedAt: null,
+            archivedAt: { not: null },
+          },
+        })
+      : 0;
+    assertCanDeleteContact(
+      { activeOpportunities: existingContact._count.opportunities, archivedOpenOpportunities },
+      flags
+    );
 
     // Delete via service
     const result = await contactService.deleteContact(input.id);
