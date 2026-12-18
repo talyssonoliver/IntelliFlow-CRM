@@ -72,6 +72,24 @@ describe('freezeClosedMonthActuals (PG-074: freeze closed months)', () => {
     );
   });
 
+  // PG-074 review (frozen-total-arithmetic-mismatch): the reader (forecast-tracking.ts
+  // reconciledWins) adds the wins in whole cents and rejects a month whose total differs by a
+  // penny. A float sum rounded once drifts on large totals, so the month was never scored.
+  it('adds the wins in whole cents, exactly as the accuracy reader reconciles them', async () => {
+    const won = Array.from({ length: 1000 }, (_, i) => ({
+      tenantId: 't1',
+      value: '1000000000.01',
+      closedAt: new Date(Date.UTC(2026, 10, 1 + (i % 28), 10)),
+    }));
+    const { db, created } = makeDb({ scoredTenants: ['t1'], won });
+
+    await freezeClosedMonthActuals(db, now);
+
+    const cents = created[0].wins.reduce((sum, w) => sum + Math.round(w.wonValue * 100), 0);
+    expect(cents).toBe(1_000_000_000_010_00);
+    expect(created[0].actualValue).toBe(cents / 100);
+  });
+
   it('reads only last month, tenant-wide forecasts, and skips tenants already frozen', async () => {
     const { db, created } = makeDb({ scoredTenants: ['t1', 't2'], frozenTenants: ['t1'] });
 
@@ -91,7 +109,9 @@ describe('freezeClosedMonthActuals (PG-074: freeze closed months)', () => {
     expect(created.map((r) => r.tenantId)).toEqual(['t2']);
   });
 
-  it('counts a won deal unless it was archived before the month ended', async () => {
+  // The cases themselves run on the real database: tests/integration/
+  // forecast-actuals-archive-periods.test.ts. This pins the query shape.
+  it('counts a won deal unless its archive periods show it archived at the month end', async () => {
     const { db } = makeDb({ scoredTenants: ['t1'] });
 
     await freezeClosedMonthActuals(db, now);
@@ -102,7 +122,14 @@ describe('freezeClosedMonthActuals (PG-074: freeze closed months)', () => {
         stage: 'CLOSED_WON',
         deletedAt: null,
         closedAt: { gte: NOV, lt: DEC },
-        OR: [{ archivedAt: null }, { archivedAt: { gte: DEC } }],
+        archivePeriods: {
+          none: {
+            archivedAt: { lt: DEC },
+            OR: [{ unarchivedAt: null }, { unarchivedAt: { gte: DEC } }],
+          },
+        },
+        // Legacy deals (no period rows): the current archivedAt decides.
+        OR: [{ archivedAt: null }, { archivedAt: { gte: DEC } }, { archivePeriods: { some: {} } }],
       },
       select: { tenantId: true, value: true, closedAt: true },
     });

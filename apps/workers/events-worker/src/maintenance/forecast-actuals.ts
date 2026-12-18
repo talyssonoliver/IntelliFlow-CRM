@@ -8,8 +8,9 @@
  *
  * - Which tenants: those with a tenant-wide forecast snapshot for the month (only those months are
  *   scored). A tenant that won nothing gets a zero row, so the month is still scored.
- * - Which wins: closed-won in the month, not deleted, and not archived before the month ended (an
- *   archived deal leaves the revenue figures; one archived after the month ended still counts).
+ * - Which wins: closed-won in the month, not deleted, and not archived at the month's end, read
+ *   from the deal's archive periods (an archived deal leaves the revenue figures; one archived and
+ *   restored within the month, or archived only after it ended, still counts).
  * - Each win keeps its close time: the tracker needs it to tell what was already won when a
  *   snapshot was captured.
  * - Written once: UNIQUE (tenant, month) plus `skipDuplicates`, and tenants already frozen are not
@@ -83,8 +84,13 @@ function money(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
+/**
+ * The total of the wins, added in whole cents: the exact arithmetic the accuracy reader reconciles
+ * with (forecast-tracking.ts reconciledWins). A float sum rounded once drifts by a penny on large
+ * totals, and a month whose total does not reconcile is never scored.
+ */
+function totalOf(wins: readonly FrozenWin[]): number {
+  return wins.reduce((cents, win) => cents + Math.round(win.wonValue * 100), 0) / 100;
 }
 
 /** The closed month `monthsBack` months before the current one (1 = the month that just ended). */
@@ -114,7 +120,36 @@ export async function backfillClosedMonthActuals(
   return results;
 }
 
-/** Tenants with a deal that closed in the month and has been changed since the month ended. */
+/**
+ * Deals that were not archived at the month's end. Archived over the end = out of that month;
+ * archived and restored within it, or archived only after it ended = still counted.
+ *
+ * The archive periods (opportunity_archive_periods) record when a deal was archived and restored,
+ * so they decide. Opportunity.archivedAt holds only the current state: a deal archived before the
+ * end and restored before the freeze runs reads as live there. It decides only for a legacy deal
+ * archived before the periods were recorded, which has no period rows.
+ */
+function liveAtMonthEnd(periodEnd: Date): Record<string, unknown> {
+  return {
+    archivePeriods: {
+      none: {
+        archivedAt: { lt: periodEnd },
+        OR: [{ unarchivedAt: null }, { unarchivedAt: { gte: periodEnd } }],
+      },
+    },
+    OR: [
+      { ...ACTIVE_OPPORTUNITY },
+      { archivedAt: { gte: periodEnd } },
+      { archivePeriods: { some: {} } },
+    ],
+  };
+}
+
+/**
+ * Tenants with a deal that closed in the month and has been changed since the month ended. Archive
+ * and unarchive stamp updatedAt too, so a deal archived or restored since then counts as changed:
+ * the month is skipped (never wrongly frozen), even where its archive periods could rebuild it.
+ */
 async function tenantsChangedSince(
   db: ActualsDb,
   tenantIds: string[],
@@ -180,8 +215,7 @@ async function freezeMonth(
       stage: 'CLOSED_WON',
       deletedAt: null,
       closedAt: { gte: period, lt: periodEnd },
-      // Archived before the month ended = out of that month; archived later = still counted.
-      OR: [{ ...ACTIVE_OPPORTUNITY }, { archivedAt: { gte: periodEnd } }],
+      ...liveAtMonthEnd(periodEnd),
     },
     select: { tenantId: true, value: true, closedAt: true },
   });
@@ -201,7 +235,7 @@ async function freezeMonth(
     return {
       tenantId,
       period,
-      actualValue: round2(wins.reduce((sum, win) => sum + win.wonValue, 0)),
+      actualValue: totalOf(wins),
       wonDealCount: wins.length,
       wins,
     };
