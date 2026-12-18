@@ -39,6 +39,10 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
+vi.mock('../components/GoogleCalendarConnection', () => ({
+  GoogleCalendarConnection: () => <div data-testid="google-calendar-connection" />,
+}));
+
 vi.mock('@/lib/auth/AuthContext', () => ({
   useRequireAuth: mockUseRequireAuth,
 }));

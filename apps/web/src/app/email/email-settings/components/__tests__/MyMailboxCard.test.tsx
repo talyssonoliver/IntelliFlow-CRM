@@ -391,6 +391,17 @@ describe('MyMailboxCard', () => {
     );
   });
 
+  it("tells only a Google mailbox where to remove Aurora's access at Google", async () => {
+    const { unmount } = renderCard({ mailbox: mailbox({ kind: 'GMAIL' }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(/security settings at Google/);
+    unmount();
+
+    renderCard({ mailbox: mailbox() });
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+    expect(await screen.findByRole('alertdialog')).not.toHaveTextContent(/Google/);
+  });
+
   it('has no axe violations when connected and when not', async () => {
     for (const m of [null, mailbox()]) {
       const { container, unmount } = renderCard({ mailbox: m });

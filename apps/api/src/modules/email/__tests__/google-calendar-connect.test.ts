@@ -1,8 +1,8 @@
 /**
- * MVP-013: connecting a Google mailbox also asks to use the calendar. Google lets the user untick
- * it, and a domain whose admin does not trust Aurora grants less: the mailbox is kept for mail
- * either way, and says whether the calendar permission is there (calendarAccess), so settings can
- * show a card when it is not.
+ * INT-02: the calendar is its own connection. Connecting a Google mailbox that also granted the
+ * calendar permission records a calendar connection from that grant, but only when the user has none
+ * (a calendar they disconnected is not brought back); mail is never failed by it. Disconnecting mail
+ * returns the Google grant only when the calendar does not use it too.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NO_SMTP_ACCOUNT, NO_SMTP_ENDPOINT } from '@intelliflow/validators';
@@ -20,6 +20,7 @@ const READ = 'https://www.googleapis.com/auth/gmail.readonly';
 const CALENDAR = 'https://www.googleapis.com/auth/calendar.events';
 // Not a real credential: built at runtime so nothing secret-shaped sits in the source.
 const REFRESH = ['refresh', 'for', 'tests'].join('-');
+const SUBJECT = '1000000000000000042';
 
 function googleClient(granted: string[]) {
   return {
@@ -32,6 +33,7 @@ function googleClient(granted: string[]) {
       scopes: ['openid', ...granted],
     })),
     accountAddress: vi.fn(async () => 'owner@studio.example.invalid'),
+    accountSubject: vi.fn(async () => SUBJECT),
     revoke: vi.fn(async () => undefined),
     refresh: vi.fn(),
     sendRaw: vi.fn(),
@@ -75,6 +77,8 @@ const mailboxRow = (data: Record<string, unknown>) => ({
 });
 
 beforeEach(() => {
+  // The cross-tenant check: no other tenant holds the Google account.
+  (prismaMock.$queryRaw as any).mockResolvedValue([{ in_use: false }]);
   vi.clearAllMocks();
   vi.stubEnv('PRISMA_FIELD_ENCRYPTION_KEY', 'k'.repeat(44));
   __resetAccessTokenCache();
@@ -100,8 +104,22 @@ const complete = () =>
     state: `gm.${'s'.repeat(43)}`,
   });
 
-describe('connecting Google asks to use the calendar too (MVP-013)', () => {
-  it('stores the calendar permission with the others, and says it is granted', async () => {
+const credentialCreate = () => prismaMock.providerConnection.create as any;
+const calendarCreate = () => prismaMock.calendarConnection.create as any;
+
+describe('connecting Gmail records the calendar connection when there is none (INT-02)', () => {
+  beforeEach(() => {
+    (prismaMock.calendarConnection.count as any).mockResolvedValue(0);
+    (prismaMock.providerConnection.create as any).mockResolvedValue({ id: 'pc1' });
+    (prismaMock.calendarConnection.create as any).mockResolvedValue({ id: 'cc1' });
+    // No mailbox before the connect; then the one just written, still ACTIVE at its version, when the
+    // adoption checks that it stands.
+    (prismaMock.emailMailbox.findFirst as any)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ id: 'mb1' });
+  });
+
+  it('stores the mailbox and a calendar connection from the same grant', async () => {
     const dto = await complete();
 
     expect((prismaMock.emailMailbox.create as any).mock.calls[0][0].data.grantedScopes).toEqual([
@@ -110,49 +128,105 @@ describe('connecting Google asks to use the calendar too (MVP-013)', () => {
       READ,
       CALENDAR,
     ]);
-    expect(dto).toMatchObject({ status: 'ACTIVE', replySync: 'ON', calendarAccess: 'GRANTED' });
+    expect(dto).toMatchObject({ status: 'ACTIVE', replySync: 'ON' });
+    expect(credentialCreate().mock.calls[0][0].data).toMatchObject({
+      tenantId: TEST_UUIDS.tenant,
+      userId: TEST_UUIDS.user1,
+      provider: 'GOOGLE',
+      providerAccountId: SUBJECT,
+      refreshToken: REFRESH,
+      grantedScopes: ['openid', SEND, READ, CALENDAR],
+    });
+    expect(calendarCreate().mock.calls[0][0].data).toMatchObject({
+      userId: TEST_UUIDS.user1,
+      connectionId: 'pc1',
+      mode: 'TWO_WAY',
+    });
   });
 
-  it('keeps the mailbox when the user unticked the calendar, and says it is not granted', async () => {
+  it('leaves a calendar the user already has (or disconnected) alone', async () => {
+    (prismaMock.calendarConnection.count as any).mockResolvedValue(1);
+
+    await complete();
+
+    expect(credentialCreate()).not.toHaveBeenCalled();
+    expect(calendarCreate()).not.toHaveBeenCalled();
+  });
+
+  it('records nothing when the user unticked the calendar, and keeps the mailbox', async () => {
     google = googleClient([SEND, READ]);
 
     const dto = await complete();
 
-    expect(dto).toMatchObject({
-      kind: 'GMAIL',
-      status: 'ACTIVE',
-      replySync: 'ON',
-      calendarAccess: 'NOT_GRANTED',
-    });
+    expect(dto).toMatchObject({ kind: 'GMAIL', status: 'ACTIVE', replySync: 'ON' });
+    expect(credentialCreate()).not.toHaveBeenCalled();
     // Kept for mail, so the grant is not given back.
     expect(google.revoke).not.toHaveBeenCalled();
   });
 
-  it('a domain that grants send only has no calendar either, and waits for its admin', async () => {
-    google = googleClient([SEND]);
+  it('records nothing when Google does not name the account, and keeps the mailbox', async () => {
+    google.accountSubject.mockResolvedValue(null as never);
+
+    await complete();
+
+    expect((prismaMock.emailMailbox.create as any).mock.calls).toHaveLength(1);
+    expect(credentialCreate()).not.toHaveBeenCalled();
+  });
+
+  it('never fails the mailbox when the calendar connection cannot be stored', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    (prismaMock.providerConnection.create as any).mockRejectedValue(new Error('db down'));
 
     const dto = await complete();
 
-    expect(dto).toMatchObject({
-      status: 'ACTIVE',
-      replySync: 'NEEDS_ADMIN_TRUST',
-      calendarAccess: 'NOT_GRANTED',
-    });
+    expect(dto).toMatchObject({ kind: 'GMAIL', status: 'ACTIVE' });
   });
 
-  it('the settings page gets calendarAccess for a mailbox connected before it was asked for', async () => {
-    (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(
-      mailboxRow({
-        kind: 'GMAIL',
-        fromAddress: 'owner@studio.example.invalid',
-        accountAddress: 'owner@studio.example.invalid',
-        refreshToken: REFRESH,
-        grantedScopes: [SEND, READ],
-      })
+  it('does not record a company mailbox grant as a personal calendar', async () => {
+    (prismaMock.emailOAuthState.findFirst as any).mockResolvedValue({
+      id: 'st1',
+      scope: 'TENANT',
+      codeVerifier: 'v'.repeat(43),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    // The company mailbox needs an admin; this caller is a member, so the connect is refused first.
+    await expect(complete()).rejects.toBeDefined();
+    expect(credentialCreate()).not.toHaveBeenCalled();
+  });
+});
+
+describe('disconnecting mail and the calendar grant (INT-02)', () => {
+  const gmailRow = () =>
+    mailboxRow({
+      kind: 'GMAIL',
+      fromAddress: 'owner@studio.example.invalid',
+      accountAddress: 'owner@studio.example.invalid',
+      refreshToken: REFRESH,
+      oauthAccountId: SUBJECT,
+      grantedScopes: [SEND, READ, CALENDAR],
+    });
+
+  beforeEach(() => {
+    (prismaMock.emailMailbox.findFirst as any).mockResolvedValue(gmailRow());
+    (prismaMock.emailMailbox.update as any).mockResolvedValue(gmailRow());
+  });
+
+  it('keeps the Google grant when the calendar still uses it', async () => {
+    (prismaMock.providerConnection.count as any).mockResolvedValue(1);
+
+    await caller().disconnect({ scope: 'USER' });
+
+    expect(google.revoke).not.toHaveBeenCalled();
+    expect((prismaMock.emailMailbox.update as any).mock.calls[0][0].data.status).toBe(
+      'DISCONNECTED'
     );
+  });
 
-    const mine = await caller().getMine();
+  it('never revokes the Google grant at Google: the user ends it in their Google account', async () => {
+    (prismaMock.providerConnection.count as any).mockResolvedValue(0);
 
-    expect(mine.mailbox).toMatchObject({ kind: 'GMAIL', calendarAccess: 'NOT_GRANTED' });
+    await caller().disconnect({ scope: 'USER' });
+
+    expect(google.revoke).not.toHaveBeenCalled();
   });
 });

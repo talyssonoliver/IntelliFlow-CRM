@@ -2,8 +2,8 @@
 
 > **Location**: `docs/design/ui-flow-mapping.md` **Last Updated**: 2026-05-02
 > **Purpose**: Cross-reference document linking Flows, Sitemap Routes, Style
-> Guide Components **Total Pages**: 226 implemented **Total Flows**: 42 **API
-> Routers**: 87 (479 procedures)
+> Guide Components **Total Pages**: 227 implemented **Total Flows**: 42 **API
+> Routers**: 89 (483 procedures)
 
 > **Canonical counts**: "Total Pages" reflects the filesystem total emitted by
 > `tools/scripts/content-audit.ts` (each `page.tsx` under `apps/web/src/app/**`
@@ -780,7 +780,8 @@ data
 | `publicBooking`              | 3          | `/book/[handle]/[slug]` (PG-203, public)                                                                   | ✅ Active         |
 | `publicSurvey`               | 3          | `/feedback/[token]` (MVP-012, public)                                                                      | ✅ Active         |
 | `privacy`                    | 17         | `/dsar/[handle]/*` (public), `/settings/privacy-requests` (admin), lead and contact detail banner (PG-203) | ✅ Active         |
-| **Total**                    | **479**    | **61 routers**                                                                                             |                   |
+| `calendarConnection`         | 4          | `/calendar/calendar-settings`, `/email/oauth/callback` (INT-02)                                            | ✅ Active         |
+| **Total**                    | **483**    | **62 routers**                                                                                             |                   |
 
 ---
 

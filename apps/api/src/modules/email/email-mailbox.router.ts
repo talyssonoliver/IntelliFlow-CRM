@@ -56,6 +56,9 @@ import {
 } from './email-access';
 import { toMailboxDto, type MailboxRowLike } from './email-dto';
 import { requireEncryptionKey } from './encryption-guard';
+import { errorCause } from './mail-sync-report';
+import { hasGoogleCalendar } from './mail-sync-scopes';
+import { lockCalendarUser, assertGrantTokenLive } from '../calendar/calendar-connection-grant';
 import { smtpFailure } from './smtp-check';
 import { type TransportMailbox } from './mailbox-transport';
 import { freshScanState, freshSyncState } from './mailbox-fresh-state';
@@ -126,6 +129,59 @@ function mailboxNotFound(): TRPCError {
   return new TRPCError({ code: 'NOT_FOUND', message: 'No mailbox is connected.' });
 }
 
+/**
+ * INT-02: records the calendar connection from a Gmail connect that granted the calendar permission,
+ * when the user has no calendar connection at all (not even a disconnected one).
+ */
+async function adoptCalendarGrant(
+  ctx: EmailRouterCtx,
+  grant: { subject: string; address: string; refreshToken: string; scopes: string[] },
+  written: { id: string; tokenVersion: number }
+): Promise<void> {
+  if (!hasGoogleCalendar(grant.scopes)) return;
+  const db = ctx.prismaWithTenant;
+  const { tenantId, userId } = ctx.tenant;
+  const has = await db.calendarConnection.count({ where: { tenantId, userId, mode: 'TWO_WAY' } });
+  if (has > 0) return;
+  await db.$transaction(async (tx: any) => {
+    // The same lock as the calendar connect: the user's connects one at a time. What was counted above
+    // is counted again under the lock.
+    await lockCalendarUser(tx, tenantId, userId);
+    const again = await tx.calendarConnection.count({
+      where: { tenantId, userId, mode: 'TWO_WAY' },
+    });
+    if (again > 0) return;
+    // The mailbox just written must still be the one holding this token: a disconnect (or a reconnect)
+    // in the gap before this transaction means the grant is gone or someone else's, so it is not adopted.
+    const mailbox = await tx.emailMailbox.findFirst({
+      where: { id: written.id, tenantId, status: 'ACTIVE', tokenVersion: written.tokenVersion },
+      select: { id: true },
+    });
+    if (!mailbox) return;
+    const credential = await tx.providerConnection.create({
+      data: {
+        tenantId,
+        userId,
+        scope: 'USER',
+        provider: 'GOOGLE',
+        authType: 'OAUTH2',
+        providerAccountId: grant.subject,
+        accountAddress: grant.address,
+        refreshToken: grant.refreshToken,
+        grantedScopes: grant.scopes,
+      },
+    });
+    await tx.calendarConnection.create({
+      data: { tenantId, userId, connectionId: credential.id, mode: 'TWO_WAY' },
+    });
+  });
+}
+
+/** A just-minted token that was not stored is only dropped (Google's revoke is never called). */
+async function giveBackUnlessInUse(account: { giveBack: () => Promise<void> }): Promise<void> {
+  await account.giveBack().catch(() => undefined);
+}
+
 function stateHash(state: string): string {
   return createHash('sha256').update(state).digest('hex');
 }
@@ -147,29 +203,19 @@ async function writeMailbox(
     assertIdentitiesAllowed(owner.tenantId, written as MailboxIdentity);
   }
   try {
-    if (existing) {
-      // New credentials: cached access tokens of the old ones stop being valid,
-      // and an in-flight bounce scan loses its lease (its writes are refused).
-      return await ctx.prismaWithTenant.emailMailbox.update({
-        where: {
-          id: existing.id,
-          tenantId: existing.tenantId,
-          tokenVersion: existing.tokenVersion,
-        },
-        data: {
-          ...data,
-          ...freshSyncState(),
-          ...(data.calendarStatus === 'NEEDS_RECONNECT'
-            ? { calendarStatus: 'NEEDS_RECONNECT' }
-            : {}),
-          tokenVersion: { increment: 1 },
-          lockedUntil: null,
-        },
-      });
+    // A Google mailbox is checked first: Google must still accept the token (a connect is never stored
+    // with one it refuses). The check is a network call, so it runs before any transaction.
+    const google =
+      data.kind === 'GMAIL' && data.status === 'ACTIVE' && typeof data.refreshToken === 'string'
+        ? data
+        : null;
+    if (google) {
+      await assertGrantTokenLive(
+        emailRuntimeDeps(ctx).transports.oauth('GMAIL'),
+        google.refreshToken as string
+      );
     }
-    return await ctx.prismaWithTenant.emailMailbox.create({
-      data: { tenantId: owner.tenantId, scope: owner.scope, userId: owner.userId, ...data },
-    });
+    return await persistMailbox(ctx.prismaWithTenant, existing, owner, data);
   } catch (err) {
     if (prismaErrorCode(err) === 'P2002') {
       throw new TRPCError({
@@ -185,6 +231,35 @@ async function writeMailbox(
     }
     throw err;
   }
+}
+
+/** The row's write: an update pinned to the credentials read, or a create. */
+async function persistMailbox(
+  db: any,
+  existing: MailboxRow | null,
+  owner: ReturnType<typeof ownerFor>,
+  data: Record<string, unknown>
+): Promise<MailboxRow> {
+  if (existing) {
+    // New credentials: cached access tokens of the old ones stop being valid,
+    // and an in-flight bounce scan loses its lease (its writes are refused).
+    return await db.emailMailbox.update({
+      where: {
+        id: existing.id,
+        tenantId: existing.tenantId,
+        tokenVersion: existing.tokenVersion,
+      },
+      data: {
+        ...data,
+        ...freshSyncState(),
+        tokenVersion: { increment: 1 },
+        lockedUntil: null,
+      },
+    });
+  }
+  return await db.emailMailbox.create({
+    data: { tenantId: owner.tenantId, scope: owner.scope, userId: owner.userId, ...data },
+  });
 }
 
 function secretAudit(value: string | null | undefined): 'set' | 'cleared' | 'unchanged' {
@@ -546,6 +621,10 @@ export const emailMailboxRouter = createTRPCRouter({
         });
       }
 
+      // A Google grant is shared with the calendar: it is given back only when nothing else in the tenant
+      // (a calendar connection or another mailbox) holds a token for the same account.
+      const giveBack = () => giveBackUnlessInUse(account);
+
       const existing = await findMailbox(c, saved.scope);
       try {
         // Before the other checks: "Check again" never offers to connect a different account.
@@ -560,12 +639,12 @@ export const emailMailboxRouter = createTRPCRouter({
         assertMailboxAllowed(c.tenant.tenantId, account.address);
         assertPersonalConfirmed(account.address, saved.acceptPersonal, saved.scope);
       } catch (refusal) {
-        await account.giveBack().catch(() => undefined);
+        await giveBack();
         throw refusal;
       }
 
       if (!hasRequiredScopes(input.provider, account.scopes)) {
-        await account.giveBack().catch(() => undefined);
+        await giveBack();
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message:
@@ -579,7 +658,6 @@ export const emailMailboxRouter = createTRPCRouter({
       // card) until a connect captures it. An id is never inherited from the stored one by address: an
       // address can be given to another account, and it is never the calendar key itself.
       const subject = account.oauthAccountId;
-      const calendarOff = input.provider === 'GMAIL' && !subject;
       const row = await writeMailbox(c, existing, ownerFor(c, saved.scope), {
         kind: input.provider,
         status: 'ACTIVE',
@@ -591,7 +669,6 @@ export const emailMailboxRouter = createTRPCRouter({
         grantedScopes: account.scopes,
         oauthAccountId: subject,
         oauthApiDomain: account.oauthApiDomain,
-        ...(calendarOff ? { calendarStatus: 'NEEDS_RECONNECT' } : {}),
         ...NO_SMTP_ENDPOINT,
         ...NO_SMTP_ACCOUNT,
         imapHost: null,
@@ -603,7 +680,7 @@ export const emailMailboxRouter = createTRPCRouter({
         scanCursorAt: null,
       }).catch(async (error: unknown) => {
         // Not stored (a racing connect or save): the new grant is given back.
-        await account.giveBack().catch(() => undefined);
+        await giveBack();
         throw error;
       });
       auditEmail(c, existing ? 'UPDATE' : 'CREATE', RESOURCE, row.id, {
@@ -611,6 +688,23 @@ export const emailMailboxRouter = createTRPCRouter({
         kind: input.provider,
         refreshToken: 'set',
       });
+      // INT-02: the calendar is its own connection. A user who connects Gmail and grants the calendar
+      // permission gets it without a second step, but only if they have no calendar connection yet
+      // (a calendar they disconnected is not brought back). Mail is already stored; this never fails it.
+      if (input.provider === 'GMAIL' && saved.scope === 'USER' && subject) {
+        await adoptCalendarGrant(
+          c,
+          {
+            subject,
+            address: account.address,
+            refreshToken: account.refreshToken,
+            scopes: account.scopes,
+          },
+          { id: row.id, tokenVersion: row.tokenVersion }
+        ).catch((error: unknown) =>
+          console.warn('[calendar] could not record the calendar connection', errorCause(error))
+        );
+      }
       return toMailboxDto(row, { includeConnection: true });
     }),
 
@@ -651,7 +745,9 @@ export const emailMailboxRouter = createTRPCRouter({
           }
           throw err;
         });
-      await revokeGrant(emailRuntimeDeps(c).transports, row);
+      // Only our stored token is deleted (above). A Google grant is never revoked: it is shared by mail,
+      // the calendar and every tenant, so the user ends it in their own Google account (#1654).
+      if (row.kind !== 'GMAIL') await revokeGrant(emailRuntimeDeps(c).transports, row);
       auditEmail(c, 'UPDATE', RESOURCE, row.id, { scope: input.scope, disconnected: true });
       return { disconnected: true };
     }),

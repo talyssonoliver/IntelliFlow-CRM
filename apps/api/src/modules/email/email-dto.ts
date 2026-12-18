@@ -27,7 +27,7 @@ import {
 } from '@intelliflow/validators';
 import { lookbackProgress } from './mail-sync-lookback';
 import { isConsumerMailAddress } from './mailbox-connect-policy';
-import { SYNC_READ_CHECKS, hasGoogleCalendar } from './mail-sync-scopes';
+import { SYNC_READ_CHECKS } from './mail-sync-scopes';
 
 /** A mailbox row; the SMTP columns come from SmtpEndpointRow and SmtpAccountRow (#1103). */
 export interface MailboxRowLike extends SmtpEndpointRow, SmtpAccountRow {
@@ -53,9 +53,6 @@ export interface MailboxRowLike extends SmtpEndpointRow, SmtpAccountRow {
   lookbackBackoffCount?: number | null;
   /** Scopes the provider granted (OAuth mailboxes). */
   grantedScopes?: string[];
-  /** MVP-013: the calendar sync's state and last finished round (absent on rows read without them). */
-  calendarStatus?: string | null;
-  calendarSyncedAt?: Date | null;
   updatedAt: Date;
 }
 
@@ -79,18 +76,6 @@ export function replySyncState(
   return isConsumerMailAddress(address) ? 'UNAVAILABLE_PERSONAL' : 'NEEDS_ADMIN_TRUST';
 }
 
-/**
- * MVP-013: whether the connected Google account let Aurora use its calendar. A calendar belongs to a
- * person, so only a user's own Google mailbox has one (null for the company mailbox and other kinds).
- * GRANTED says the permission is there; it does not say a sync has run.
- */
-export function calendarAccessState(
-  row: Pick<MailboxRowLike, 'kind' | 'scope' | 'grantedScopes'>
-): 'GRANTED' | 'NOT_GRANTED' | null {
-  if (row.kind !== 'GMAIL' || row.scope !== 'USER') return null;
-  return hasGoogleCalendar(row.grantedScopes ?? []) ? 'GRANTED' : 'NOT_GRANTED';
-}
-
 /** Whether the bounce reader can scan this mailbox. */
 export function canReadBounces(
   row: Pick<MailboxRowLike, 'kind' | 'imapHost' | 'imapPassword' | 'refreshToken'>
@@ -100,18 +85,6 @@ export function canReadBounces(
   // Zoho's reads serve the inbox sync too (MVP-001): no bounce scan either.
   if (row.kind === 'GMAIL' || row.kind === 'ZOHO') return false;
   return Boolean(row.refreshToken);
-}
-
-/**
- * MVP-013: the state of the calendar sync of a user's Google mailbox that has the calendar permission:
- * ON, or NEEDS_RECONNECT when Google refused the sync's access (the permission was withdrawn); null
- * when there is no calendar to sync (see calendarAccessState).
- */
-export function calendarSyncState(
-  row: Pick<MailboxRowLike, 'kind' | 'scope' | 'grantedScopes' | 'calendarStatus'>
-): 'ON' | 'NEEDS_RECONNECT' | null {
-  if (calendarAccessState(row) !== 'GRANTED') return null;
-  return row.calendarStatus === 'NEEDS_RECONNECT' ? 'NEEDS_RECONNECT' : 'ON';
 }
 
 export function toMailboxDto(
@@ -138,9 +111,6 @@ export function toMailboxDto(
     inboxSyncedAt: row.syncedAt ? row.syncedAt.toISOString() : null,
     historyImport: lookbackProgress(row, new Date()),
     replySync: replySyncState(row),
-    calendarAccess: calendarAccessState(row),
-    calendarSync: calendarSyncState(row),
-    calendarSyncedAt: row.calendarSyncedAt ? row.calendarSyncedAt.toISOString() : null,
     updatedAt: row.updatedAt.toISOString(),
   };
 }

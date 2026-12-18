@@ -11,6 +11,7 @@ import {
   Switch,
 } from '@intelliflow/ui';
 import { AvailabilityPointer } from './AvailabilityPointer';
+import { GoogleCalendarConnection } from './GoogleCalendarConnection';
 
 export interface CalendarIntegrationSettings {
   primaryCalendarId: string | null;
@@ -46,6 +47,8 @@ export function CalendarIntegrationTab({
       </div>
 
       <div className="space-y-6">
+        <GoogleCalendarConnection />
+
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="primaryCalendarId">Primary Calendar</Label>
           {availableCalendars.length === 0 ? (

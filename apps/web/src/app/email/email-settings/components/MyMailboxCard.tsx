@@ -18,7 +18,6 @@ import { connectionFailureHelp } from './connection-help';
 import { oneClickNotYet, providerByServer } from './mailbox-providers';
 import { SmtpHostingNotice } from './SmtpHostingNotice';
 import { SendFromHint, type HintProvider } from './SendFromHint';
-import { calendarSyncLine } from './calendar-sync-status';
 import { historyImportLine, inboxSyncLine } from './inbox-sync-status';
 import { GoogleAdminTrust, PersonalGmailNotice } from './GoogleAdminTrust';
 import { GoogleCalendarAccess } from './GoogleCalendarAccess';
@@ -63,39 +62,6 @@ export interface MailboxConnectionProps {
   googleClientId?: string | null;
 }
 
-/** Google Calendar line under a healthy mailbox: the reconnect card, or when it last synced. */
-function CalendarSyncSection({
-  mailbox,
-  prefix,
-  gmailAvailable,
-  pending,
-  onConnect,
-}: Readonly<{
-  mailbox: MailboxDto;
-  prefix: string;
-  gmailAvailable: boolean;
-  pending: boolean;
-  onConnect: () => void;
-}>) {
-  // Only the admin-trust card stands in for this one. Personal Gmail has no such card, so it keeps
-  // the reconnect even though its replies cannot be read.
-  if (mailbox.calendarSync === 'NEEDS_RECONNECT' && mailbox.replySync !== 'NEEDS_ADMIN_TRUST') {
-    return (
-      <GoogleCalendarAccess
-        reconnect
-        idPrefix={prefix}
-        onConnect={gmailAvailable ? onConnect : undefined}
-        pending={pending}
-      />
-    );
-  }
-  if (mailbox.calendarSync !== 'ON') return null;
-  return (
-    <p className="text-xs text-muted-foreground" data-testid="calendar-sync-status">
-      {calendarSyncLine(mailbox.calendarSyncedAt)}
-    </p>
-  );
-}
 /** Connection status and actions for one mailbox scope. */
 export function MailboxConnection({
   scope,
@@ -285,25 +251,9 @@ export function MailboxConnection({
       {connected && !broken && mailbox?.replySync === 'UNAVAILABLE_PERSONAL' && (
         <PersonalGmailNotice idPrefix={prefix} />
       )}{' '}
-      {/* The admin-trust card above already covers a domain that blocks reading: it blocks the calendar too. */}
-      {connected &&
-        !broken &&
-        mailbox?.calendarAccess === 'NOT_GRANTED' &&
-        mailbox.replySync !== 'NEEDS_ADMIN_TRUST' && (
-          <GoogleCalendarAccess
-            idPrefix={prefix}
-            onConnect={providersAvailable.GMAIL ? () => void startOAuth('GMAIL') : undefined}
-            pending={oauthStart.isPending}
-          />
-        )}
-      {connected && !broken && mailbox && (
-        <CalendarSyncSection
-          mailbox={mailbox}
-          prefix={prefix}
-          gmailAvailable={providersAvailable.GMAIL}
-          pending={oauthStart.isPending}
-          onConnect={() => void startOAuth('GMAIL')}
-        />
+      {/* INT-02: the calendar is its own connection; this only points to Calendar settings. */}
+      {connected && !broken && scope === 'USER' && mailbox?.kind === 'GMAIL' && (
+        <GoogleCalendarAccess idPrefix={prefix} />
       )}
       {!connected && !editing && <SendFromHint scope={scope} onProvider={setPreferred} />}
       {(!connected || broken) && (
@@ -420,7 +370,11 @@ export function MailboxConnection({
         open={disconnectOpen}
         onOpenChange={setDisconnectOpen}
         title="Disconnect this mailbox?"
-        description={`Its saved password or sign-in is deleted. ${disconnectConsequence}`}
+        description={`Its saved password or sign-in is deleted. ${disconnectConsequence}${
+          mailbox?.kind === 'GMAIL'
+            ? " To remove Aurora's access to the Google account completely, use that account's security settings at Google."
+            : ''
+        }`}
         confirmLabel="Disconnect Mailbox"
         variant="destructive"
         onConfirm={confirmDisconnect}

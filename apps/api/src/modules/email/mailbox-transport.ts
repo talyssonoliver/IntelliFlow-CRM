@@ -118,13 +118,16 @@ export interface TransportMailbox extends SmtpEndpointRow, SmtpAccountRow {
   oauthApiDomain?: string | null;
 }
 
+interface CredentialWriter {
+  updateMany(args: {
+    where: Record<string, unknown>;
+    data: Record<string, unknown>;
+  }): Promise<{ count: number }>;
+}
 interface MailboxWriter {
-  emailMailbox: {
-    updateMany(args: {
-      where: Record<string, unknown>;
-      data: Record<string, unknown>;
-    }): Promise<{ count: number }>;
-  };
+  emailMailbox: CredentialWriter;
+  /** Only needed when the caller passes the 'providerConnection' table. */
+  providerConnection?: CredentialWriter;
 }
 
 /**
@@ -143,6 +146,15 @@ const EXPIRY_MARGIN_MS = 60_000;
 export function __resetAccessTokenCache(): void {
   accessTokens.clear();
 }
+
+/**
+ * Where a credential lives: a mailbox row, or (INT-02) a provider connection (the calendar's own
+ * grant). The token helper is the same for both; only the row it writes back to and the cache key differ.
+ */
+export type CredentialTable = 'emailMailbox' | 'providerConnection';
+
+const cacheKey = (id: string, table: CredentialTable) =>
+  table === 'emailMailbox' ? id : `${table}:${id}`;
 
 function oauthProvider(kind: string): OAuthMailboxProvider {
   return kind === 'MICROSOFT' ? 'MICROSOFT' : 'GMAIL';
@@ -192,9 +204,39 @@ export async function getOAuthAccessToken(
 }
 
 /** Drops a cached access token, so the next request mints a fresh one (a 401 on a token that may just have run out). */
-export function forgetAccessToken(mailboxId: string): void {
-  accessTokens.delete(mailboxId);
+export function forgetAccessToken(id: string, table: CredentialTable = 'emailMailbox'): void {
+  accessTokens.delete(cacheKey(id, table));
 }
+
+/** A cached access token that is still good for this credential version, if there is one. */
+function freshCachedAccess(
+  key: string,
+  mailbox: TransportMailbox,
+  now: Date
+): { accessToken: string; tokenVersion: number } | null {
+  const cached = accessTokens.get(key);
+  const usable =
+    cached &&
+    cached.tokenVersion === mailbox.tokenVersion &&
+    cached.kind === mailbox.kind &&
+    cached.expiresAt - EXPIRY_MARGIN_MS > now.getTime();
+  return usable ? { accessToken: cached.accessToken, tokenVersion: cached.tokenVersion } : null;
+}
+
+/** Refuses early when this process has no client for the kind or the credential holds no token. */
+function assertCanRefresh(mailbox: TransportMailbox, transports: MailboxTransports): string {
+  const hasClient =
+    mailbox.kind === 'ZOHO'
+      ? Boolean(transports.zoho)
+      : Boolean(transports.oauth(oauthProvider(mailbox.kind)));
+  if (!hasClient) throw new MailboxTransportError('CONNECT_FAILED');
+  if (!mailbox.refreshToken) throw new MailboxTransportError('TOKEN_REVOKED');
+  return mailbox.refreshToken;
+}
+
+/** What a withdrawn token marks: a mailbox goes to ERROR, a calendar credential to NEEDS_RECONNECT. */
+const revokedStatus = (table: CredentialTable) =>
+  table === 'emailMailbox' ? 'ERROR' : 'NEEDS_RECONNECT';
 
 /**
  * The access token and the credential version it belongs to: a rotation moves
@@ -205,45 +247,38 @@ export async function getOAuthAccess(
   prisma: MailboxWriter,
   mailbox: TransportMailbox,
   transports: MailboxTransports,
-  now: Date
+  now: Date,
+  table: CredentialTable = 'emailMailbox'
 ): Promise<{ accessToken: string; tokenVersion: number }> {
-  const cached = accessTokens.get(mailbox.id);
-  if (
-    cached &&
-    cached.tokenVersion === mailbox.tokenVersion &&
-    cached.kind === mailbox.kind &&
-    cached.expiresAt - EXPIRY_MARGIN_MS > now.getTime()
-  ) {
-    return { accessToken: cached.accessToken, tokenVersion: cached.tokenVersion };
-  }
+  const key = cacheKey(mailbox.id, table);
+  const cached = freshCachedAccess(key, mailbox, now);
+  if (cached) return cached;
 
-  if (mailbox.kind !== 'ZOHO' && !transports.oauth(oauthProvider(mailbox.kind))) {
-    throw new MailboxTransportError('CONNECT_FAILED');
-  }
-  if (mailbox.kind === 'ZOHO' && !transports.zoho)
-    throw new MailboxTransportError('CONNECT_FAILED');
-  if (!mailbox.refreshToken) throw new MailboxTransportError('TOKEN_REVOKED');
+  const refreshToken = assertCanRefresh(mailbox, transports);
 
   let refreshed;
   try {
-    refreshed = await refreshAccess(mailbox, transports, mailbox.refreshToken, now);
+    refreshed = await refreshAccess(mailbox, transports, refreshToken, now);
   } catch (error) {
     if (error instanceof MailboxTransportError && error.code === 'TOKEN_REVOKED') {
       // Only these credentials: a reconnect meanwhile moved tokenVersion on.
-      await prisma.emailMailbox.updateMany({
+      await (prisma[table] as CredentialWriter).updateMany({
         where: { id: mailbox.id, tenantId: mailbox.tenantId, tokenVersion: mailbox.tokenVersion },
-        data: { status: 'ERROR', lastErrorCode: 'TOKEN_REVOKED' },
+        data: {
+          status: revokedStatus(table),
+          lastErrorCode: 'TOKEN_REVOKED',
+        },
       });
     }
     throw error;
   }
 
   let tokenVersion = mailbox.tokenVersion;
-  if (refreshed.refreshToken !== mailbox.refreshToken) {
+  if (refreshed.refreshToken !== refreshToken) {
     // Rotated (Microsoft): store it only if the credentials did not change
     // meanwhile (rotated elsewhere, reconnected or disconnected).
     requireEncryptionKey();
-    const stored = await prisma.emailMailbox.updateMany({
+    const stored = await (prisma[table] as CredentialWriter).updateMany({
       where: { id: mailbox.id, tenantId: mailbox.tenantId, tokenVersion: mailbox.tokenVersion },
       data: { refreshToken: refreshed.refreshToken, tokenVersion: { increment: 1 } },
     });
@@ -253,7 +288,7 @@ export async function getOAuthAccess(
     if (stored.count !== 1) throw new MailboxTransportError('CONNECT_FAILED');
     tokenVersion += 1;
   }
-  accessTokens.set(mailbox.id, {
+  accessTokens.set(key, {
     accessToken: refreshed.accessToken,
     expiresAt: refreshed.expiresAt.getTime(),
     tokenVersion,

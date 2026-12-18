@@ -68,9 +68,9 @@ describe('schema.prisma — @encrypted annotations', () => {
     expect(n).not.toMatch(/\/\/\/\s*@encrypted[^\n]*\n\s*promptHash/);
   });
 
-  it('contains exactly ten @encrypted annotations total (3 + PG-207 mailbox and OAuth secrets + PG-208 webhook secrets + PG-199 BYOK key)', () => {
+  it('contains exactly twelve @encrypted annotations total (3 + PG-207 mailbox and OAuth secrets + PG-208 webhook secrets + PG-199 BYOK key + INT-01/02 connection token and calendar connect verifier)', () => {
     const matches = schema.match(/\/\/\/\s*@encrypted/gm) ?? [];
-    expect(matches).toHaveLength(10);
+    expect(matches).toHaveLength(12);
   });
 
   it('annotates the PG-207 mailbox and OAuth-state secrets', () => {

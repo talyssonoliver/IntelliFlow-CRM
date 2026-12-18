@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
 import { trpc } from '@/lib/trpc';
 import { toast } from '@intelliflow/ui';
@@ -65,6 +66,8 @@ function normalize(s: LocalSettings): string {
 
 export default function CalendarSettingsContent() {
   const { isLoading: authLoading, isAuthenticated } = useRequireAuth();
+  // Back from the Google sign-in the result message lives in the calendar tab: open that tab.
+  const returningFromGoogle = useSearchParams()?.has('calendar') ?? false;
 
   const settingsQuery = trpc.appointmentSettings.get.useQuery(undefined, {
     enabled: isAuthenticated,
@@ -202,6 +205,7 @@ export default function CalendarSettingsContent() {
       description="Configure default durations, reminders, and calendar integrations."
       breadcrumbs={[{ label: 'Calendar', href: '/calendar' }, { label: 'Settings' }]}
       tabs={tabs}
+      defaultTab={returningFromGoogle ? 'calendar' : undefined}
       onSave={handleSave}
       onReset={handleReset}
       resetDescription={RESET_DESCRIPTION}

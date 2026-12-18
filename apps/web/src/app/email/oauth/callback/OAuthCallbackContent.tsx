@@ -17,6 +17,24 @@ import { oauthProviderKey, oauthReadCheckKey, oauthSendOnlyKey } from '../oauth-
 import { PERSONAL_MAILBOX_NOTICE, parsePersonalRefusal } from '../personal-mailbox';
 
 const SETTINGS_PATH = '/email/email-settings';
+/** INT-02: the calendar's own sign-in returns here too (one redirect address), tagged by its state. */
+// Mirrors CALENDAR_STATE_PREFIX in @intelliflow/validators (not imported: this page stays light). The dot
+// is outside the base64url alphabet of a mailbox state, so none can start with it. States issued before
+// it (`cal_` and 43 characters) are still recognised while in flight: no mailbox state has that length
+// with that start (Gmail states start `gm.` or `rc.`, the others are 43 characters).
+const CALENDAR_STATE_PREFIX = 'cal.';
+const LEGACY_CALENDAR_STATE_PREFIX = 'cal_';
+const LEGACY_CALENDAR_STATE_LENGTH = 47;
+
+function isCalendarState(state: string | null): state is string {
+  if (!state) return false;
+  return (
+    state.startsWith(CALENDAR_STATE_PREFIX) ||
+    (state.startsWith(LEGACY_CALENDAR_STATE_PREFIX) &&
+      state.length === LEGACY_CALENDAR_STATE_LENGTH)
+  );
+}
+const CALENDAR_SETTINGS_PATH = '/calendar/calendar-settings';
 const RETURN_NAME = { GMAIL: 'google', MICROSOFT: 'microsoft', ZOHO: 'zoho' } as const;
 
 type Provider = keyof typeof RETURN_NAME;
@@ -30,11 +48,56 @@ function headingFor(personal: boolean, failure: string | null): string {
   return failure ? 'Mailbox not connected' : 'Connecting your mailbox';
 }
 
+type CalendarComplete = {
+  mutateAsync: (input: { provider: 'GOOGLE'; code: string; state: string }) => Promise<unknown>;
+};
+
+/** INT-02: the calendar's own sign-in returns here; it ends on Calendar settings, never on Email Settings. */
+function finishCalendarSignIn(
+  result: { code: string | null; state: string; error: string | null },
+  router: { replace: (url: string) => void },
+  completeCalendar: CalendarComplete
+): void {
+  const { code, state, error: oauthError } = result;
+  // Only `access_denied` is the user saying no. Any other error from Google (server_error,
+  // temporarily_unavailable, ...) or a return without a code is a failed sign-in, not a cancellation.
+  if (oauthError === 'access_denied') {
+    router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=denied`);
+    return;
+  }
+  if (oauthError || !code) {
+    router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=failed`);
+    return;
+  }
+  completeCalendar
+    .mutateAsync({ provider: 'GOOGLE', code, state })
+    .then(() => router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=connected`))
+    .catch((error: unknown) => {
+      const refused = /MAILBOX_NOT_ALLOWED/.test(String((error as Error)?.message));
+      router.replace(`${CALENDAR_SETTINGS_PATH}?calendar=${refused ? 'not-allowed' : 'failed'}`);
+    });
+}
+
+/** The sign-in was refused: forget what it stored, and name the error Email Settings explains. */
+function refusedSignInError(state: string | null): string {
+  // MVP-011: Google refuses reading for a Workspace domain that does not trust Aurora yet.
+  const google = state && sessionStorage.getItem(oauthProviderKey(state)) === 'GMAIL';
+  const readCheck = state && sessionStorage.getItem(oauthReadCheckKey(state)) === '1';
+  if (state) {
+    sessionStorage.removeItem(oauthReadCheckKey(state));
+    sessionStorage.removeItem(oauthSendOnlyKey(state));
+    sessionStorage.removeItem(oauthProviderKey(state));
+  }
+  if (!google) return 'denied';
+  return readCheck ? 'google-still-blocked' : 'google-denied';
+}
+
 export default function OAuthCallbackContent() {
   const { isLoading: authLoading, isAuthenticated } = useRequireAuth();
   const params = useSearchParams();
   const router = useRouter();
   const complete = trpc.emailMailbox.oauthComplete.useMutation();
+  const completeCalendar = trpc.calendarConnection.oauthComplete.useMutation();
   const restart = trpc.emailMailbox.oauthStart.useMutation();
   // A personal mailbox was signed in: ask once, then sign in again with the confirmation given.
   const [personal, setPersonal] = useState<{
@@ -52,18 +115,12 @@ export default function OAuthCallbackContent() {
 
     const code = params.get('code');
     const state = params.get('state');
+    if (isCalendarState(state)) {
+      finishCalendarSignIn({ code, state, error: params.get('error') }, router, completeCalendar);
+      return;
+    }
     if (params.get('error')) {
-      // MVP-011: Google refuses reading for a Workspace domain that does not trust Aurora yet.
-      const google = state && sessionStorage.getItem(oauthProviderKey(state)) === 'GMAIL';
-      const readCheck = state && sessionStorage.getItem(oauthReadCheckKey(state)) === '1';
-      if (state) {
-        sessionStorage.removeItem(oauthReadCheckKey(state));
-        sessionStorage.removeItem(oauthSendOnlyKey(state));
-        sessionStorage.removeItem(oauthProviderKey(state));
-      }
-      let error = 'denied';
-      if (google) error = readCheck ? 'google-still-blocked' : 'google-denied';
-      router.replace(`${SETTINGS_PATH}?error=${error}`);
+      router.replace(`${SETTINGS_PATH}?error=${refusedSignInError(state)}`);
       return;
     }
     if (!code || !state) {
@@ -103,7 +160,7 @@ export default function OAuthCallbackContent() {
             : 'The mailbox could not be connected. The sign-in may have expired or already been used.'
         );
       });
-  }, [authLoading, isAuthenticated, params, router, complete]);
+  }, [authLoading, isAuthenticated, params, router, complete, completeCalendar]);
 
   const continueWithPersonal = async () => {
     if (!personal) return;

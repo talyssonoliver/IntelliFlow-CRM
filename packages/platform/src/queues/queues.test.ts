@@ -189,6 +189,7 @@ describe('Queue Configuration', () => {
       expect(QUEUE_NAMES.AI_ENRICHMENT).toBe('ai-enrichment');
       expect(QUEUE_NAMES.AI_ENTITY_INSIGHT).toBe('ai-entity-insight');
       expect(QUEUE_NAMES.AI_REPLY_DRAFT).toBe('ai-reply-draft');
+      expect(QUEUE_NAMES.AI_ENQUIRY_TRIAGE).toBe('ai-enquiry-triage');
       expect(QUEUE_NAMES.AI_ACCOUNT_SCORING).toBe('ai-account-scoring');
       expect(QUEUE_NAMES.AI_TAG_SUGGESTION).toBe('ai-tag-suggestion');
       expect(QUEUE_NAMES.AI_ENTITY_INSIGHT).not.toBe(QUEUE_NAMES.AI_INSIGHTS);

@@ -56,11 +56,13 @@ import { zepBudgetRouter } from './modules/zep/zep-budget.router';
 import { intelligenceRouter } from './modules/intelligence/intelligence.router';
 import { inboundEmailRouter } from './modules/email/inbound.router';
 import { emailMailboxRouter } from './modules/email/email-mailbox.router';
+import { calendarConnectionRouter } from './modules/calendar/calendar-connection.router';
 import { emailProviderHintRouter } from './modules/email/email-provider-hint.router';
 import { emailSettingsRouter } from './modules/email/email-settings.router';
 import { emailSignaturesRouter } from './modules/email/email-signatures.router';
 import { emailAttachmentsRouter } from './modules/email/email-attachments.router';
 import { emailLogRouter } from './modules/email/email-log.router';
+import { emailTriageRouter } from './modules/email/email-triage.router';
 import { autoResponseRouter } from './modules/autoresponse';
 import { aiMonitoringRouter } from './modules/ai-monitoring/ai-monitoring.router';
 import { aiReviewRouter } from './modules/ai-review/ai-review.router';
@@ -223,6 +225,7 @@ export const appRouter = createTRPCRouter({
   email: inboundEmailRouter,
   // PG-207 (ADR-085): user mailboxes, email settings, signatures, attachments
   emailMailbox: emailMailboxRouter,
+  calendarConnection: calendarConnectionRouter,
   // MVP-001: which provider runs an address's mail (MX), for the connect screen
   emailProviderHint: emailProviderHintRouter,
   emailSettings: emailSettingsRouter,
@@ -230,6 +233,8 @@ export const appRouter = createTRPCRouter({
   emailAttachments: emailAttachmentsRouter,
   // #1177: one-click "Log to contact" for mail sent from the CRM
   emailLog: emailLogRouter,
+  // IFC-333: what the AI read of inbound mail from unknown senders, and a person's overrule
+  emailTriage: emailTriageRouter,
 
   // Webhook Infrastructure (IFC-144)
   webhooks: webhooksRouter,

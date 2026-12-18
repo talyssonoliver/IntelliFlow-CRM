@@ -39,6 +39,16 @@ export const GMAIL_SEND_ONLY_SCOPES = [
 export const GOOGLE_CALENDAR_EVENTS_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 
 /**
+ * INT-02: what "Connect Google Calendar" asks for: who the user is, and their calendar events. Nothing
+ * of their mail, so a user of any mail provider can connect it.
+ */
+export const GOOGLE_CALENDAR_ONLY_SCOPES = [
+  'openid',
+  'email',
+  GOOGLE_CALENDAR_EVENTS_SCOPE,
+] as const;
+
+/**
  * MVP-011: send, and read for the inbox sync (Workspace admin-trusted apps need no assessment).
  * MVP-013: and the calendar events scope.
  */
@@ -210,6 +220,7 @@ export class OAuthMailboxClient {
 
   /**
    * `sendOnly` (Gmail): ask for sending only, after a domain refused the read permission.
+   * `calendarOnly` (Gmail, INT-02): ask for identity and calendar events only, for the calendar connection.
    * `readCheck` (Gmail): ask only for the read and calendar permissions and keep what the account
    * already granted (include_granted_scopes), to re-test once the domain's admin trusted Aurora.
    */
@@ -217,14 +228,17 @@ export class OAuthMailboxClient {
     state: string;
     codeChallenge: string;
     sendOnly?: boolean;
+    calendarOnly?: boolean;
     readCheck?: boolean;
     /** With `readCheck`: the connected address, so Google offers that account. */
     loginHint?: string;
   }): string {
-    const readCheck = this.provider === 'GMAIL' && args.readCheck === true && !args.sendOnly;
-    let scopes = this.scopes;
-    if (this.provider === 'GMAIL' && args.sendOnly) scopes = GMAIL_SEND_ONLY_SCOPES;
-    if (readCheck) scopes = GMAIL_READ_CHECK_SCOPES;
+    const readCheck =
+      this.provider === 'GMAIL' && args.readCheck === true && !args.sendOnly && !args.calendarOnly;
+    let scopes: readonly string[] = this.scopes;
+    if (this.provider === 'GMAIL' && args.calendarOnly) scopes = GOOGLE_CALENDAR_ONLY_SCOPES;
+    else if (this.provider === 'GMAIL' && args.sendOnly) scopes = GMAIL_SEND_ONLY_SCOPES;
+    else if (readCheck) scopes = GMAIL_READ_CHECK_SCOPES;
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,

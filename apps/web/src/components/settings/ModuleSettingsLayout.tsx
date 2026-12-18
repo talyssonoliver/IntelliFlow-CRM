@@ -32,6 +32,8 @@ export interface ModuleSettingsLayoutProps {
   description: string;
   breadcrumbs: ModuleSettingsBreadcrumb[];
   tabs: ModuleSettingsTab[];
+  /** The tab shown first (a tab `value`); the first tab when absent or unknown. */
+  defaultTab?: string;
   onSave: () => Promise<void>;
   onReset: () => Promise<void>;
   /** Reset confirmation text; say what is kept when the reset is partial. */
@@ -49,6 +51,7 @@ export function ModuleSettingsLayout({
   description,
   breadcrumbs,
   tabs,
+  defaultTab,
   onSave,
   onReset,
   resetDescription = DEFAULT_RESET_DESCRIPTION,
@@ -89,7 +92,11 @@ export function ModuleSettingsLayout({
         {/* Tabs — 2/3 width */}
         <div className="lg:col-span-2">
           {tabs.length > 0 && (
-            <Tabs defaultValue={tabs[0].value}>
+            <Tabs
+              defaultValue={
+                tabs.some((tab) => tab.value === defaultTab) ? defaultTab : tabs[0].value
+              }
+            >
               <TabsList>
                 {tabs.map((tab) => (
                   <TabsTrigger key={tab.value} value={tab.value}>

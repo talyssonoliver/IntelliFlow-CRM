@@ -19,7 +19,11 @@ vi.mock('../../email/mailbox-transport', () => ({
 }));
 import { runCalendarSync } from '../google-calendar-sync';
 import { eventIdFor, pushChanges } from '../google-calendar-push';
-import { CalendarEventNotFoundError, CalendarRateLimitError } from '@intelliflow/application';
+import {
+  CalendarEventNotFoundError,
+  CalendarRateLimitError,
+  CalendarSyncError,
+} from '@intelliflow/application';
 import { newReport } from '../google-calendar-links';
 import { Result } from '@intelliflow/domain';
 import {
@@ -30,7 +34,7 @@ import {
   TENANT,
   appointmentRow,
   createSyncHarness,
-  mailboxRow,
+  connectionRow,
   p2002,
   refusal,
 } from './google-calendar-harness';
@@ -55,7 +59,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
 
     const report = await runCalendarSync(sync);
 
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     expect(report.pushedCreated).toBe(1);
     expect(h.google.log).toContain(`createEvent:${id}`);
     expect(h.google.events.get(id)).toMatchObject({ title: 'Site visit', location: 'Yard' });
@@ -68,10 +72,10 @@ describe('Aurora to Google: an appointment becomes an event', () => {
   });
 
   it('uses an id Google accepts: 5 to 1024 characters of 0-9 and a-v', () => {
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     expect(id).toMatch(/^[0-9a-v]{5,1024}$/);
-    expect(eventIdFor('mbx-1', 'appt-1')).toBe(id);
-    expect(eventIdFor('mbx-2', 'appt-1')).not.toBe(id);
+    expect(eventIdFor('cc-1', 'appt-1')).toBe(id);
+    expect(eventIdFor('cc-2', 'appt-1')).not.toBe(id);
   });
 
   it('makes no second event on a re-run, and does not take its own event back as a new one', async () => {
@@ -87,7 +91,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
   });
 
   it('finds its own event when the answer to an earlier create was lost', async () => {
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     const sync = h.setup({
       appointment: [appointmentRow()],
       // The link was written first, so the lost answer left it pending.
@@ -95,7 +99,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
         {
           id: 'link-1',
           tenantId: TENANT,
-          mailboxId: 'mbx-1',
+          calendarConnectionId: 'cc-1',
           appointmentId: 'appt-1',
           googleEventId: id,
           origin: 'AURORA',
@@ -145,7 +149,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
 
     await runCalendarSync(sync);
 
-    expect(during).toMatchObject({ pending: true, googleEventId: eventIdFor('mbx-1', 'appt-1') });
+    expect(during).toMatchObject({ pending: true, googleEventId: eventIdFor('cc-1', 'appt-1') });
     expect(h.links()[0]).toMatchObject({ pending: false, pushAttempts: 0 });
   });
 
@@ -161,6 +165,28 @@ describe('Aurora to Google: an appointment becomes an event', () => {
     await h.nextRound(sync);
     expect(h.links()[0]).toMatchObject({ pending: false, pushAttempts: 0, nextPushAt: null });
     expect(h.google.events.size).toBe(1);
+  });
+
+  it('hands the gateway an ownership check for every write, and an abandoned write is a lost round, not a failure', async () => {
+    const sync = h.setup({ appointment: [appointmentRow()] });
+    const seen: unknown[] = [];
+    const create = h.google.createEvent.bind(h.google);
+    h.google.createEvent = async (...args: Parameters<typeof create>) => {
+      seen.push(args[3]?.guard);
+      // What the adapter answers when the guard said no before a retry (the connection changed hands).
+      return Result.fail(
+        Object.assign(new CalendarSyncError('google', 'abandoned'), {
+          code: 'CALENDAR_WRITE_ABANDONED',
+        })
+      );
+    };
+
+    const report = await runCalendarSync(sync);
+
+    expect(typeof seen[0]).toBe('function');
+    expect(report).toMatchObject({ failures: 0, itemFailures: 0, mailboxesSynced: 0 });
+    // Nothing recorded against the link: the new owner decides what happens to it.
+    expect(h.links()[0]).toMatchObject({ pending: true, pushAttempts: 0 });
   });
 
   it('does not let refused items hold up the ones behind them', async () => {
@@ -201,7 +227,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
       );
       // Each failure moves its next attempt on: now make it due again.
       h.links()[0].nextPushAt = null;
-      h.mailbox().calendarNextSyncAt = null;
+      h.connection().nextSyncAt = null;
     }
 
     expect(calls).toBe(14);
@@ -215,7 +241,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
     const links = cancelled.map((a, n) => ({
       id: `link-${String(n).padStart(2, '0')}`,
       tenantId: TENANT,
-      mailboxId: 'mbx-1',
+      calendarConnectionId: 'cc-1',
       appointmentId: a.id,
       googleEventId: `ev-${n}`,
       origin: 'AURORA',
@@ -241,7 +267,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
 
   it('cancels the appointment when the create finds its event already deleted in Google', async () => {
     const sync = h.setup({ appointment: [appointmentRow()] });
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     h.google.put(id);
     h.google.remove(id);
 
@@ -271,7 +297,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
 
   it('does not bring back an event the user deleted in Google after a create whose answer was lost', async () => {
     const sync = h.setup({ appointment: [appointmentRow()] });
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     h.google.put(id);
     h.google.remove(id);
 
@@ -289,7 +315,7 @@ describe('Aurora to Google: an appointment becomes an event', () => {
         {
           id: 'link-1',
           tenantId: TENANT,
-          mailboxId: 'mbx-1',
+          calendarConnectionId: 'cc-1',
           appointmentId: 'appt-1',
           googleEventId: 'ev-pending',
           origin: 'AURORA',
@@ -360,7 +386,7 @@ describe('Aurora to Google: an appointment changes or goes', () => {
     const report = await h.nextRound(sync);
     const again = await h.nextRound(sync);
 
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     expect(report.pushedUpdated).toBe(1);
     expect(h.google.events.get(id)?.title).toBe('Site visit (moved)');
     expect(again.pushedUpdated).toBe(0);
@@ -375,7 +401,7 @@ describe('Aurora to Google: an appointment changes or goes', () => {
     h.appointments()[0].status = 'SCHEDULED';
     const again = await h.nextRound(sync);
 
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     expect(report.pushedDeleted).toBe(1);
     expect(h.google.events.get(id)?.status).toBe('cancelled');
     expect(h.links()[0].remoteCancelledAt).not.toBeNull();
@@ -391,7 +417,7 @@ describe('Aurora to Google: an appointment changes or goes', () => {
 
     expect(report.pushedDeleted).toBe(1);
     expect(h.links()).toHaveLength(0);
-    expect(h.google.events.get(eventIdFor('mbx-1', 'appt-1'))?.status).toBe('cancelled');
+    expect(h.google.events.get(eventIdFor('cc-1', 'appt-1'))?.status).toBe('cancelled');
   });
 
   it('leaves the appointment alone when Google no longer has the event, and tries again only after a change', async () => {
@@ -635,7 +661,7 @@ describe('Aurora to Google: review cases', () => {
     const report = await h.nextRound(sync);
 
     expect(report.pushedDeleted).toBe(1);
-    expect(h.google.events.get(eventIdFor('mbx-1', 'appt-1'))?.status).toBe('cancelled');
+    expect(h.google.events.get(eventIdFor('cc-1', 'appt-1'))?.status).toBe('cancelled');
     expect(h.links()[0].remoteCancelledAt).not.toBeNull();
   });
 
@@ -657,7 +683,7 @@ describe('Aurora to Google: review cases', () => {
     const report = await h.nextRound(sync);
 
     expect(report.pushedUpdated).toBe(1);
-    expect(h.google.events.get(eventIdFor('mbx-1', 'appt-1'))?.title).toBe('Second edit');
+    expect(h.google.events.get(eventIdFor('cc-1', 'appt-1'))?.title).toBe('Second edit');
   });
 
   it('does not patch while the pull has not finished, and does once it has', async () => {
@@ -670,7 +696,8 @@ describe('Aurora to Google: review cases', () => {
       prisma: sync.prisma,
       gateway: h.google,
       tokens: {},
-      mailbox: { id: 'mbx-1', tenantId: TENANT, userId: 'user-1', account: DEFAULT_ACCOUNT },
+      generation: 0,
+      connection: { id: 'cc-1', tenantId: TENANT, userId: 'user-1', account: DEFAULT_ACCOUNT },
       now: new Date(NOW.getTime() + 10 * 60_000),
       hasTime: () => true,
       report: newReport(),
@@ -689,9 +716,9 @@ describe('Aurora to Google: review cases', () => {
     const pendingLink = (localSyncedAt: Date | null) => ({
       id: 'link-1',
       tenantId: TENANT,
-      mailboxId: 'mbx-1',
+      calendarConnectionId: 'cc-1',
       appointmentId: 'appt-1',
-      googleEventId: eventIdFor('mbx-1', 'appt-1'),
+      googleEventId: eventIdFor('cc-1', 'appt-1'),
       origin: 'AURORA',
       pending: true,
       pushAttempts: 0,
@@ -708,7 +735,7 @@ describe('Aurora to Google: review cases', () => {
         appointment: [appointmentRow({ title: 'Aurora title', updatedAt: sent })],
         calendarEventLink: [pendingLink(sent)],
       });
-      h.google.put(eventIdFor('mbx-1', 'appt-1'), { title: 'Edited in Google' });
+      h.google.put(eventIdFor('cc-1', 'appt-1'), { title: 'Edited in Google' });
 
       await runCalendarSync(sync);
 
@@ -721,7 +748,7 @@ describe('Aurora to Google: review cases', () => {
         appointment: [appointmentRow({ title: 'Edited here meanwhile' })],
         calendarEventLink: [pendingLink(new Date('2026-11-18T08:00:00.000Z'))],
       });
-      const id = eventIdFor('mbx-1', 'appt-1');
+      const id = eventIdFor('cc-1', 'appt-1');
       // Google's copy is older than the edit made here: Aurora's is the newer.
       h.google.now = new Date('2026-11-19T07:00:00.000Z');
       h.google.put(id, { title: 'What the first create sent' });
@@ -743,14 +770,14 @@ describe('Aurora to Google: review cases', () => {
     ],
     ['became recurring', { recurrence: { frequency: 'WEEKLY', interval: 1 } }],
   ])('retires a pending link whose appointment %s, taking its event down', async (_name, over) => {
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     const sync = h.setup({
       appointment: [appointmentRow(over)],
       calendarEventLink: [
         {
           id: 'link-1',
           tenantId: TENANT,
-          mailboxId: 'mbx-1',
+          calendarConnectionId: 'cc-1',
           appointmentId: 'appt-1',
           googleEventId: id,
           origin: 'AURORA',
@@ -773,14 +800,14 @@ describe('Aurora to Google: review cases', () => {
     expect(h.google.events.get(id)?.status).toBe('cancelled');
   });
   it('marks a recovered event that was made private in Google, and never writes to it again', async () => {
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     const sync = h.setup({
       appointment: [appointmentRow({ title: 'Aurora title' })],
       calendarEventLink: [
         {
           id: 'link-1',
           tenantId: TENANT,
-          mailboxId: 'mbx-1',
+          calendarConnectionId: 'cc-1',
           appointmentId: 'appt-1',
           googleEventId: id,
           origin: 'AURORA',
@@ -812,9 +839,9 @@ describe('Aurora to Google: review cases', () => {
         {
           id: 'link-1',
           tenantId: TENANT,
-          mailboxId: 'mbx-1',
+          calendarConnectionId: 'cc-1',
           appointmentId: 'appt-1',
-          googleEventId: eventIdFor('mbx-1', 'appt-1'),
+          googleEventId: eventIdFor('cc-1', 'appt-1'),
           origin: 'AURORA',
           pending: true,
           pushAttempts: 0,
@@ -830,7 +857,7 @@ describe('Aurora to Google: review cases', () => {
     it('adopts Google’s edit when it was made well after the one here', async () => {
       const sync = h.setup(seed(new Date('2026-11-19T08:00:00.000Z')));
       h.google.now = new Date('2026-11-19T10:00:00.000Z');
-      h.google.put(eventIdFor('mbx-1', 'appt-1'), { title: 'Edited in Google later' });
+      h.google.put(eventIdFor('cc-1', 'appt-1'), { title: 'Edited in Google later' });
 
       await runCalendarSync(sync);
 
@@ -840,17 +867,17 @@ describe('Aurora to Google: review cases', () => {
     it('keeps Aurora’s edit when Google’s change is within a minute of it (a commit still in flight)', async () => {
       const sync = h.setup(seed(new Date('2026-11-19T08:00:00.000Z')));
       h.google.now = new Date('2026-11-19T08:00:20.000Z');
-      h.google.put(eventIdFor('mbx-1', 'appt-1'), { title: 'What the create committed' });
+      h.google.put(eventIdFor('cc-1', 'appt-1'), { title: 'What the create committed' });
 
       await runCalendarSync(sync);
 
       expect(h.appointments()[0].title).toBe('Edited here');
-      expect(h.google.events.get(eventIdFor('mbx-1', 'appt-1'))?.title).toBe('Edited here');
+      expect(h.google.events.get(eventIdFor('cc-1', 'appt-1'))?.title).toBe('Edited here');
     });
   });
 
   it('creates a pending event as soon as its appointment is edited, without waiting out the backoff', async () => {
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     const sync = h.setup({
       appointment: [
         appointmentRow({ title: 'Fixed', updatedAt: new Date('2026-11-19T12:00:00.000Z') }),
@@ -859,7 +886,7 @@ describe('Aurora to Google: review cases', () => {
         {
           id: 'link-1',
           tenantId: TENANT,
-          mailboxId: 'mbx-1',
+          calendarConnectionId: 'cc-1',
           appointmentId: 'appt-1',
           googleEventId: id,
           origin: 'AURORA',
@@ -891,14 +918,14 @@ describe('Aurora to Google: review cases', () => {
     expect(h.google.events.size).toBe(0);
   });
   it('does not copy a private event’s content into the appointment when a create finds it changed', async () => {
-    const id = eventIdFor('mbx-1', 'appt-1');
+    const id = eventIdFor('cc-1', 'appt-1');
     const sync = h.setup({
       appointment: [appointmentRow({ title: 'Aurora title' })],
       calendarEventLink: [
         {
           id: 'link-1',
           tenantId: TENANT,
-          mailboxId: 'mbx-1',
+          calendarConnectionId: 'cc-1',
           appointmentId: 'appt-1',
           googleEventId: id,
           origin: 'AURORA',
@@ -931,7 +958,8 @@ describe('Aurora to Google: review cases', () => {
         prisma: sync.prisma,
         gateway: h.google,
         tokens: {},
-        mailbox: { id: 'mbx-1', tenantId: TENANT, userId: 'user-1', account: DEFAULT_ACCOUNT },
+        generation: 0,
+        connection: { id: 'cc-1', tenantId: TENANT, userId: 'user-1', account: DEFAULT_ACCOUNT },
         now: new Date(NOW.getTime() + 10 * 60_000),
         hasTime: () => true,
         report: newReport(),
@@ -942,7 +970,7 @@ describe('Aurora to Google: review cases', () => {
 
     it('is not overwritten: Google’s newer edit is adopted into the appointment', async () => {
       const sync = await settled();
-      const id = eventIdFor('mbx-1', 'appt-1');
+      const id = eventIdFor('cc-1', 'appt-1');
       Object.assign(h.appointments()[0], {
         title: 'Aurora edit',
         updatedAt: new Date(NOW.getTime() + 60_000),
@@ -959,7 +987,7 @@ describe('Aurora to Google: review cases', () => {
 
     it('is sent over again with the fresh etag when Aurora’s edit is the newer', async () => {
       const sync = await settled();
-      const id = eventIdFor('mbx-1', 'appt-1');
+      const id = eventIdFor('cc-1', 'appt-1');
       Object.assign(h.appointments()[0], {
         title: 'Aurora edit',
         updatedAt: new Date(NOW.getTime() + 3_600_000),
@@ -980,10 +1008,8 @@ describe('Aurora to Google: review cases', () => {
     const report = await runCalendarSync(sync);
 
     expect(report.failures).toBe(1);
-    expect(h.mailbox().calendarSyncToken).not.toBeNull();
-    expect(h.mailbox().calendarNextSyncAt.getTime()).toBeGreaterThanOrEqual(
-      NOW.getTime() + 3600_000
-    );
+    expect(h.connection().syncToken).not.toBeNull();
+    expect(h.connection().nextSyncAt.getTime()).toBeGreaterThanOrEqual(NOW.getTime() + 3600_000);
     // A rate limit is not the item's failure.
     expect(h.links()[0].pushAttempts).toBe(0);
   });
@@ -991,9 +1017,9 @@ describe('Aurora to Google: review cases', () => {
 describe('two tenants', () => {
   it('keeps each tenant’s events and appointments to itself, even with the same event id', async () => {
     const sync = h.setup({
-      emailMailbox: [
-        mailboxRow(),
-        mailboxRow({ id: 'mbx-2', tenantId: OTHER_TENANT, userId: 'user-9' }),
+      calendarConnection: [
+        connectionRow(),
+        connectionRow({ id: 'cc-2', tenantId: OTHER_TENANT, userId: 'user-9' }),
       ],
       appointment: [
         appointmentRow({ id: 'a-1' }),
@@ -1001,9 +1027,9 @@ describe('two tenants', () => {
       ],
     });
     // Each user has their own Google calendar; both hold an event with the same id.
-    const calendars: Record<string, FakeGoogle> = { 'mbx-1': h.google, 'mbx-2': new FakeGoogle() };
+    const calendars: Record<string, FakeGoogle> = { 'cc-1': h.google, 'cc-2': new FakeGoogle() };
     h.google.put('shared-event', { title: 'Shared' });
-    calendars['mbx-2'].put('shared-event', { title: 'Shared' });
+    calendars['cc-2'].put('shared-event', { title: 'Shared' });
     sync.gatewayFor = (mailbox) => calendars[mailbox.id];
 
     await runCalendarSync(sync);

@@ -107,6 +107,7 @@ export type ResourceType =
   | 'dsar_request' // PG-203 audit trail (data subject requests; adminTenantProcedure gates them)
   // PG-207 audit trail (ids, field names and counts only — never addresses or secrets)
   | 'email_mailbox'
+  | 'calendar_connection' // INT-02 audit trail (ids only)
   | 'email_settings'
   | 'email_signature'
   | 'email_suppression'

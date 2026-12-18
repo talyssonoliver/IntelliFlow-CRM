@@ -10,6 +10,7 @@ vi.mock('../../utils/logger.js', () => ({
 
 import {
   _resetPendingSpend,
+  billedSpendUsd,
   MonthlyBudgetExceededError,
   assertWithinMonthlyBudget,
   isMonthlyBudgetExceeded,
@@ -208,5 +209,40 @@ describe('monthly AI budget', () => {
     setMonthlyBudgetStore({ ...store, incrby: async () => Promise.reject(new Error('down')) });
     await expect(recordMonthlySpend(HAIKU, 1000, 1000, NOV)).resolves.toBeUndefined();
     expect(logError).toHaveBeenCalled();
+  });
+});
+
+describe('billedSpendUsd (process-local)', () => {
+  beforeEach(() => _resetPendingSpend());
+
+  it('counts only what this process billed, not what other workers added to the shared total', async () => {
+    const shared = memoryStore();
+    shared.values.set(monthlyBudgetKey(NOV), 5_000_000);
+    setMonthlyBudgetStore(shared);
+    expect(billedSpendUsd()).toBe(0);
+    await recordMonthlySpend(HAIKU, 0, Math.round((0.01 / 0.5) * 1_000_000), NOV);
+    // another worker spends while this one runs
+    shared.values.set(
+      monthlyBudgetKey(NOV),
+      (shared.values.get(monthlyBudgetKey(NOV)) ?? 0) + 200_000
+    );
+    expect(billedSpendUsd()).toBeCloseTo(0.01, 6);
+  });
+
+  it('keeps counting spend that could not be written to the store, and ignores free calls', async () => {
+    setMonthlyBudgetStore(null);
+    await recordMonthlySpend(HAIKU, 0, 1_000_000, NOV);
+    await recordMonthlySpend(FREE, 9_000_000, 9_000_000, NOV);
+    expect(billedSpendUsd()).toBeGreaterThan(0);
+    const once = billedSpendUsd();
+    await recordMonthlySpend(FREE, 9_000_000, 9_000_000, NOV);
+    expect(billedSpendUsd()).toBe(once);
+  });
+
+  it('is reset with the test reset', async () => {
+    setMonthlyBudgetStore(memoryStore());
+    await recordMonthlySpend(HAIKU, 0, 1_000_000, NOV);
+    _resetPendingSpend();
+    expect(billedSpendUsd()).toBe(0);
   });
 });

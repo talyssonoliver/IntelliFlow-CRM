@@ -132,19 +132,6 @@ export interface MailboxDto extends SmtpEndpointDto, SmtpAccountDto {
    * does not read yet (there is no admin to ask).
    */
   replySync?: 'ON' | 'NEEDS_RECONNECT' | 'NEEDS_ADMIN_TRUST' | 'UNAVAILABLE_PERSONAL' | null;
-  /**
-   * MVP-013: whether the connected Google account let Aurora use its calendar (GRANTED), or the user
-   * left that permission unticked or connected before it was asked for (NOT_GRANTED); null for a
-   * mailbox that has no calendar (company mailbox, other providers).
-   */
-  calendarAccess?: 'GRANTED' | 'NOT_GRANTED' | null;
-  /**
-   * MVP-013: the calendar sync of a mailbox that has the permission: ON, or NEEDS_RECONNECT when Google
-   * refused its access (the user withdrew it); null when there is no calendar.
-   */
-  calendarSync?: 'ON' | 'NEEDS_RECONNECT' | null;
-  /** When the calendar sync last finished a round (ISO); null before the first. */
-  calendarSyncedAt?: string | null;
   updatedAt: string;
 }
 

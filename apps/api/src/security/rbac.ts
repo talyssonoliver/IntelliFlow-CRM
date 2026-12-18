@@ -57,6 +57,7 @@ const DEFAULT_PERMISSIONS: Record<RoleName, Record<ResourceType, PermissionActio
     event_type: ['read', 'write', 'delete', 'manage', 'admin'], // PG-203
     dsar_request: ['read', 'write', 'export', 'manage', 'admin'], // PG-203 (ADMIN only)
     email_mailbox: ['read', 'write', 'delete', 'manage', 'admin'], // PG-207: own + company mailbox
+    calendar_connection: ['read', 'write', 'delete', 'manage', 'admin'], // INT-02: own calendar connection
     email_settings: ['read', 'write', 'manage', 'admin'],
     email_signature: ['read', 'write', 'delete', 'manage', 'admin'],
     email_suppression: ['read', 'write', 'delete', 'manage', 'admin'],
@@ -81,6 +82,7 @@ const DEFAULT_PERMISSIONS: Record<RoleName, Record<ResourceType, PermissionActio
     event_type: ['read', 'write', 'delete', 'manage'], // PG-203: managers edit event types
     dsar_request: [], // PG-203: data requests are ADMIN only
     email_mailbox: ['read', 'write', 'delete', 'manage'], // PG-207: EMAIL_SETTINGS_ADMIN_ROLES
+    calendar_connection: ['read', 'write', 'delete', 'manage'], // INT-02: own calendar connection
     email_settings: ['read', 'write', 'manage'],
     email_signature: ['read', 'write', 'delete', 'manage'],
     email_suppression: ['read', 'write', 'delete', 'manage'],
@@ -105,6 +107,7 @@ const DEFAULT_PERMISSIONS: Record<RoleName, Record<ResourceType, PermissionActio
     event_type: ['read'], // PG-203
     dsar_request: [], // PG-203: data requests are ADMIN only
     email_mailbox: ['read', 'write', 'delete'], // PG-207: own mailbox only
+    calendar_connection: ['read', 'write', 'delete'], // INT-02: own calendar connection
     email_settings: ['read'],
     email_signature: ['read', 'write', 'delete'], // own signatures only
     email_suppression: [],
@@ -129,6 +132,7 @@ const DEFAULT_PERMISSIONS: Record<RoleName, Record<ResourceType, PermissionActio
     event_type: ['read'], // PG-203
     dsar_request: [], // PG-203: data requests are ADMIN only
     email_mailbox: ['read', 'write', 'delete'], // PG-207: own mailbox only
+    calendar_connection: ['read', 'write', 'delete'], // INT-02: own calendar connection
     email_settings: ['read'],
     email_signature: ['read', 'write', 'delete'], // own signatures only
     email_suppression: [],
@@ -153,6 +157,7 @@ const DEFAULT_PERMISSIONS: Record<RoleName, Record<ResourceType, PermissionActio
     event_type: ['read'], // PG-203
     dsar_request: [], // PG-203: data requests are ADMIN only
     email_mailbox: ['read', 'write', 'delete'], // PG-207: own mailbox only
+    calendar_connection: ['read', 'write', 'delete'], // INT-02: own calendar connection
     email_settings: ['read'],
     email_signature: ['read', 'write', 'delete'], // own signatures only
     email_suppression: [],

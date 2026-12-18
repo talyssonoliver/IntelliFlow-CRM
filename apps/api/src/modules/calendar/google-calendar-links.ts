@@ -33,15 +33,20 @@ export interface CalendarGateway {
     tokens: OAuthTokens,
     appointment: CalendarAppointmentLike,
     idempotencyKey: string,
-    options?: { eventId?: string }
+    options?: { eventId?: string; guard?: () => Promise<boolean> }
   ): Promise<Result<ExternalCalendarEvent, DomainError>>;
   patchEvent(
     tokens: OAuthTokens,
     eventId: string,
     appointment: CalendarAppointmentLike,
-    etag?: string
+    etag?: string,
+    guard?: () => Promise<boolean>
   ): Promise<Result<ExternalCalendarEvent, DomainError>>;
-  deleteEvent(tokens: OAuthTokens, eventId: string): Promise<Result<void, DomainError>>;
+  deleteEvent(
+    tokens: OAuthTokens,
+    eventId: string,
+    guard?: () => Promise<boolean>
+  ): Promise<Result<void, DomainError>>;
   /** One event by id; null when Google has no such event (deleted). */
   getEvent(
     tokens: OAuthTokens,
@@ -85,20 +90,26 @@ export function newReport(): CalendarSyncReport {
   };
 }
 
-/** The mailbox a round runs for: always a tenant's own user, so every query below carries all three. */
-export interface SyncMailbox {
+/** The calendar connection a round runs for: always a tenant's own user, so every query below carries all three. */
+export interface SyncConnection {
   id: string;
   tenantId: string;
   userId: string;
-  /** The Google account the mailbox is connected to (its address); the sync's state remembers it. */
+  /** The Google account the connection is for (Google's account id); the sync's state remembers it. */
   account: string;
 }
 
 export interface SyncContext {
   prisma: any;
+  /**
+   * The connection's ownership number as it was when the round claimed it. Every write the round makes
+   * (appointments, links, the cursor) happens only while the number is still this one (`fenced`), and
+   * every call to Google is preceded by a check (`stillOwned`).
+   */
+  generation: number;
   gateway: CalendarGateway;
   tokens: OAuthTokens;
-  mailbox: SyncMailbox;
+  connection: SyncConnection;
   /** When the round started. */
   now: Date;
   /** False once the round's time budget is spent: no new item is started. */
@@ -110,9 +121,73 @@ export interface SyncContext {
   rememberState?: (state: string) => void;
 }
 
+/**
+ * The connection changed hands (connect, reconnect, disconnect or account switch) after the round
+ * claimed it. Not a failure: the round stops with no further writes, and the new owner starts its own.
+ */
+export class SyncOwnershipLost extends Error {
+  constructor() {
+    super('calendar connection generation moved on: the round no longer owns it');
+    this.name = 'SyncOwnershipLost';
+  }
+}
+
+/**
+ * A cheap read before a call to Google: throws SyncOwnershipLost when the generation moved on. A check
+ * only; what a call returns is written through `fenced`, which decides.
+ */
+export async function stillOwned(ctx: SyncContext): Promise<void> {
+  const { id, tenantId } = ctx.connection;
+  const row = await ctx.prisma.calendarConnection.findFirst({
+    where: { id, tenantId, generation: ctx.generation },
+    select: { id: true },
+  });
+  if (!row) throw new SyncOwnershipLost();
+}
+
+/** The same check as a yes or no, for the adapter to ask before each HTTP attempt (a retry included). */
+export function ownsConnection(ctx: SyncContext): () => Promise<boolean> {
+  return () =>
+    stillOwned(ctx).then(
+      () => true,
+      (error) => {
+        if (error instanceof SyncOwnershipLost) return false;
+        throw error;
+      }
+    );
+}
+
+/** A write the adapter abandoned because the connection changed hands is a lost round, not a failure. */
+export function throwIfAbandoned(result: { isFailure: boolean; error?: unknown }): void {
+  if (
+    result.isFailure &&
+    (result.error as { code?: unknown } | undefined)?.code === 'CALENDAR_WRITE_ABANDONED'
+  ) {
+    throw new SyncOwnershipLost();
+  }
+}
+
+/**
+ * Runs `work` in a transaction that first takes the connection row with a conditional update
+ * (`generation = the one read at the claim`), so a connect or disconnect that changes the number waits for
+ * this transaction or is seen by it: either the whole of `work` commits under the number the round read,
+ * or none of it does (SyncOwnershipLost). Every write of a round goes through here.
+ */
+export async function fenced<T>(ctx: SyncContext, work: (tx: any) => Promise<T>): Promise<T> {
+  const { id, tenantId } = ctx.connection;
+  return ctx.prisma.$transaction(async (tx: any) => {
+    const held = await tx.calendarConnection.updateMany({
+      where: { id, tenantId, generation: ctx.generation },
+      data: { generation: ctx.generation },
+    });
+    if (held.count !== 1) throw new SyncOwnershipLost();
+    return work(tx);
+  });
+}
+
 /** The mailbox links that belong to the active Google account: only those are used in a round. */
 export function activeAccountLinks(ctx: SyncContext) {
-  return { googleAccount: ctx.mailbox.account };
+  return { googleAccount: ctx.connection.account };
 }
 
 export function prismaCode(error: unknown): string | undefined {

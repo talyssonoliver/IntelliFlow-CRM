@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-17T19:29:17.242Z",
+  "timestamp": "2026-12-18T02:57:27.653Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1015,10 +1015,10 @@
     ]
   },
   "api_inventory": {
-    "total_routers": 87,
-    "total_endpoints": 638,
-    "total_queries": 273,
-    "total_mutations": 365,
+    "total_routers": 89,
+    "total_endpoints": 643,
+    "total_queries": 276,
+    "total_mutations": 367,
     "routers": [
       {
         "name": "contact",
@@ -1357,6 +1357,12 @@
         "mutations": 3
       },
       {
+        "name": "emailTriage",
+        "endpoints": 4,
+        "queries": 3,
+        "mutations": 1
+      },
+      {
         "name": "subscription",
         "endpoints": 4,
         "queries": 2,
@@ -1483,6 +1489,12 @@
         "mutations": 1
       },
       {
+        "name": "calendarConnection",
+        "endpoints": 1,
+        "queries": 0,
+        "mutations": 1
+      },
+      {
         "name": "customActionHandler",
         "endpoints": 1,
         "queries": 0,
@@ -1545,16 +1557,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 231,
-    "total_fields": 3456,
-    "total_indexes": 1004,
-    "total_relations": 342,
+    "total_tables": 234,
+    "total_fields": 3523,
+    "total_indexes": 1020,
+    "total_relations": 349,
     "tables_with_embeddings": 4,
     "enums": 86,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 207,
+        "fields": 210,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -1575,9 +1587,16 @@
       },
       {
         "name": "User",
-        "fields": 56,
+        "fields": 58,
         "indexes": 7,
         "relations": 16,
+        "hasEmbedding": false
+      },
+      {
+        "name": "EmailRecord",
+        "fields": 43,
+        "indexes": 12,
+        "relations": 2,
         "hasEmbedding": false
       },
       {
@@ -1647,13 +1666,6 @@
         "name": "AuditLogEntry",
         "fields": 32,
         "indexes": 8,
-        "relations": 2,
-        "hasEmbedding": false
-      },
-      {
-        "name": "EmailRecord",
-        "fields": 32,
-        "indexes": 10,
         "relations": 2,
         "hasEmbedding": false
       },
@@ -1756,6 +1768,20 @@
         "hasEmbedding": false
       },
       {
+        "name": "CalendarEventLink",
+        "fields": 21,
+        "indexes": 7,
+        "relations": 4,
+        "hasEmbedding": false
+      },
+      {
+        "name": "ProviderConnection",
+        "fields": 21,
+        "indexes": 3,
+        "relations": 2,
+        "hasEmbedding": false
+      },
+      {
         "name": "AIInsight",
         "fields": 21,
         "indexes": 7,
@@ -1805,7 +1831,7 @@
         "hasEmbedding": false
       },
       {
-        "name": "CalendarEventLink",
+        "name": "CalendarConnection",
         "fields": 19,
         "indexes": 5,
         "relations": 3,
@@ -2764,6 +2790,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "CalendarOAuthState",
+        "fields": 9,
+        "indexes": 4,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "EmailSuppression",
         "fields": 9,
         "indexes": 2,
@@ -3534,11 +3567,11 @@
     ]
   },
   "validators_inventory": {
-    "total_validators": 77,
-    "total_schemas": 712,
+    "total_validators": 78,
+    "total_schemas": 713,
     "by_complexity": {
       "complex": 39,
-      "moderate": 28,
+      "moderate": 29,
       "simple": 10
     },
     "validators": [
@@ -3947,6 +3980,12 @@
       {
         "name": "base-schemas",
         "file": "base-schemas.ts",
+        "schemas": 1,
+        "complexity": "moderate"
+      },
+      {
+        "name": "calendar-connection",
+        "file": "calendar-connection.ts",
         "schemas": 1,
         "complexity": "moderate"
       },
@@ -4901,6 +4940,13 @@
         "description": "Reset to defaults"
       }
     ],
+    "calendarConnection": [
+      {
+        "name": "calendarConnection.getMine",
+        "method": "POST",
+        "description": "Get mine"
+      }
+    ],
     "calendarWebhook": [
       {
         "name": "calendarWebhook.getSyncStatus",
@@ -5463,6 +5509,28 @@
         "name": "emailSignatures.resolveDefault",
         "method": "GET",
         "description": "Resolve default"
+      }
+    ],
+    "emailTriage": [
+      {
+        "name": "emailTriage.list",
+        "method": "GET",
+        "description": "List emailTriages with pagination"
+      },
+      {
+        "name": "emailTriage.counts",
+        "method": "GET",
+        "description": "Counts"
+      },
+      {
+        "name": "emailTriage.overrule",
+        "method": "POST",
+        "description": "Overrule"
+      },
+      {
+        "name": "emailTriage.forLead",
+        "method": "GET",
+        "description": "For lead"
       }
     ],
     "inbound": [
