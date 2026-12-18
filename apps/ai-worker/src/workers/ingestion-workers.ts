@@ -216,7 +216,7 @@ async function processTextExtractionJob(
   jobLogger.info('Starting text extraction');
 
   try {
-    const buffer = await fetchDocument(input.sourceUrl);
+    const buffer = await fetchDocument(input.sourceUrl, { tenantId: input.tenantId });
     const { text, metadata } = await extractTextFromBuffer(buffer, input.format);
     const normalized = normalizeText(text);
     const chunks = createChunks(normalized);

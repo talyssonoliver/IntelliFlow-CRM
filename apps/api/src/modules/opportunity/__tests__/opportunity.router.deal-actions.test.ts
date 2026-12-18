@@ -79,7 +79,11 @@ describe('opportunity deal actions (PG-074)', () => {
       create: vi.fn(),
     };
     loadPolicies.mockResolvedValue({ general: { allowedMimeTypes: [], maxUploadSizeMb: 25 } });
-    orchestrator.ingestFile.mockResolvedValue({ success: true, documentId: 'doc-1' });
+    orchestrator.ingestFile.mockResolvedValue({
+      success: true,
+      documentId: 'doc-1',
+      storageKey: `${TENANT}/hash-1`,
+    });
     (ctx.container!.get as any).mockImplementation((name: string) => {
       // The real container registers it camelCase and THROWS for any other name (container.ts get()).
       if (name === 'ingestionOrchestrator') return orchestrator;
@@ -465,7 +469,11 @@ describe('opportunity deal actions (PG-074)', () => {
         },
       });
       expect(enqueueProcessing).toHaveBeenCalledWith(
-        expect.objectContaining({ documentId: 'doc-1', tenantId: TENANT })
+        expect.objectContaining({
+          documentId: 'doc-1',
+          storageKey: `${TENANT}/hash-1`,
+          tenantId: TENANT,
+        })
       );
     });
 

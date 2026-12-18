@@ -346,9 +346,10 @@ export const dealActionProcedures = {
       });
     }
 
-    if (!result.duplicate) {
+    if (!result.duplicate && result.storageKey) {
       enqueueDocumentProcessing({
         documentId: result.documentId,
+        storageKey: result.storageKey,
         mimeType: input.mimeType,
         tenantId: tenant.tenantId,
         userId: tenant.userId,

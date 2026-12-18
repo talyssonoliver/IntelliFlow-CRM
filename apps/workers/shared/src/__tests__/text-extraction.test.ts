@@ -22,7 +22,13 @@ vi.mock('mammoth', () => ({
   extractRawText: async () => ({ value: 'docx extracted text' }),
 }));
 
-import { fetchDocument, extractTextFromBuffer, htmlToText, createChunks } from '../text-extraction';
+import {
+  fetchDocument,
+  extractTextFromBuffer,
+  htmlToText,
+  createChunks,
+  createSupabaseDocumentStorage,
+} from '../text-extraction';
 
 function mockFetch(body: string, ok = true): void {
   global.fetch = vi.fn(async () => ({
@@ -46,6 +52,34 @@ describe('fetchDocument', () => {
     await expect(fetchDocument('https://example.com/missing')).rejects.toThrow(
       /Failed to fetch document: 404 Not Found/
     );
+  });
+});
+
+describe('createSupabaseDocumentStorage', () => {
+  const env = {
+    SUPABASE_URL: 'https://storage.example.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'k'.repeat(12),
+  };
+
+  it('downloads a key from the primary bucket with the worker key', async () => {
+    mockFetch('stored bytes');
+    const buf = await createSupabaseDocumentStorage(env).download('tenant-1/a b');
+    expect(buf.toString('utf-8')).toBe('stored bytes');
+    expect(global.fetch).toHaveBeenCalledWith(
+      'https://storage.example.invalid/storage/v1/object/case-documents/tenant-1/a%20b',
+      { headers: { Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` } }
+    );
+  });
+
+  it('says so when the worker has no storage configuration', async () => {
+    await expect(createSupabaseDocumentStorage({}).download('t/a')).rejects.toThrow(
+      /not configured/
+    );
+  });
+
+  it('says so when the object cannot be downloaded', async () => {
+    mockFetch('', false);
+    await expect(createSupabaseDocumentStorage(env).download('t/a')).rejects.toThrow(/404/);
   });
 });
 

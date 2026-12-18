@@ -94,7 +94,7 @@ export class TextExtractionProcessor {
 
     try {
       // 1. Fetch document from storage
-      const buffer = await fetchDocument(input.sourceUrl);
+      const buffer = await fetchDocument(input.sourceUrl, { tenantId: input.tenantId });
 
       // 2. Extract text (shared helper — same logic as the ai-worker consumer)
       const { text, metadata } = await extractTextFromBuffer(buffer, input.format);

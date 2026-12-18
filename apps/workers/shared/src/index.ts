@@ -41,7 +41,14 @@ export type { OutboxMetrics, OutboxOutcome } from '@intelliflow/observability';
 export type { BaseWorkerOptions } from './base-worker';
 
 // Shared document text-extraction helpers
-export { fetchDocument, extractTextFromBuffer, htmlToText, createChunks } from './text-extraction';
+export {
+  fetchDocument,
+  extractTextFromBuffer,
+  htmlToText,
+  createChunks,
+  createSupabaseDocumentStorage,
+} from './text-extraction';
+export type { DocumentStorage, FetchDocumentOptions } from './text-extraction';
 
 // Queue Connector
 export { QueueConnector } from './queue-connector';
