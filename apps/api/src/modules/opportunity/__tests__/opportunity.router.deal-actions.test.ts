@@ -62,6 +62,7 @@ describe('opportunity deal actions (PG-074)', () => {
   const caller = opportunityRouter.createCaller(ctx);
   const db = prismaMock as any;
   const orchestrator = { ingestFile: vi.fn() };
+  const storageService = { deleteFromPrimary: vi.fn().mockResolvedValue(true) };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -77,7 +78,12 @@ describe('opportunity deal actions (PG-074)', () => {
     db.dealFile = {
       findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
+      count: vi.fn().mockResolvedValue(0),
     };
+    // The parent-deal row lock: one row back means the deal is live and now locked.
+    db.$queryRaw = vi.fn().mockResolvedValue([{ id: OPP }]);
+    db.caseDocumentACL = { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) };
+    db.caseDocument = { delete: vi.fn().mockResolvedValue({}) };
     loadPolicies.mockResolvedValue({ general: { allowedMimeTypes: [], maxUploadSizeMb: 25 } });
     orchestrator.ingestFile.mockResolvedValue({
       success: true,
@@ -87,6 +93,7 @@ describe('opportunity deal actions (PG-074)', () => {
     (ctx.container!.get as any).mockImplementation((name: string) => {
       // The real container registers it camelCase and THROWS for any other name (container.ts get()).
       if (name === 'ingestionOrchestrator') return orchestrator;
+      if (name === 'adapters') return { storageService };
       if (name === 'IngestionOrchestrator')
         throw new Error("Service 'IngestionOrchestrator' not found in container.");
       return name === 'moduleAccess'
@@ -519,6 +526,91 @@ describe('opportunity deal actions (PG-074)', () => {
       });
       expect(enqueueProcessing).not.toHaveBeenCalled();
       expect(db.dealFile.create.mock.calls[0][0].data.url).toBe('/documents/doc-9');
+    });
+
+    describe('a deal deleted while its file is being stored', () => {
+      const attach = () =>
+        caller.attachFile({
+          opportunityId: OPP,
+          filename: 'a.txt',
+          mimeType: 'text/plain',
+          content: b64('x'),
+        });
+
+      beforeEach(() => {
+        orchestrator.ingestFile.mockResolvedValue({
+          success: true,
+          documentId: 'doc-new',
+          storageKey: `${TENANT}/hash-new`,
+        });
+      });
+
+      it('re-checks and locks the parent deal in the transaction that creates the file', async () => {
+        db.dealFile.create.mockResolvedValue({ id: 'f1' });
+        const order: string[] = [];
+        db.$transaction = vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
+          order.push('begin');
+          const out = await work(db);
+          order.push('commit');
+          return out;
+        });
+        db.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+          order.push(strings.join('?').includes('FOR SHARE') ? 'lock' : 'select');
+          return [{ id: OPP }];
+        });
+        db.dealFile.create.mockImplementation(async () => {
+          order.push('create');
+          return { id: 'f1' };
+        });
+
+        await attach();
+
+        expect(order).toEqual(['begin', 'lock', 'create', 'commit']);
+      });
+
+      it('answers NOT_FOUND, links nothing and removes the stored document', async () => {
+        db.$queryRaw.mockResolvedValue([]); // soft-deleted between the first check and the lock
+
+        await expect(attach()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+        expect(db.dealFile.create).not.toHaveBeenCalled();
+        expect(enqueueProcessing).not.toHaveBeenCalled();
+        expect(db.caseDocument.delete).toHaveBeenCalledWith({ where: { id: 'doc-new' } });
+        expect(storageService.deleteFromPrimary).toHaveBeenCalledWith(TENANT, `${TENANT}/hash-new`);
+      });
+
+      it('removes the stored document when saving the link fails, and reports the failure', async () => {
+        db.dealFile.create.mockRejectedValue(new Error('connection lost'));
+
+        await expect(attach()).rejects.toThrow('connection lost');
+
+        expect(db.caseDocument.delete).toHaveBeenCalledWith({ where: { id: 'doc-new' } });
+        expect(storageService.deleteFromPrimary).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps a document another file already points at', async () => {
+        db.dealFile.count.mockResolvedValue(1);
+        db.dealFile.create.mockRejectedValue(new Error('connection lost'));
+
+        await expect(attach()).rejects.toThrow('connection lost');
+
+        expect(db.caseDocument.delete).not.toHaveBeenCalled();
+        expect(storageService.deleteFromPrimary).not.toHaveBeenCalled();
+      });
+
+      it('never removes a document that was already stored before this upload', async () => {
+        orchestrator.ingestFile.mockResolvedValue({
+          success: true,
+          documentId: 'doc-old',
+          duplicate: true,
+        });
+        db.$queryRaw.mockResolvedValue([]);
+
+        await expect(attach()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+        expect(db.caseDocument.delete).not.toHaveBeenCalled();
+        expect(storageService.deleteFromPrimary).not.toHaveBeenCalled();
+      });
     });
 
     it('answers NOT_FOUND for a deal outside the tenant before touching storage', async () => {

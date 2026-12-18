@@ -57,6 +57,7 @@ describe('deal file processing (PG-074)', () => {
     loadAutomation.mockResolvedValue({});
     db.opportunity.findFirst = vi.fn().mockResolvedValue({ id: OPP, deletedAt: null });
     db.$transaction = vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work(db));
+    db.$queryRaw = vi.fn().mockResolvedValue([{ id: OPP }]);
     db.dealFile = { create: vi.fn().mockResolvedValue({ id: 'f1' }) };
     const orchestrator = {
       ingestFile: vi.fn().mockResolvedValue({

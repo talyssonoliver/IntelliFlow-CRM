@@ -2,6 +2,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import type {
   EmailAttachmentStoragePort,
+  PrimaryDocumentDeletionPort,
   StorageServicePort,
   StoredObjectDeleteFailure,
   StoredObjectDeletionPort,
@@ -16,7 +17,11 @@ import { storedObjectConfigFromEnv } from './stored-object-config';
  * Follows the quarantine-then-promote pattern for antivirus scanning.
  */
 export class SupabaseStorageAdapter
-  implements StorageServicePort, EmailAttachmentStoragePort, StoredObjectDeletionPort
+  implements
+    StorageServicePort,
+    EmailAttachmentStoragePort,
+    StoredObjectDeletionPort,
+    PrimaryDocumentDeletionPort
 {
   private readonly client: SupabaseClient;
   private readonly quarantineBucket = 'case-documents-quarantine';
@@ -84,6 +89,17 @@ export class SupabaseStorageAdapter
       // Log warning but don't throw - cleanup failures shouldn't block ingestion
       console.warn(`Failed to delete from quarantine: ${error.message}`);
     }
+  }
+
+  async deleteFromPrimary(tenantId: string, storageKey: string): Promise<boolean> {
+    if (!storageKey.startsWith(`${tenantId}/`) || storageKey.split('/').includes('..')) {
+      return false;
+    }
+    return this.client.storage
+      .from(this.primaryBucket)
+      .remove([storageKey])
+      .then(({ error }) => !error)
+      .catch(() => false);
   }
 
   async download(storageKey: string): Promise<Buffer> {

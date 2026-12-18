@@ -82,4 +82,13 @@ export interface StoredObjectDeletionPort {
   ): Promise<{ failed: Array<{ id: string; code: StoredObjectDeleteFailure }> }>;
 }
 
+/**
+ * Removes a document the CRM has just stored in primary storage, when whatever should have used it
+ * could not be saved. Refuses a key outside "<tenantId>/". Returns false, never throws, when the
+ * object could not be removed, so a failed cleanup cannot hide the original error.
+ */
+export interface PrimaryDocumentDeletionPort {
+  deleteFromPrimary(tenantId: string, storageKey: string): Promise<boolean>;
+}
+
 export type StoredObjectDeleteFailure = 'REFUSED' | 'STORAGE_ERROR';

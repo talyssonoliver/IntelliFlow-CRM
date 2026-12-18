@@ -7,7 +7,7 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import type { IngestionOrchestrator } from '@intelliflow/application';
+import type { IngestionOrchestrator, PrimaryDocumentDeletionPort } from '@intelliflow/application';
 import { AccessLevel, type RepositoryTransaction } from '@intelliflow/domain';
 import { PrismaCaseDocumentRepository } from '@intelliflow/adapters';
 import {
@@ -68,6 +68,39 @@ function cloneName(name: string): string {
 
 function notFound(id: string): TRPCError {
   return new TRPCError({ code: 'NOT_FOUND', message: `Opportunity not found: ${id}` });
+}
+
+type StoredUpload = { documentId: string; storageKey?: string; duplicate?: boolean };
+
+function canDeleteFromPrimary(storage: unknown): storage is PrimaryDocumentDeletionPort {
+  return typeof (storage as PrimaryDocumentDeletionPort)?.deleteFromPrimary === 'function';
+}
+
+/**
+ * Undo the storage of a file whose link to the deal could not be saved. Only a document this
+ * upload created is removed (never one that was stored before), and never one another deal file
+ * already points at. Best effort: the error that got us here is the one the caller must see.
+ */
+async function discardStoredDocument(
+  ctx: Context,
+  prisma: ReturnType<typeof getTenantContext>['prismaWithTenant'],
+  tenantId: string,
+  upload: StoredUpload
+): Promise<void> {
+  if (upload.duplicate) return;
+  try {
+    const linked = await prisma.dealFile.count({
+      where: { tenantId, url: `/documents/${upload.documentId}` },
+    });
+    if (linked > 0) return;
+    await new PrismaCaseDocumentRepository(prisma as never).delete(upload.documentId);
+    const { storageService } = ctx.container!.get<Container['adapters']>('adapters');
+    if (upload.storageKey && canDeleteFromPrimary(storageService)) {
+      await storageService.deleteFromPrimary(tenantId, upload.storageKey);
+    }
+  } catch {
+    // leave the leftover for the storage sweep rather than mask the real failure
+  }
 }
 
 function logDealAction(
@@ -346,6 +379,38 @@ export const dealActionProcedures = {
       });
     }
 
+    let file;
+    try {
+      // The deal was checked before the (slow) ingestion: lock it and check again here, so a
+      // deletion that landed meanwhile cannot leave a file attached to a deleted deal.
+      file = await prismaWithTenant.$transaction(async (tx) => {
+        const live = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM opportunities
+          WHERE id = ${input.opportunityId} AND "tenantId" = ${tenant.tenantId}
+            AND "deletedAt" IS NULL FOR SHARE`;
+        if (live.length === 0) throw notFound(input.opportunityId);
+        return tx.dealFile.create({
+          data: {
+            name: filename,
+            size: formatBytes(fileBuffer.byteLength),
+            sizeBytes: fileBuffer.byteLength,
+            fileType: fileTypeFor(input.mimeType),
+            url: `/documents/${result.documentId}`,
+            opportunityId: input.opportunityId,
+            tenantId: tenant.tenantId,
+            uploadedById: tenant.userId,
+          },
+        });
+      });
+    } catch (error) {
+      await discardStoredDocument(ctx, prismaWithTenant, tenant.tenantId, {
+        documentId: result.documentId,
+        storageKey: result.storageKey,
+        duplicate: result.duplicate,
+      });
+      throw error;
+    }
+
+    // Only a file that is really attached is worth extracting text from.
     if (!result.duplicate && result.storageKey) {
       enqueueDocumentProcessing({
         documentId: result.documentId,
@@ -356,19 +421,6 @@ export const dealActionProcedures = {
         filename,
       }).catch(() => {});
     }
-
-    const file = await prismaWithTenant.dealFile.create({
-      data: {
-        name: filename,
-        size: formatBytes(fileBuffer.byteLength),
-        sizeBytes: fileBuffer.byteLength,
-        fileType: fileTypeFor(input.mimeType),
-        url: `/documents/${result.documentId}`,
-        opportunityId: input.opportunityId,
-        tenantId: tenant.tenantId,
-        uploadedById: tenant.userId,
-      },
-    });
 
     logDealAction(ctx, tenant.tenantId, tenant.userId, input.opportunityId, 'attach-file', {
       name: filename,
