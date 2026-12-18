@@ -647,7 +647,8 @@ describe('opportunity deal actions (PG-074)', () => {
         expect(db.dealFile.create).not.toHaveBeenCalled();
         expect(enqueueProcessing).not.toHaveBeenCalled();
         expect(db.caseDocument.delete).toHaveBeenCalledWith({ where: { id: 'doc-new' } });
-        expect(storageService.deleteFromPrimary).toHaveBeenCalledWith(TENANT, `${TENANT}/hash-new`);
+        // storage is content-addressed: the object may be another document's, so it stays
+        expect(storageService.deleteFromPrimary).not.toHaveBeenCalled();
       });
 
       it('removes the stored document when saving the link fails, and reports the failure', async () => {
@@ -656,7 +657,22 @@ describe('opportunity deal actions (PG-074)', () => {
         await expect(attach()).rejects.toThrow('connection lost');
 
         expect(db.caseDocument.delete).toHaveBeenCalledWith({ where: { id: 'doc-new' } });
-        expect(storageService.deleteFromPrimary).toHaveBeenCalledTimes(1);
+        expect(storageService.deleteFromPrimary).not.toHaveBeenCalled();
+      });
+
+      it('leaves the first document its file when a second one with the same bytes fails to attach', async () => {
+        // Same bytes, same tenant: both documents carry the same content-addressed storage key.
+        orchestrator.ingestFile.mockResolvedValue({
+          success: true,
+          documentId: 'doc-second',
+          storageKey: `${TENANT}/hash-shared`,
+        });
+        db.dealFile.create.mockRejectedValue(new Error('connection lost'));
+
+        await expect(attach()).rejects.toThrow('connection lost');
+
+        expect(db.caseDocument.delete).toHaveBeenCalledWith({ where: { id: 'doc-second' } });
+        expect(storageService.deleteFromPrimary).not.toHaveBeenCalled();
       });
 
       it('keeps a document another file already points at', async () => {

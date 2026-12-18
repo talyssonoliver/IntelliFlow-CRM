@@ -7,7 +7,7 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import type { IngestionOrchestrator, PrimaryDocumentDeletionPort } from '@intelliflow/application';
+import type { IngestionOrchestrator } from '@intelliflow/application';
 import { AccessLevel, type RepositoryTransaction } from '@intelliflow/domain';
 import { PrismaCaseDocumentRepository } from '@intelliflow/adapters';
 import {
@@ -70,19 +70,19 @@ function notFound(id: string): TRPCError {
   return new TRPCError({ code: 'NOT_FOUND', message: `Opportunity not found: ${id}` });
 }
 
-type StoredUpload = { documentId: string; storageKey?: string; duplicate?: boolean };
-
-function canDeleteFromPrimary(storage: unknown): storage is PrimaryDocumentDeletionPort {
-  return typeof (storage as PrimaryDocumentDeletionPort)?.deleteFromPrimary === 'function';
-}
+type StoredUpload = { documentId: string; duplicate?: boolean };
 
 /**
  * Undo the storage of a file whose link to the deal could not be saved. Only a document this
  * upload created is removed (never one that was stored before), and never one another deal file
  * already points at. Best effort: the error that got us here is the one the caller must see.
+ *
+ * The stored object itself is never deleted here. Storage is content-addressed per tenant (the key
+ * is the file's hash), so another document with identical bytes may be using the same object, and a
+ * concurrent upload of the same bytes could race any check made first. An orphaned object is
+ * harmless; a deleted one is lost data. The storage sweep owns removing unreferenced objects.
  */
 async function discardStoredDocument(
-  ctx: Context,
   prisma: ReturnType<typeof getTenantContext>['prismaWithTenant'],
   tenantId: string,
   upload: StoredUpload
@@ -94,10 +94,6 @@ async function discardStoredDocument(
     });
     if (linked > 0) return;
     await new PrismaCaseDocumentRepository(prisma as never).delete(upload.documentId);
-    const { storageService } = ctx.container!.get<Container['adapters']>('adapters');
-    if (upload.storageKey && canDeleteFromPrimary(storageService)) {
-      await storageService.deleteFromPrimary(tenantId, upload.storageKey);
-    }
   } catch {
     // leave the leftover for the storage sweep rather than mask the real failure
   }
@@ -444,9 +440,8 @@ export const dealActionProcedures = {
         });
       });
     } catch (error) {
-      await discardStoredDocument(ctx, prismaWithTenant, tenant.tenantId, {
+      await discardStoredDocument(prismaWithTenant, tenant.tenantId, {
         documentId: result.documentId,
-        storageKey: result.storageKey,
         duplicate: result.duplicate,
       });
       throw error;
