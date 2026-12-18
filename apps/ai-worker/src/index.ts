@@ -59,6 +59,10 @@ export type { ReplayOptions, ReplayResult } from './utils/conversation-replay';
 export {
   OCRWorker,
   createOCRWorker,
+  OCR_UNSUPPORTED,
+  type OCREngineAdapter,
+  type OCRRecognition,
+  type OCRWorkerOptions,
   type OCRJobInput,
   type OCRJobResult,
   type OCRProvenance,

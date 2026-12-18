@@ -57,7 +57,8 @@ export interface TextExtractionResult {
     extractedAt: string;
   };
   chunks: string[];
-  status: 'success' | 'partial' | 'failed';
+  /** `unsupported`: no OCR engine can read the file (image OCR); no text was kept. */
+  status: 'success' | 'partial' | 'failed' | 'unsupported';
   error?: string;
 }
 

@@ -91,4 +91,53 @@ describe('ingestion worker OCR consumer', () => {
       tenantId: 'tenant-1',
     });
   });
+
+  // PG-074 review (placeholder-ocr-data): no OCR engine is integrated. The job is recorded as
+  // unsupported with no text, and it completes, so the queue does not retry it.
+  it('records an image the OCR worker cannot read as unsupported, with no text', async () => {
+    ocr.outcome = {
+      status: 'unsupported',
+      errorCode: 'OCR_UNSUPPORTED',
+      error: 'image OCR not supported: no tesseract engine is integrated',
+      extractedText: '',
+      confidence: 0,
+      pageCount: 0,
+    };
+
+    const result = await runOcr(ocrJob({}));
+
+    expect(result).toMatchObject({
+      status: 'unsupported',
+      text: '',
+      normalizedText: '',
+      wordCount: 0,
+      chunks: [],
+      error: expect.stringMatching(/image OCR not supported/),
+    });
+    expect(ocr.requests).toHaveLength(1);
+  });
+
+  it('tells the agent dashboard the image was not supported, not that the agent failed', async () => {
+    const agents = (await import('@intelliflow/ai-worker')) as unknown as Record<
+      string,
+      ReturnType<typeof vi.fn>
+    >;
+    ocr.outcome = {
+      status: 'unsupported',
+      errorCode: 'OCR_UNSUPPORTED',
+      error: 'image OCR not supported: no tesseract engine is integrated',
+      extractedText: '',
+      confidence: 0,
+      pageCount: 0,
+    };
+
+    await runOcr(ocrJob({}));
+
+    expect(agents.markAgentError).not.toHaveBeenCalled();
+    expect(agents.markAgentIdle).toHaveBeenCalledWith(
+      expect.objectContaining({ agentType: 'ocr', tenantId: 'tenant-1' }),
+      expect.stringMatching(/not supported/i),
+      expect.objectContaining({ result: { status: 'unsupported' } })
+    );
+  });
 });
