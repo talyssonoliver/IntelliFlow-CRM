@@ -19,16 +19,18 @@ export function holdsDocumentAccess(
 
 /**
  * Whether the document's access list explicitly shuts this user out: a NONE entry for the user,
- * or a NONE entry for the whole tenant.
+ * or a NONE entry for the whole tenant. An expired entry no longer applies, as in hasAccess.
  */
 export function accessExplicitlyRestricted(
   document: CaseDocument,
   userId: string,
   tenantId: string
 ): boolean {
+  const now = new Date();
   return document.acl.some(
     (entry) =>
       entry.accessLevel === AccessLevel.NONE &&
+      !(entry.expiresAt && entry.expiresAt < now) &&
       ((entry.principalType === 'USER' && entry.principalId === userId) ||
         (entry.principalType === 'TENANT' && entry.principalId === tenantId))
   );

@@ -75,4 +75,19 @@ describe('deal file access', () => {
       expect.objectContaining({ code: 'FORBIDDEN' })
     );
   });
+
+  it.each([
+    ['the user', entry(TEAMMATE, 'USER', AccessLevel.NONE)],
+    ['the tenant', entry(TENANT, 'TENANT', AccessLevel.NONE)],
+  ])('applies a NONE entry for %s only until it expires', (_who, restriction) => {
+    const anHour = 60 * 60 * 1000;
+    const endingIn = (ms: number) =>
+      documentWith([{ ...restriction, expiresAt: new Date(Date.now() + ms) }]);
+
+    expect(() => assertDealFileAccess(endingIn(anHour), TEAMMATE, TENANT)).toThrow(
+      expect.objectContaining({ code: 'FORBIDDEN' })
+    );
+    expect(accessExplicitlyRestricted(endingIn(-anHour), TEAMMATE, TENANT)).toBe(false);
+    expect(() => assertDealFileAccess(endingIn(-anHour), TEAMMATE, TENANT)).not.toThrow();
+  });
 });
