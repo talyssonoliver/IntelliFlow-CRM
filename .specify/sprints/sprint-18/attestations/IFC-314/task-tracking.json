@@ -3,60 +3,67 @@
   "actual_duration_minutes": null,
   "artifacts": {
     "created": [
-      "packages/db/prisma/schema.prisma",
-      "packages/adapters/src/payments/stripe/handlers/invoices.ts",
-      "packages/application/src/usecases/deals/CloseDealWonUseCase.ts",
-      "apps/api/src/modules/billing/billing.router.ts",
-      "apps/workers/events-worker/src/main.ts",
-      "apps/ai-worker/src/ai-worker.ts",
-      "docs/architecture/adr/ADR-065-crm-portal-delivery-sync.md",
+      "packages/db/src/query-budget/context.ts",
+      "packages/db/src/query-budget/config.ts",
+      "packages/db/src/query-budget/extension.ts",
+      "packages/db/src/query-budget/reporter.ts",
+      "packages/db/src/query-budget/index.ts",
+      "packages/db/src/client.ts",
+      "tools/scripts/nplus1-scan.mjs",
+      "tools/scripts/nplus1-baseline.json",
+      "docs/operations/nplus1-audit/NPLUS1_REMEDIATION_REPORT.md",
+      "docs/architecture/adr/ADR-053-n-plus-one-query-budget-detector.md",
+      "apps/api/src/tracing/middleware.ts",
+      "apps/api/src/tracing/otel.ts",
+      "apps/api/src/tracing/query-budget-otel.ts",
       ".specify/sprints/sprint-18/attestations/IFC-314/attestation.json"
     ],
     "expected": [
-      "packages/db/prisma/schema.prisma",
-      "packages/adapters/src/payments/stripe/handlers/invoices.ts",
-      "packages/application/src/usecases/deals/CloseDealWonUseCase.ts",
-      "packages/application/src/ports/PortalDeliverySyncPort.ts",
-      "apps/api/src/modules/billing/billing.router.ts",
-      "apps/workers/events-worker/src/main.ts",
-      "apps/ai-worker/src/ai-worker.ts",
-      "apps/ai-worker/src/jobs/portal-sweep.job.ts",
-      "docs/architecture/adr/ADR-065-crm-portal-delivery-sync.md",
-      ".specify/sprints/sprint-18/specifications/IFC-314-spec.md",
-      ".specify/sprints/sprint-18/planning/IFC-314-plan.md",
+      "packages/db/src/query-budget/context.ts",
+      "packages/db/src/query-budget/config.ts",
+      "packages/db/src/query-budget/extension.ts",
+      "packages/db/src/query-budget/reporter.ts",
+      "packages/db/src/query-budget/index.ts",
+      "packages/db/src/client.ts",
+      "tools/scripts/nplus1-scan.mjs",
+      "tools/scripts/nplus1-baseline.json",
+      "docs/operations/nplus1-audit/NPLUS1_REMEDIATION_REPORT.md",
+      "docs/architecture/adr/ADR-053-n-plus-one-query-budget-detector.md",
+      "apps/api/src/tracing/middleware.ts",
+      "apps/api/src/tracing/otel.ts",
+      "apps/api/src/tracing/query-budget-otel.ts",
+      "apps/web/proxy.ts",
       ".specify/sprints/sprint-18/attestations/IFC-314/attestation.json"
     ],
     "missing": [
-      "packages/application/src/ports/PortalDeliverySyncPort.ts",
-      "apps/ai-worker/src/jobs/portal-sweep.job.ts",
-      ".specify/sprints/sprint-18/specifications/IFC-314-spec.md",
-      ".specify/sprints/sprint-18/planning/IFC-314-plan.md"
+      "apps/web/proxy.ts"
     ]
   },
   "blockers": [],
-  "completed_at": null,
-  "dependencies_meta": {
-    "verified_at": "2026-06-07T19:29:01.435Z"
-  },
+  "completed_at": "2026-05-31T18:00:00Z",
   "kpis": {
-    "instalment_schedule": {
-      "actual": null,
-      "met": false,
-      "target": "D0/7/14"
+    "detector_coverage": {
+      "target": ">=90% statements/functions/lines, >=80% branches",
+      "actual": "100% statements, 87.5% branches, 100% functions, 100% lines",
+      "met": true
     },
-    "portal_push_idempotent": {
-      "actual": null,
-      "met": false,
-      "target": true
+    "n_plus_one_findings_resolved": {
+      "target": "56/56",
+      "actual": "56/56 (45 fixed, 11 documented)",
+      "met": true
     },
-    "scoped_coverage": {
-      "actual": null,
-      "met": false,
-      "target": 90,
-      "unit": "percent"
+    "new_scanner_violations": {
+      "target": 0,
+      "actual": 0,
+      "met": true
+    },
+    "unapproved_contract_changes": {
+      "target": 0,
+      "actual": 0,
+      "met": true
     }
   },
-  "notes": "Portal owns delivery phase + the 14-day SLA clock; the CRM mirrors billing only (instalments + subscription) and pushes via the domain_events outbox using a bearer header from PORTAL_INTERNAL_SECRET to LEANGENCY_PORTAL_INTERNAL_URL. Audit + contract in the portal repo docs/CRM_DELIVERY_AUDIT.md (kept local).",
+  "notes": "N+1 query-budget detector and cross-context N+1 remediation, governed by ADR-053; see attestation.json (verdict COMPLETE, 2026-05-31) for the full account. 2026-12-18: the CRM-to-portal delivery and billing sync that this row used to describe was split out into IFC-339; its expected/missing artifacts, KPIs and notes moved there. apps/web/proxy.ts (hashed in the attestation) no longer exists on main and is listed under artifacts.missing.",
   "phase": "",
   "started_at": null,
   "status_history": [
@@ -64,10 +71,15 @@
       "at": "2026-06-07T00:00:00Z",
       "note": "Task created via /create-task — CRM→portal delivery & billing sync (Leangency 14-day flow). Portal side already shipped (leangency-portal feat/delivery-14day); this is the CRM-side return path.",
       "status": "Backlog"
+    },
+    {
+      "status": "Completed",
+      "at": "2026-05-31T18:00:00Z",
+      "note": "Attestation verdict COMPLETE (exec-IFC-314-2026-05-31)."
     }
   ],
   "stream": null,
-  "target_duration_minutes": 960,
   "task_id": "IFC-314",
-  "validations": []
+  "validations": [],
+  "percent_complete": 100
 }
