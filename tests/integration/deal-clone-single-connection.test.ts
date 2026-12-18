@@ -128,7 +128,7 @@ describeDb('cloning a deal on a one-connection pool (real database)', () => {
     expect(eventBus.publishAll).toHaveBeenCalledTimes(1);
   }, 30_000);
 
-  it('rolls the clone back, and announces nothing, when the contact is not in the account', async () => {
+  it('clones without a contact that is no longer on the account, and says it was dropped', async () => {
     const otherAccount = await prisma.account.create({
       data: { name: 'Other', tenantId: TENANT, ownerId: USER },
     });
@@ -145,9 +145,20 @@ describeDb('cloning a deal on a one-connection pool (real database)', () => {
     });
     eventBus.publishAll.mockClear();
 
-    await expect(caller(single).clone({ id: stray.id })).rejects.toThrow(/belong/i);
+    // c0e415341: a contact that left the deal's account no longer blocks the clone
+    const clone = await caller(single).clone({ id: stray.id });
 
-    expect(await prisma.opportunity.count({ where: { name: 'Mismatched (copy)' } })).toBe(0);
-    expect(eventBus.publishAll).not.toHaveBeenCalled();
+    expect(clone.contactDropped).toBe(true);
+    const stored = await prisma.opportunity.findUniqueOrThrow({ where: { id: clone.id } });
+    expect(stored).toMatchObject({
+      name: 'Mismatched (copy)',
+      accountId: otherAccount.id,
+      contactId: null,
+      stage: 'PROSPECTING',
+    });
+    // the clone is announced once, after the commit, and nothing it announces names the
+    // dropped contact
+    expect(eventBus.publishAll).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(eventBus.publishAll.mock.calls)).not.toContain(contactId);
   }, 30_000);
 });
