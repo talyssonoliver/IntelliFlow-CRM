@@ -520,6 +520,20 @@ export class AccountService {
       );
     }
 
+    // Archived open deals are hidden from the live list but still block the delete (the foreign key
+    // would reject it with a generic error), so say what is in the way.
+    const archivedOpen = await this.opportunityRepository.countArchivedOpenByAccountId(
+      accountId,
+      tenantId
+    );
+    if (archivedOpen > 0) {
+      return Result.fail(
+        new ValidationError(
+          `Cannot delete account with ${archivedOpen} archived open deals. Restore and close them, or reassign them, first.`
+        )
+      );
+    }
+
     // Business rule: Cannot delete account with active opportunities
     const opportunities = await this.opportunityRepository.findByAccountId(accountId);
     const activeOpportunities = opportunities.filter((o) => !o.isClosed);

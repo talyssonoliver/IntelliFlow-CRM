@@ -638,6 +638,38 @@ describe('AccountService', () => {
       expect(result.error.message).toContain('active opportunities');
     });
 
+    it('refuses to delete an account whose only open deal is archived, and says so', async () => {
+      // The live list leaves archived deals out; the delete guard must still see them.
+      class HidesArchived extends InMemoryOpportunityRepository {
+        readonly archived = new Set<string>();
+        override async findByAccountId(accountId: string) {
+          return (await super.findByAccountId(accountId)).filter(
+            (o) => !this.archived.has(o.id.value)
+          );
+        }
+        async countArchivedOpenByAccountId(accountId: string): Promise<number> {
+          const all = await super.findByAccountId(accountId);
+          return all.filter((o) => this.archived.has(o.id.value) && !o.isClosed).length;
+        }
+      }
+      const repo = new HidesArchived();
+      const guarded = new AccountService(accountRepository, contactRepository, repo, eventBus);
+      const account = Account.create({ name: 'Archived Only', ownerId: 'owner-1' }).value;
+      await accountRepository.save(account);
+      const opportunity = Opportunity.create({
+        name: 'Archived Opp',
+        value: 50000,
+        accountId: account.id.value,
+        ownerId: 'owner-1',
+      }).value;
+      await repo.save(opportunity);
+      repo.archived.add(opportunity.id.value);
+
+      const result = await guarded.deleteAccount(account.id.value);
+
+      expect(result.isFailure).toBe(true);
+      expect(result.error.message).toMatch(/archived/i);
+    });
     it('should allow deletion if opportunities are closed', async () => {
       const account = Account.create({
         name: 'Closed Opportunities',

@@ -35,6 +35,13 @@ export interface OpportunityRepository {
   findByAccountId(accountId: string, tenantId?: string): Promise<Opportunity[]>;
 
   /**
+   * Open (not won or lost) deals of an account that are archived. Archived deals are left out of
+   * findByAccountId but still hold a foreign key on the account, so the account-delete guard counts
+   * them with this.
+   */
+  countArchivedOpenByAccountId(accountId: string, tenantId?: string): Promise<number>;
+
+  /**
    * Find opportunities by stage, optionally within a tenant
    */
   findByStage(stage: OpportunityStage, tenantId?: string, ownerId?: string): Promise<Opportunity[]>;

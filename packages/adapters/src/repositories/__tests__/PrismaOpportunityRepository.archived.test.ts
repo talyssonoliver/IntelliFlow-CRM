@@ -10,6 +10,7 @@ const makePrisma = () => ({
     findFirst: vi.fn().mockResolvedValue(null),
     findMany: vi.fn().mockResolvedValue([]),
     groupBy: vi.fn().mockResolvedValue([]),
+    count: vi.fn().mockResolvedValue(0),
   },
 });
 
@@ -43,5 +44,21 @@ describe('PrismaOpportunityRepository: archived deals (PG-074)', () => {
     await repo.findById(OpportunityId.generate(), 't');
     const where = (prisma.opportunity.findFirst.mock.calls[0] as any[])[0].where;
     expect(where).not.toHaveProperty('archivedAt');
+  });
+
+  it('countArchivedOpenByAccountId counts only archived deals that are still open', async () => {
+    prisma.opportunity.count.mockResolvedValue(2);
+
+    await expect(repo.countArchivedOpenByAccountId('a', 't')).resolves.toBe(2);
+
+    expect(prisma.opportunity.count).toHaveBeenCalledWith({
+      where: {
+        accountId: 'a',
+        tenantId: 't',
+        deletedAt: null,
+        archivedAt: { not: null },
+        stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+      },
+    });
   });
 });

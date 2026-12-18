@@ -149,6 +149,18 @@ export class PrismaOpportunityRepository implements OpportunityRepository {
     return records.map(reconstituteOpportunity);
   }
 
+  async countArchivedOpenByAccountId(accountId: string, tenantId?: string): Promise<number> {
+    return this.prisma.opportunity.count({
+      where: {
+        accountId,
+        deletedAt: null,
+        archivedAt: { not: null },
+        stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+        ...(tenantId ? { tenantId } : {}),
+      } as any,
+    });
+  }
+
   async findByOwnerId(ownerId: string, tenantId?: string): Promise<Opportunity[]> {
     const records = await this.prisma.opportunity.findMany({
       where: {
