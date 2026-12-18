@@ -467,7 +467,7 @@ async function gatherTenantHeuristicData(prisma: any, tenantId: string) {
   const FOURTEEN_DAYS_AGO = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
   return Promise.all([
     prisma.opportunity.findMany({
-      where: { tenantId, archivedAt: null, updatedAt: { lt: SEVEN_DAYS_AGO } }, // PG-074
+      where: { tenantId, archivedAt: null, deletedAt: null, updatedAt: { lt: SEVEN_DAYS_AGO } }, // PG-074
       select: { id: true, name: true, stage: true, value: true, updatedAt: true },
       take: 20,
     }),

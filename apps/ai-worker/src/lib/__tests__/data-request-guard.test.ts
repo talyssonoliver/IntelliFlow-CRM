@@ -3,6 +3,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
+  currentDeals,
   dealContactIds,
   eligibleSubjectEmail,
   eligibleSubjects,
@@ -344,5 +345,17 @@ describe('dealContactIds (Q22: a deal follows its contact)', () => {
       new Map()
     );
     expect(findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('currentDeals: only deals that are neither archived nor trashed reach a model', () => {
+  it('asks for live deals only, archived and soft-deleted ones left out', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    await currentDeals({ opportunity: { findMany } }, 'tenant-1', [{ id: 'd1', name: 'Renewal' }]);
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['d1'] }, tenantId: 'tenant-1', archivedAt: null, deletedAt: null },
+      select: { id: true, contactId: true, name: true },
+    });
   });
 });
