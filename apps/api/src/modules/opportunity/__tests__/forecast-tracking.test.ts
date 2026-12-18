@@ -29,6 +29,8 @@ function makeDb(over: { snapshots?: unknown[]; actuals?: unknown[]; adjustments?
 /** A closed month's frozen actual, as the events-worker stores it. */
 const frozen = (period: string, wins: Array<[closedAt: string, wonValue: number]>) => ({
   period: d(period),
+  actualValue: { toString: () => String(wins.reduce((sum, [, wonValue]) => sum + wonValue, 0)) },
+  wonDealCount: wins.length,
   wins: wins.map(([closedAt, wonValue]) => ({ closedAt, wonValue })),
 });
 const asPrisma = (db: unknown) => db as PrismaClient;
@@ -199,7 +201,7 @@ describe('loadTrackedAccuracy', () => {
     await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
     expect(db.forecastPeriodActual.findMany).toHaveBeenCalledWith({
       where: { tenantId: 'ten-1', period: { gte: d('2026-10-01'), lt: d('2026-12-01') } },
-      select: { period: true, wins: true },
+      select: { period: true, actualValue: true, wonDealCount: true, wins: true },
     });
     expect(db.forecastAdjustment.findMany.mock.calls[0][0].where.tenantId).toBe('ten-1');
   });
@@ -257,26 +259,79 @@ describe('loadTrackedAccuracy', () => {
     expect(tracked?.adjusted).toMatchObject({ accuracy: 100 });
   });
 
-  it('skips a stored win it cannot read, and tolerates a client that returns nothing', async () => {
-    const db = makeDb({
-      snapshots: [snapshot('2026-10-01', '2026-09-05', 1000)],
-      actuals: [
-        {
-          period: d('2026-10-01'),
-          wins: [
-            { closedAt: '2026-10-05T10:00:00.000Z', wonValue: 1000 },
-            { closedAt: 'not a date', wonValue: 50 },
-            { closedAt: '2026-10-06T10:00:00.000Z', wonValue: 'lots' },
-            null,
-          ],
-        },
-        { period: d('2026-11-01'), wins: 'not an array' },
-      ],
+  describe('a frozen month whose wins do not reconcile (silent undercount)', () => {
+    const OCT_GOOD = [['2026-10-05T10:00:00.000Z', 1000]] as Array<[string, number]>;
+    const unreadable = (wins: unknown[], actualValue = 1100, wonDealCount = wins.length) => ({
+      period: d('2026-10-01'),
+      actualValue: { toString: () => String(actualValue) },
+      wonDealCount,
+      wins,
     });
-    expect((await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW))?.rows[0]).toMatchObject({
-      actual: 1000,
+    const novemberOk = frozen('2026-11-01', [['2026-11-05T10:00:00.000Z', 1000]]);
+    const snapshots = [
+      snapshot('2026-10-01', '2026-09-05', 1000),
+      snapshot('2026-11-01', '2026-10-05', 1000),
+    ];
+
+    it.each([
+      [
+        'a win with an unreadable date, value or shape',
+        unreadable([
+          { closedAt: '2026-10-05T10:00:00.000Z', wonValue: 1000 },
+          { closedAt: 'not a date', wonValue: 50 },
+          { closedAt: '2026-10-06T10:00:00.000Z', wonValue: 'lots' },
+          null,
+        ]),
+      ],
+      ['wins that are not a list', unreadable('not an array' as unknown as unknown[], 1000, 1)],
+      [
+        'a win count that differs from wonDealCount',
+        { ...frozen('2026-10-01', OCT_GOOD), wonDealCount: 2 },
+      ],
+      [
+        'wins that do not add up to actualValue',
+        {
+          ...frozen('2026-10-01', OCT_GOOD),
+          actualValue: { toString: () => '1500' },
+        },
+      ],
+    ])('leaves the month out of the score: %s', async (_label, october) => {
+      const db = makeDb({ snapshots, actuals: [october, novemberOk] });
+
+      const tracked = await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
+
+      // October is not scored at all (not counted at 1,000 against a truth it cannot show).
+      expect(tracked?.periods).toBe(1);
+      expect(tracked?.rows.map((r) => r.period)).toEqual(['2026-11-01']);
     });
 
+    it('scores a month whose wins reconcile, with a rounding difference of under a penny', async () => {
+      const db = makeDb({
+        snapshots: [snapshot('2026-10-01', '2026-09-05', 1000)],
+        actuals: [
+          {
+            ...frozen('2026-10-01', [
+              ['2026-10-05T10:00:00.000Z', 0.1],
+              ['2026-10-06T10:00:00.000Z', 0.2],
+            ]),
+            actualValue: { toString: () => '0.3' },
+          },
+        ],
+      });
+      const row = (await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW))?.rows[0];
+      expect(row?.actual).toBeCloseTo(0.3, 10);
+    });
+
+    it('has nothing to score when the only closed month does not reconcile', async () => {
+      const db = makeDb({
+        snapshots: [snapshots[0]],
+        actuals: [unreadable([null], 1000, 1)],
+      });
+      expect(await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW)).toBeNull();
+    });
+  });
+
+  it('tolerates a client that returns nothing', async () => {
     const empty = makeDb({ snapshots: [snapshot('2026-10-01', '2026-09-05', 100)] });
     empty.forecastPeriodActual.findMany.mockResolvedValue(undefined);
     empty.forecastAdjustment.findMany.mockResolvedValue(undefined);

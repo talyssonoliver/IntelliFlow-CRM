@@ -166,6 +166,8 @@ describe('opportunity.forecast tracked accuracy (PG-079)', () => {
     prismaMock.forecastPeriodActual.findMany.mockResolvedValue([
       {
         period: new Date('2026-10-01T00:00:00.000Z'),
+        actualValue: 1000,
+        wonDealCount: 1,
         wins: [{ closedAt: '2026-10-10T00:00:00.000Z', wonValue: 1000 }],
       },
     ] as never);

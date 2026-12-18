@@ -34,22 +34,44 @@ function toNumber(value: DecimalLike): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+export type FrozenWin = { closedAt: Date; wonValue: number };
+
 /**
- * The wins stored on a frozen month ([{ closedAt, wonValue }]). A row the worker wrote always has
- * this shape; anything else in it is skipped rather than counted as a made-up value.
+ * The wins stored on a frozen month ([{ closedAt, wonValue }]), or null when they cannot be read.
+ * A row the worker wrote always has this shape, so one element that does not is a sign the whole
+ * month cannot be trusted: it is never silently skipped, which would understate the month's actual.
  */
-export function frozenWins(wins: unknown): Array<{ closedAt: Date; wonValue: number }> {
-  if (!Array.isArray(wins)) return [];
-  return wins.flatMap((win: unknown) => {
-    if (!win || typeof win !== 'object') return [];
+export function frozenWins(wins: unknown): FrozenWin[] | null {
+  if (!Array.isArray(wins)) return null;
+  const read: FrozenWin[] = [];
+  for (const win of wins as unknown[]) {
+    if (!win || typeof win !== 'object') return null;
     const { closedAt, wonValue } = win as { closedAt?: unknown; wonValue?: unknown };
     const at = typeof closedAt === 'string' ? new Date(closedAt) : null;
-    if (!at || Number.isNaN(at.getTime())) return [];
-    if (typeof wonValue !== 'number' || !Number.isFinite(wonValue)) return [];
-    return [{ closedAt: at, wonValue }];
-  });
+    if (!at || Number.isNaN(at.getTime())) return null;
+    if (typeof wonValue !== 'number' || !Number.isFinite(wonValue)) return null;
+    read.push({ closedAt: at, wonValue });
+  }
+  return read;
 }
 
+const toCents = (value: number): number => Math.round(value * 100);
+
+/**
+ * A frozen month's wins, only when they reconcile with what the worker froze alongside them: every
+ * win readable, as many as wonDealCount, adding up to actualValue (to the penny). Null otherwise,
+ * and that month is left out of accuracy scoring rather than scored on a partial figure.
+ */
+export function reconciledWins(actual: {
+  wins: unknown;
+  actualValue: DecimalLike;
+  wonDealCount: number | null | undefined;
+}): FrozenWin[] | null {
+  const wins = frozenWins(actual.wins);
+  if (!wins || wins.length !== actual.wonDealCount) return null;
+  const total = wins.reduce((sum, win) => sum + toCents(win.wonValue), 0);
+  return total === toCents(toNumber(actual.actualValue)) ? wins : null;
+}
 export interface TrackedAccuracy {
   readonly accuracy: number;
   readonly target: number;
@@ -128,7 +150,7 @@ export async function loadTrackedAccuracy(
   const [actuals, adjustments] = await Promise.all([
     db.forecastPeriodActual.findMany({
       where: { tenantId, period: { gte: firstPeriod, lt: currentPeriod } },
-      select: { period: true, wins: true },
+      select: { period: true, actualValue: true, wonDealCount: true, wins: true },
     }),
     db.forecastAdjustment.findMany({
       where: { tenantId, period: { gte: firstPeriod, lt: currentPeriod } },
@@ -136,14 +158,20 @@ export async function loadTrackedAccuracy(
     }),
   ]);
 
-  const frozenMonths = new Set((actuals ?? []).map((a) => forecastDay(a.period)));
+  // A month is scored only when its frozen wins reconcile with the frozen totals: one that does
+  // not (a malformed win, a count or sum that disagrees) is left out, never scored on part of it.
+  const reconciled = (actuals ?? []).flatMap((actual) => {
+    const wins = reconciledWins(actual);
+    return wins ? [{ period: actual.period, wins }] : [];
+  });
+  const frozenMonths = new Set(reconciled.map((a) => forecastDay(a.period)));
   const scored = snapshots.filter((s) => frozenMonths.has(forecastDay(s.period)));
   if (scored.length === 0) return null;
 
   // One entry per frozen win, with its close time: the tracker needs it to tell what was already
   // won when a snapshot was captured.
-  const closedWon = (actuals ?? []).flatMap((actual) =>
-    frozenWins(actual.wins).map((win) => ({ period: actual.period, ...win }))
+  const closedWon = reconciled.flatMap((actual) =>
+    actual.wins.map((win) => ({ period: actual.period, ...win }))
   );
 
   const report = trackForecastAccuracy({
