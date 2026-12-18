@@ -1122,6 +1122,64 @@ describe('deals at risk follow their contact (reviewer must-fix 3)', () => {
   });
 });
 
+// PG-074 review (over-broad-insight-expiry): the home page re-checks a cached contact insight
+// against the contact's open deals only when it was written on that premise. The job stores the
+// premise from its input; it never infers one.
+describe('a stale-contact insight records whether it was written on open deals', () => {
+  const contactJob = (hasOpenOpportunities?: boolean) =>
+    bullJob({
+      tenantId: TENANT,
+      userId: 'user-1',
+      dealsAtRisk: [],
+      overdueTasksCount: 0,
+      hotLeads: [],
+      staleContacts: [
+        {
+          id: CONTACT,
+          name: 'Ada',
+          daysSinceContact: 40,
+          ...(hasOpenOpportunities === undefined ? {} : { hasOpenOpportunities }),
+        },
+      ],
+    });
+  const aboutContact = {
+    entityId: CONTACT,
+    entityType: 'contact',
+    type: 'warning',
+    title: 'Stale Contact: Ada',
+    description: 'No interaction in 40 days.',
+    suggestedActions: ['Schedule a follow-up'],
+    confidence: 0.8,
+    priority: 'medium',
+    reasoning: 'Inactivity',
+  };
+
+  beforeEach(() => {
+    db.contacts.set(CONTACT, ADA);
+    mockGenerateInsightsWithMeta.mockResolvedValue({ insights: [aboutContact], source: 'llm' });
+    mockAIInsightCreate.mockResolvedValue({ id: 'ins-1' });
+  });
+
+  it('marks it when the contact was selected for its open deals', async () => {
+    await processInsightJob(contactJob(true));
+
+    expect(mockAIInsightCreate.mock.calls[0]![0].data.metadata).toMatchObject({
+      requiresOpenDeal: true,
+    });
+  });
+
+  it.each([false, undefined])(
+    'leaves it unmarked when hasOpenOpportunities is %s',
+    async (open) => {
+      await processInsightJob(contactJob(open));
+
+      expect(mockAIInsightCreate.mock.calls[0]![0].data.metadata).not.toHaveProperty(
+        'requiresOpenDeal'
+      );
+    }
+  );
+});
+
 describe('Q22: tag suggestions made while the person is restricted (codex)', () => {
   it('returns none when the contact is restricted during the model call', async () => {
     db.contacts.set(CONTACT, ADA);

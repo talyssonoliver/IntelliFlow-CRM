@@ -17,7 +17,7 @@ import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import { context as otelContext, propagation } from '@opentelemetry/api';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, tenantProcedure, adminTenantProcedure } from '../../trpc';
-import { OPEN_DEAL, stillTrueFilter } from './insight-validity';
+import { OPEN_DEAL, requiresOpenDeal, stillTrueFilter } from './insight-validity';
 import { type Context } from '../../context';
 import { enqueueOneShot } from '../../lib/queue-producer';
 import { RBACService } from '../../security/rbac';
@@ -299,7 +299,12 @@ export function deduplicateInsights<
  * in the background to prevent repeated validation on subsequent requests.
  */
 async function filterStaleInsights<
-  T extends { id: string; entityType?: string | null; entityId?: string | null },
+  T extends {
+    id: string;
+    entityType?: string | null;
+    entityId?: string | null;
+    metadata?: unknown;
+  },
 >(
   prisma: Context['prisma'],
   tenantId: string,
@@ -338,15 +343,22 @@ async function filterStaleInsights<
 
   if (withEntity.length === 0) return validWithoutEntity;
 
-  // Group entity IDs by type for batch lookups
-  const entityGroups = new Map<string, Set<string>>();
+  // Group entity IDs by type and by the insight's premise (a contact insight written on its open
+  // deals is checked against them; any other only for existence), one batch lookup per group.
+  const groupOf = (i: T) => ({ entityType: i.entityType!, openDeal: requiresOpenDeal(i.metadata) });
+  const keyOf = (g: { entityType: string; openDeal: boolean }) => `${g.entityType}|${g.openDeal}`;
+  const entityGroups = new Map<
+    string,
+    { entityType: string; openDeal: boolean; ids: Set<string> }
+  >();
   for (const insight of withEntity) {
-    const type = insight.entityType!;
-    if (!entityGroups.has(type)) entityGroups.set(type, new Set());
-    entityGroups.get(type)!.add(insight.entityId!);
+    const group = groupOf(insight);
+    const key = keyOf(group);
+    if (!entityGroups.has(key)) entityGroups.set(key, { ...group, ids: new Set() });
+    entityGroups.get(key)!.ids.add(insight.entityId!);
   }
 
-  // Batch-check existence per entity type
+  // Batch-check each group; a kept entity is recorded with its group, as "<group>:<id>"
   const existingIds = new Set<string>();
   const modelMap: Record<string, string> = {
     lead: 'lead',
@@ -358,19 +370,19 @@ async function filterStaleInsights<
   };
 
   await Promise.all(
-    [...entityGroups.entries()].map(async ([entityType, ids]) => {
+    [...entityGroups.entries()].map(async ([key, { entityType, openDeal, ids }]) => {
       const modelName = modelMap[entityType];
       if (!modelName || !(prisma as any)[modelName]) return;
 
       try {
         const existing = await (prisma as any)[modelName].findMany({
-          where: { tenantId, id: { in: [...ids] }, ...stillTrueFilter(modelName) },
+          where: { tenantId, id: { in: [...ids] }, ...stillTrueFilter(modelName, openDeal) },
           select: { id: true },
         });
-        for (const row of existing) existingIds.add(row.id);
+        for (const row of existing) existingIds.add(`${key}:${row.id}`);
       } catch {
         // If the lookup fails (e.g. model doesn't exist), keep the insights
-        for (const id of ids) existingIds.add(id);
+        for (const id of ids) existingIds.add(`${key}:${id}`);
       }
     })
   );
@@ -378,7 +390,7 @@ async function filterStaleInsights<
   // Identify stale insights (entity no longer exists)
   const staleIds: string[] = [];
   const validWithEntity = withEntity.filter((insight) => {
-    if (existingIds.has(insight.entityId!)) return true;
+    if (existingIds.has(`${keyOf(groupOf(insight))}:${insight.entityId}`)) return true;
     staleIds.push(insight.id);
     return false;
   });
@@ -441,7 +453,14 @@ async function enqueueInsightGeneration(
     dealsAtRisk: Array<{ id: string; name: string; daysSinceUpdate: number }>;
     hotLeads: Array<{ id: string; name: string; score: number; company?: string | null }>;
     overdueTasksCount: number;
-    staleContacts: Array<{ id: string; name: string; daysSinceContact: number | null }>;
+    /** hasOpenOpportunities: the contact was selected with OPEN_DEAL; its insight is stored as
+     *  written on that premise and re-checked against it (insight-validity.ts). */
+    staleContacts: Array<{
+      id: string;
+      name: string;
+      daysSinceContact: number | null;
+      hasOpenOpportunities: boolean;
+    }>;
   }
 ): Promise<void> {
   // Guard: enqueue only for a real record id, a cuid or a seed uuid, within the
@@ -1809,6 +1828,8 @@ export const homeRouter = createTRPCRouter({
               (heuristic.now.getTime() - c.lastContactedAt.getTime()) / (24 * 60 * 60 * 1000)
             )
           : null,
+        // runHeuristicQueries selects stale contacts with OPEN_DEAL
+        hasOpenOpportunities: true,
       })),
     }).catch(() => {});
 
@@ -2544,6 +2565,8 @@ export const homeRouter = createTRPCRouter({
                 (heuristic.now.getTime() - c.lastContactedAt.getTime()) / (24 * 60 * 60 * 1000)
               )
             : null,
+          // runHeuristicQueries selects stale contacts with OPEN_DEAL
+          hasOpenOpportunities: true,
         })),
       }).catch(() => {});
 

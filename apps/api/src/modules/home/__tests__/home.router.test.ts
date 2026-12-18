@@ -1834,59 +1834,127 @@ describe('Home Router', () => {
       ]);
     });
 
-    // PG-074 review (stale-contact-insight-after-archive): a stale-contact insight says "This
-    // contact has open opportunities". Once the contact's last open deal is archived it is no
-    // longer true, so the cached insight is checked against the same rule that selected it.
-    it('drops a cached stale-contact insight once the contact has no open live deal', async () => {
+    // PG-074 review (stale-contact-insight-after-archive, then over-broad-insight-expiry). Only an
+    // insight written on the premise "this contact has open deals" (metadata.requiresOpenDeal,
+    // stored by the insight job) is re-checked against the contact's open deals. Every other
+    // contact insight is checked for the contact's existence only: the tenant job also flags stale
+    // contacts that never had a deal.
+    describe('cached contact insights', () => {
       const now = new Date();
-      const cached = (id: string, entityId: string) => ({
+      const cached = (id: string, entityId: string, requiresOpenDeal?: boolean) => ({
         id,
         type: 'warning',
         title: `Stale Contact: ${entityId}`,
-        description: 'No interaction in 40 days. This contact has open opportunities.',
+        description: 'No interaction in 40 days.',
         suggestedActions: ['Schedule a follow-up'],
         entityType: 'contact',
         entityId,
         priority: 'medium',
         createdAt: now,
-        metadata: { userId: TEST_UUIDS.user1 },
+        metadata: {
+          userId: TEST_UUIDS.user1,
+          ...(requiresOpenDeal === undefined ? {} : { requiresOpenDeal }),
+        },
         tenantId: TEST_UUIDS.tenant,
       });
-      (prismaMock.aIInsight.findMany as any).mockResolvedValue([
-        cached('ai-insight-kept', 'contact-open-deal'),
-        cached('ai-insight-gone', 'contact-deal-archived'),
-      ]);
-      const expire = vi.fn().mockResolvedValue({ count: 1 });
-      (prismaMock.aIInsight as any).updateMany = expire;
       // A store that honours the open-deal predicate the way the database does.
       const contacts = [
-        { id: 'contact-open-deal', deals: [{ archivedAt: null, stage: 'PROPOSAL' }] },
+        {
+          id: 'contact-open-deal',
+          deals: [{ archivedAt: null as Date | null, stage: 'PROPOSAL' }],
+        },
         { id: 'contact-deal-archived', deals: [{ archivedAt: new Date(), stage: 'PROPOSAL' }] },
+        { id: 'contact-no-deals', deals: [] },
       ];
-      prismaMock.contact.findMany.mockImplementation((async (args: any) => {
-        const some = args.where.opportunities?.some;
-        return contacts
-          .filter((c) => args.where.id.in.includes(c.id))
-          .filter(
-            (c) =>
-              !some ||
-              c.deals.some(
-                (d) => d.archivedAt === some.archivedAt && !some.stage.notIn.includes(d.stage)
-              )
-          )
-          .map((c) => ({ id: c.id }));
-      }) as any);
+      let expire: ReturnType<typeof vi.fn>;
 
-      const result = await caller.getAIInsights();
+      beforeEach(() => {
+        expire = vi.fn().mockResolvedValue({ count: 1 });
+        (prismaMock.aIInsight as any).updateMany = expire;
+        // When every cached insight is dropped the heuristic path runs: it finds nothing here.
+        prismaMock.opportunity.findMany.mockResolvedValue([]);
+        prismaMock.lead.findMany.mockResolvedValue([]);
+        prismaMock.task.count.mockResolvedValue(0);
+        prismaMock.contact.findMany.mockImplementation((async (args: any) => {
+          const some = args.where.opportunities?.some;
+          // Only the re-check asks by id; the heuristic selection that follows is not under test.
+          if (!args.where.id) return [];
+          return contacts
+            .filter((c) => args.where.id.in.includes(c.id))
+            .filter(
+              (c) =>
+                !some ||
+                c.deals.some(
+                  (d) => d.archivedAt === some.archivedAt && !some.stage.notIn.includes(d.stage)
+                )
+            )
+            .map((c) => ({ id: c.id }));
+        }) as any);
+      });
 
-      expect(result.insights.map((i: { title: string }) => i.title)).toEqual([
-        'Stale Contact: contact-open-deal',
-      ]);
-      expect(expire).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: { in: ['ai-insight-gone'] }, tenantId: expect.any(String) },
-        })
-      );
+      const titles = (result: { insights: Array<{ title: string }> }) =>
+        result.insights.map((i) => i.title).sort();
+
+      it('drops one written on open deals once the last open deal is archived', async () => {
+        (prismaMock.aIInsight.findMany as any).mockResolvedValue([
+          cached('ai-insight-kept', 'contact-open-deal', true),
+          cached('ai-insight-gone', 'contact-deal-archived', true),
+        ]);
+
+        const result = await caller.getAIInsights();
+
+        expect(titles(result)).toEqual(['Stale Contact: contact-open-deal']);
+        expect(expire).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { id: { in: ['ai-insight-gone'] }, tenantId: expect.any(String) },
+          })
+        );
+      });
+
+      it('keeps one about a contact with no deals: it never claimed any', async () => {
+        (prismaMock.aIInsight.findMany as any).mockResolvedValue([
+          cached('ai-insight-no-deals', 'contact-no-deals'),
+          cached('ai-insight-unmarked', 'contact-deal-archived', false),
+        ]);
+
+        const result = await caller.getAIInsights();
+
+        expect(titles(result)).toEqual([
+          'Stale Contact: contact-deal-archived',
+          'Stale Contact: contact-no-deals',
+        ]);
+        expect(expire).not.toHaveBeenCalled();
+      });
+
+      it('judges each insight by its own premise when two share a contact', async () => {
+        (prismaMock.aIInsight.findMany as any).mockResolvedValue([
+          cached('ai-insight-open-premise', 'contact-deal-archived', true),
+          {
+            ...cached('ai-insight-plain', 'contact-deal-archived'),
+            title: 'Reach out to contact-deal-archived',
+          },
+        ]);
+
+        const result = await caller.getAIInsights();
+
+        expect(titles(result)).toEqual(['Reach out to contact-deal-archived']);
+        expect(expire).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ id: { in: ['ai-insight-open-premise'] } }),
+          })
+        );
+      });
+
+      it('drops one about a contact that no longer exists', async () => {
+        (prismaMock.aIInsight.findMany as any).mockResolvedValue([
+          cached('ai-insight-deleted', 'contact-deleted'),
+        ]);
+
+        const result = await caller.getAIInsights();
+
+        expect(titles(result)).not.toContain('Stale Contact: contact-deleted');
+        expect(expire).toHaveBeenCalled();
+      });
     });
 
     it('should create proactive notifications and return smart summaries on cache miss', async () => {

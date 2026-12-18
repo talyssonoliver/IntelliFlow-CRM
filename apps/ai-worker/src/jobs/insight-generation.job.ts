@@ -938,6 +938,20 @@ async function lockRecordForInsight(
   return true;
 }
 
+/**
+ * PG-074: the premise a stale-contact insight was written on, stored so the home page re-checks
+ * exactly that (apps/api/src/modules/home/insight-validity.ts). Marked only when the job input says
+ * the contact had open deals; a contact with none, or not known, is never re-checked against deals.
+ */
+function insightPremise(
+  insight: GeneratedInsight,
+  data: InsightJobData
+): { requiresOpenDeal?: true } {
+  if (insight.entityType !== 'contact' || !insight.entityId) return {};
+  const contact = data.staleContacts.find((c) => c.id === insight.entityId);
+  return contact?.hasOpenOpportunities === true ? { requiresOpenDeal: true } : {};
+}
+
 /** Writes the insight; returns its id, or null when it was a duplicate or its entity is gone. */
 async function persistInsightRecord(
   prisma: any,
@@ -997,6 +1011,7 @@ async function persistInsightRecord(
         modelVersion: `${process.env.AI_PROVIDER || 'mock'}:insight-generation:v1`,
         dataQuality: insight.confidence >= 0.7 ? 'complete' : 'partial',
         correlationId: validatedData.correlationId,
+        ...insightPremise(insight, validatedData),
       },
       status: 'NEW',
       expiresAt,
