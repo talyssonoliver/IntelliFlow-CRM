@@ -15,6 +15,11 @@ let capturedConfig: {
 } = {};
 let pending = false;
 let capturedCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
+let capturedDialogChange: ((open: boolean) => void) | undefined;
+let capturedDismissGuards: Record<
+  string,
+  ((event: { preventDefault: () => void }) => void) | undefined
+> = {};
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -32,10 +37,21 @@ vi.mock('@/lib/api', () => ({
 
 vi.mock('@intelliflow/ui', () => ({
   toast: (args: unknown) => mockToast(args),
-  Dialog: ({ open, children }: Record<string, unknown>) =>
-    (open as boolean) ? <div data-testid="dialog">{children as React.ReactNode}</div> : null,
-  DialogContent: ({ children, onCloseAutoFocus }: Record<string, unknown>) => {
+  Dialog: ({ open, children, onOpenChange }: Record<string, unknown>) => {
+    capturedDialogChange = onOpenChange as typeof capturedDialogChange;
+    return (open as boolean) ? <div data-testid="dialog">{children as React.ReactNode}</div> : null;
+  },
+  DialogContent: ({
+    children,
+    onCloseAutoFocus,
+    onEscapeKeyDown,
+    onInteractOutside,
+  }: Record<string, unknown>) => {
     capturedCloseAutoFocus = onCloseAutoFocus as typeof capturedCloseAutoFocus;
+    capturedDismissGuards = {
+      escape: onEscapeKeyDown as (typeof capturedDismissGuards)[string],
+      outside: onInteractOutside as (typeof capturedDismissGuards)[string],
+    };
     return <div>{children as React.ReactNode}</div>;
   },
   DialogHeader: ({ children }: Record<string, unknown>) => <div>{children as React.ReactNode}</div>,
@@ -156,6 +172,46 @@ describe('AddDealProductDialog', () => {
     pending = true;
     renderDialog();
     expect(screen.getByRole('button', { name: /Adding/ })).toBeDisabled();
+  });
+
+  describe('while the save is running (a late success must not clear a newer draft)', () => {
+    beforeEach(() => {
+      pending = true;
+    });
+
+    it('cannot be cancelled or dismissed', () => {
+      const onOpenChange = renderDialog();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      capturedDialogChange?.(false); // the close button, Escape or a tap outside
+      expect(onOpenChange).not.toHaveBeenCalled();
+    });
+
+    it('stops Escape and an outside tap from closing it', () => {
+      renderDialog();
+      for (const guard of [capturedDismissGuards.escape, capturedDismissGuards.outside]) {
+        const preventDefault = vi.fn();
+        guard?.({ preventDefault });
+        expect(preventDefault).toHaveBeenCalled();
+      }
+    });
+
+    it('locks every field, so nothing new is typed into the draft being saved', () => {
+      renderDialog();
+      for (const label of ['Product name', 'Description', 'Quantity', 'Unit price']) {
+        expect(screen.getByLabelText(label)).toBeDisabled();
+      }
+    });
+
+    it('lets Escape and Cancel close it again once the save has finished', () => {
+      pending = false;
+      const onOpenChange = renderDialog();
+      const preventDefault = vi.fn();
+      capturedDismissGuards.escape?.({ preventDefault });
+      expect(preventDefault).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
   });
 
   it('hands focus back to the button that opened it when it closes', () => {

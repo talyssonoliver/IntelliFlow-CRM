@@ -106,14 +106,23 @@ export function AddDealProductDialog({
     });
   };
 
+  // A save in flight still resolves into this dialog: closing now would let its late success
+  // reset a draft the user has started since, so the dialog stays until the save is done.
+  const saving = addProduct.isPending;
   const close = () => {
+    if (saving) return;
     reset();
     onOpenChange(false);
+  };
+  const keepOpenWhileSaving = (event: { preventDefault: () => void }) => {
+    if (saving) event.preventDefault();
   };
 
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && close()}>
       <DialogContent
+        onEscapeKeyDown={keepOpenWhileSaving}
+        onInteractOutside={keepOpenWhileSaving}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           const target = openerRef?.current ?? opener.current;
@@ -140,6 +149,7 @@ export function AddDealProductDialog({
             </label>
             <input
               id="deal-product-name"
+              disabled={saving}
               className={INPUT_CLASS}
               value={name}
               maxLength={200}
@@ -152,6 +162,7 @@ export function AddDealProductDialog({
             </label>
             <input
               id="deal-product-description"
+              disabled={saving}
               className={INPUT_CLASS}
               value={description}
               maxLength={500}
@@ -165,6 +176,7 @@ export function AddDealProductDialog({
               </label>
               <input
                 id="deal-product-quantity"
+                disabled={saving}
                 type="number"
                 inputMode="numeric"
                 min={1}
@@ -180,6 +192,7 @@ export function AddDealProductDialog({
               </label>
               <input
                 id="deal-product-price"
+                disabled={saving}
                 type="number"
                 inputMode="decimal"
                 min={0}
@@ -204,7 +217,8 @@ export function AddDealProductDialog({
           <button
             type="button"
             onClick={close}
-            className="min-h-11 rounded-md border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent hover:text-accent-foreground"
+            disabled={saving}
+            className="min-h-11 rounded-md border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
           >
             Cancel
           </button>
