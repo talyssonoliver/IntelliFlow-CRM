@@ -17,6 +17,7 @@ import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import { context as otelContext, propagation } from '@opentelemetry/api';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, tenantProcedure, adminTenantProcedure } from '../../trpc';
+import { OPEN_DEAL, stillTrueFilter } from './insight-validity';
 import { type Context } from '../../context';
 import { enqueueOneShot } from '../../lib/queue-producer';
 import { RBACService } from '../../security/rbac';
@@ -362,10 +363,8 @@ async function filterStaleInsights<
       if (!modelName || !(prisma as any)[modelName]) return;
 
       try {
-        // An archived deal is out of every list, so its cached insight must go with it.
-        const archiveFilter = modelName === 'opportunity' ? ACTIVE_OPPORTUNITY : {};
         const existing = await (prisma as any)[modelName].findMany({
-          where: { tenantId, id: { in: [...ids] }, ...archiveFilter },
+          where: { tenantId, id: { in: [...ids] }, ...stillTrueFilter(modelName) },
           select: { id: true },
         });
         for (const row of existing) existingIds.add(row.id);
@@ -569,7 +568,7 @@ async function runHeuristicQueries(
           ...(ownerFilter ? { ownerId: ownerFilter } : {}),
           OR: [{ lastContactedAt: { lt: staleCutoff } }, { lastContactedAt: null }],
           opportunities: {
-            some: { ...ACTIVE_OPPORTUNITY, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+            some: OPEN_DEAL,
           },
         },
         take: opts.contactTake,
@@ -1158,7 +1157,7 @@ async function buildChecksSummary(
         tenantId,
         ...owner,
         opportunities: {
-          some: { ...ACTIVE_OPPORTUNITY, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+          some: OPEN_DEAL,
         },
       },
     }),
@@ -1327,7 +1326,7 @@ async function resolveStaleContactHeuristicInsight(
       id: contactId,
       tenantId,
       opportunities: {
-        some: { ...ACTIVE_OPPORTUNITY, stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } },
+        some: OPEN_DEAL,
       },
     },
     select: {
