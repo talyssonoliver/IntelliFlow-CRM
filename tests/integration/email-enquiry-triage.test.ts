@@ -267,9 +267,32 @@ describeDb('enquiry triage on a database', () => {
   });
 
   it('clears what was read from a mail when its lead is deleted, so nothing dangles or comes back', async () => {
-    const linked = await prisma.emailRecord.findFirstOrThrow({
-      where: { tenantId: tenantA, triageLeadId: { not: null } },
+    // Own mail, own lead: earlier tests leave several linked records in this tenant (the
+    // overruled supplier is linked without an extraction), so no "any linked record" lookup.
+    const msg = message(
+      `gone-${run}@customer.example.invalid`,
+      'Boiler service',
+      'Please service my boiler at 3 Elm Road, SW1A 2AA.'
+    );
+    await store(msg);
+    const own = await recordOf(msg);
+    await classify(own.id, {
+      triageClass: 'new_enquiry',
+      triageConfidence: 0.92,
+      triageReason: 'asks for a boiler service',
+      triageModel: 'enquiry-triage-v1',
+      triageExtracted: {
+        work: 'boiler service',
+        address: '3 Elm Road',
+        postcode: 'SW1A 2AA',
+        when: null,
+        budget: null,
+        phone: null,
+      },
     });
+    await settle();
+    const linked = await prisma.emailRecord.findUniqueOrThrow({ where: { id: own.id } });
+    expect(linked.triageLeadId).not.toBeNull();
     expect(linked.triageExtracted).not.toBeNull();
     await prisma.lead.delete({ where: { id: linked.triageLeadId! } });
     const after = await prisma.emailRecord.findUniqueOrThrow({ where: { id: linked.id } });
