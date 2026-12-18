@@ -1,5 +1,5 @@
 /**
- * PG-074: the exact-name duplicate check does not merge a new deal into an archived one.
+ * PG-074: the exact-name duplicate check does not merge a new deal into an archived or trashed one.
  */
 import { describe, it, expect } from 'vitest';
 import { assertCanCreateDealOrMerge } from '../deal-automation';
@@ -18,7 +18,7 @@ describe('deal automation duplicate lookup: archived deals (PG-074)', () => {
 
     expect(decision).toEqual({ action: 'CREATE', duplicateId: null });
     expect(db.opportunity.findFirst).toHaveBeenCalledWith({
-      where: expect.objectContaining({ archivedAt: null, name: 'Deal' }),
+      where: expect.objectContaining({ archivedAt: null, deletedAt: null, name: 'Deal' }),
     });
   });
 });

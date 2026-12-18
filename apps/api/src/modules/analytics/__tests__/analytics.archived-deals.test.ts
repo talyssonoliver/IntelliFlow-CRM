@@ -18,7 +18,9 @@ describe('analytics topPerformers: archived deals (PG-074)', () => {
     await analyticsRouter.createCaller(ctx).topPerformers();
 
     expect(db.opportunity.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { stage: 'CLOSED_WON', archivedAt: null } })
+      expect.objectContaining({
+        where: { stage: 'CLOSED_WON', archivedAt: null, deletedAt: null },
+      })
     );
   });
 });

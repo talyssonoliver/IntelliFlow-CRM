@@ -39,7 +39,7 @@ function toWebsiteUrl(url: string | null): WebsiteUrl | undefined {
   return result.value;
 }
 
-/** The hierarchy's counts per account. PG-074: an archived deal is not counted. */
+/** The hierarchy's counts per account. PG-074: an archived or trashed deal is not counted. */
 const HIERARCHY_COUNTS = {
   contacts: true,
   opportunities: { where: { ...ACTIVE_OPPORTUNITY } },

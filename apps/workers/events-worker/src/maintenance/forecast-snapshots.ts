@@ -184,8 +184,7 @@ export async function captureForecastSnapshots(db: SnapshotDb, now: Date): Promi
     const groups = await db.opportunity.groupBy({
       by: ['tenantId', 'ownerId', 'stage', 'probability'],
       where: {
-        deletedAt: null,
-        // PG-074: an archived deal leaves the live forecast, so it leaves the stored one too.
+        // PG-074: an archived or trashed deal leaves the live forecast, so it leaves this one too.
         ...ACTIVE_OPPORTUNITY,
         stage: { notIn: [...CLOSED_STAGES] },
         expectedCloseDate: { gte: period, lt: nextForecastPeriodStart(period) },

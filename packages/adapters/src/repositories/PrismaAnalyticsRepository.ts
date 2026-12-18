@@ -93,7 +93,6 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
       where: {
         tenantId,
         ...ACTIVE_OPPORTUNITY,
-        deletedAt: null,
         stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
       },
     });
@@ -292,6 +291,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
           AND stage = 'CLOSED_WON'
           AND "closedAt" IS NOT NULL
           AND "archivedAt" IS NULL
+          AND "deletedAt" IS NULL
           AND "closedAt" >= ${dateRange.startDate}
           AND "closedAt" <= ${dateRange.endDate}${ownerFilter}`
     );

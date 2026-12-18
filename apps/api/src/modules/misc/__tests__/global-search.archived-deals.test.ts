@@ -17,7 +17,9 @@ describe('global search: archived deals (PG-074)', () => {
     await globalSearchRouter.createCaller(ctx).query({ query: 'acme', entityTypes: ['DEAL'] });
 
     expect(db.opportunity.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ archivedAt: null }) })
+      expect.objectContaining({
+        where: expect.objectContaining({ archivedAt: null, deletedAt: null }),
+      })
     );
   });
 });

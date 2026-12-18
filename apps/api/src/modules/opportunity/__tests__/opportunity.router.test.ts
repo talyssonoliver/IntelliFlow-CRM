@@ -798,6 +798,11 @@ describe('Opportunity Router', () => {
         return params.type;
       });
       expect(types).toContain('deal_duplicate_suspected');
+      // PG-074: an archived or trashed deal is not a duplicate the owner can act on.
+      expect((prismaMock.opportunity.findFirst as any).mock.calls[0][0].where).toMatchObject({
+        archivedAt: null,
+        deletedAt: null,
+      });
     });
 
     it('update: emits deal_stage_changed when notifyOnStageChange and the stage actually changes', async () => {

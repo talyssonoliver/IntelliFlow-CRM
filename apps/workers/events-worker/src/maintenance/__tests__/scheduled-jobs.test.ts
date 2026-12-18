@@ -431,13 +431,15 @@ describe('checkStaleDeal (NP-031)', () => {
     vi.useRealTimers();
   });
 
-  it('does not raise stale-deal alerts for archived deals (PG-074)', async () => {
+  it('does not raise stale-deal alerts for archived or trashed deals (PG-074)', async () => {
     prisma.opportunity.findMany.mockResolvedValue([]);
 
     await (scheduler as unknown as { checkStaleDeal(): Promise<void> }).checkStaleDeal();
 
     expect(prisma.opportunity.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ archivedAt: null }) })
+      expect.objectContaining({
+        where: expect.objectContaining({ archivedAt: null, deletedAt: null }),
+      })
     );
   });
 

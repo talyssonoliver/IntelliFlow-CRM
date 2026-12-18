@@ -71,6 +71,7 @@ describe('PrismaAnalyticsRepository', () => {
         where: {
           tenantId,
           archivedAt: null,
+          deletedAt: null,
           stage: 'CLOSED_WON',
           closedAt: {
             gte: expect.any(Date),
@@ -167,6 +168,7 @@ describe('PrismaAnalyticsRepository', () => {
         where: {
           tenantId,
           archivedAt: null,
+          deletedAt: null,
           stage: 'CLOSED_WON',
           closedAt: {
             gte: dateRange.startDate,
@@ -255,6 +257,7 @@ describe('PrismaAnalyticsRepository', () => {
         where: {
           tenantId,
           archivedAt: null,
+          deletedAt: null,
           createdAt: {
             gte: dateRange.startDate,
             lte: dateRange.endDate,
@@ -812,7 +815,7 @@ describe('PrismaAnalyticsRepository', () => {
 describe('PrismaAnalyticsRepository: archived deals (PG-074)', () => {
   const range = { startDate: new Date('2026-06-01'), endDate: new Date('2026-06-30') };
 
-  it('every opportunity query leaves archived deals out', async () => {
+  it('every opportunity query leaves archived and trashed deals out', async () => {
     const prisma = createMockPrismaClient();
     prisma.opportunity.groupBy.mockResolvedValue([]);
     prisma.opportunity.aggregate.mockResolvedValue({ _sum: { value: null } });
@@ -834,9 +837,12 @@ describe('PrismaAnalyticsRepository: archived deals (PG-074)', () => {
     for (const fn of ['groupBy', 'aggregate', 'count'] as const) {
       const calls = prisma.opportunity[fn].mock.calls as any[][];
       expect(calls.length).toBeGreaterThan(0);
-      for (const [args] of calls) expect(args.where).toMatchObject({ archivedAt: null });
+      for (const [args] of calls) {
+        expect(args.where).toMatchObject({ archivedAt: null, deletedAt: null });
+      }
     }
     const sql = (prisma.$queryRaw.mock.calls[0] as any[])[0];
     expect(sql.strings.join(' ')).toContain('"archivedAt" IS NULL');
+    expect(sql.strings.join(' ')).toContain('"deletedAt" IS NULL');
   });
 });

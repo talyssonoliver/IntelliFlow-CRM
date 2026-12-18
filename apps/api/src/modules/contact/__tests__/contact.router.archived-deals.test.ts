@@ -28,6 +28,6 @@ describe('contact router: archived deals (PG-074)', () => {
     await contactRouter.createCaller(createTestContext()).list({ page: 1, limit: 20 });
 
     const select = db.contact.findMany.mock.calls[0][0].include._count.select;
-    expect(select.opportunities).toEqual({ where: { archivedAt: null } });
+    expect(select.opportunities).toEqual({ where: { archivedAt: null, deletedAt: null } });
   });
 });

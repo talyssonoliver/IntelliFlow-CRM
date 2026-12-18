@@ -29,7 +29,7 @@ describe('ragSearch and archived deals (PG-074)', () => {
     prismaMock.opportunity.findMany.mockResolvedValue([] as never);
   });
 
-  it('asks only for deals that are not archived', async () => {
+  it('asks only for deals that are neither archived nor trashed', async () => {
     await caller().ragSearch({ query: 'renewal', sources: ['opportunities'], dateRange: 'all' });
 
     expect(prismaMock.opportunity.findMany).toHaveBeenCalledTimes(1);
@@ -37,6 +37,7 @@ describe('ragSearch and archived deals (PG-074)', () => {
       where: Record<string, unknown>;
     };
     expect(where.archivedAt).toBeNull();
+    expect(where.deletedAt).toBeNull();
     expect(where.tenantId).toBeDefined();
   });
 });

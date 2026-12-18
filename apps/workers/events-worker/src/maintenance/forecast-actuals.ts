@@ -24,7 +24,6 @@
  */
 
 import { forecastDay, nextForecastPeriodStart, startOfForecastPeriod } from '@intelliflow/domain';
-import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 
 export interface FrozenWin {
   /** ISO time the deal closed. */
@@ -138,7 +137,7 @@ function liveAtMonthEnd(periodEnd: Date): Record<string, unknown> {
       },
     },
     OR: [
-      { ...ACTIVE_OPPORTUNITY },
+      { archivedAt: null },
       { archivedAt: { gte: periodEnd } },
       { archivePeriods: { some: {} } },
     ],

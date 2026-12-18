@@ -398,7 +398,9 @@ export class MaintenanceScheduler {
       where: {
         updatedAt: { lte: staleCutoff },
         stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
-        archivedAt: null, // PG-074: no stale-deal alerts for archived deals
+        // PG-074: no stale-deal alerts for archived or trashed deals
+        archivedAt: null,
+        deletedAt: null,
       },
       select: {
         id: true,

@@ -713,6 +713,7 @@ export const opportunityRouter = createTRPCRouter({
           name: normalizedName,
           accountId: input.accountId,
           archivedAt: null,
+          deletedAt: null,
           NOT: { id: result.value.id.value },
         },
       });

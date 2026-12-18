@@ -99,21 +99,26 @@ describe('PrismaAccountRepository hierarchy methods', () => {
         expect.objectContaining({
           where: { id: UUID_PARENT, tenantId: TENANT_ID },
           include: expect.objectContaining({
-            _count: { select: { contacts: true, opportunities: { where: { archivedAt: null } } } },
+            _count: {
+              select: {
+                contacts: true,
+                opportunities: { where: { archivedAt: null, deletedAt: null } },
+              },
+            },
             childAccounts: expect.any(Object),
           }),
         })
       );
     });
 
-    it('counts no archived deal, on the account or on its children (PG-074)', async () => {
+    it('counts no archived or trashed deal, on the account or on its children (PG-074)', async () => {
       prisma.account.findFirst.mockResolvedValue(null);
       const id = AccountId.create(UUID_PARENT).value;
 
       await repo.findWithChildren(id, 2, TENANT_ID);
 
       const { include } = prisma.account.findFirst.mock.calls[0][0];
-      const activeDeals = { where: { archivedAt: null } };
+      const activeDeals = { where: { archivedAt: null, deletedAt: null } };
       expect(include._count.select.opportunities).toEqual(activeDeals);
       const child = include.childAccounts.include;
       expect(child._count.select.opportunities).toEqual(activeDeals);

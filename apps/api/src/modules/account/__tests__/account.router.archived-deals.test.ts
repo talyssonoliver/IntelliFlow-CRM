@@ -16,7 +16,7 @@ describe('account router: archived deals (PG-074)', () => {
     await accountRouter.createCaller(createTestContext()).list({ page: 1, limit: 20 });
 
     const select = db.account.findMany.mock.calls[0][0].include._count.select;
-    expect(select.opportunities).toEqual({ where: { archivedAt: null } });
+    expect(select.opportunities).toEqual({ where: { archivedAt: null, deletedAt: null } });
   });
 
   it('stats counts an account as having deals only when a live deal exists', async () => {
@@ -30,6 +30,6 @@ describe('account router: archived deals (PG-074)', () => {
     const withDeals = db.account.count.mock.calls
       .map((c: any[]) => c[0]?.where?.opportunities?.some)
       .filter(Boolean);
-    expect(withDeals).toEqual([{ archivedAt: null }]);
+    expect(withDeals).toEqual([{ archivedAt: null, deletedAt: null }]);
   });
 });

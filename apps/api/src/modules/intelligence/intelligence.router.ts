@@ -551,7 +551,7 @@ function buildRagSearchPromises(
         .findMany({
           where: {
             tenantId,
-            // PG-074: archived deals leave search.
+            // PG-074: archived and trashed deals leave search.
             ...ACTIVE_OPPORTUNITY,
             ...(dateFilter && { updatedAt: dateFilter }),
             OR: [

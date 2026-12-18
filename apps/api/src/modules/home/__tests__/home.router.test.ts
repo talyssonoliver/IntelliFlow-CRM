@@ -1858,12 +1858,18 @@ describe('Home Router', () => {
         tenantId: TEST_UUIDS.tenant,
       });
       // A store that honours the open-deal predicate the way the database does.
-      const contacts = [
-        {
-          id: 'contact-open-deal',
-          deals: [{ archivedAt: null as Date | null, stage: 'PROPOSAL' }],
-        },
+      interface StoredDeal {
+        archivedAt: Date | null;
+        deletedAt?: Date | null;
+        stage: string;
+      }
+      const contacts: Array<{ id: string; deals: StoredDeal[] }> = [
+        { id: 'contact-open-deal', deals: [{ archivedAt: null, stage: 'PROPOSAL' }] },
         { id: 'contact-deal-archived', deals: [{ archivedAt: new Date(), stage: 'PROPOSAL' }] },
+        {
+          id: 'contact-deal-trashed',
+          deals: [{ archivedAt: null, deletedAt: new Date(), stage: 'PROPOSAL' }],
+        },
         { id: 'contact-no-deals', deals: [] },
       ];
       let expire: ReturnType<typeof vi.fn>;
@@ -1885,7 +1891,10 @@ describe('Home Router', () => {
               (c) =>
                 !some ||
                 c.deals.some(
-                  (d) => d.archivedAt === some.archivedAt && !some.stage.notIn.includes(d.stage)
+                  (d) =>
+                    d.archivedAt === some.archivedAt &&
+                    (!('deletedAt' in some) || (d.deletedAt ?? null) === some.deletedAt) &&
+                    !some.stage.notIn.includes(d.stage)
                 )
             )
             .map((c) => ({ id: c.id }));
@@ -1909,6 +1918,15 @@ describe('Home Router', () => {
             where: { id: { in: ['ai-insight-gone'] }, tenantId: expect.any(String) },
           })
         );
+      });
+
+      it('drops one written on open deals once the last open deal is trashed', async () => {
+        (prismaMock.aIInsight.findMany as any).mockResolvedValue([
+          cached('ai-insight-kept', 'contact-open-deal', true),
+          cached('ai-insight-gone', 'contact-deal-trashed', true),
+        ]);
+
+        expect(titles(await caller.getAIInsights())).toEqual(['Stale Contact: contact-open-deal']);
       });
 
       it('keeps one about a contact with no deals: it never claimed any', async () => {

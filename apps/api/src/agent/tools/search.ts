@@ -160,7 +160,7 @@ function buildOpportunityWhere(
   input: OpportunitySearchInput,
   tenantId?: string
 ): Record<string, unknown> {
-  // PG-074: archived deals are not offered to the agent.
+  // PG-074: archived and trashed deals are not offered to the agent.
   const where: Record<string, unknown> = { ...ACTIVE_OPPORTUNITY };
 
   if (tenantId) where.tenantId = tenantId;
