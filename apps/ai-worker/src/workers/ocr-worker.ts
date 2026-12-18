@@ -26,8 +26,8 @@ export interface OCRJobInput {
   jobId: string;
   documentId: string;
   sourceUrl: string;
-  /** The tenant the job belongs to; a storage:// source must sit under it. */
-  tenantId?: string;
+  /** The tenant the job belongs to. Required: a storage:// source is read only from under it. */
+  tenantId: string;
   format: SupportedFormat;
   language?: string;
   engine?: OCREngine;
@@ -296,7 +296,7 @@ export class OCRWorker extends EventEmitter {
   // Private Methods
   // ============================================================================
 
-  private async fetchDocument(url: string, tenantId?: string): Promise<Buffer> {
+  private async fetchDocument(url: string, tenantId: string): Promise<Buffer> {
     // In production, this would fetch from storage (S3, Supabase Storage, etc.)
     // For now, simulate with a placeholder
     this.emit('document:fetching', { url });

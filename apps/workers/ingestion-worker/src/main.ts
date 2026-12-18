@@ -322,6 +322,8 @@ export class IngestionWorker extends BaseWorker<IngestionJobData, IngestionJobRe
         jobId: job.id ?? `ocr-${Date.now()}`,
         documentId: input.documentId,
         sourceUrl: input.sourceUrl,
+        // A storage:// image is read only from under the job's own tenant.
+        tenantId: input.tenantId,
         format: ocrFormat,
         language: input.language,
       });

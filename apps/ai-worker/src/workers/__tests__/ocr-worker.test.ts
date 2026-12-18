@@ -30,6 +30,7 @@ function makeJobInput(overrides: Partial<OCRJobInput> = {}): OCRJobInput {
     jobId: 'job-1',
     documentId: 'doc-1',
     sourceUrl: 'https://storage.example.com/doc.pdf',
+    tenantId: 'tenant-1',
     format: 'pdf',
     language: 'en',
     engine: 'tesseract',
@@ -348,6 +349,22 @@ describe('OCRWorker', () => {
             tenantId: 'tenant-1',
           })
         );
+
+        expect(download).not.toHaveBeenCalled();
+        expect(result.status).toBe('failed');
+        expect(result.error).toMatch(/tenant/i);
+      });
+
+      // PG-074 review (tenant-isolation-bypass): a job without a tenant must not read storage.
+      it.each([undefined, ''])('refuses a stored image when the tenant is %j', async (tenantId) => {
+        const download = vi.fn().mockResolvedValue(PNG);
+        const stored = new OCRWorker({ maxRetries: 1, retryDelayMs: 1, storage: { download } });
+        const input = {
+          ...makeJobInput({ sourceUrl: 'storage://tenant-1/documents/photo.png', format: 'png' }),
+          tenantId,
+        } as unknown as OCRJobInput;
+
+        const result = await stored.processDocument(input);
 
         expect(download).not.toHaveBeenCalled();
         expect(result.status).toBe('failed');

@@ -56,12 +56,15 @@ vi.mock('bullmq', () => {
 
 // Captures the format last requested of the OCRWorker mock so tests can assert
 // the unsupported-format → pdf fallback in processOCRJob.
-const ocrCalls: { lastFormat?: string; shouldThrow: boolean } = { shouldThrow: false };
+const ocrCalls: { lastFormat?: string; lastTenantId?: string; shouldThrow: boolean } = {
+  shouldThrow: false,
+};
 
 vi.mock('../ocr-worker.js', () => {
   class MockOCRWorker {
-    async processDocument(req: { format: string }) {
+    async processDocument(req: { format: string; tenantId?: string }) {
       ocrCalls.lastFormat = req.format;
+      ocrCalls.lastTenantId = req.tenantId;
       if (ocrCalls.shouldThrow) {
         throw new Error('ocr engine unavailable');
       }
@@ -402,6 +405,12 @@ describe('ocr processor', () => {
     expect(result.status).toBe('success');
     expect(result.text).toContain('hello world');
     expect(ocrCalls.lastFormat).toBe('png');
+  });
+
+  // PG-074 review (tenant-isolation-bypass): the OCR read is scoped to the job tenant.
+  it('passes the job tenant to the OCR worker', async () => {
+    await ocrProcessor({ id: 'o-tenant', data: jobData({ format: 'png', tenantId: 'tenant-7' }) });
+    expect(ocrCalls.lastTenantId).toBe('tenant-7');
   });
 
   it('falls back to pdf format for unsupported OCR formats', async () => {
