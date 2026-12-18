@@ -820,7 +820,7 @@ describe('Contact Router - Additional Coverage', () => {
     });
 
     // PG-074: the contact page hides archived deals, so a bare count names deals nobody can see.
-    it('says the deals are archived, as the single delete does, when only those are open', async () => {
+    it('says the deals are archived, and never to close them, when only those are open', async () => {
       const ctx = createTestContext();
       const ids = [TEST_UUIDS.contact1, TEST_UUIDS.contact2, TEST_UUIDS.user1];
       prismaMock.contact.findMany.mockResolvedValue(
@@ -841,11 +841,13 @@ describe('Contact Router - Additional Coverage', () => {
         {
           id: ids[0],
           error:
-            'Contact has 2 archived open deals. Restore them, then close or reassign them, first.',
+            'Contact has 2 archived open deals. Bulk delete needs a contact with no deals, open or closed: restore them, then move them to another contact.',
         },
         { id: ids[1], error: 'Contact has 3 opportunities' }, // a visible open deal comes first
         { id: ids[2], error: 'Contact has 3 opportunities' }, // its deals are closed or trashed
       ]);
+      // A closed deal is refused here too, so closing one would not help.
+      expect(result.failed[0].error).not.toMatch(/close (it|them|or)/);
       expect(ctx.services!.contact!.deleteContact).not.toHaveBeenCalled();
       // One read for the whole batch, in this tenant, of open deals that are not trashed.
       expect(prismaMock.opportunity.findMany).toHaveBeenCalledTimes(1);

@@ -178,22 +178,29 @@ export function assertCanDeleteContact(
   if (counts.archivedOpenOpportunities > 0) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
-      message: archivedOpenDealsMessage(counts.archivedOpenOpportunities),
+      message: archivedOpenDealsMessage(counts.archivedOpenOpportunities, 'single'),
     });
   }
 }
 
-/** Why archived open deals stop a contact's deletion, and what to do about them. */
-function archivedOpenDealsMessage(n: number): string {
+/**
+ * Why archived open deals stop a contact's deletion, and what to do about them. The single delete
+ * ignores closed deals, so closing one helps there. The bulk delete refuses a contact with any
+ * deal, closed ones included, so it must not advise closing one.
+ */
+function archivedOpenDealsMessage(n: number, from: 'single' | 'bulk'): string {
   const deals = n === 1 ? 'deal' : 'deals';
   const them = n === 1 ? 'it' : 'them';
-  return `Contact has ${n} archived open ${deals}. Restore ${them}, then close or reassign ${them}, first.`;
+  const fact = `Contact has ${n} archived open ${deals}.`;
+  return from === 'single'
+    ? `${fact} Restore ${them}, then close or reassign ${them}, first.`
+    : `${fact} Bulk delete needs a contact with no deals, open or closed: restore ${them}, then move ${them} to another contact.`;
 }
 
 /**
  * Why the bulk delete refuses each contact that has deals, by contact id. A contact whose only
- * open deals are archived gets the single delete's message; a visible open deal comes first, as it
- * does there. One read covers the whole batch.
+ * open deals are archived is told so; a visible open deal comes first, as in the single delete.
+ * One read covers the whole batch. Who is refused differs from the single delete: issue #1692.
  */
 export async function bulkDeleteDealErrors(
   ctx: Pick<TenantAwareContext, 'prismaWithTenant' | 'tenant'>,
@@ -219,7 +226,7 @@ export async function bulkDeleteDealErrors(
       return [
         id,
         onlyArchived
-          ? archivedOpenDealsMessage(open.length)
+          ? archivedOpenDealsMessage(open.length, 'bulk')
           : `Contact has ${_count.opportunities} opportunities`,
       ];
     })
