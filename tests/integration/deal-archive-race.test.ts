@@ -128,17 +128,12 @@ describeDb('archive and unarchive under a race (real database)', () => {
 
   it('a stale unarchive does not clear a newer archive that carries the same timestamp', async () => {
     const id = await newDeal(A);
-    // Two archive requests can stamp the same millisecond: the request read archive A, others then
-    // unarchive and archive again and the new archive is stamped A too.
+    // Two archives can carry the same timestamp: the request read archive A, others then unarchive
+    // and archive again and the new archive is stored as A too. (Archives are stamped from the
+    // database clock, so the second archive is written directly here.)
     const request = callerWith(async () => {
-      vi.useFakeTimers({ toFake: ['Date'] });
-      try {
-        vi.setSystemTime(A);
-        await callerWith().unarchive({ id });
-        await callerWith().archive({ id });
-      } finally {
-        vi.useRealTimers();
-      }
+      await setArchivedAt(id, null)();
+      await setArchivedAt(id, A)();
     }).unarchive({ id });
 
     await expect(request).rejects.toMatchObject({ code: 'CONFLICT' });

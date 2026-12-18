@@ -145,7 +145,23 @@ async function recordArchivePeriod(
   }
 }
 
-async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
+/**
+ * Lock the deal for the archive write and read the time from the database under that lock: a
+ * stamp taken earlier (when the request arrived) could predate an archive or unarchive that
+ * committed in between, and the history would get overlapping periods. Null when the deal is gone.
+ */
+async function lockForArchiveWrite(
+  tx: Pick<TenantPrisma, '$queryRaw'>,
+  where: { id: string; tenantId: string }
+): Promise<Date | null> {
+  const rows = await tx.$queryRaw<Array<{ now: Date }>>`
+    SELECT clock_timestamp() AS now FROM opportunities
+    WHERE id = ${where.id} AND "tenantId" = ${where.tenantId} AND "deletedAt" IS NULL
+    FOR UPDATE`;
+  return rows[0] ? new Date(rows[0].now) : null;
+}
+
+async function setArchived(ctx: Context, id: string, archive: boolean) {
   const { tenant, prismaWithTenant } = getTenantContext(ctx);
   const where = { id, tenantId: tenant.tenantId, deletedAt: null };
 
@@ -156,30 +172,32 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
   if (!deal) throw notFound(id);
 
   // Already in the requested state: answer with what is stored, change nothing.
-  if ((deal.archivedAt === null) === (archivedAt === null)) {
+  if ((deal.archivedAt !== null) === archive) {
     return { id, archivedAt: deal.archivedAt };
   }
 
   // Only a deal still at the archive revision this request read: every archive or unarchive bumps
   // it, so when requests race one write matches and the others must not overwrite it, not even a
   // newer archive that was stamped with the same millisecond.
-  // The archive history is written in the same transaction, so the two never disagree.
-  const { count } = await prismaWithTenant.$transaction(async (tx) => {
+  // The archive history is written in the same transaction, so the two never disagree, and the
+  // change is stamped under the row lock, so periods follow each other in the order they happened.
+  const written = await prismaWithTenant.$transaction(async (tx) => {
+    const at = await lockForArchiveWrite(tx, { id, tenantId: tenant.tenantId });
+    if (!at) return null;
+    const archivedAt = archive ? at : null;
     const changed = await tx.opportunity.updateMany({
       where: { ...where, archiveRevision: deal.archiveRevision },
       data: { archivedAt, archiveRevision: { increment: 1 } },
     });
-    if (changed.count > 0) {
-      const period = { tenantId: tenant.tenantId, opportunityId: id };
-      await recordArchivePeriod(
-        tx,
-        period,
-        archivedAt ? { archivedAt } : { unarchivedAt: new Date(), wasArchivedAt: deal.archivedAt }
-      );
-    }
-    return changed;
+    if (changed.count === 0) return null;
+    await recordArchivePeriod(
+      tx,
+      { tenantId: tenant.tenantId, opportunityId: id },
+      archive ? { archivedAt: at } : { unarchivedAt: at, wasArchivedAt: deal.archivedAt }
+    );
+    return { archivedAt };
   });
-  if (count === 0) {
+  if (!written) {
     // Lost the race, or the deal was deleted: look at what is stored now.
     const current = await prismaWithTenant.opportunity.findFirst({
       where,
@@ -188,7 +206,7 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
     if (!current) throw notFound(id);
     // Success only when the stored state is the one asked for. If other requests changed it
     // again (archived then unarchived), say so instead of reporting a state the deal is not in.
-    if ((current.archivedAt === null) !== (archivedAt === null)) {
+    if ((current.archivedAt !== null) !== archive) {
       throw new TRPCError({
         code: 'CONFLICT',
         message: 'The deal was changed by someone else, try again',
@@ -197,8 +215,8 @@ async function setArchived(ctx: Context, id: string, archivedAt: Date | null) {
     return { id, archivedAt: current.archivedAt };
   }
 
-  logDealAction(ctx, tenant.tenantId, tenant.userId, id, archivedAt ? 'archive' : 'unarchive', {});
-  return { id, archivedAt };
+  logDealAction(ctx, tenant.tenantId, tenant.userId, id, archive ? 'archive' : 'unarchive', {});
+  return { id, archivedAt: written.archivedAt };
 }
 
 export const dealActionProcedures = {
@@ -278,11 +296,11 @@ export const dealActionProcedures = {
   /** Archive: hide the deal from lists, pipeline and forecast without trashing it. */
   archive: tenantProcedure
     .input(dealActionSchema)
-    .mutation(({ ctx, input }) => setArchived(ctx, input.id, new Date())),
+    .mutation(({ ctx, input }) => setArchived(ctx, input.id, true)),
 
   unarchive: tenantProcedure
     .input(dealActionSchema)
-    .mutation(({ ctx, input }) => setArchived(ctx, input.id, null)),
+    .mutation(({ ctx, input }) => setArchived(ctx, input.id, false)),
 
   /** Add one line item; the line total is quantity x unit price, worked out here. */
   addProduct: tenantProcedure.input(addDealProductSchema).mutation(async ({ ctx, input }) => {
@@ -302,16 +320,24 @@ export const dealActionProcedures = {
       });
     }
 
-    const product = await prismaWithTenant.dealProduct.create({
-      data: {
-        name: input.name,
-        description: input.description ?? null,
-        quantity: input.quantity,
-        unitPrice: amounts.unitPrice,
-        totalPrice: amounts.totalPrice,
-        opportunityId: input.opportunityId,
-        tenantId: tenant.tenantId,
-      },
+    // Lock the deal and check it again as the line is written, so a deletion that landed after the
+    // check above cannot leave a line on a deleted deal (as attachFile does).
+    const product = await prismaWithTenant.$transaction(async (tx) => {
+      const live = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM opportunities
+        WHERE id = ${input.opportunityId} AND "tenantId" = ${tenant.tenantId}
+          AND "deletedAt" IS NULL FOR SHARE`;
+      if (live.length === 0) throw notFound(input.opportunityId);
+      return tx.dealProduct.create({
+        data: {
+          name: input.name,
+          description: input.description ?? null,
+          quantity: input.quantity,
+          unitPrice: amounts.unitPrice,
+          totalPrice: amounts.totalPrice,
+          opportunityId: input.opportunityId,
+          tenantId: tenant.tenantId,
+        },
+      });
     });
 
     logDealAction(ctx, tenant.tenantId, tenant.userId, input.opportunityId, 'add-product', {

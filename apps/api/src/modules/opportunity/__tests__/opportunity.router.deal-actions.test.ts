@@ -80,8 +80,9 @@ describe('opportunity deal actions (PG-074)', () => {
       create: vi.fn(),
       count: vi.fn().mockResolvedValue(0),
     };
-    // The parent-deal row lock: one row back means the deal is live and now locked.
-    db.$queryRaw = vi.fn().mockResolvedValue([{ id: OPP }]);
+    // The parent-deal row lock: one row back means the deal is live and now locked. An archive
+    // also reads the database clock under that lock.
+    db.$queryRaw = vi.fn().mockResolvedValue([{ id: OPP, now: new Date('2026-12-18T09:00:00Z') }]);
     db.opportunityArchivePeriod = {
       create: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -261,6 +262,29 @@ describe('opportunity deal actions (PG-074)', () => {
       });
       expect(result.id).toBe(OPP);
       expect(result.archivedAt).toBeInstanceOf(Date);
+    });
+
+    // PG-074 review (backdated-archive-history): the race itself runs on the real database in
+    // tests/integration/deal-actions-write-races.test.ts.
+    it('stamps the archive with the database clock read under the row lock', async () => {
+      const result = await caller.archive({ id: OPP });
+
+      expect(String(db.$queryRaw.mock.calls[0][0].join('?'))).toMatch(
+        /clock_timestamp\(\).*FOR UPDATE/s
+      );
+      expect(result.archivedAt).toEqual(new Date('2026-12-18T09:00:00Z'));
+      expect(db.opportunityArchivePeriod.create).toHaveBeenCalledWith({
+        data: { tenantId: TENANT, opportunityId: OPP, archivedAt: result.archivedAt },
+      });
+    });
+
+    it('writes nothing when the deal is deleted before the lock', async () => {
+      db.$queryRaw.mockResolvedValue([]);
+      db.opportunity.findFirst.mockResolvedValueOnce(dealRow()).mockResolvedValueOnce(null);
+
+      await expect(caller.archive({ id: OPP })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(db.opportunity.updateMany).not.toHaveBeenCalled();
+      expect(db.opportunityArchivePeriod.create).not.toHaveBeenCalled();
     });
 
     describe('the archive history behind past open-deal counts', () => {
@@ -489,6 +513,20 @@ describe('opportunity deal actions (PG-074)', () => {
       await expect(
         caller.addProduct({ opportunityId: OPP, name: 'Licence', unitPrice: 500 })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(db.dealProduct.create).not.toHaveBeenCalled();
+    });
+
+    // PG-074 review (soft-delete-race): the race itself runs on the real database in
+    // tests/integration/deal-actions-write-races.test.ts.
+    it('locks the deal as the line is written and writes nothing once it is deleted', async () => {
+      db.$queryRaw.mockResolvedValue([]); // deleted between the check and the write
+
+      await expect(
+        caller.addProduct({ opportunityId: OPP, name: 'Licence', unitPrice: 500 })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(String(db.$queryRaw.mock.calls[0][0].join('?'))).toMatch(
+        /"deletedAt" IS NULL FOR SHARE/
+      );
       expect(db.dealProduct.create).not.toHaveBeenCalled();
     });
 
