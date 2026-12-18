@@ -266,9 +266,10 @@ async function upsertContactInsight(
             nextBestAction: llm?.suggestedActions[0] ?? 'Schedule a follow-up',
             sentiment: scoreSentiment(engScore),
             sentimentTrend: daysSince > 30 ? 'declining' : 'stable',
+            // Reviewing open opportunities is suggested only for a contact known to have them.
             recommendations: llm?.suggestedActions ?? [
               'Schedule a follow-up',
-              'Review open opportunities',
+              ...(contact.hasOpenOpportunities === true ? ['Review open opportunities'] : []),
             ],
             lastEngagementDays: daysSince,
           },

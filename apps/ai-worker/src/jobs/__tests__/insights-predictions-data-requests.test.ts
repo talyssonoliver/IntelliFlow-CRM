@@ -1168,6 +1168,27 @@ describe('a stale-contact insight records whether it was written on open deals',
     });
   });
 
+  describe('the default recommendations when the model wrote nothing about the contact', () => {
+    beforeEach(() => {
+      mockGenerateInsightsWithMeta.mockResolvedValue({ insights: [], source: 'llm' });
+    });
+    const recommendations = () =>
+      mockContactAIInsightUpsert.mock.calls[0]![0].create.recommendations as string[];
+
+    it('suggests reviewing open opportunities when the contact has them', async () => {
+      await processInsightJob(contactJob(true));
+      expect(recommendations()).toContain('Review open opportunities');
+    });
+
+    it.each([false, undefined])(
+      'never suggests reviewing open opportunities when hasOpenOpportunities is %s',
+      async (open) => {
+        await processInsightJob(contactJob(open));
+        expect(recommendations()).toEqual(['Schedule a follow-up']);
+      }
+    );
+  });
+
   it.each([false, undefined])(
     'leaves it unmarked when hasOpenOpportunities is %s',
     async (open) => {
