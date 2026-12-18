@@ -8,7 +8,7 @@
 
 import { TRPCError } from '@trpc/server';
 import type { IngestionOrchestrator } from '@intelliflow/application';
-import { AccessLevel, type RepositoryTransaction } from '@intelliflow/domain';
+import type { RepositoryTransaction } from '@intelliflow/domain';
 import { PrismaCaseDocumentRepository } from '@intelliflow/adapters';
 import {
   dealActionSchema,
@@ -24,7 +24,7 @@ import { getTenantContext } from '../../security/tenant-context';
 import { getAuditLogger } from '../../security/audit-logger';
 import type { Context } from '../../context';
 import type { Container } from '../../container';
-import { assertDocumentAccess } from '../documents/document-access';
+import { assertDealFileAccess } from '../documents/document-access';
 import { enqueueDocumentProcessing } from '../documents/upload.router';
 import { loadDocumentAutomation, normalizeFilename } from '../legal/document-automation';
 import {
@@ -363,8 +363,9 @@ export const dealActionProcedures = {
   /**
    * A short-lived link to open or download one of the deal's files. It works on CORE_CRM alone:
    * the document page behind the stored link needs the LEGAL module, which a Starter workspace
-   * does not have. The file must belong to this tenant and be attached to this deal, and its
-   * stored document must be in this tenant too.
+   * does not have. The file must belong to this tenant and be attached to this live deal, and its
+   * stored document must be in this tenant too. Anyone in the tenant who reaches the deal may
+   * view it (assertDealFileAccess), unless the document's access list says NONE for them.
    */
   fileUrl: tenantProcedure.input(dealFileLinkSchema).query(async ({ ctx, input }) => {
     const { tenant, prismaWithTenant } = getTenantContext(ctx);
@@ -389,8 +390,8 @@ export const dealActionProcedures = {
     );
     // A soft-deleted document is gone, as the document detail answers it: no access check, no link.
     if (!document || document.isDeleted) throw missing();
-    // The same per-document check as the legal download: VIEW on the access list, or the creator.
-    assertDocumentAccess(document, tenant.userId, AccessLevel.VIEW);
+    // Everyone who reaches this live deal may view its file, unless the access list says NONE.
+    assertDealFileAccess(document, tenant.userId, tenant.tenantId);
 
     const { storageService } = ctx.container!.get<Container['adapters']>('adapters');
     const url = await storageService.getSignedUrl(document.storageKey, FILE_LINK_SECONDS);

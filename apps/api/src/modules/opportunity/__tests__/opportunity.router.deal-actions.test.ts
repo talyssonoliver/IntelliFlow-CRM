@@ -874,15 +874,50 @@ describe('opportunity deal actions (PG-074)', () => {
         expect(getSignedUrl).not.toHaveBeenCalled();
       });
 
+      // Who may open a deal file: anyone in the tenant who can reach the live deal (archived
+      // deals included, trashed ones not), unless the document's access list restricts them.
       it.each([
         ['no access entry', []],
-        ['an entry that is not VIEW or above', [viewGrant('NONE')]],
-        ['an entry for another user', [viewGrant('ADMIN', TEST_UUIDS.contact1)]],
-      ])('denies a tenant member with %s, and signs nothing', async (_name, acl) => {
+        ['an entry for another user only', [viewGrant('ADMIN', TEST_UUIDS.contact1)]],
+      ])('lets a teammate who did not upload the file open it with %s', async (_name, acl) => {
+        starterPlan();
+        stored(OTHER, acl as never);
+        await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).resolves.toMatchObject({
+          url: 'https://storage.example.invalid/signed',
+        });
+      });
+
+      it.each([
+        ['a NONE entry for this user', [viewGrant('NONE')]],
+        [
+          'a NONE entry for the whole tenant',
+          [{ ...viewGrant('NONE', TENANT), principalType: 'TENANT' }],
+        ],
+      ])('denies a teammate the access list restricts (%s), and signs nothing', async (_n, acl) => {
         starterPlan();
         stored(OTHER, acl as never);
         await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).rejects.toMatchObject({
           code: 'FORBIDDEN',
+        });
+        expect(getSignedUrl).not.toHaveBeenCalled();
+      });
+
+      it('answers NOT_FOUND to another tenant: the file is looked up in the caller tenant only', async () => {
+        starterPlan();
+        // the row belongs to another tenant, so the tenant-scoped lookup matches nothing
+        db.dealFile.findFirst.mockResolvedValue(null);
+        await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+        });
+        expect(db.dealFile.findFirst.mock.calls[0][0].where).toMatchObject({ tenantId: TENANT });
+        expect(getSignedUrl).not.toHaveBeenCalled();
+      });
+
+      it('answers NOT_FOUND for a soft-deleted document to a teammate too', async () => {
+        starterPlan();
+        stored(OTHER, [], new Date('2026-12-10T09:00:00Z'));
+        await expect(caller.fileUrl({ opportunityId: OPP, fileId: FILE })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
         });
         expect(getSignedUrl).not.toHaveBeenCalled();
       });
