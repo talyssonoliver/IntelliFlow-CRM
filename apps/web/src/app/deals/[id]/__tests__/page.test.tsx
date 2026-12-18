@@ -1068,6 +1068,37 @@ describe('DealDetailPage', () => {
       expect(mockPush).toHaveBeenCalledWith('/deals/deal-new');
     });
 
+    it('clone onSuccess says so when the contact was left off the copy', async () => {
+      await renderDealPage();
+      await act(async () => {
+        await capturedCloneConfig.onSuccess?.({
+          id: 'deal-new',
+          name: 'Test Deal Wire (copy)',
+          contactDropped: true,
+        });
+      });
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Deal cloned',
+          description: expect.stringContaining('without its contact'),
+        })
+      );
+    });
+
+    it('clone onSuccess says nothing about the contact when it was kept', async () => {
+      await renderDealPage();
+      await act(async () => {
+        await capturedCloneConfig.onSuccess?.({
+          id: 'deal-new',
+          name: 'Test Deal Wire (copy)',
+          contactDropped: false,
+        });
+      });
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ description: 'Opened "Test Deal Wire (copy)".' })
+      );
+    });
+
     it('clone onError shows a destructive toast with the server message', async () => {
       await renderDealPage();
       capturedCloneConfig.onError?.({ message: 'Contact must belong to the specified account' });

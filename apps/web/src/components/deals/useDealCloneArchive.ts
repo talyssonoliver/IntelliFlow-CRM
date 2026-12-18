@@ -33,7 +33,11 @@ export function useDealCloneArchive({
 
   const cloneMutation = api.opportunity.clone.useMutation({
     onSuccess: (clone) => {
-      toast({ title: 'Deal cloned', description: `Opened "${clone.name}".` });
+      // A contact that moved to another account since is left off the copy: say so.
+      const description = clone.contactDropped
+        ? `Opened "${clone.name}", without its contact: they no longer belong to this deal's account.`
+        : `Opened "${clone.name}".`;
+      toast({ title: 'Deal cloned', description });
       router.push(`/deals/${clone.id}`);
       return Promise.all([revalidateServerCaches(), utils.opportunity.list.invalidate()]);
     },

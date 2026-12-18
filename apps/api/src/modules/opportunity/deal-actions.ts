@@ -220,6 +220,25 @@ async function setArchived(ctx: Context, id: string, archive: boolean) {
   return { id, archivedAt: written.archivedAt };
 }
 
+/**
+ * The source deal's contact for a clone, or null. A contact can move to another account after
+ * the deal was linked to it (ContactService.replaceAccount, disassociateFromAccount), and the
+ * service refuses a deal whose contact is not on its account; such a clone goes without the
+ * contact and says so, rather than failing.
+ */
+async function contactStillOnAccount(
+  db: ReturnType<typeof getTenantContext>['prismaWithTenant'],
+  tenantId: string,
+  source: { contactId: string | null; accountId: string | null }
+): Promise<string | null> {
+  if (!source.contactId) return null;
+  const contact = await db.contact.findFirst({
+    where: { id: source.contactId, tenantId, accountId: source.accountId },
+    select: { id: true },
+  });
+  return contact?.id ?? null;
+}
+
 export const dealActionProcedures = {
   /**
    * Clone a deal: a new open deal (PROSPECTING, owned by the caller) with the same account,
@@ -244,6 +263,7 @@ export const dealActionProcedures = {
       where: { opportunityId: source.id, tenantId: tenant.tenantId },
       orderBy: { createdAt: 'asc' },
     });
+    const contactId = await contactStillOnAccount(prismaWithTenant, tenant.tenantId, source);
 
     // The deal and its line items are one unit: both commit or neither does. Domain events
     // go out only after the commit, so a rolled-back clone announces nothing.
@@ -254,7 +274,7 @@ export const dealActionProcedures = {
           value: Number(source.value),
           stage: 'PROSPECTING',
           accountId: source.accountId,
-          contactId: source.contactId ?? undefined,
+          contactId: contactId ?? undefined,
           description: source.description ?? undefined,
           ownerId: tenant.userId,
           tenantId: tenant.tenantId,
@@ -291,7 +311,7 @@ export const dealActionProcedures = {
       sourceId: source.id,
       lineItems: lines.length,
     });
-    return { id: cloneId, name: created.name };
+    return { id: cloneId, name: created.name, contactDropped: contactId !== source.contactId };
   }),
 
   /** Archive: hide the deal from lists, pipeline and forecast without trashing it. */

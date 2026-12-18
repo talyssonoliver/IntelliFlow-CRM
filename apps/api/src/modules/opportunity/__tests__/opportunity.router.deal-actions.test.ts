@@ -70,6 +70,8 @@ describe('opportunity deal actions (PG-074)', () => {
     enqueueProcessing.mockResolvedValue(undefined);
     db.opportunity.findFirst = vi.fn().mockResolvedValue(dealRow());
     db.opportunity.updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    // the source deal's contact still belongs to its account unless a test says otherwise
+    db.contact.findFirst = vi.fn().mockResolvedValue({ id: TEST_UUIDS.contact1 });
     db.dealProduct = {
       findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
@@ -134,7 +136,11 @@ describe('opportunity deal actions (PG-074)', () => {
         }),
         { tx: expect.anything() }
       );
-      expect(result).toEqual({ id: 'new-deal-id', name: 'Enterprise Deal (copy)' });
+      expect(result).toEqual({
+        id: 'new-deal-id',
+        name: 'Enterprise Deal (copy)',
+        contactDropped: false,
+      });
     });
 
     it('copies the line items onto the clone with the clone tenant and id', async () => {
@@ -235,6 +241,46 @@ describe('opportunity deal actions (PG-074)', () => {
       db.opportunity.findFirst.mockResolvedValue(null);
       await expect(caller.clone({ id: OPP })).rejects.toMatchObject({ code: 'NOT_FOUND' });
       expect(ctx.services!.opportunity!.createOpportunity).not.toHaveBeenCalled();
+    });
+
+    describe("the source deal's contact", () => {
+      it('keeps the contact when it still belongs to the deal account, checked in this tenant', async () => {
+        db.contact.findFirst = vi.fn().mockResolvedValue({ id: TEST_UUIDS.contact1 });
+
+        const result = await caller.clone({ id: OPP });
+
+        expect(db.contact.findFirst).toHaveBeenCalledWith({
+          where: { id: TEST_UUIDS.contact1, tenantId: TENANT, accountId: TEST_UUIDS.account1 },
+          select: { id: true },
+        });
+        const props = (ctx.services!.opportunity!.createOpportunity as any).mock.calls[0][0];
+        expect(props.contactId).toBe(TEST_UUIDS.contact1);
+        expect(result.contactDropped).toBe(false);
+      });
+
+      it('clones without a contact that moved to another account, and says it was dropped', async () => {
+        db.contact.findFirst = vi.fn().mockResolvedValue(null);
+
+        const result = await caller.clone({ id: OPP });
+
+        const props = (ctx.services!.opportunity!.createOpportunity as any).mock.calls[0][0];
+        expect(props.contactId).toBeUndefined();
+        expect(result).toEqual({
+          id: 'new-deal-id',
+          name: 'Enterprise Deal (copy)',
+          contactDropped: true,
+        });
+      });
+
+      it('looks nothing up for a deal with no contact, and drops nothing', async () => {
+        db.contact.findFirst = vi.fn();
+        db.opportunity.findFirst.mockResolvedValue(dealRow({ contactId: null }));
+
+        const result = await caller.clone({ id: OPP });
+
+        expect(db.contact.findFirst).not.toHaveBeenCalled();
+        expect(result.contactDropped).toBe(false);
+      });
     });
 
     it('maps a failed create (for example a moved contact) to BAD_REQUEST', async () => {
