@@ -37,6 +37,7 @@ deal_products|DealProduct|Line items (products) on each deal.
 forecast_snapshots|ForecastSnapshot|Daily forecast snapshots: per month and owner (owner empty = the whole workspace), the weighted forecast and the committed value as they were that day.
 forecast_adjustments|ForecastAdjustment|Manual forecast adjustments: the month, the value a manager set, the reason and who recorded it.
 forecast_actuals|ForecastPeriodActual|Closed-month actuals: what each month won, frozen once after it ended (total, number of won deals, and each win's close time and value), which forecast accuracy is scored against.
+deal_archive_periods|OpportunityArchivePeriod|When each deal was archived and restored (one row per archive).
 tasks|Task|Tasks with owner, assignee, due date, status and the lead, contact or deal they belong to.
 case_tasks|CaseTask|Tasks that belong to a case.
 lead_notes|LeadNote|Notes written on leads.
