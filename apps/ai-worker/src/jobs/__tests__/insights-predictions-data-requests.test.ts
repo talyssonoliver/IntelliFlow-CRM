@@ -20,6 +20,8 @@ const db = vi.hoisted(() => ({
   erasedSubjects: new Set<string>(),
   /** Opportunity id -> its current name (default: `<id> renewal`). */
   dealNames: new Map<string, string>(),
+  /** Opportunities archived since they were queued. */
+  archivedDeals: new Set<string>(),
   /** Lead or contact id -> its current first name and company (default: none). */
   names: new Map<string, { firstName: string; company?: string }>(),
 }));
@@ -133,9 +135,11 @@ vi.mock('@intelliflow/db', () => {
       ),
     },
     opportunity: {
-      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
+      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] }; archivedAt?: null } }) =>
         where.id.in
           .filter((id) => db.deals.has(id))
+          // The database honours the archive predicate: an archived row matches only without it.
+          .filter((id) => !(where.archivedAt === null && db.archivedDeals.has(id)))
           .map((id) => ({
             id,
             contactId: db.deals.get(id) ?? null,
@@ -235,6 +239,7 @@ beforeEach(() => {
   db.restricted.clear();
   db.deals.clear();
   db.dealNames.clear();
+  db.archivedDeals.clear();
   db.names.clear();
   db.erasedSubjects.clear();
   mockPredictChurnRisk.mockResolvedValue(HIGH_CHURN);
@@ -1025,6 +1030,19 @@ describe('deals at risk follow their contact (reviewer must-fix 3)', () => {
     const [input] = mockGenerateInsightsWithMeta.mock.calls[0]!;
     expect(input.dealsAtRisk.map((d: { name: string }) => d.name)).toEqual(['Engines renewal']);
     expect(JSON.stringify(input)).not.toContain('Ada Lovelace');
+  });
+
+  it('drops a deal archived after it was queued, so the model never sees it (PG-074)', async () => {
+    db.deals.set(DEAL_OPEN, null);
+    db.deals.set(DEAL_KEPT, null);
+    const queued = dealJob([DEAL_OPEN, DEAL_KEPT]);
+    // Dispatched with both deals live; archived before the worker runs.
+    db.archivedDeals.add(DEAL_OPEN);
+
+    await processInsightJob(queued);
+
+    const [input] = mockGenerateInsightsWithMeta.mock.calls[0]!;
+    expect(input.dealsAtRisk.map((d: { id: string }) => d.id)).toEqual([DEAL_KEPT]);
   });
 
   it('writes no insight about a kept deal whose contact is restricted during the model call', async () => {

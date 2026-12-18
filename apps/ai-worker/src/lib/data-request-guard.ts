@@ -371,14 +371,14 @@ export async function dealContactIds(
 
 /**
  * The queued deals as they are now: each one's current name and contact, dropping deals that
- * no longer exist. A queued snapshot can name a person who is no longer the deal's contact,
+ * no longer exist or were archived since they were queued. A queued snapshot can name a person who is no longer the deal's contact,
  * so only the current row may reach a model (codex).
  */
 export async function currentDeals(
   prisma: {
     opportunity: {
       findMany(args: {
-        where: { id: { in: string[] }; tenantId: string };
+        where: { id: { in: string[] }; tenantId: string; archivedAt: null };
         select: { id: true; contactId: true; name: true };
       }): Promise<Array<{ id: string; contactId: string | null; name: string }>>;
     };
@@ -388,7 +388,7 @@ export async function currentDeals(
 ): Promise<Array<{ id: string; contactId: string | null; name: string }>> {
   if (queued.length === 0) return [];
   return prisma.opportunity.findMany({
-    where: { id: { in: queued.map((d) => d.id) }, tenantId },
+    where: { id: { in: queued.map((d) => d.id) }, tenantId, archivedAt: null },
     select: { id: true, contactId: true, name: true },
   });
 }
