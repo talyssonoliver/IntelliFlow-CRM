@@ -11,6 +11,7 @@
 import type { ContactAutomationSetting } from '@intelliflow/db';
 import { AI_REPLY_DRAFTING_DEFAULT, CONTACT_POLICY_FIELD_TO_COLUMN } from '@intelliflow/domain';
 import { TRPCError } from '@trpc/server';
+import type { TenantAwareContext } from '../../security/tenant-context';
 
 export interface ContactAutomationFlags {
   autoMergeOnExactEmail: boolean;
@@ -175,14 +176,54 @@ export function assertCanDeleteContact(
   // Archived deals are hidden from the contact page, so say they are archived (as the account
   // delete does) rather than name deals the user cannot see.
   if (counts.archivedOpenOpportunities > 0) {
-    const n = counts.archivedOpenOpportunities;
-    const deals = n === 1 ? 'deal' : 'deals';
-    const them = n === 1 ? 'it' : 'them';
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
-      message: `Contact has ${n} archived open ${deals}. Restore ${them}, then close or reassign ${them}, first.`,
+      message: archivedOpenDealsMessage(counts.archivedOpenOpportunities),
     });
   }
+}
+
+/** Why archived open deals stop a contact's deletion, and what to do about them. */
+function archivedOpenDealsMessage(n: number): string {
+  const deals = n === 1 ? 'deal' : 'deals';
+  const them = n === 1 ? 'it' : 'them';
+  return `Contact has ${n} archived open ${deals}. Restore ${them}, then close or reassign ${them}, first.`;
+}
+
+/**
+ * Why the bulk delete refuses each contact that has deals, by contact id. A contact whose only
+ * open deals are archived gets the single delete's message; a visible open deal comes first, as it
+ * does there. One read covers the whole batch.
+ */
+export async function bulkDeleteDealErrors(
+  ctx: Pick<TenantAwareContext, 'prismaWithTenant' | 'tenant'>,
+  contacts: Array<{ id: string; _count: { opportunities: number } }>
+): Promise<Map<string, string>> {
+  const blocked = contacts.filter((c) => c._count.opportunities > 0);
+  if (blocked.length === 0) return new Map();
+
+  const openDeals = await ctx.prismaWithTenant.opportunity.findMany({
+    where: {
+      contactId: { in: blocked.map((c) => c.id) },
+      tenantId: ctx.tenant.tenantId,
+      stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+      deletedAt: null,
+    },
+    select: { contactId: true, archivedAt: true },
+  });
+
+  return new Map(
+    blocked.map(({ id, _count }) => {
+      const open = openDeals.filter((deal) => deal.contactId === id);
+      const onlyArchived = open.length > 0 && open.every((deal) => deal.archivedAt !== null);
+      return [
+        id,
+        onlyArchived
+          ? archivedOpenDealsMessage(open.length)
+          : `Contact has ${_count.opportunities} opportunities`,
+      ];
+    })
+  );
 }
 
 // ─── Required-fields enforcement ────────────────────────────────────────────

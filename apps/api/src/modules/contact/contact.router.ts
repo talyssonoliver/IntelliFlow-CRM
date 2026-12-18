@@ -20,6 +20,7 @@ import { tenantUserWhere, ACTIVE_OPPORTUNITY, type ContactReplyDraft } from '@in
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import {
   assertCanDeleteContact,
+  bulkDeleteDealErrors,
   assertRequiredContactFields,
   capitalizeName,
   loadContactAutomation,
@@ -1708,6 +1709,7 @@ export const contactRouter = createTRPCRouter({
       include: { _count: { select: { opportunities: true } } },
     });
     const contactsById = new Map(foundContacts.map((c) => [c.id, c]));
+    const dealErrors = await bulkDeleteDealErrors(typedCtx, foundContacts);
 
     for (const contactId of ids) {
       try {
@@ -1718,11 +1720,9 @@ export const contactRouter = createTRPCRouter({
           continue;
         }
 
-        if (contact._count.opportunities > 0) {
-          failed.push({
-            id: contactId,
-            error: `Contact has ${contact._count.opportunities} opportunities`,
-          });
+        const dealError = dealErrors.get(contactId);
+        if (dealError) {
+          failed.push({ id: contactId, error: dealError });
           continue;
         }
 
