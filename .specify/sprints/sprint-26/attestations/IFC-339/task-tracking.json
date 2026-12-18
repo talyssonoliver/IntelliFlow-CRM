@@ -1,0 +1,74 @@
+{
+  "$schema": "../../../../../apps/project-tracker/docs/metrics/schemas/task-tracking.schema.json",
+  "task_id": "IFC-339",
+  "started_at": "2026-12-13T00:00:00Z",
+  "completed_at": null,
+  "actual_duration_minutes": null,
+  "percent_complete": 60,
+  "artifacts": {
+    "created": [
+      "packages/db/prisma/schema.prisma",
+      "packages/adapters/src/payments/stripe/handlers/invoices.ts",
+      "packages/application/src/usecases/deals/CloseDealWonUseCase.ts",
+      "apps/api/src/modules/billing/billing.router.ts",
+      "apps/workers/events-worker/src/main.ts",
+      "apps/ai-worker/src/ai-worker.ts",
+      "docs/architecture/adr/ADR-065-crm-portal-delivery-sync.md"
+    ],
+    "expected": [
+      "packages/db/prisma/schema.prisma",
+      "packages/adapters/src/payments/stripe/handlers/invoices.ts",
+      "packages/application/src/usecases/deals/CloseDealWonUseCase.ts",
+      "packages/application/src/ports/PortalDeliverySyncPort.ts",
+      "apps/api/src/modules/billing/billing.router.ts",
+      "apps/workers/events-worker/src/main.ts",
+      "apps/ai-worker/src/ai-worker.ts",
+      "apps/ai-worker/src/jobs/portal-sweep.job.ts",
+      "docs/architecture/adr/ADR-065-crm-portal-delivery-sync.md",
+      ".specify/sprints/sprint-26/specifications/IFC-339-spec.md",
+      ".specify/sprints/sprint-26/planning/IFC-339-plan.md",
+      ".specify/sprints/sprint-26/attestations/IFC-339/attestation.json"
+    ],
+    "missing": [
+      "packages/application/src/ports/PortalDeliverySyncPort.ts",
+      "apps/ai-worker/src/jobs/portal-sweep.job.ts",
+      ".specify/sprints/sprint-26/specifications/IFC-339-spec.md",
+      ".specify/sprints/sprint-26/planning/IFC-339-plan.md"
+    ]
+  },
+  "blockers": [],
+  "kpis": {
+    "instalment_schedule": {
+      "actual": null,
+      "met": false,
+      "target": "D0/7/14"
+    },
+    "portal_push_idempotent": {
+      "actual": null,
+      "met": false,
+      "target": true
+    },
+    "scoped_coverage": {
+      "actual": null,
+      "met": false,
+      "target": 90,
+      "unit": "percent"
+    }
+  },
+  "notes": "Portal owns delivery phase + the 14-day SLA clock; the CRM mirrors billing only (instalments + subscription) and pushes via the domain_events outbox using a bearer header from PORTAL_INTERNAL_SECRET to LEANGENCY_PORTAL_INTERNAL_URL. Audit + contract in the portal repo docs/CRM_DELIVERY_AUDIT.md (kept local). Split out of IFC-314 on 2026-12-18: the four artifacts.missing entries moved here from IFC-314 unchanged (the spec/plan paths now point at sprint-26). Note that PortalDeliverySyncPort now lives at packages/application/src/ports/external/PortalDeliverySyncPort.ts and apps/ai-worker/src/jobs/portal-sweep.job.ts exists on main, so those two entries are stale and should be reconciled by /exec. Open PRs finishing this task: #1668 (require owner authorisation for setup-fee invoices) and #1670 (key setup-fee Stripe calls and record invoice finalisation).",
+  "phase": "",
+  "stream": null,
+  "status_history": [
+    {
+      "status": "Backlog",
+      "at": "2026-06-07T00:00:00Z",
+      "note": "Originally created as IFC-314 via /create-task (CRM to portal delivery and billing sync, Leangency 14-day flow)."
+    },
+    {
+      "status": "In Progress",
+      "at": "2026-12-18T00:00:00Z",
+      "note": "Split out of IFC-314 into IFC-339. SetupInstalment, Stripe invoice handlers and the portal sweep job are on main; PRs #1668 and #1670 are in review."
+    }
+  ],
+  "validations": []
+}
