@@ -643,11 +643,13 @@ describe('RetrievalService', () => {
       expect(mockPrisma.opportunity.findMany).toHaveBeenCalled();
     });
 
-    it('never retrieves archived deals as AI context (PG-074)', async () => {
+    it('never retrieves archived or trashed deals as AI context (PG-074)', async () => {
       await service.search({ ...baseConfig, sources: ['opportunities'] });
 
       expect(mockPrisma.opportunity.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ archivedAt: null }) })
+        expect.objectContaining({
+          where: expect.objectContaining({ archivedAt: null, deletedAt: null }),
+        })
       );
     });
 

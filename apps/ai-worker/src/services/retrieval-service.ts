@@ -1324,7 +1324,9 @@ export class RetrievalService {
     const opportunities = await this.prisma.opportunity.findMany({
       where: {
         ...aclFilter,
-        archivedAt: null, // PG-074: archived deals are not retrieved as AI context
+        // PG-074: archived and trashed deals are not retrieved as AI context
+        archivedAt: null,
+        deletedAt: null,
         OR: [
           { name: { contains: config.query, mode: 'insensitive' } },
           { description: { contains: config.query, mode: 'insensitive' } },
