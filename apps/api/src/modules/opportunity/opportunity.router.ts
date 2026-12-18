@@ -31,6 +31,8 @@ import {
   bulkDeleteDealsSchema,
 } from '@intelliflow/validators/opportunity';
 import { executeMoveStage } from './move-stage';
+import { dealActionProcedures } from './deal-actions';
+import { readableDealWhere } from './deal-read-access';
 import { queueSurveyForWonDeal, type SurveyDb } from '../feedback/survey-service';
 import {
   performDealReassign,
@@ -38,6 +40,7 @@ import {
   logDealReassignPermissionDenied,
 } from './deal-reassign';
 import { OPPORTUNITY_STAGES } from '@intelliflow/domain';
+import { Decimal } from '@intelliflow/db';
 import { mapOpportunityToResponse } from '../../shared/mappers';
 import { type Context } from '../../context';
 import { getTenantContext, createTenantWhereClause } from '../../security/tenant-context';
@@ -434,8 +437,13 @@ function buildOpportunityWhereClause(input: {
   dateFrom?: Date;
   dateTo?: Date;
   updatedBefore?: Date;
+  archived?: 'exclude' | 'only' | 'include';
 }): any {
   const where: any = { deletedAt: null };
+
+  // PG-074: archived deals stay out of the list unless asked for.
+  if (input.archived === 'only') where.archivedAt = { not: null };
+  else if (input.archived !== 'include') where.archivedAt = null;
 
   if (input.search) {
     where.OR = [
@@ -617,6 +625,9 @@ function queueSurveysForWonDeals(ctx: Context, tenantId: string, ids: string[]):
 }
 
 export const opportunityRouter = createTRPCRouter({
+  // PG-074: clone, archive, unarchive, addProduct, listFiles, attachFile.
+  ...dealActionProcedures,
+
   /**
    * Create a new opportunity
    */
@@ -701,6 +712,8 @@ export const opportunityRouter = createTRPCRouter({
           tenantId: typedCtx.tenant.tenantId,
           name: normalizedName,
           accountId: input.accountId,
+          archivedAt: null,
+          deletedAt: null,
           NOT: { id: result.value.id.value },
         },
       });
@@ -758,7 +771,8 @@ export const opportunityRouter = createTRPCRouter({
   getById: tenantProcedure.input(z.object({ id: idSchema })).query(async ({ ctx, input }) => {
     const typedCtx = getTenantContext(ctx);
     const record = await typedCtx.prismaWithTenant.opportunity.findFirst({
-      where: { id: input.id, deletedAt: null } as any,
+      // the one rule for who can open a deal; the deal's files read through it too
+      where: readableDealWhere(typedCtx.tenant.tenantId, input.id),
       include: {
         owner: { select: { id: true, name: true, email: true } },
         account: { select: { id: true, name: true, website: true } },
@@ -795,6 +809,8 @@ export const opportunityRouter = createTRPCRouter({
       // IFC-282 B-11: surface closedAt on the detail (Deal-360) response too, not
       // just the mapped list/create responses.
       closedAt: record.closedAt ?? null,
+      // PG-074: an archived deal still opens (so it can be unarchived); the page says so.
+      archivedAt: record.archivedAt ?? null,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       description: record.description,
@@ -878,7 +894,7 @@ export const opportunityRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const typedCtx = getTenantContext(ctx);
 
-      const baseWhere: Record<string, unknown> = { deletedAt: null };
+      const baseWhere: Record<string, unknown> = { deletedAt: null, archivedAt: null };
       if (input?.search) {
         baseWhere.OR = [
           { name: { contains: input.search, mode: 'insensitive' } },
@@ -1245,7 +1261,17 @@ export const opportunityRouter = createTRPCRouter({
         orderBy: { createdAt: 'asc' },
       });
 
-      const totalValue = products.reduce((sum, p) => sum + Number(p.totalPrice), 0);
+      // Whole cents as BigInt, returned as a 2-decimal string: neither JavaScript numbers nor
+      // Decimal addition (rounded to 20 significant digits) keep every cent of a large total.
+      const totalCents = products.reduce(
+        (sum, p) => sum + BigInt(new Decimal(p.totalPrice).toFixed(2).replace('.', '')),
+        0n
+      );
+      // Format the absolute value: % and / keep the sign on both parts of a negative total.
+      const absCents = totalCents < 0n ? -totalCents : totalCents;
+      const totalValue = `${totalCents < 0n ? '-' : ''}${absCents / 100n}.${(absCents % 100n)
+        .toString()
+        .padStart(2, '0')}`;
 
       return { products, totalValue };
     }),
@@ -1266,7 +1292,7 @@ export const opportunityRouter = createTRPCRouter({
         }),
         typedCtx.prismaWithTenant.opportunity.groupBy({
           by: ['stage'],
-          where: { tenantId: typedCtx.tenant.tenantId, deletedAt: null },
+          where: { tenantId: typedCtx.tenant.tenantId, deletedAt: null, archivedAt: null },
           _count: true,
           _sum: { value: true },
           _avg: { probability: true },
@@ -1309,7 +1335,7 @@ export const opportunityRouter = createTRPCRouter({
    */
   stats: tenantProcedure.query(async ({ ctx }) => {
     const typedCtx = getTenantContext(ctx);
-    const where = { tenantId: typedCtx.tenant.tenantId, deletedAt: null };
+    const where = { tenantId: typedCtx.tenant.tenantId, deletedAt: null, archivedAt: null };
     const [total, byStage, totalValue, avgProbability] = await Promise.all([
       typedCtx.prismaWithTenant.opportunity.count({ where }),
       typedCtx.prismaWithTenant.opportunity.groupBy({
@@ -1359,6 +1385,7 @@ export const opportunityRouter = createTRPCRouter({
           notIn: ['CLOSED_WON', 'CLOSED_LOST'],
         },
         deletedAt: null,
+        archivedAt: null,
       },
       include: {
         owner: {
@@ -1393,6 +1420,7 @@ export const opportunityRouter = createTRPCRouter({
           gte: sixMonthsAgo,
         },
         deletedAt: null,
+        archivedAt: null,
       },
       select: {
         id: true,

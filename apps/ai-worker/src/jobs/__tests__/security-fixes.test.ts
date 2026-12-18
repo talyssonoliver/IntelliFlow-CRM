@@ -119,6 +119,8 @@ vi.mock('@intelliflow/db', () => ({
   prisma: {
     // The per-record insight lock (codex 27/11).
     $executeRaw: vi.fn(async () => 1),
+    // The live-deal lock before a deal insight is written (PG-074): the deal is live.
+    $queryRaw: vi.fn(async () => [{ id: 'live-deal' }]),
     aIInsight: {
       updateMany: () => Promise.resolve({ count: 0 }),
       create: (...args: any[]) => mockCreate(...args),

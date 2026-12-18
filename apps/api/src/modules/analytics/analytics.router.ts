@@ -9,6 +9,7 @@
  * - Lead statistics
  */
 
+import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, tenantProcedure, moduleTenantProcedure } from '../../trpc';
@@ -344,7 +345,7 @@ export const analyticsRouter = createTRPCRouter({
 
     const closedWonByOwner = await prismaWT.opportunity.groupBy({
       by: ['ownerId'],
-      where: { stage: 'CLOSED_WON' },
+      where: { ...ACTIVE_OPPORTUNITY, stage: 'CLOSED_WON' },
       _count: true,
       _sum: { value: true },
       orderBy: { _sum: { value: 'desc' } },

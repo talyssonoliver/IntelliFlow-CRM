@@ -20,7 +20,11 @@ export class InMemoryAccountRepository implements AccountRepository {
     this.accounts.set(account.id.value, account);
   }
 
-  async findById(id: AccountId, tenantId: string): Promise<Account | null> {
+  async findById(
+    id: AccountId,
+    tenantId: string,
+    _tx?: RepositoryTransaction
+  ): Promise<Account | null> {
     const account = this.accounts.get(id.value) ?? null;
     if (account && account.tenantId !== tenantId) return null;
     return account;

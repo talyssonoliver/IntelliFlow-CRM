@@ -89,6 +89,8 @@ model Tenant {
   dealReleases         DealRelease[]              @ignore
   forecastSnapshots    ForecastSnapshot[]         @ignore
   forecastAdjustments  ForecastAdjustment[]       @ignore
+  forecastActuals      ForecastPeriodActual[]     @ignore
+  dealArchivePeriods   OpportunityArchivePeriod[] @ignore
   dealFiles            DealFile[]                 @ignore
   agentActions         AgentAction[]              @ignore
   activityEvents       ActivityEvent[]            @ignore
@@ -1396,6 +1398,11 @@ model Opportunity {
   updatedAt     DateTime            @updatedAt
   closedAt      DateTime?
   deletedAt     DateTime?
+  // PG-074: Archive hides the deal from lists and pipeline totals without trashing it; null = live.
+  archivedAt    DateTime?
+  // PG-074: counts archive state changes; the archive and unarchive updates match the revision they
+  // read, so a timestamp reused by two archives cannot make a stale request look current.
+  archiveRevision Int @default(0)
 
   // Multi-tenancy
   tenantId      String
@@ -1415,6 +1422,7 @@ model Opportunity {
   tasks         Task[]
   products      DealProduct[]
   files         DealFile[]
+  archivePeriods OpportunityArchivePeriod[]
   activities    ActivityEvent[]
 
   // IFC-314: Leangency portal delivery sync (14-day flow) — CRM mirrors billing.
@@ -1444,6 +1452,7 @@ model Opportunity {
   // HOME-PERF: home.getAIInsights deals-at-risk query (stage NOT IN, updatedAt <)
   @@index([tenantId, ownerId, stage, updatedAt])
   @@index([deletedAt])
+  @@index([archivedAt])
   @@map("opportunities")
 }
 
@@ -1656,6 +1665,46 @@ model ForecastAdjustment {
   @@map("forecast_adjustments")
 }
 
+/// PG-074 — what a closed month won, frozen once by the events-worker the first run after the month
+/// ends. Forecast accuracy scores a closed month from this row only, so archiving, unarchiving or
+/// editing a deal afterwards never changes a month already scored. `wins` holds each counted win as
+/// { closedAt, wonValue }: the close time tells what was already won when a snapshot was taken.
+/// Inserted once, never updated. SQL-only objects (migration 20261217130000_forecast_period_actuals):
+/// CHECKs on the period and the values, and RLS.
+model ForecastPeriodActual {
+  id           String   @id @default(cuid())
+  tenantId     String
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// First day (UTC) of the closed month.
+  period       DateTime @db.Date
+  /// Sum of the counted wins' values.
+  actualValue  Decimal  @db.Decimal(15, 2)
+  wonDealCount Int
+  /// [{ closedAt: ISO string, wonValue: number }], one per counted win.
+  wins         Json
+  frozenAt     DateTime @default(now())
+
+  @@unique([tenantId, period])
+  @@map("forecast_period_actuals")
+}
+
+// PG-074: when a deal was archived and when it was restored, one row per archive. Opportunity.archivedAt
+// holds only the current state, so unarchiving would erase the fact that the deal was archived at a past
+// moment; this keeps it, and "open as of <date>" counts read it. Written in the transaction that changes
+// the deal's archive state. unarchivedAt null = still archived.
+model OpportunityArchivePeriod {
+  id            String      @id @default(cuid())
+  tenantId      String
+  tenant        Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  opportunityId String
+  opportunity   Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  archivedAt    DateTime
+  unarchivedAt  DateTime?
+
+  @@index([opportunityId])
+  @@index([tenantId, archivedAt])
+  @@map("opportunity_archive_periods")
+}
 // IFC-314: persisted Stripe subscription status (the audit's step 4). Today the
 // CRM reads subscription status live from Stripe with a 5-min cache; this gives
 // an offline-reliable record updated on customer.subscription.* webhooks, and —

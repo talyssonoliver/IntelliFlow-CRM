@@ -177,6 +177,15 @@ describe('captureForecastSnapshots', () => {
     });
   });
 
+  it('leaves archived deals out of both months, as the live forecast does (PG-074)', async () => {
+    const db = makeDb();
+    await captureForecastSnapshots(db, NOW);
+
+    const [first, second] = db.opportunity.groupBy.mock.calls.map((c) => c[0]);
+    expect(first.where.archivedAt).toBeNull();
+    expect(second.where.archivedAt).toBeNull();
+  });
+
   it('inserts with skipDuplicates so a second run on the same day changes nothing', async () => {
     const db = makeDb([[group()], [group({ probability: 20 })]]);
     const result = await captureForecastSnapshots(db, NOW);

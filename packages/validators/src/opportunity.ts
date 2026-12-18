@@ -65,6 +65,11 @@ export const opportunityQuerySchema = paginationSchema.extend({
   dateTo: z.coerce.date().optional(),
   /** Only deals not updated since this moment (the Deals sidebar's "Stalled" segment). */
   updatedBefore: z.coerce.date().optional(),
+  /**
+   * PG-074: archived deals are hidden from the list by default ('exclude'); 'only' lists just the
+   * archived ones, 'include' lists both.
+   */
+  archived: z.enum(['exclude', 'only', 'include']).optional(),
 });
 
 export type OpportunityQueryInput = z.infer<typeof opportunityQuerySchema>;
@@ -154,6 +159,86 @@ export const opportunityProductsQuerySchema = z.object({
 });
 
 export type OpportunityProductsQueryInput = z.infer<typeof opportunityProductsQuerySchema>;
+
+// ============================================
+// Deal detail actions (PG-074): clone, archive, add product, attach file
+// ============================================
+
+/** Clone, archive and unarchive act on one deal by id. */
+export const dealActionSchema = z.object({ id: idSchema });
+
+export type DealActionInput = z.infer<typeof dealActionSchema>;
+
+/** One line item on a deal. The line total is quantity x unit price, computed by the server. */
+export const addDealProductSchema = z.object({
+  opportunityId: idSchema,
+  name: z.string().trim().min(1, 'Product name is required').max(200),
+  description: z.string().trim().max(500).optional(),
+  quantity: z.number().int().min(1).max(1_000_000).default(1),
+  unitPrice: z
+    .number()
+    .min(0)
+    .max(1_000_000_000)
+    // Whole pence only: toFixed(2) rounds to the nearest 2-decimal double, so a value that
+    // survives the round trip has no hidden third decimal (float-safe, unlike x * 100 checks).
+    .refine(
+      (value) => Number(value.toFixed(2)) === value,
+      'Price can have at most 2 decimal places'
+    ),
+});
+
+export type AddDealProductInput = z.infer<typeof addDealProductSchema>;
+
+/** Largest amount in pence a Decimal(15,2) column holds. */
+const MAX_LINE_CENTS = 999_999_999_999_999n;
+
+const formatCents = (cents: bigint): string =>
+  `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`;
+
+/**
+ * The unit price and line total to store, as exact 2-decimal strings. The total is
+ * quantity x the stored pence (integers, BigInt so a large quantity cannot lose precision), so
+ * quantity x unitPrice always equals totalPrice. Null when the total would overflow the column.
+ */
+export function dealLineAmounts(
+  quantity: number,
+  unitPrice: number
+): { unitPrice: string; totalPrice: string } | null {
+  const unitCents = BigInt(Math.round(unitPrice * 100));
+  const totalCents = BigInt(quantity) * unitCents;
+  if (totalCents > MAX_LINE_CENTS) return null;
+  return { unitPrice: formatCents(unitCents), totalPrice: formatCents(totalCents) };
+}
+
+/** Largest file a deal accepts through this endpoint (base64 travels in the request body). */
+export const DEAL_FILE_MAX_BYTES = 10 * 1024 * 1024;
+
+export const opportunityFilesQuerySchema = z.object({ opportunityId: idSchema });
+
+/** Open one stored file of a deal: the file must be attached to that deal. */
+export const dealFileLinkSchema = z.object({ opportunityId: idSchema, fileId: idSchema });
+
+/**
+ * Standard base64, checked by shape only: 4-character groups, = padding at the end. z.base64()
+ * decodes the whole string to check it, which would copy an oversized body before the handler
+ * can answer PAYLOAD_TOO_LARGE; a character-class test is linear and allocates nothing.
+ */
+const BASE64_SHAPE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export const attachDealFileSchema = z.object({
+  opportunityId: idSchema,
+  filename: z.string().trim().min(1).max(255),
+  mimeType: z.string().min(1).max(200),
+  /** Standard base64 file content, checked here; the handler checks the size, then decodes. */
+  content: z
+    .string()
+    .min(1)
+    .refine((value) => value.length % 4 === 0 && BASE64_SHAPE.test(value), {
+      message: 'Invalid base64 string',
+    }),
+});
+
+export type AttachDealFileInput = z.infer<typeof attachDealFileSchema>;
 
 /**
  * Schema for querying pipeline visualization data

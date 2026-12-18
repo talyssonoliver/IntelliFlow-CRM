@@ -11,6 +11,7 @@
 import type { ContactAutomationSetting } from '@intelliflow/db';
 import { AI_REPLY_DRAFTING_DEFAULT, CONTACT_POLICY_FIELD_TO_COLUMN } from '@intelliflow/domain';
 import { TRPCError } from '@trpc/server';
+import type { TenantAwareContext } from '../../security/tenant-context';
 
 export interface ContactAutomationFlags {
   autoMergeOnExactEmail: boolean;
@@ -149,7 +150,10 @@ export function capitalizeName(
 // ─── Delete-guard ───────────────────────────────────────────────────────────
 
 interface ActiveDealCount {
+  /** Open deals (not won or lost) that are live: not archived, not trashed. */
   activeOpportunities: number;
+  /** Open deals that are archived: hidden from the contact page, but still in the way. */
+  archivedOpenOpportunities: number;
 }
 
 /**
@@ -163,12 +167,70 @@ export function assertCanDeleteContact(
   flags: Pick<ContactAutomationFlags, 'preventDeleteWithOpenDeals'>
 ): void {
   if (!flags.preventDeleteWithOpenDeals) return;
-  if (counts.activeOpportunities === 0) return;
+  if (counts.activeOpportunities > 0) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: `Contact has ${counts.activeOpportunities} associated opportunities (active). Disable "Prevent delete with open deals" in Contact Settings or close/reassign the deals first.`,
+    });
+  }
+  // Archived deals are hidden from the contact page, so say they are archived (as the account
+  // delete does) rather than name deals the user cannot see.
+  if (counts.archivedOpenOpportunities > 0) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: archivedOpenDealsMessage(counts.archivedOpenOpportunities, 'single'),
+    });
+  }
+}
 
-  throw new TRPCError({
-    code: 'PRECONDITION_FAILED',
-    message: `Contact has ${counts.activeOpportunities} associated opportunities (active). Disable "Prevent delete with open deals" in Contact Settings or close/reassign the deals first.`,
+/**
+ * Why archived open deals stop a contact's deletion, and what to do about them. The single delete
+ * ignores closed deals, so closing one helps there. The bulk delete refuses a contact with any
+ * deal, closed ones included, so it must not advise closing one.
+ */
+function archivedOpenDealsMessage(n: number, from: 'single' | 'bulk'): string {
+  const deals = n === 1 ? 'deal' : 'deals';
+  const them = n === 1 ? 'it' : 'them';
+  const fact = `Contact has ${n} archived open ${deals}.`;
+  return from === 'single'
+    ? `${fact} Restore ${them}, then close or reassign ${them}, first.`
+    : `${fact} Bulk delete needs a contact with no deals, open or closed: restore ${them}, then move ${them} to another contact.`;
+}
+
+/**
+ * Why the bulk delete refuses each contact that has deals, by contact id. A contact whose only
+ * open deals are archived is told so; a visible open deal comes first, as in the single delete.
+ * One read covers the whole batch. Who is refused differs from the single delete: issue #1692.
+ */
+export async function bulkDeleteDealErrors(
+  ctx: Pick<TenantAwareContext, 'prismaWithTenant' | 'tenant'>,
+  contacts: Array<{ id: string; _count: { opportunities: number } }>
+): Promise<Map<string, string>> {
+  const blocked = contacts.filter((c) => c._count.opportunities > 0);
+  if (blocked.length === 0) return new Map();
+
+  const openDeals = await ctx.prismaWithTenant.opportunity.findMany({
+    where: {
+      contactId: { in: blocked.map((c) => c.id) },
+      tenantId: ctx.tenant.tenantId,
+      stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+      deletedAt: null,
+    },
+    select: { contactId: true, archivedAt: true },
   });
+
+  return new Map(
+    blocked.map(({ id, _count }) => {
+      const open = openDeals.filter((deal) => deal.contactId === id);
+      const onlyArchived = open.length > 0 && open.every((deal) => deal.archivedAt !== null);
+      return [
+        id,
+        onlyArchived
+          ? archivedOpenDealsMessage(open.length, 'bulk')
+          : `Contact has ${_count.opportunities} opportunities`,
+      ];
+    })
+  );
 }
 
 // ─── Required-fields enforcement ────────────────────────────────────────────

@@ -35,6 +35,8 @@ export interface IngestionOptions {
 export interface IngestionResult {
   success: boolean;
   documentId?: string;
+  /** Where the stored bytes live (tenant-scoped primary key); set for a newly stored file. */
+  storageKey?: string;
   duplicate?: boolean;
   error?: string;
   threatName?: string;
@@ -191,6 +193,7 @@ export class IngestionOrchestrator {
       return {
         success: true,
         documentId: document.id,
+        storageKey,
         duplicate: false,
       };
     } catch (error: any) {

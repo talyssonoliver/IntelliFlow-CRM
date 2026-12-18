@@ -13,11 +13,13 @@ const mocks = vi.hoisted(() => ({
   revalidate: vi.fn(),
   revalidateResult: undefined as undefined | Promise<void>,
   toast: vi.fn(),
+  search: '',
+  queryInputs: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(mocks.search),
 }));
 vi.mock('@/providers/TimezoneProvider', () => ({
   useTimezoneContext: () => ({ timezone: 'Europe/London' }),
@@ -55,8 +57,8 @@ vi.mock('@/lib/trpc', () => {
       }),
       opportunity: {
         list: {
-          useQuery: () => ({
-            data: undefined,
+          useQuery: (input: Record<string, unknown>) => ({
+            data: (mocks.queryInputs.push(input), undefined),
             isLoading: false,
             isError: false,
             error: null,
@@ -79,6 +81,19 @@ describe('DealListView mutation success handlers', () => {
     vi.clearAllMocks();
     mocks.options = {};
     mocks.revalidateResult = undefined;
+    mocks.search = '';
+    mocks.queryInputs = [];
+  });
+
+  it('lists live deals only when no segment is chosen (PG-074)', () => {
+    render(<DealListView />);
+    expect(mocks.queryInputs.at(-1)).toMatchObject({ archived: undefined });
+  });
+
+  it('asks for archived deals only on the archived segment (PG-074)', () => {
+    mocks.search = 'segment=archived';
+    render(<DealListView />);
+    expect(mocks.queryInputs.at(-1)).toMatchObject({ archived: 'only' });
   });
 
   it.each(['update', 'delete', 'bulkUpdateStage', 'bulkDelete'])(

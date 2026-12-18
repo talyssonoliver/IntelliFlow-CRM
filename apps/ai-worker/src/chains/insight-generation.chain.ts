@@ -108,9 +108,153 @@ export const InsightGenerationInputSchema = z.object({
   hotLeads: z.array(LeadSummarySchema).default([]),
   overdueTasksCount: z.number().default(0),
   staleContacts: z.array(ContactSummarySchema).default([]),
+  /** The no-contact threshold, in days, the caller selected staleContacts by. */
+  staleContactDays: z.number().int().positive().optional(),
+  /** The no-update threshold, in days, the caller selected dealsAtRisk by. */
+  dealAtRiskDays: z.number().int().positive().optional(),
+  /** The lowest score the caller selected hotLeads by. */
+  hotLeadScore: z.number().int().positive().optional(),
 });
 
 export type InsightGenerationInput = z.infer<typeof InsightGenerationInputSchema>;
+
+/**
+ * A stale contact's own open-deal status as the model reads it: yes only when the caller knows
+ * the contact has an open deal, no when it knows it has none, unknown when it did not say.
+ */
+function openDealStatus(contact: z.infer<typeof ContactSummarySchema>): 'yes' | 'no' | 'unknown' {
+  if (contact.hasOpenOpportunities === true) return 'yes';
+  return contact.hasOpenOpportunities === false ? 'no' : 'unknown';
+}
+
+/**
+ * Removes fixed claims from the headings, which the built-in prompt carried until 2026-12 and a
+ * tenant's saved prompt (a ChainVersion row) may still hold:
+ * - STALE CONTACTS, "with open opportunities": each contact line now states its own open-deal
+ *   status;
+ * - STALE CONTACTS, "30+ days without contact": callers select at different thresholds (the home
+ *   page at 30, the scheduled tenant job at 14), so the heading says "without recent contact" and
+ *   the contacts block states the threshold this caller used;
+ * - DEALS AT RISK, "no interaction in 14+ days": the same (the home page at 14, the tenant job at
+ *   7), and what they select by is the deal's last update, not an interaction;
+ * - HOT LEADS, "score >= 80, not yet converted": the home page selects at 80, the tenant job at
+ *   60, so the heading says "by score" and the leads block states the threshold.
+ */
+export function withoutFixedHeadingClaims(prompt: string): string {
+  return prompt.split('\n').map(neutralHeading).join('\n');
+}
+
+const OPEN_DEALS_CLAIM = 'with open opportunities';
+const NOT_CONVERTED_CLAIM = 'not yet converted';
+const FIXED_SCORE = 'score >= ';
+const FIXED_THRESHOLD = '+ days without contact';
+const FIXED_DEAL_THRESHOLD = { before: 'no interaction in ', after: '+ days' };
+
+function neutralHeading(line: string): string {
+  const heading = line.trimStart().toLowerCase();
+  if (heading.startsWith('stale contacts (')) {
+    return withoutFixedThreshold(withoutClaim(line, OPEN_DEALS_CLAIM));
+  }
+  if (heading.startsWith('hot leads (')) {
+    return withoutFixedScore(withoutClaim(line, NOT_CONVERTED_CLAIM));
+  }
+  return heading.startsWith('deals at risk (') ? withoutFixedDealThreshold(line) : line;
+}
+
+/** "no interaction in 14+ days" (any number) becomes "no recent update". */
+function withoutFixedDealThreshold(line: string): string {
+  const { before, after } = FIXED_DEAL_THRESHOLD;
+  const lower = line.toLowerCase();
+  const at = lower.indexOf(before);
+  if (at < 0) return line;
+  const digits = at + before.length;
+  const end = endOfDigits(line, digits);
+  if (end === digits || !lower.startsWith(after, end)) return line;
+  return `${line.slice(0, at)}no recent update${line.slice(end + after.length)}`;
+}
+
+/** "score >= 80" (any number) becomes "by score". */
+function withoutFixedScore(line: string): string {
+  const at = line.toLowerCase().indexOf(FIXED_SCORE);
+  if (at < 0) return line;
+  const end = endOfDigits(line, at + FIXED_SCORE.length);
+  if (end === at + FIXED_SCORE.length) return line;
+  return `${line.slice(0, at)}by score${line.slice(end)}`;
+}
+
+function endOfDigits(line: string, from: number): number {
+  let end = from;
+  while (line[end] >= '0' && line[end] <= '9') end++;
+  return end;
+}
+
+/** Drops the claim and the comma or semicolon before it. */
+function withoutClaim(line: string, claim: string): string {
+  const at = line.toLowerCase().indexOf(claim);
+  if (at < 0) return line;
+  let start = at;
+  while (start > 0 && line[start - 1] === ' ') start--;
+  if (start > 0 && (line[start - 1] === ',' || line[start - 1] === ';')) start--;
+  return line.slice(0, start) + line.slice(at + claim.length);
+}
+
+/** "30+ days without contact" (any number) becomes "without recent contact". */
+function withoutFixedThreshold(line: string): string {
+  const at = line.toLowerCase().indexOf(FIXED_THRESHOLD);
+  if (at < 0) return line;
+  let start = at;
+  while (start > 0 && line[start - 1] >= '0' && line[start - 1] <= '9') start--;
+  if (start === at) return line;
+  return `${line.slice(0, start)}without recent contact${line.slice(at + FIXED_THRESHOLD.length)}`;
+}
+
+/** The deals-at-risk block: the threshold the caller selected by, when it said, then one line each. */
+function dealsAtRiskBlock(input: InsightGenerationInput): string {
+  if (input.dealsAtRisk.length === 0) return 'No deals at risk';
+  const lines = input.dealsAtRisk.map(
+    (d) =>
+      `- ${sanitizeStringField(d.name, 200)} (ID: ${d.id}): ${d.daysSinceUpdate} days since last update` +
+      (d.stage ? `, stage: ${sanitizeStringField(d.stage, 100)}` : '') +
+      (d.value ? `, value: ${formatPounds(d.value)}` : '')
+  );
+  const threshold =
+    input.dealAtRiskDays === undefined
+      ? []
+      : [`Selected: not updated in ${input.dealAtRiskDays}+ days.`];
+  return [...threshold, ...lines].join('\n');
+}
+
+/** The hot-leads block: the score the caller selected by, when it said, then one line each. */
+function hotLeadsBlock(input: InsightGenerationInput): string {
+  if (input.hotLeads.length === 0) return 'No hot leads';
+  const lines = input.hotLeads.map(
+    (l) =>
+      `- ${sanitizeStringField(l.name, 200)} (ID: ${l.id}): score ${l.score}` +
+      (l.company ? `, company: ${sanitizeStringField(l.company, 200)}` : '') +
+      (l.status ? `, status: ${sanitizeStringField(l.status, 100)}` : '')
+  );
+  const threshold =
+    input.hotLeadScore === undefined ? [] : [`Selected: score ${input.hotLeadScore} or higher.`];
+  return [...threshold, ...lines].join('\n');
+}
+
+/** The stale-contact block: the threshold the caller selected by, when it said, then one line each. */
+function staleContactsBlock(input: InsightGenerationInput): string {
+  if (input.staleContacts.length === 0) return 'No stale contacts';
+  const lines = input.staleContacts.map(
+    (c) =>
+      `- ${sanitizeStringField(c.name, 200)} (ID: ${c.id}): ` +
+      (c.daysSinceContact === null
+        ? 'never contacted'
+        : `${c.daysSinceContact} days since last contact`) +
+      `, open deals: ${openDealStatus(c)}`
+  );
+  const threshold =
+    input.staleContactDays === undefined
+      ? []
+      : [`Selected: no contact in ${input.staleContactDays}+ days.`];
+  return [...threshold, ...lines].join('\n');
+}
 
 /**
  * Single generated insight from the LLM
@@ -212,7 +356,7 @@ export class InsightGenerationChain {
         this.prompt.inputVariables
       );
       // The version is kept with its prompt, so the recorded run names the version it sent.
-      return text ? { text, versionId: chosen.versionId } : null;
+      return text ? { text: withoutFixedHeadingClaims(text), versionId: chosen.versionId } : null;
     } catch {
       logger.warn(
         {
@@ -264,42 +408,11 @@ export class InsightGenerationChain {
       const validatedInput = InsightGenerationInputSchema.parse(input);
 
       // Fix #12: sanitize all user-provided text fields interpolated into the prompt.
-      const dealsData =
-        validatedInput.dealsAtRisk.length > 0
-          ? validatedInput.dealsAtRisk
-              .map(
-                (d) =>
-                  `- ${sanitizeStringField(d.name, 200)} (ID: ${d.id}): ${d.daysSinceUpdate} days since last update` +
-                  (d.stage ? `, stage: ${sanitizeStringField(d.stage, 100)}` : '') +
-                  (d.value ? `, value: ${formatPounds(d.value)}` : '')
-              )
-              .join('\n')
-          : 'No deals at risk';
+      const dealsData = dealsAtRiskBlock(validatedInput);
 
-      const leadsData =
-        validatedInput.hotLeads.length > 0
-          ? validatedInput.hotLeads
-              .map(
-                (l) =>
-                  `- ${sanitizeStringField(l.name, 200)} (ID: ${l.id}): score ${l.score}` +
-                  (l.company ? `, company: ${sanitizeStringField(l.company, 200)}` : '') +
-                  (l.status ? `, status: ${sanitizeStringField(l.status, 100)}` : '')
-              )
-              .join('\n')
-          : 'No hot leads';
+      const leadsData = hotLeadsBlock(validatedInput);
 
-      const contactsData =
-        validatedInput.staleContacts.length > 0
-          ? validatedInput.staleContacts
-              .map(
-                (c) =>
-                  `- ${sanitizeStringField(c.name, 200)} (ID: ${c.id}): ` +
-                  (c.daysSinceContact === null
-                    ? 'never contacted'
-                    : `${c.daysSinceContact} days since last contact`)
-              )
-              .join('\n')
-          : 'No stale contacts';
+      const contactsData = staleContactsBlock(validatedInput);
 
       // Resolve tenant-versioned prompt if tenantId is available; fall back to default
       const chosen = await this.resolveVersionedPrompt();
@@ -386,7 +499,7 @@ export class InsightGenerationChain {
         entityType: 'opportunity',
         type: 'warning',
         title: `Deal at Risk: ${deal.name}`,
-        description: `Last interaction was ${deal.daysSinceUpdate} days ago. Consider scheduling a follow-up.`,
+        description: `Last updated ${deal.daysSinceUpdate} days ago. Consider scheduling a follow-up.`,
         suggestedActions: [
           'Schedule a check-in call',
           'Send a progress update email',
@@ -394,7 +507,7 @@ export class InsightGenerationChain {
         ],
         confidence: 0.4,
         priority: deal.daysSinceUpdate > 21 ? 'critical' : 'high',
-        reasoning: 'Heuristic: deal inactive beyond threshold',
+        reasoning: 'Heuristic: deal not updated recently',
       });
     });
 
@@ -404,7 +517,7 @@ export class InsightGenerationChain {
         entityType: 'lead',
         type: 'opportunity',
         title: `Hot Lead: ${lead.name}`,
-        description: `Score of ${lead.score} indicates strong buying signals.`,
+        description: `Lead score is ${lead.score}. Consider a timely follow-up.`,
         suggestedActions: [
           'Send personalized follow-up',
           'Schedule a discovery call',
@@ -412,7 +525,7 @@ export class InsightGenerationChain {
         ],
         confidence: 0.4,
         priority: lead.score >= 90 ? 'critical' : 'high',
-        reasoning: 'Heuristic: lead score above threshold',
+        reasoning: 'Heuristic: lead score at or above threshold',
       });
     });
 
@@ -422,7 +535,11 @@ export class InsightGenerationChain {
         entityType: 'task',
         type: 'reminder',
         title: `${input.overdueTasksCount} Overdue Task${input.overdueTasksCount > 1 ? 's' : ''}`,
-        description: `You have tasks past their due date. Review and update your task list.`,
+        // The count can cover the whole workspace, so it is not called the reader's own.
+        description:
+          input.overdueTasksCount > 1
+            ? 'These tasks are past their due date. Review and update the task list.'
+            : 'This task is past its due date. Review and update the task list.',
         suggestedActions: [
           'Review overdue tasks',
           'Reprioritize or reschedule',
@@ -435,23 +552,29 @@ export class InsightGenerationChain {
     }
 
     input.staleContacts.forEach((contact) => {
+      // Open deals are mentioned only when the input says the contact has them: the tenant job
+      // also flags contacts with no deals, and unknown is not "yes" (never show false data).
+      const hasOpenDeals = contact.hasOpenOpportunities === true;
+      const lastContact =
+        contact.daysSinceContact === null
+          ? 'Never contacted.'
+          : `No interaction in ${contact.daysSinceContact} days.`;
       insights.push({
         entityId: contact.id,
         entityType: 'contact',
         type: 'warning',
         title: `Stale Contact: ${contact.name}`,
-        description:
-          contact.daysSinceContact === null
-            ? `Never contacted. This contact has open opportunities.`
-            : `No interaction in ${contact.daysSinceContact} days. This contact has open opportunities.`,
+        description: hasOpenDeals
+          ? `${lastContact} This contact has open opportunities.`
+          : lastContact,
         suggestedActions: [
           'Schedule a follow-up',
           'Send a re-engagement email',
-          'Review opportunity status',
+          ...(hasOpenDeals ? ['Review opportunity status'] : []),
         ],
         confidence: 0.4,
         priority: 'medium',
-        reasoning: 'Heuristic: contact inactive beyond threshold',
+        reasoning: 'Heuristic: no recent contact',
       });
     });
 

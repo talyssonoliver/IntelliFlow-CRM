@@ -694,6 +694,8 @@ export const mockOpportunity = {
   expectedCloseDate: new Date('2024-12-31'),
   closedAt: null,
   deletedAt: null,
+  archivedAt: null,
+  archiveRevision: 0,
   description: 'Large enterprise opportunity',
   accountId: TEST_UUIDS.account1,
   contactId: TEST_UUIDS.contact1,

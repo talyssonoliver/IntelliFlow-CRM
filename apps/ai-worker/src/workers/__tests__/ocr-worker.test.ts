@@ -16,20 +16,35 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   OCRWorker,
   createOCRWorker,
+  OCR_UNSUPPORTED,
   type OCRJobInput,
   type OCRJobResult,
   type OCREngine,
+  type OCREngineAdapter,
 } from '../ocr-worker';
 
 // =============================================
 // Helpers
 // =============================================
 
+/** A stand-in for an integrated engine: it reads what the test says the page holds. */
+function engine(version: string, text = 'Invoice 42 total due', confidences = [0.95]) {
+  return {
+    version,
+    recognize: vi.fn(async () => ({
+      text,
+      pageCount: confidences.length,
+      pageConfidences: confidences,
+    })),
+  } satisfies OCREngineAdapter;
+}
+
 function makeJobInput(overrides: Partial<OCRJobInput> = {}): OCRJobInput {
   return {
     jobId: 'job-1',
     documentId: 'doc-1',
     sourceUrl: 'https://storage.example.com/doc.pdf',
+    tenantId: 'tenant-1',
     format: 'pdf',
     language: 'en',
     engine: 'tesseract',
@@ -61,8 +76,13 @@ describe('OCRWorker', () => {
   let worker: OCRWorker;
 
   beforeEach(() => {
-    worker = new OCRWorker({ maxRetries: 2, retryDelayMs: 10, defaultEngine: 'tesseract' });
     vi.restoreAllMocks();
+    worker = new OCRWorker({
+      maxRetries: 2,
+      retryDelayMs: 10,
+      defaultEngine: 'tesseract',
+      engines: { tesseract: engine('5.3.0') },
+    });
   });
 
   afterEach(() => {
@@ -303,7 +323,6 @@ describe('OCRWorker', () => {
         Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0x00, 0x00, 0x00])
       );
 
-      // The placeholder OCR returns 0.95, so we need to mock performOCR
       vi.spyOn(worker as any, 'performOCR').mockResolvedValue({
         text: 'blurry text',
         pageCount: 1,
@@ -316,6 +335,75 @@ describe('OCRWorker', () => {
       expect(result.confidence).toBeLessThan(0.7);
     });
 
+    describe('stored images (storage:// sources)', () => {
+      const PNG = Buffer.from(new Uint8Array(pngAB));
+
+      it('reads the bytes through the storage adapter, never through fetch', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const download = vi.fn().mockResolvedValue(PNG);
+        const stored = new OCRWorker({
+          maxRetries: 1,
+          retryDelayMs: 1,
+          storage: { download },
+          engines: { tesseract: engine('5.3.0') },
+        });
+
+        const result = await stored.processDocument(
+          makeJobInput({
+            sourceUrl: 'storage://tenant-1/documents/photo.png',
+            format: 'png',
+            tenantId: 'tenant-1',
+          })
+        );
+
+        expect(download).toHaveBeenCalledWith('tenant-1/documents/photo.png');
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(result.status).not.toBe('failed');
+      });
+
+      it("refuses another tenant's key without reading it", async () => {
+        const download = vi.fn().mockResolvedValue(PNG);
+        const stored = new OCRWorker({
+          maxRetries: 1,
+          retryDelayMs: 1,
+          storage: { download },
+          engines: { tesseract: engine('5.3.0') },
+        });
+
+        const result = await stored.processDocument(
+          makeJobInput({
+            sourceUrl: 'storage://tenant-2/documents/photo.png',
+            format: 'png',
+            tenantId: 'tenant-1',
+          })
+        );
+
+        expect(download).not.toHaveBeenCalled();
+        expect(result.status).toBe('failed');
+        expect(result.error).toMatch(/tenant/i);
+      });
+
+      // PG-074 review (tenant-isolation-bypass): a job without a tenant must not read storage.
+      it.each([undefined, ''])('refuses a stored image when the tenant is %j', async (tenantId) => {
+        const download = vi.fn().mockResolvedValue(PNG);
+        const stored = new OCRWorker({
+          maxRetries: 1,
+          retryDelayMs: 1,
+          storage: { download },
+          engines: { tesseract: engine('5.3.0') },
+        });
+        const input = {
+          ...makeJobInput({ sourceUrl: 'storage://tenant-1/documents/photo.png', format: 'png' }),
+          tenantId,
+        } as unknown as OCRJobInput;
+
+        const result = await stored.processDocument(input);
+
+        expect(download).not.toHaveBeenCalled();
+        expect(result.status).toBe('failed');
+        expect(result.error).toMatch(/tenant/i);
+      });
+    });
     it('should retry on fetch failure', async () => {
       const retrySpy = vi.fn();
       worker.on('job:retry', retrySpy);
@@ -459,8 +547,68 @@ describe('OCRWorker', () => {
     });
   });
 
+  // PG-074 review (placeholder-ocr-data): no engine is integrated, so OCR says so. It never returns
+  // made-up text with a confidence that would be stored and embedded as if it were the document.
+  describe('no OCR engine integrated', () => {
+    const PNG = Buffer.from(new Uint8Array(pngAB));
+
+    it('fails a stored image as unsupported, typed apart from a transient error', async () => {
+      const download = vi.fn().mockResolvedValue(PNG);
+      const bare = new OCRWorker({ maxRetries: 3, retryDelayMs: 1, storage: { download } });
+      const retries = vi.fn();
+      bare.on('job:retry', retries);
+
+      const result = await bare.processDocument(
+        makeJobInput({ sourceUrl: 'storage://tenant-1/documents/photo.png', format: 'png' })
+      );
+
+      expect(result.status).toBe('unsupported');
+      expect(result.errorCode).toBe(OCR_UNSUPPORTED);
+      expect(result.error).toMatch(/image OCR not supported/);
+      expect(result.extractedText).toBe('');
+      expect(result.confidence).toBe(0);
+      expect(result.pageCount).toBe(0);
+      // Nothing to do with the bytes, so they are not downloaded, and nothing is retried.
+      expect(download).not.toHaveBeenCalled();
+      expect(retries).not.toHaveBeenCalled();
+    });
+
+    it.each(['tesseract', 'google-vision', 'aws-textract', 'azure-vision'] as const)(
+      'answers unsupported for %s, never with placeholder text',
+      async (name) => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const bare = new OCRWorker({ maxRetries: 1, retryDelayMs: 1 });
+
+        const result = await bare.processDocument(makeJobInput({ engine: name }));
+
+        expect(result.status).toBe('unsupported');
+        expect(result.extractedText).toBe('');
+        expect(JSON.stringify(result)).not.toMatch(/placeholder/i);
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+    );
+
+    it('uses an engine only when one is integrated for the requested name', async () => {
+      const tesseract = engine('5.3.0');
+      const partial = new OCRWorker({ maxRetries: 1, retryDelayMs: 1, engines: { tesseract } });
+
+      const result = await partial.processDocument(makeJobInput({ engine: 'google-vision' }));
+
+      expect(result.status).toBe('unsupported');
+      expect(tesseract.recognize).not.toHaveBeenCalled();
+    });
+  });
+
   describe('OCR engine selection', () => {
+    const engines = {
+      tesseract: engine('5.3.0'),
+      'google-vision': engine('v1'),
+      'aws-textract': engine('2022-08-01'),
+      'azure-vision': engine('3.2'),
+    };
+
     beforeEach(() => {
+      worker = new OCRWorker({ maxRetries: 2, retryDelayMs: 10, engines });
       vi.spyOn(globalThis, 'fetch').mockResolvedValue({
         ok: true,
         arrayBuffer: () => Promise.resolve(pdfAB),
@@ -491,16 +639,27 @@ describe('OCRWorker', () => {
       expect(result.provenance.engineVersion).toBe('3.2');
     });
 
-    it('should fail for unsupported engine', async () => {
-      vi.spyOn(worker as any, 'performOCR').mockRejectedValue(
-        new Error('Unsupported OCR engine: invalid-engine')
-      );
-
+    it('answers unsupported for an engine name that has no engine', async () => {
       const result = await worker.processDocument(
         makeJobInput({ engine: 'invalid-engine' as OCREngine })
       );
 
-      expect(result.status).toBe('failed');
+      expect(result.status).toBe('unsupported');
+      expect(result.extractedText).toBe('');
+    });
+
+    it("returns the engine's own reading of the fetched bytes", async () => {
+      const result = await worker.processDocument(
+        makeJobInput({ engine: 'tesseract', language: 'de' })
+      );
+
+      expect(engines.tesseract.recognize).toHaveBeenCalledWith(
+        Buffer.from(new Uint8Array(pdfAB)),
+        'pdf',
+        'de'
+      );
+      expect(result.extractedText).toBe('Invoice 42 total due');
+      expect(result.status).toBe('completed');
     });
   });
 

@@ -12,6 +12,7 @@ import {
   AccountId,
   ContactId,
   CreateOpportunityProps,
+  RepositoryTransaction,
   STAGE_TRANSITION_RULES,
   DEFAULT_STAGE_PROBABILITIES,
 } from '@intelliflow/domain';
@@ -77,7 +78,8 @@ export class OpportunityService {
    * Create a new opportunity with validation
    */
   async createOpportunity(
-    props: CreateOpportunityProps
+    props: CreateOpportunityProps,
+    options?: { tx?: RepositoryTransaction }
   ): Promise<Result<Opportunity, DomainError>> {
     // Validate account exists
     const accountIdResult = AccountId.create(props.accountId);
@@ -85,7 +87,13 @@ export class OpportunityService {
       return Result.fail(accountIdResult.error);
     }
 
-    const account = await this.accountRepository.findById(accountIdResult.value, props.tenantId);
+    // Inside a caller's transaction the lookups run on it too: on a one-connection pool a read
+    // on the shared client would wait for the connection the transaction holds.
+    const account = await this.accountRepository.findById(
+      accountIdResult.value,
+      props.tenantId,
+      options?.tx
+    );
     if (!account) {
       return Result.fail(new ValidationError(`Account not found: ${props.accountId}`));
     }
@@ -97,7 +105,7 @@ export class OpportunityService {
         return Result.fail(contactIdResult.error);
       }
 
-      const contact = await this.contactRepository.findById(contactIdResult.value);
+      const contact = await this.contactRepository.findById(contactIdResult.value, options?.tx);
       if (!contact) {
         return Result.fail(new ValidationError(`Contact not found: ${props.contactId}`));
       }
@@ -118,15 +126,21 @@ export class OpportunityService {
 
     // Persist
     try {
-      await this.opportunityRepository.save(opportunity);
+      await this.opportunityRepository.save(opportunity, options?.tx);
     } catch {
       return Result.fail(new PersistenceError('Failed to save opportunity'));
     }
 
-    // Publish events
-    await this.publishEvents(opportunity);
+    // Inside a caller's transaction the caller publishes after it commits
+    // (publishDomainEvents), so a rolled-back save announces nothing.
+    if (!options?.tx) await this.publishEvents(opportunity);
 
     return Result.ok(opportunity);
+  }
+
+  /** Publish the events a transactional create held back, once the transaction committed. */
+  async publishDomainEvents(opportunity: Opportunity): Promise<void> {
+    await this.publishEvents(opportunity);
   }
 
   /**

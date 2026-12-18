@@ -8,7 +8,7 @@
  * Coverage target: >90% for application layer
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   OpportunityService,
   STAGE_TRANSITION_RULES,
@@ -47,6 +47,59 @@ describe('OpportunityService', () => {
       ownerId: 'owner-1',
     }).value;
     await accountRepository.save(testAccount);
+  });
+
+  describe('createOpportunity() inside a caller transaction (PG-074)', () => {
+    const props = () => ({
+      name: 'Cloned',
+      value: 100,
+      accountId: testAccount.id.value,
+      ownerId: 'owner-1',
+    });
+
+    it('saves through the given transaction and holds the events back', async () => {
+      const tx = { marker: 'tx' } as never;
+      const save = vi.spyOn(opportunityRepository, 'save');
+      const publishAll = vi.spyOn(eventBus, 'publishAll');
+
+      const result = await service.createOpportunity(props(), { tx });
+
+      expect(result.isSuccess).toBe(true);
+      expect(save).toHaveBeenCalledWith(result.value, tx);
+      expect(publishAll).not.toHaveBeenCalled();
+    });
+
+    it('reads the account and the contact through the same transaction', async () => {
+      const tx = { marker: 'tx' } as never;
+      const contact = Contact.create({
+        email: 'cloned@example.com',
+        firstName: 'Ada',
+        lastName: 'Buyer',
+        accountId: testAccount.id.value,
+        ownerId: 'owner-1',
+      }).value;
+      await contactRepository.save(contact);
+      const findAccount = vi.spyOn(accountRepository, 'findById');
+      const findContact = vi.spyOn(contactRepository, 'findById');
+
+      const result = await service.createOpportunity(
+        { ...props(), contactId: contact.id.value },
+        { tx }
+      );
+
+      expect(result.isSuccess).toBe(true);
+      expect(findAccount.mock.calls[0][2]).toBe(tx);
+      expect(findContact).toHaveBeenCalledWith(expect.anything(), tx);
+    });
+
+    it('publishes the held events once the caller says the transaction committed', async () => {
+      const result = await service.createOpportunity(props(), { tx: {} as never });
+      const publishAll = vi.spyOn(eventBus, 'publishAll');
+
+      await service.publishDomainEvents(result.value);
+
+      expect(publishAll).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('createOpportunity()', () => {

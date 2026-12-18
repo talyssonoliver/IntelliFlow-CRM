@@ -60,6 +60,8 @@ vi.mock('bullmq', () => {
 vi.mock('@intelliflow/db', () => ({
   prisma: {
     $executeRaw: (...args: any[]) => mockExecuteRaw(...args),
+    // The live-deal lock before a deal insight is written (PG-074): the deal is live.
+    $queryRaw: vi.fn(async () => [{ id: 'live-deal' }]),
     aIInsight: {
       create: (...args: any[]) => mockCreate(...args),
       findFirst: () => Promise.resolve(null),
@@ -216,6 +218,21 @@ describe('processInsightJob', () => {
     expect(firstCall.data.status).toBe('NEW');
     expect(firstCall.data.expiresAt).toBeInstanceOf(Date);
     expect(firstCall.data.metadata).toHaveProperty('userId', 'user-001');
+  });
+
+  it('passes the thresholds the caller selected by on to the model', async () => {
+    await processInsightJob(
+      createMockJob({
+        dealsAtRisk: [{ id: 'deal-1', name: 'Enterprise Deal', daysSinceUpdate: 20 }],
+        dealAtRiskDays: 7,
+        staleContactDays: 14,
+        hotLeadScore: 60,
+      })
+    );
+
+    expect(mockGenerateInsightsWithMeta).toHaveBeenCalledWith(
+      expect.objectContaining({ dealAtRiskDays: 7, staleContactDays: 14, hotLeadScore: 60 })
+    );
   });
 
   it('supersedes older open insights of the same user for the same entity, any type', async () => {
@@ -538,6 +555,30 @@ describe('dispatchScheduledInsights — batched user fetch (NP-005/006)', () => 
     expect(adminCall.distinct).toContain('tenantId');
   });
 
+  it('never gathers archived deals as stale-deal input (PG-074)', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 5 }]);
+    mockUserFindMany.mockResolvedValue([{ id: 'user-admin-a', tenantId: TENANT_A }]);
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockOpportunityFindMany.mock.calls.length).toBeGreaterThan(0);
+    for (const call of mockOpportunityFindMany.mock.calls) {
+      expect(call[0].where).toMatchObject({ archivedAt: null });
+    }
+  });
+
+  it('never gathers trashed (soft-deleted) deals as stale-deal input', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 5 }]);
+    mockUserFindMany.mockResolvedValue([{ id: 'user-admin-a', tenantId: TENANT_A }]);
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockOpportunityFindMany.mock.calls.length).toBeGreaterThan(0);
+    for (const call of mockOpportunityFindMany.mock.calls) {
+      expect(call[0].where).toMatchObject({ deletedAt: null });
+    }
+  });
+
   it('issues a second findMany (fallback) only for tenants without an ADMIN', async () => {
     mockLeadGroupBy.mockResolvedValue([
       { tenantId: TENANT_A, _count: 5 },
@@ -574,6 +615,52 @@ describe('dispatchScheduledInsights — batched user fetch (NP-005/006)', () => 
     const enqueuedPayload = mockQueueAdd.mock.calls[0][1];
     expect(enqueuedPayload.userId).toBe('the-admin-id');
     expect(enqueuedPayload.tenantId).toBe(TENANT_A);
+  });
+
+  it('selects stale contacts at 14 days and tells the model that threshold', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 2 }]);
+    mockUserFindMany.mockResolvedValueOnce([{ id: 'the-admin-id', tenantId: TENANT_A }]);
+    const before = Date.now();
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockQueueAdd.mock.calls[0][1].staleContactDays).toBe(14);
+    const cutoff: Date = mockContactFindMany.mock.calls[0][0].where.lastContactedAt.lt;
+    const days = (before - cutoff.getTime()) / (24 * 60 * 60 * 1000);
+    expect(Math.round(days)).toBe(14);
+  });
+
+  it('selects deals at risk at 7 days without an update and tells the model that', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 2 }]);
+    mockUserFindMany.mockResolvedValueOnce([{ id: 'the-admin-id', tenantId: TENANT_A }]);
+    const before = Date.now();
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockQueueAdd.mock.calls[0][1].dealAtRiskDays).toBe(7);
+    const cutoff: Date = mockOpportunityFindMany.mock.calls[0][0].where.updatedAt.lt;
+    const days = (before - cutoff.getTime()) / (24 * 60 * 60 * 1000);
+    expect(Math.round(days)).toBe(7);
+  });
+
+  it('gathers only open deals, unconverted leads and unfinished tasks', async () => {
+    mockLeadGroupBy.mockResolvedValue([{ tenantId: TENANT_A, _count: 2 }]);
+    mockUserFindMany.mockResolvedValueOnce([{ id: 'the-admin-id', tenantId: TENANT_A }]);
+
+    await processInsightJob(createScheduledJob());
+
+    expect(mockOpportunityFindMany.mock.calls[0][0].where.stage).toEqual({
+      notIn: ['CLOSED_WON', 'CLOSED_LOST'],
+    });
+    expect(mockLeadFindMany.mock.calls[0][0].where).toMatchObject({
+      score: { gte: 60 },
+      status: { notIn: ['CONVERTED', 'LOST'] },
+    });
+    expect(mockTaskCount.mock.calls[0][0].where.status).toEqual({
+      notIn: ['COMPLETED', 'CANCELLED'],
+    });
+    // and the model is told the score it selected leads by
+    expect(mockQueueAdd.mock.calls[0][1].hotLeadScore).toBe(60);
   });
 
   it('falls back to "system" userId when no users exist for tenant', async () => {

@@ -107,6 +107,14 @@ async function reportOcrStatus(
   normalizedText: string,
   durationMs: number
 ): Promise<void> {
+  // No OCR engine is integrated: the agent did its job and found nothing it can read.
+  if (ocrResult.status === 'unsupported') {
+    await fns.markAgentIdle(statusCtx, ocrResult.error || 'Image OCR is not supported', {
+      durationMs,
+      result: { status: 'unsupported' },
+    });
+    return;
+  }
   if (ocrResult.status === 'failed') {
     await fns.markAgentError(statusCtx, ocrResult.error || 'OCR failed', durationMs);
   } else {
@@ -119,6 +127,49 @@ async function reportOcrStatus(
       },
     });
   }
+}
+
+type OcrOutcome = {
+  status: string;
+  extractedText: string;
+  error?: string;
+  pageCount: number;
+};
+
+/**
+ * The job result for one OCR read. A read that found nothing (no OCR engine is integrated, or every
+ * attempt failed) keeps no text and no chunks, and says which of the two it was.
+ */
+function ocrIngestionResult(
+  ocrWorker: {
+    normalizeText(text: string): string;
+    createSearchableChunks(text: string): string[];
+  },
+  input: TextExtractionInput,
+  ocrResult: OcrOutcome,
+  durationMs: number
+): TextExtractionResult {
+  const nothingRead =
+    ocrResult.status === 'unsupported' || ocrResult.status === 'failed' ? ocrResult.status : null;
+  const text = nothingRead ? '' : ocrResult.extractedText;
+  const normalizedText = ocrWorker.normalizeText(text);
+  return {
+    documentId: input.documentId,
+    text,
+    normalizedText,
+    wordCount: normalizedText.split(/\s+/).filter((w: string) => w.length > 0).length,
+    characterCount: normalizedText.length,
+    processingTimeMs: durationMs,
+    metadata: {
+      format: input.format,
+      language: input.language,
+      pages: ocrResult.pageCount,
+      extractedAt: new Date().toISOString(),
+    },
+    chunks: nothingRead ? [] : ocrWorker.createSearchableChunks(normalizedText),
+    status: nothingRead ?? 'success',
+    error: ocrResult.error,
+  };
 }
 
 // ============================================================================
@@ -322,35 +373,23 @@ export class IngestionWorker extends BaseWorker<IngestionJobData, IngestionJobRe
         jobId: job.id ?? `ocr-${Date.now()}`,
         documentId: input.documentId,
         sourceUrl: input.sourceUrl,
+        // A storage:// image is read only from under the job's own tenant.
+        tenantId: input.tenantId,
         format: ocrFormat,
         language: input.language,
       });
 
-      const normalizedText = ocrWorker.normalizeText(ocrResult.extractedText);
-      const chunks = ocrWorker.createSearchableChunks(normalizedText);
-
-      const durationMs = Date.now() - startTime;
+      const result = ocrIngestionResult(ocrWorker, input, ocrResult, Date.now() - startTime);
       if (fns && statusCtx) {
-        await reportOcrStatus(fns, statusCtx, ocrResult, normalizedText, durationMs);
+        await reportOcrStatus(
+          fns,
+          statusCtx,
+          ocrResult,
+          result.normalizedText,
+          result.processingTimeMs
+        );
       }
-
-      return {
-        documentId: input.documentId,
-        text: ocrResult.extractedText,
-        normalizedText,
-        wordCount: normalizedText.split(/\s+/).filter((w: string) => w.length > 0).length,
-        characterCount: normalizedText.length,
-        processingTimeMs: durationMs,
-        metadata: {
-          format: input.format,
-          language: input.language,
-          pages: ocrResult.pageCount,
-          extractedAt: new Date().toISOString(),
-        },
-        chunks,
-        status: ocrResult.status === 'failed' ? 'failed' : 'success',
-        error: ocrResult.error,
-      };
+      return result;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       const durationMs = Date.now() - startTime;

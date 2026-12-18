@@ -45,8 +45,10 @@ function mimeToFormat(mimeType: string): string {
  * - Image files → intelliflow-ocr-processing
  * - Text/PDF/DOCX → intelliflow-text-extraction
  */
-async function enqueueDocumentProcessing(params: {
+export async function enqueueDocumentProcessing(params: {
   documentId: string;
+  /** The stored document's tenant-scoped storage key: what the worker downloads. */
+  storageKey: string;
   mimeType: string;
   tenantId: string;
   userId: string;
@@ -57,7 +59,7 @@ async function enqueueDocumentProcessing(params: {
 
   const jobData = {
     documentId: params.documentId,
-    sourceUrl: `storage://${params.tenantId}/${params.documentId}`,
+    sourceUrl: `storage://${params.storageKey}`,
     format: isImage ? params.mimeType.split('/')[1] : mimeToFormat(params.mimeType),
     tenantId: params.tenantId,
     userId: params.userId,
@@ -134,9 +136,10 @@ export const uploadRouter = createTRPCRouter({
     }
 
     // Fire-and-forget: enqueue document processing (best-effort)
-    if (!result.duplicate) {
+    if (!result.duplicate && result.storageKey) {
       enqueueDocumentProcessing({
         documentId: result.documentId!,
+        storageKey: result.storageKey,
         mimeType,
         tenantId: ctx.user.tenantId,
         userId: ctx.user.userId,

@@ -152,6 +152,243 @@ describe('InsightGenerationChain', () => {
       expect(prompt).not.toContain('$12,500');
     });
 
+    describe("the model is told each stale contact's own deal status", () => {
+      const contacts = [
+        { id: 'c-yes', name: 'Has Deals', daysSinceContact: 40, hasOpenOpportunities: true },
+        { id: 'c-no', name: 'No Deals', daysSinceContact: 40, hasOpenOpportunities: false },
+        { id: 'c-unk', name: 'Unknown Deals', daysSinceContact: null },
+      ];
+
+      it('marks open deals yes only when the contact has them, no or unknown otherwise', async () => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ staleContacts: contacts }));
+
+        const prompt = String(invoke.mock.calls[0][0]);
+        expect(prompt).toMatch(/Has Deals \(ID: c-yes\):[^\n]*open deals: yes/);
+        expect(prompt).toMatch(/No Deals \(ID: c-no\):[^\n]*open deals: no/);
+        expect(prompt).toMatch(/Unknown Deals \(ID: c-unk\):[^\n]*open deals: unknown/);
+        expect(prompt).not.toContain('with open opportunities');
+      });
+
+      it("drops the blanket claim from a tenant's saved prompt too", async () => {
+        const { getVersionLoader } = await import('../../versioning/chain-version-loader');
+        const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+          withStructuredOutput: vi.fn(() => ({ invoke })),
+        } as never);
+        vi.mocked(getVersionLoader).mockReturnValueOnce({
+          getChainConfig: vi.fn().mockResolvedValue({
+            prompt:
+              'Deals: {dealsData}\nLeads: {leadsData}\nTasks: {overdueTasksCount}\n' +
+              'STALE CONTACTS (30+ days without contact, with open opportunities):\n{contactsData}',
+          }),
+        } as never);
+
+        const tenantChain = new InsightGenerationChain({ tenantId: 'tenant-saved' });
+        await tenantChain.generateInsightsWithMeta(createInput({ staleContacts: contacts }));
+
+        const prompt = String(invoke.mock.calls[0][0]);
+        expect(prompt).toContain('STALE CONTACTS (without recent contact):');
+        expect(prompt).not.toContain('with open opportunities');
+        expect(prompt).toMatch(/No Deals \(ID: c-no\):[^\n]*open deals: no/);
+      });
+    });
+
+    describe('the model is told the threshold the caller selected stale contacts by', () => {
+      const contacts = [{ id: 'c1', name: 'Ada', daysSinceContact: 20 }];
+
+      it.each([14, 30])('states %i+ days, never a fixed 30', async (days) => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(
+          createInput({ staleContacts: contacts, staleContactDays: days })
+        );
+
+        const prompt = String(invoke.mock.calls[0][0]);
+        expect(prompt).toContain(`no contact in ${days}+ days`);
+        if (days !== 30) expect(prompt).not.toContain('30+ days');
+      });
+
+      it('claims no threshold when the caller gave none', async () => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ staleContacts: contacts }));
+
+        const prompt = String(invoke.mock.calls[0][0]);
+        const staleBlock = prompt.slice(prompt.indexOf('STALE CONTACTS'));
+        expect(staleBlock).not.toContain('+ days');
+      });
+
+      it("replaces a fixed threshold in a tenant's saved heading with the real one", async () => {
+        const { getVersionLoader } = await import('../../versioning/chain-version-loader');
+        const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+          withStructuredOutput: vi.fn(() => ({ invoke })),
+        } as never);
+        vi.mocked(getVersionLoader).mockReturnValueOnce({
+          getChainConfig: vi.fn().mockResolvedValue({
+            prompt:
+              'Deals: {dealsData}\nLeads: {leadsData}\nTasks: {overdueTasksCount}\n' +
+              'STALE CONTACTS (30+ days without contact, with open opportunities):\n{contactsData}',
+          }),
+        } as never);
+
+        const tenantChain = new InsightGenerationChain({ tenantId: 'tenant-saved' });
+        await tenantChain.generateInsightsWithMeta(
+          createInput({ staleContacts: contacts, staleContactDays: 14 })
+        );
+
+        const prompt = String(invoke.mock.calls[0][0]);
+        expect(prompt).toContain('STALE CONTACTS (without recent contact):');
+        expect(prompt).not.toContain('30+ days');
+        expect(prompt).toContain('no contact in 14+ days');
+      });
+    });
+
+    describe('the model is told the threshold the caller selected deals at risk by', () => {
+      const deals = [{ id: 'd1', name: 'Renewal', daysSinceUpdate: 9 }];
+      const dealsBlock = (prompt: string) =>
+        prompt.slice(prompt.indexOf('DEALS AT RISK'), prompt.indexOf('LEADS'));
+
+      it.each([7, 14])('states %i+ days without an update, never a fixed 14', async (days) => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ dealsAtRisk: deals, dealAtRiskDays: days }));
+
+        const block = dealsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain(`not updated in ${days}+ days`);
+        expect(block).not.toContain('no interaction');
+        if (days !== 14) expect(block).not.toContain('14+ days');
+      });
+
+      it('claims no threshold when the caller gave none', async () => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ dealsAtRisk: deals }));
+
+        const block = dealsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain('9 days since last update');
+        expect(block).not.toContain('+ days');
+      });
+
+      it("replaces the fixed threshold in a tenant's saved heading with the real one", async () => {
+        const { getVersionLoader } = await import('../../versioning/chain-version-loader');
+        const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+          withStructuredOutput: vi.fn(() => ({ invoke })),
+        } as never);
+        vi.mocked(getVersionLoader).mockReturnValueOnce({
+          getChainConfig: vi.fn().mockResolvedValue({
+            prompt:
+              'DEALS AT RISK (no interaction in 14+ days):\n{dealsData}\nHOT LEADS:\n{leadsData}\n' +
+              'Tasks: {overdueTasksCount}\nContacts: {contactsData}',
+          }),
+        } as never);
+
+        const tenantChain = new InsightGenerationChain({ tenantId: 'tenant-saved' });
+        await tenantChain.generateInsightsWithMeta(
+          createInput({ dealsAtRisk: deals, dealAtRiskDays: 7 })
+        );
+
+        const block = dealsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain('DEALS AT RISK (no recent update):');
+        expect(block).not.toContain('14+ days');
+        expect(block).toContain('not updated in 7+ days');
+      });
+    });
+
+    describe('the model is told the score the caller selected hot leads by', () => {
+      const leads = [{ id: 'l1', name: 'Ada', score: 65 }];
+      const leadsBlock = (prompt: string) =>
+        prompt.slice(prompt.indexOf('HOT LEADS'), prompt.indexOf('OVERDUE TASKS'));
+
+      it.each([60, 80])('states a score of %i or higher, never a fixed 80', async (score) => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ hotLeads: leads, hotLeadScore: score }));
+
+        const block = leadsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain(`Selected: score ${score} or higher.`);
+        expect(block).not.toContain('>=');
+        expect(block).not.toContain('not yet converted');
+      });
+
+      it('claims no threshold when the caller gave none', async () => {
+        const chain = new InsightGenerationChain();
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        (chain as any).structuredModel = { invoke };
+
+        await chain.generateInsights(createInput({ hotLeads: leads }));
+
+        const block = leadsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain('Ada (ID: l1): score 65');
+        expect(block).not.toContain('or higher');
+        expect(block).not.toContain('80');
+      });
+
+      it("drops both claims from a tenant's saved heading", async () => {
+        const { getVersionLoader } = await import('../../versioning/chain-version-loader');
+        const { createLLMForTenant } = await import('../../lib/llm-factory.js');
+        const invoke = vi.fn().mockResolvedValue({ insights: [] });
+        vi.mocked(createLLMForTenant).mockResolvedValueOnce({
+          withStructuredOutput: vi.fn(() => ({ invoke })),
+        } as never);
+        vi.mocked(getVersionLoader).mockReturnValueOnce({
+          getChainConfig: vi.fn().mockResolvedValue({
+            prompt:
+              'Deals: {dealsData}\nHOT LEADS (score >= 80, not yet converted):\n{leadsData}\n' +
+              'OVERDUE TASKS: {overdueTasksCount}\nContacts: {contactsData}',
+          }),
+        } as never);
+
+        const tenantChain = new InsightGenerationChain({ tenantId: 'tenant-saved' });
+        await tenantChain.generateInsightsWithMeta(
+          createInput({ hotLeads: leads, hotLeadScore: 60 })
+        );
+
+        const block = leadsBlock(String(invoke.mock.calls[0][0]));
+        expect(block).toContain('HOT LEADS (by score):');
+        expect(block).toContain('Selected: score 60 or higher.');
+      });
+    });
+
+    it('claims nothing the data does not show in the fallback text', () => {
+      const [deal, lead, tasks] = new InsightGenerationChain().generateFallbackInsights(
+        createInput({
+          dealsAtRisk: [{ id: 'd1', name: 'Renewal', daysSinceUpdate: 9 }],
+          hotLeads: [{ id: 'l1', name: 'Ada', score: 65 }],
+          overdueTasksCount: 2,
+        })
+      );
+
+      // days since the last update, not since an interaction
+      expect(deal.description).toBe('Last updated 9 days ago. Consider scheduling a follow-up.');
+      expect(deal.reasoning).toBe('Heuristic: deal not updated recently');
+      // a score of 65 is a score, not a buying signal
+      expect(lead.description).toBe('Lead score is 65. Consider a timely follow-up.');
+      expect(lead.reasoning).toBe('Heuristic: lead score at or above threshold');
+      // the count can cover the whole workspace, not only the reader's tasks
+      expect(tasks.description).toBe(
+        'These tasks are past their due date. Review and update the task list.'
+      );
+    });
+
     it('should fall back to heuristics when LLM throws timeout', async () => {
       const chain = new InsightGenerationChain();
       // Override the model to throw
@@ -363,6 +600,46 @@ describe('InsightGenerationChain', () => {
       expect(types).toContain('warning');
       expect(types).toContain('opportunity');
       expect(types).toContain('reminder');
+    });
+
+    // The repo rule is never to show false data: the fallback says a stale contact has open deals
+    // only when the input says so. The tenant job flags contacts with no deals too.
+    describe('a stale contact', () => {
+      const staleInsight = (contact: {
+        daysSinceContact: number | null;
+        hasOpenOpportunities?: boolean;
+      }) =>
+        new InsightGenerationChain().generateFallbackInsights(
+          createInput({ staleContacts: [{ id: 'c1', name: 'Contact C', ...contact }] })
+        )[0]!;
+
+      it.each([
+        [false, 40],
+        [false, null],
+        [undefined, 40],
+      ] as const)(
+        'never claims open deals when hasOpenOpportunities is %s (days %s)',
+        (hasOpenOpportunities, daysSinceContact) => {
+          const insight = staleInsight({ daysSinceContact, hasOpenOpportunities });
+
+          expect(insight.description).not.toMatch(/open opportunit/i);
+          expect(insight.suggestedActions).not.toContain('Review opportunity status');
+          expect(insight.description).toBe(
+            daysSinceContact === null
+              ? 'Never contacted.'
+              : `No interaction in ${daysSinceContact} days.`
+          );
+        }
+      );
+
+      it('says it has open deals when it has them', () => {
+        const insight = staleInsight({ daysSinceContact: 40, hasOpenOpportunities: true });
+
+        expect(insight.description).toBe(
+          'No interaction in 40 days. This contact has open opportunities.'
+        );
+        expect(insight.suggestedActions).toContain('Review opportunity status');
+      });
     });
   });
 

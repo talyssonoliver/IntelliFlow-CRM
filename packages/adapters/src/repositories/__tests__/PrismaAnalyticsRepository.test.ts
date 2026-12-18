@@ -70,6 +70,8 @@ describe('PrismaAnalyticsRepository', () => {
         by: ['closedAt'],
         where: {
           tenantId,
+          archivedAt: null,
+          deletedAt: null,
           stage: 'CLOSED_WON',
           closedAt: {
             gte: expect.any(Date),
@@ -165,6 +167,8 @@ describe('PrismaAnalyticsRepository', () => {
       expect(mockPrisma.opportunity.aggregate).toHaveBeenCalledWith({
         where: {
           tenantId,
+          archivedAt: null,
+          deletedAt: null,
           stage: 'CLOSED_WON',
           closedAt: {
             gte: dateRange.startDate,
@@ -252,6 +256,8 @@ describe('PrismaAnalyticsRepository', () => {
       expect(mockPrisma.opportunity.count).toHaveBeenCalledWith({
         where: {
           tenantId,
+          archivedAt: null,
+          deletedAt: null,
           createdAt: {
             gte: dateRange.startDate,
             lte: dateRange.endDate,
@@ -282,6 +288,7 @@ describe('PrismaAnalyticsRepository', () => {
       expect(mockPrisma.opportunity.count).toHaveBeenCalledWith({
         where: {
           tenantId,
+          archivedAt: null,
           deletedAt: null,
           stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
         },
@@ -303,6 +310,24 @@ describe('PrismaAnalyticsRepository', () => {
           createdAt: { lte: asOf },
           AND: [
             { OR: [{ deletedAt: null }, { deletedAt: { gt: asOf } }] },
+            // Archived at asOf = an archive period that had begun and not yet ended by then; a deal
+            // archived and restored since is still counted as archived over that period.
+            {
+              archivePeriods: {
+                none: {
+                  archivedAt: { lte: asOf },
+                  OR: [{ unarchivedAt: null }, { unarchivedAt: { gt: asOf } }],
+                },
+              },
+            },
+            // A deal archived before the periods were recorded has no row: its archivedAt decides.
+            {
+              OR: [
+                { archivedAt: null },
+                { archivedAt: { gt: asOf } },
+                { archivePeriods: { some: {} } },
+              ],
+            },
             {
               OR: [{ stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } }, { closedAt: { gt: asOf } }],
             },
@@ -784,5 +809,40 @@ describe('PrismaAnalyticsRepository', () => {
 
       expect(result).toBe(42.5);
     });
+  });
+});
+
+describe('PrismaAnalyticsRepository: archived deals (PG-074)', () => {
+  const range = { startDate: new Date('2026-06-01'), endDate: new Date('2026-06-30') };
+
+  it('every opportunity query leaves archived and trashed deals out', async () => {
+    const prisma = createMockPrismaClient();
+    prisma.opportunity.groupBy.mockResolvedValue([]);
+    prisma.opportunity.aggregate.mockResolvedValue({ _sum: { value: null } });
+    prisma.opportunity.count.mockResolvedValue(0);
+    prisma.$queryRaw.mockResolvedValue([{ avg_days: null }]);
+    const repo = new PrismaAnalyticsRepository(prisma as any);
+
+    await repo.getDealsWonByMonth('t', 6);
+    await repo.getMonthlyRevenue('t', range);
+    await repo.countOpportunitiesInRange('t', range);
+    await repo.countOpenOpportunities('t');
+    await repo.countClosedWonInRange('t', range);
+    await repo.countClosedLostInRange('t', range);
+    await repo.getPipelineValue('t', range);
+    await repo.getRevenueInRange('t', range);
+    await repo.getOpportunitiesByStageInRange('t', range);
+    await repo.getAvgSalesCycleLength('t', range);
+
+    for (const fn of ['groupBy', 'aggregate', 'count'] as const) {
+      const calls = prisma.opportunity[fn].mock.calls as any[][];
+      expect(calls.length).toBeGreaterThan(0);
+      for (const [args] of calls) {
+        expect(args.where).toMatchObject({ archivedAt: null, deletedAt: null });
+      }
+    }
+    const sql = (prisma.$queryRaw.mock.calls[0] as any[])[0];
+    expect(sql.strings.join(' ')).toContain('"archivedAt" IS NULL');
+    expect(sql.strings.join(' ')).toContain('"deletedAt" IS NULL');
   });
 });

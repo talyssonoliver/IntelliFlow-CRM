@@ -101,6 +101,12 @@ export const InsightJobDataSchema = z.object({
       })
     )
     .default([]),
+  /** The no-contact threshold, in days, the caller selected staleContacts by. */
+  staleContactDays: z.number().int().positive().optional(),
+  /** The no-update threshold, in days, the caller selected dealsAtRisk by. */
+  dealAtRiskDays: z.number().int().positive().optional(),
+  /** The lowest score the caller selected hotLeads by. */
+  hotLeadScore: z.number().int().positive().optional(),
   /** W3C traceparent carrier injected by enqueue-side for distributed trace propagation */
   _otelCarrier: z.record(z.string(), z.string()).optional(),
 });
@@ -266,9 +272,10 @@ async function upsertContactInsight(
             nextBestAction: llm?.suggestedActions[0] ?? 'Schedule a follow-up',
             sentiment: scoreSentiment(engScore),
             sentimentTrend: daysSince > 30 ? 'declining' : 'stable',
+            // Reviewing open opportunities is suggested only for a contact known to have them.
             recommendations: llm?.suggestedActions ?? [
               'Schedule a follow-up',
-              'Review open opportunities',
+              ...(contact.hasOpenOpportunities === true ? ['Review open opportunities'] : []),
             ],
             lastEngagementDays: daysSince,
           },
@@ -378,6 +385,26 @@ async function entityExists(
   }
 }
 
+/**
+ * PG-074: an insight about a deal is written only while the deal is live (not archived, not
+ * deleted). The deals were filtered before the model call, which can take a while: a deal archived
+ * meanwhile must not get an insight, notification or task. Run inside the write's transaction: the
+ * FOR SHARE lock holds an archive back until the write commits, and an archive that committed first
+ * is seen here. Insights about anything other than a deal pass.
+ */
+async function dealStillLive(
+  db: any,
+  insight: GeneratedInsight,
+  tenantId: string
+): Promise<boolean> {
+  const { entityType, entityId } = insight;
+  if (!entityId || (entityType !== 'opportunity' && entityType !== 'deal')) return true;
+  const live = await db.$queryRaw`SELECT id FROM opportunities
+    WHERE id = ${entityId} AND "tenantId" = ${tenantId}
+      AND "archivedAt" IS NULL AND "deletedAt" IS NULL FOR SHARE`;
+  return live.length > 0;
+}
+
 /** Build a link path for an entity, with fallback for aggregate insight types */
 function buildEntityLink(
   entityType: string | undefined,
@@ -441,17 +468,37 @@ function capContacts(contacts: InsightJobData['staleContacts'], max: number) {
 // Job Handler Helpers
 // ============================================================================
 
+/** The scheduled tenant job calls a contact stale after this many days without contact. */
+const TENANT_STALE_CONTACT_DAYS = 14;
+
+/** The scheduled tenant job calls a deal at risk after this many days without an update. */
+const TENANT_DEAL_AT_RISK_DAYS = 7;
+
+/** The scheduled tenant job calls a lead hot from this score. */
+const TENANT_HOT_LEAD_SCORE = 60;
+
 async function gatherTenantHeuristicData(prisma: any, tenantId: string) {
-  const SEVEN_DAYS_AGO = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-  const FOURTEEN_DAYS_AGO = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+  const riskCutoff = new Date(Date.now() - TENANT_DEAL_AT_RISK_DAYS * 24 * 60 * 60 * 1000);
+  const staleCutoff = new Date(Date.now() - TENANT_STALE_CONTACT_DAYS * 24 * 60 * 60 * 1000);
   return Promise.all([
     prisma.opportunity.findMany({
-      where: { tenantId, updatedAt: { lt: SEVEN_DAYS_AGO } },
+      // PG-074: a deal at risk is open: not archived, trashed, won or lost
+      where: {
+        tenantId,
+        archivedAt: null,
+        deletedAt: null,
+        stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+        updatedAt: { lt: riskCutoff },
+      },
       select: { id: true, name: true, stage: true, value: true, updatedAt: true },
       take: 20,
     }),
     prisma.lead.findMany({
-      where: { tenantId, score: { gte: 60 } },
+      where: {
+        tenantId,
+        score: { gte: TENANT_HOT_LEAD_SCORE },
+        status: { notIn: ['CONVERTED', 'LOST'] },
+      },
       select: {
         id: true,
         firstName: true,
@@ -463,10 +510,14 @@ async function gatherTenantHeuristicData(prisma: any, tenantId: string) {
       take: 20,
     }),
     prisma.task.count({
-      where: { tenantId, dueDate: { lt: new Date() }, status: { not: 'COMPLETED' } },
+      where: {
+        tenantId,
+        dueDate: { lt: new Date() },
+        status: { notIn: ['COMPLETED', 'CANCELLED'] },
+      },
     }),
     prisma.contact.findMany({
-      where: { tenantId, lastContactedAt: { lt: FOURTEEN_DAYS_AGO } },
+      where: { tenantId, lastContactedAt: { lt: staleCutoff } },
       select: { id: true, firstName: true, lastName: true, lastContactedAt: true },
       take: 20,
     }),
@@ -524,6 +575,9 @@ function buildTenantJobPayload(
         ? Math.floor((Date.now() - c.lastContactedAt.getTime()) / (24 * 60 * 60 * 1000))
         : null,
     })),
+    staleContactDays: TENANT_STALE_CONTACT_DAYS,
+    dealAtRiskDays: TENANT_DEAL_AT_RISK_DAYS,
+    hotLeadScore: TENANT_HOT_LEAD_SCORE,
     correlationId: `scheduled-insight-${tenantId}-${Date.now()}`,
   };
 }
@@ -652,6 +706,9 @@ async function tryInsightFallbackProvider(
         hotLeads: cappedData.hotLeads,
         overdueTasksCount: cappedData.overdueTasksCount,
         staleContacts: cappedData.staleContacts,
+        staleContactDays: cappedData.staleContactDays,
+        dealAtRiskDays: cappedData.dealAtRiskDays,
+        hotLeadScore: cappedData.hotLeadScore,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -686,6 +743,9 @@ async function generateInsightsWithFallback(
         hotLeads: cappedData.hotLeads,
         overdueTasksCount: cappedData.overdueTasksCount,
         staleContacts: cappedData.staleContacts,
+        staleContactDays: cappedData.staleContactDays,
+        dealAtRiskDays: cappedData.dealAtRiskDays,
+        hotLeadScore: cappedData.hotLeadScore,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -918,6 +978,20 @@ async function lockRecordForInsight(
   return true;
 }
 
+/**
+ * PG-074: the premise a stale-contact insight was written on, stored so the home page re-checks
+ * exactly that (apps/api/src/modules/home/insight-validity.ts). Marked only when the job input says
+ * the contact had open deals; a contact with none, or not known, is never re-checked against deals.
+ */
+function insightPremise(
+  insight: GeneratedInsight,
+  data: InsightJobData
+): { requiresOpenDeal?: true } {
+  if (insight.entityType !== 'contact' || !insight.entityId) return {};
+  const contact = data.staleContacts.find((c) => c.id === insight.entityId);
+  return contact?.hasOpenOpportunities === true ? { requiresOpenDeal: true } : {};
+}
+
 /** Writes the insight; returns its id, or null when it was a duplicate or its entity is gone. */
 async function persistInsightRecord(
   prisma: any,
@@ -947,7 +1021,9 @@ async function persistInsightRecord(
   if (existingInsight) return null;
 
   if (insight.entityId && insight.entityType) {
-    const exists = await entityExists(prisma, insight.entityType, insight.entityId, tenantId);
+    const exists =
+      (await entityExists(prisma, insight.entityType, insight.entityId, tenantId)) &&
+      (await dealStillLive(prisma, insight, tenantId));
     if (!exists) {
       logger.info(
         { jobId: job.id, entityType: insight.entityType, entityId: insight.entityId },
@@ -975,6 +1051,7 @@ async function persistInsightRecord(
         modelVersion: `${process.env.AI_PROVIDER || 'mock'}:insight-generation:v1`,
         dataQuality: insight.confidence >= 0.7 ? 'complete' : 'partial',
         correlationId: validatedData.correlationId,
+        ...insightPremise(insight, validatedData),
       },
       status: 'NEW',
       expiresAt,
@@ -1375,6 +1452,8 @@ export async function processInsightJob(job: Job<InsightJobData>): Promise<Insig
         // a failed side effect never rolls back the insight above.
         if (!isHighPriority(insight)) continue;
         await persistInsightForSubject(prisma, insight, tenantId, eligible, async (db) => {
+          // A deal archived since its insight was written gets no notification or task.
+          if (!(await dealStillLive(db, insight, tenantId))) return false;
           await persistHighPriorityInsightSideEffects(db, insight, tenantId, userId, now, job);
           return true;
         }).catch((err: unknown) => {

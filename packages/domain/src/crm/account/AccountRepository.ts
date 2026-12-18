@@ -38,7 +38,7 @@ export interface AccountRepository {
   /**
    * Find an account by ID within a tenant (IFC-269 B-02: defense-in-depth)
    */
-  findById(id: AccountId, tenantId: string): Promise<Account | null>;
+  findById(id: AccountId, tenantId: string, tx?: RepositoryTransaction): Promise<Account | null>;
 
   /**
    * Find accounts by name within a tenant (partial match)

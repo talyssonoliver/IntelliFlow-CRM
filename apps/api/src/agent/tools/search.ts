@@ -9,6 +9,7 @@
  * Search operations are read-only and do not require human approval.
  */
 
+import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import { z } from 'zod';
 import {
   AgentToolDefinition,
@@ -159,7 +160,8 @@ function buildOpportunityWhere(
   input: OpportunitySearchInput,
   tenantId?: string
 ): Record<string, unknown> {
-  const where: Record<string, unknown> = {};
+  // PG-074: archived and trashed deals are not offered to the agent.
+  const where: Record<string, unknown> = { ...ACTIVE_OPPORTUNITY };
 
   if (tenantId) where.tenantId = tenantId;
   if (input.stage && input.stage.length > 0) where.stage = { in: input.stage };

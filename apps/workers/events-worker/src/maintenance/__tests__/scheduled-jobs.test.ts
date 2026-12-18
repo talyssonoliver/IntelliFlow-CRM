@@ -42,7 +42,14 @@ function makePrisma() {
     taskSettings: { findMany: vi.fn().mockResolvedValue([]) },
     opportunity: { findMany: vi.fn(), groupBy: vi.fn().mockResolvedValue([]) },
     tenant: { findMany: vi.fn().mockResolvedValue([]) },
-    forecastSnapshot: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    forecastSnapshot: {
+      createMany: vi.fn().mockResolvedValue({ count: 0 }),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
+    forecastPeriodActual: {
+      findMany: vi.fn().mockResolvedValue([]),
+      createMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
     appointment: { findMany: vi.fn() },
     session: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
   };
@@ -424,6 +431,18 @@ describe('checkStaleDeal (NP-031)', () => {
     vi.useRealTimers();
   });
 
+  it('does not raise stale-deal alerts for archived or trashed deals (PG-074)', async () => {
+    prisma.opportunity.findMany.mockResolvedValue([]);
+
+    await (scheduler as unknown as { checkStaleDeal(): Promise<void> }).checkStaleDeal();
+
+    expect(prisma.opportunity.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ archivedAt: null, deletedAt: null }),
+      })
+    );
+  });
+
   it('issues ONE notification.findMany dedup check for all deals (NP-031)', async () => {
     const deals = ['d1', 'd2', 'd3'].map(makeDeal);
     prisma.opportunity.findMany.mockResolvedValue(deals);
@@ -717,6 +736,41 @@ describe('forecast-snapshots job (PG-079)', () => {
     for (const [args] of prisma.forecastSnapshot.createMany.mock.calls) {
       expect(args.skipDuplicates).toBe(true);
     }
+  });
+
+  it('freezes last month on the same interval (PG-074: freeze closed months)', async () => {
+    prisma.forecastSnapshot.findMany.mockResolvedValue([{ tenantId: 'tenant-1' }]);
+    prisma.opportunity.findMany.mockResolvedValue([]);
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(prisma.forecastSnapshot.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { period: new Date('2026-11-01T00:00:00Z'), ownerId: null },
+      })
+    );
+    expect(prisma.forecastPeriodActual.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          tenantId: 'tenant-1',
+          period: new Date('2026-11-01T00:00:00Z'),
+          actualValue: 0,
+          wonDealCount: 0,
+          wins: [],
+        },
+      ],
+      skipDuplicates: true,
+    });
+  });
+
+  it('still captures snapshots when freezing last month fails', async () => {
+    prisma.forecastSnapshot.findMany.mockRejectedValueOnce(new Error('db down'));
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(prisma.opportunity.groupBy).toHaveBeenCalledTimes(2);
   });
 
   it('survives a database error without stopping the scheduler', async () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { currencySymbol, formatMoney, formatMoneyCompact } from '../money';
 import { formatGBPCompact } from '../gbp-compact';
 
@@ -50,10 +50,63 @@ describe('formatMoney', () => {
     expect(formatMoney(1234.5, 'GBP', { fractionDigits: 2 })).toBe('£1,234.50');
     expect(formatMoney(1234, 'bad-code')).toBe('bad-code 1,234');
   });
+
+  it('formats a decimal string exactly, where a number would move the last cent', () => {
+    expect(formatMoney('90000000000000.01', 'GBP', { fractionDigits: 2 })).toBe(
+      '£90,000,000,000,000.01'
+    );
+    expect(formatMoney(Number('90000000000000.01'), 'GBP', { fractionDigits: 2 })).toBe(
+      '£90,000,000,000,000.02'
+    );
+  });
 });
 
 describe('formatGBPCompact wrapper', () => {
   it('stays pounds', () => {
     expect(formatGBPCompact(1_250_000)).toBe('£1.3M');
+  });
+});
+
+describe('formatMoney on an engine that turns a decimal string into a number (Firefox 115)', () => {
+  const original = Object.getOwnPropertyDescriptor(Intl.NumberFormat.prototype, 'format')!;
+  afterEach(() => Object.defineProperty(Intl.NumberFormat.prototype, 'format', original));
+
+  /** Intl.NumberFormat.format as older engines have it: a string argument becomes a Number first. */
+  function coerceStringsToNumbers() {
+    Object.defineProperty(Intl.NumberFormat.prototype, 'format', {
+      configurable: true,
+      get(this: Intl.NumberFormat) {
+        const bound = original.get!.call(this) as (value: unknown) => string;
+        return (value: unknown) => bound(typeof value === 'string' ? Number(value) : value);
+      },
+    });
+  }
+
+  it.each([
+    ['90000000000000.01', 2, '£90,000,000,000,000.01'],
+    ['59999999999459.94', 2, '£59,999,999,999,459.94'],
+    ['1000009999990998909.99', 2, '£1,000,009,999,990,998,909.99'],
+    ['0.00', 2, '£0.00'],
+    ['1234.5', 2, '£1,234.50'],
+    ['125000', 0, '£125,000'],
+    ['0.005', 2, '£0.01'],
+    ['999.999', 2, '£1,000.00'],
+    ['-1234.50', 2, '-£1,234.50'],
+    ['+90000000000000.01', 2, '£90,000,000,000,000.01'],
+    ['9.000000000000001e13', 2, '£90,000,000,000,000.01'],
+    ['9000000000000001E-2', 2, '£90,000,000,000,000.01'],
+    ['1.5e-1', 2, '£0.15'],
+    ['-1.25E+3', 2, '-£1,250.00'],
+    ['.5', 2, '£0.50'],
+    ['1234.50', 2.5, '£1,234.50'],
+    ['1234.505', 2.9, '£1,234.51'],
+  ])('formats %s with %i decimals as %s', (amount, fractionDigits, expected) => {
+    coerceStringsToNumbers();
+    expect(formatMoney(amount, 'GBP', { fractionDigits })).toBe(expected);
+  });
+
+  it('still formats plain numbers through Intl', () => {
+    coerceStringsToNumbers();
+    expect(formatMoney(1234.5, 'GBP', { fractionDigits: 2 })).toBe('£1,234.50');
   });
 });

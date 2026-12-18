@@ -20,6 +20,8 @@ const db = vi.hoisted(() => ({
   erasedSubjects: new Set<string>(),
   /** Opportunity id -> its current name (default: `<id> renewal`). */
   dealNames: new Map<string, string>(),
+  /** Opportunities archived since they were queued. */
+  archivedDeals: new Set<string>(),
   /** Lead or contact id -> its current first name and company (default: none). */
   names: new Map<string, { firstName: string; company?: string }>(),
 }));
@@ -133,9 +135,11 @@ vi.mock('@intelliflow/db', () => {
       ),
     },
     opportunity: {
-      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
+      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] }; archivedAt?: null } }) =>
         where.id.in
           .filter((id) => db.deals.has(id))
+          // The database honours the archive predicate: an archived row matches only without it.
+          .filter((id) => !(where.archivedAt === null && db.archivedDeals.has(id)))
           .map((id) => ({
             id,
             contactId: db.deals.get(id) ?? null,
@@ -152,6 +156,11 @@ vi.mock('@intelliflow/db', () => {
     $queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: string[]) => {
       const text = sql.join('?');
       if (text.includes('dsar_subject_lock(')) return [{ locked: 1 }];
+      // The live-deal lock before an insight about a deal is written (PG-074).
+      if (text.includes('FROM opportunities')) {
+        const dealId = values[0]!;
+        return db.deals.has(dealId) && !db.archivedDeals.has(dealId) ? [{ id: dealId }] : [];
+      }
       const rows = text.includes('FROM contacts') ? db.contacts : db.leads;
       const id = values[0]!;
       if (!rows.has(id)) return [];
@@ -235,6 +244,7 @@ beforeEach(() => {
   db.restricted.clear();
   db.deals.clear();
   db.dealNames.clear();
+  db.archivedDeals.clear();
   db.names.clear();
   db.erasedSubjects.clear();
   mockPredictChurnRisk.mockResolvedValue(HIGH_CHURN);
@@ -1027,6 +1037,19 @@ describe('deals at risk follow their contact (reviewer must-fix 3)', () => {
     expect(JSON.stringify(input)).not.toContain('Ada Lovelace');
   });
 
+  it('drops a deal archived after it was queued, so the model never sees it (PG-074)', async () => {
+    db.deals.set(DEAL_OPEN, null);
+    db.deals.set(DEAL_KEPT, null);
+    const queued = dealJob([DEAL_OPEN, DEAL_KEPT]);
+    // Dispatched with both deals live; archived before the worker runs.
+    db.archivedDeals.add(DEAL_OPEN);
+
+    await processInsightJob(queued);
+
+    const [input] = mockGenerateInsightsWithMeta.mock.calls[0]!;
+    expect(input.dealsAtRisk.map((d: { id: string }) => d.id)).toEqual([DEAL_KEPT]);
+  });
+
   it('writes no insight about a kept deal whose contact is restricted during the model call', async () => {
     db.contacts.set(CONTACT, ADA);
     db.deals.set(DEAL_KEPT, CONTACT);
@@ -1041,6 +1064,50 @@ describe('deals at risk follow their contact (reviewer must-fix 3)', () => {
     expect(mockAIInsightCreate).not.toHaveBeenCalled();
   });
 
+  // PG-074 review (archive-check-race): the archive filter ran before the model call, which can
+  // take a while. A deal archived meanwhile must get no insight, notification or task.
+  describe('a deal archived while the insight is being made', () => {
+    const critical = (id: string) => ({ ...aboutDeal(id), priority: 'critical' });
+
+    it('writes no insight, notification or task when it was archived during the model call', async () => {
+      const { prisma } = (await import('@intelliflow/db')) as any;
+      db.deals.set(DEAL_OPEN, null);
+      mockGenerateInsightsWithMeta.mockImplementation(async () => {
+        db.archivedDeals.add(DEAL_OPEN);
+        return { insights: [critical(DEAL_OPEN)], source: 'llm' };
+      });
+
+      await expect(processInsightJob(dealJob([DEAL_OPEN]))).resolves.toMatchObject({
+        insightsCreated: 0,
+      });
+      expect(mockAIInsightCreate).not.toHaveBeenCalled();
+      expect(mockNotificationCreate).not.toHaveBeenCalled();
+      expect(prisma.task.create).not.toHaveBeenCalled();
+      const locks = prisma.$queryRaw.mock.calls
+        .map(([sql]: [TemplateStringsArray]) => sql.join('?'))
+        .filter((sql: string) => sql.includes('FROM opportunities'));
+      expect(locks[0]).toMatch(/"archivedAt" IS NULL.*FOR SHARE/s);
+    });
+
+    it('writes no notification or task when it was archived after the insight was written', async () => {
+      const { prisma } = (await import('@intelliflow/db')) as any;
+      db.deals.set(DEAL_OPEN, null);
+      mockGenerateInsightsWithMeta.mockResolvedValue({
+        insights: [critical(DEAL_OPEN)],
+        source: 'llm',
+      });
+      mockAIInsightCreate.mockImplementation(async () => {
+        db.archivedDeals.add(DEAL_OPEN);
+        return { id: 'ins-1' };
+      });
+
+      await processInsightJob(dealJob([DEAL_OPEN]));
+
+      expect(mockNotificationCreate).not.toHaveBeenCalled();
+      expect(prisma.task.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('writes the insight about a deal with no contact as before', async () => {
     db.deals.set(DEAL_OPEN, null);
     mockGenerateInsightsWithMeta.mockResolvedValue({
@@ -1053,6 +1120,85 @@ describe('deals at risk follow their contact (reviewer must-fix 3)', () => {
       insightsCreated: 1,
     });
   });
+});
+
+// PG-074 review (over-broad-insight-expiry): the home page re-checks a cached contact insight
+// against the contact's open deals only when it was written on that premise. The job stores the
+// premise from its input; it never infers one.
+describe('a stale-contact insight records whether it was written on open deals', () => {
+  const contactJob = (hasOpenOpportunities?: boolean) =>
+    bullJob({
+      tenantId: TENANT,
+      userId: 'user-1',
+      dealsAtRisk: [],
+      overdueTasksCount: 0,
+      hotLeads: [],
+      staleContacts: [
+        {
+          id: CONTACT,
+          name: 'Ada',
+          daysSinceContact: 40,
+          ...(hasOpenOpportunities === undefined ? {} : { hasOpenOpportunities }),
+        },
+      ],
+    });
+  const aboutContact = {
+    entityId: CONTACT,
+    entityType: 'contact',
+    type: 'warning',
+    title: 'Stale Contact: Ada',
+    description: 'No interaction in 40 days.',
+    suggestedActions: ['Schedule a follow-up'],
+    confidence: 0.8,
+    priority: 'medium',
+    reasoning: 'Inactivity',
+  };
+
+  beforeEach(() => {
+    db.contacts.set(CONTACT, ADA);
+    mockGenerateInsightsWithMeta.mockResolvedValue({ insights: [aboutContact], source: 'llm' });
+    mockAIInsightCreate.mockResolvedValue({ id: 'ins-1' });
+  });
+
+  it('marks it when the contact was selected for its open deals', async () => {
+    await processInsightJob(contactJob(true));
+
+    expect(mockAIInsightCreate.mock.calls[0]![0].data.metadata).toMatchObject({
+      requiresOpenDeal: true,
+    });
+  });
+
+  describe('the default recommendations when the model wrote nothing about the contact', () => {
+    beforeEach(() => {
+      mockGenerateInsightsWithMeta.mockResolvedValue({ insights: [], source: 'llm' });
+    });
+    const recommendations = () =>
+      mockContactAIInsightUpsert.mock.calls[0]![0].create.recommendations as string[];
+
+    it('suggests reviewing open opportunities when the contact has them', async () => {
+      await processInsightJob(contactJob(true));
+      expect(recommendations()).toContain('Review open opportunities');
+    });
+
+    it.each([false, undefined])(
+      'never suggests reviewing open opportunities when hasOpenOpportunities is %s',
+      async (open) => {
+        await processInsightJob(contactJob(open));
+        expect(recommendations()).toEqual(['Schedule a follow-up']);
+      }
+    );
+  });
+
+  it.each([false, undefined])(
+    'leaves it unmarked when hasOpenOpportunities is %s',
+    async (open) => {
+      await processInsightJob(contactJob(open));
+
+      expect(mockAIInsightCreate.mock.calls[0]![0].data.metadata).not.toHaveProperty(
+        'requiresOpenDeal'
+      );
+    }
+  );
 });
 
 describe('Q22: tag suggestions made while the person is restricted (codex)', () => {

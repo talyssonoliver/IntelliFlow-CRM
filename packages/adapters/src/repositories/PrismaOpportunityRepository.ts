@@ -137,16 +137,38 @@ export class PrismaOpportunityRepository implements OpportunityRepository {
 
   async findByAccountId(accountId: string, tenantId?: string): Promise<Opportunity[]> {
     const records = await this.prisma.opportunity.findMany({
-      where: { accountId, deletedAt: null, ...(tenantId ? { tenantId } : {}) } as any,
+      where: {
+        accountId,
+        deletedAt: null,
+        archivedAt: null,
+        ...(tenantId ? { tenantId } : {}),
+      } as any,
       orderBy: { expectedCloseDate: 'asc' },
     });
 
     return records.map(reconstituteOpportunity);
   }
 
+  async countArchivedOpenByAccountId(accountId: string, tenantId?: string): Promise<number> {
+    return this.prisma.opportunity.count({
+      where: {
+        accountId,
+        deletedAt: null,
+        archivedAt: { not: null },
+        stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+        ...(tenantId ? { tenantId } : {}),
+      } as any,
+    });
+  }
+
   async findByOwnerId(ownerId: string, tenantId?: string): Promise<Opportunity[]> {
     const records = await this.prisma.opportunity.findMany({
-      where: { ownerId, deletedAt: null, ...(tenantId ? { tenantId } : {}) } as any,
+      where: {
+        ownerId,
+        deletedAt: null,
+        archivedAt: null,
+        ...(tenantId ? { tenantId } : {}),
+      } as any,
       orderBy: { expectedCloseDate: 'asc' },
     });
 
@@ -162,6 +184,7 @@ export class PrismaOpportunityRepository implements OpportunityRepository {
       where: {
         stage,
         deletedAt: null,
+        archivedAt: null,
         ...(tenantId ? { tenantId } : {}),
         ...(ownerId ? { ownerId } : {}),
       } as any,
@@ -180,6 +203,7 @@ export class PrismaOpportunityRepository implements OpportunityRepository {
         expectedCloseDate: { lte: futureDate },
         closedAt: null,
         deletedAt: null,
+        archivedAt: null,
         ...(tenantId ? { tenantId } : {}),
         ...(ownerId ? { ownerId } : {}),
       } as any,
@@ -204,6 +228,7 @@ export class PrismaOpportunityRepository implements OpportunityRepository {
       by: ['stage'],
       where: {
         deletedAt: null,
+        archivedAt: null,
         ...(tenantId ? { tenantId } : {}),
         ...(ownerId ? { ownerId } : {}),
       } as any,
@@ -224,6 +249,7 @@ export class PrismaOpportunityRepository implements OpportunityRepository {
       by: ['stage'],
       where: {
         deletedAt: null,
+        archivedAt: null,
         ...(tenantId ? { tenantId } : {}),
         ...(ownerId ? { ownerId } : {}),
       } as any,
@@ -241,7 +267,12 @@ export class PrismaOpportunityRepository implements OpportunityRepository {
 
   async findByContactId(contactId: string, tenantId?: string): Promise<Opportunity[]> {
     const records = await this.prisma.opportunity.findMany({
-      where: { contactId, deletedAt: null, ...(tenantId ? { tenantId } : {}) } as any,
+      where: {
+        contactId,
+        deletedAt: null,
+        archivedAt: null,
+        ...(tenantId ? { tenantId } : {}),
+      } as any,
       orderBy: { expectedCloseDate: 'asc' },
     });
 
@@ -257,6 +288,7 @@ export class PrismaOpportunityRepository implements OpportunityRepository {
       where: {
         value: { gte: new Decimal(minValue) },
         deletedAt: null,
+        archivedAt: null,
         ...(tenantId ? { tenantId } : {}),
         ...(ownerId ? { ownerId } : {}),
       } as any,

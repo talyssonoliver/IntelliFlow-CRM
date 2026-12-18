@@ -16,10 +16,11 @@ import { context as otelContext, propagation } from '@opentelemetry/api';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 // IFC-312 audit fix F7: type the listReplyDrafts .map() result instead of `any`.
-import { tenantUserWhere, type ContactReplyDraft } from '@intelliflow/db';
+import { tenantUserWhere, ACTIVE_OPPORTUNITY, type ContactReplyDraft } from '@intelliflow/db';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import {
   assertCanDeleteContact,
+  bulkDeleteDealErrors,
   assertRequiredContactFields,
   capitalizeName,
   loadContactAutomation,
@@ -816,6 +817,7 @@ export const contactRouter = createTRPCRouter({
         aiInsight: true,
         // Contact 360: Deals/Opportunities
         opportunities: {
+          where: ACTIVE_OPPORTUNITY,
           orderBy: { createdAt: 'desc' },
           include: {
             account: {
@@ -1082,7 +1084,7 @@ export const contactRouter = createTRPCRouter({
           },
           _count: {
             select: {
-              opportunities: true,
+              opportunities: { where: ACTIVE_OPPORTUNITY },
               tasks: true,
             },
           },
@@ -1229,10 +1231,12 @@ export const contactRouter = createTRPCRouter({
           select: {
             // PG-182: only count ACTIVE deals (not CLOSED_WON/CLOSED_LOST)
             // so finished pipelines do not block tidy-up deletes.
+            // Archived deals are counted apart below: the contact page hides them.
             opportunities: {
               where: {
                 stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
                 deletedAt: null,
+                archivedAt: null,
               },
             },
           },
@@ -1249,7 +1253,21 @@ export const contactRouter = createTRPCRouter({
 
     // PG-182: gate deletion on the preventDeleteWithOpenDeals toggle
     const flags = await loadContactAutomation(typedCtx);
-    assertCanDeleteContact({ activeOpportunities: existingContact._count.opportunities }, flags);
+    const archivedOpenOpportunities = flags.preventDeleteWithOpenDeals
+      ? await typedCtx.prismaWithTenant.opportunity.count({
+          where: {
+            contactId: input.id,
+            tenantId: typedCtx.tenant.tenantId,
+            stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+            deletedAt: null,
+            archivedAt: { not: null },
+          },
+        })
+      : 0;
+    assertCanDeleteContact(
+      { activeOpportunities: existingContact._count.opportunities, archivedOpenOpportunities },
+      flags
+    );
 
     // Delete via service
     const result = await contactService.deleteContact(input.id);
@@ -1691,6 +1709,7 @@ export const contactRouter = createTRPCRouter({
       include: { _count: { select: { opportunities: true } } },
     });
     const contactsById = new Map(foundContacts.map((c) => [c.id, c]));
+    const dealErrors = await bulkDeleteDealErrors(typedCtx, foundContacts);
 
     for (const contactId of ids) {
       try {
@@ -1701,11 +1720,9 @@ export const contactRouter = createTRPCRouter({
           continue;
         }
 
-        if (contact._count.opportunities > 0) {
-          failed.push({
-            id: contactId,
-            error: `Contact has ${contact._count.opportunities} opportunities`,
-          });
+        const dealError = dealErrors.get(contactId);
+        if (dealError) {
+          failed.push({ id: contactId, error: dealError });
           continue;
         }
 
@@ -2113,7 +2130,10 @@ export const contactRouter = createTRPCRouter({
           department: true,
           status: true,
           lead: { select: { score: true } },
-          opportunities: { select: { value: true, stage: true } },
+          opportunities: {
+            where: ACTIVE_OPPORTUNITY,
+            select: { value: true, stage: true },
+          },
         },
       });
 

@@ -57,7 +57,8 @@ export interface TextExtractionResult {
     extractedAt: string;
   };
   chunks: string[];
-  status: 'success' | 'partial' | 'failed';
+  /** `unsupported`: no OCR engine can read the file (image OCR); no text was kept. */
+  status: 'success' | 'partial' | 'failed' | 'unsupported';
   error?: string;
 }
 
@@ -94,7 +95,7 @@ export class TextExtractionProcessor {
 
     try {
       // 1. Fetch document from storage
-      const buffer = await fetchDocument(input.sourceUrl);
+      const buffer = await fetchDocument(input.sourceUrl, { tenantId: input.tenantId });
 
       // 2. Extract text (shared helper — same logic as the ai-worker consumer)
       const { text, metadata } = await extractTextFromBuffer(buffer, input.format);

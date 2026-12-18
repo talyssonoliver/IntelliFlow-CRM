@@ -17,13 +17,22 @@ import { trackForecastAccuracy } from '@intelliflow/domain';
 const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
 const NOW = new Date('2026-12-12T10:00:00.000Z');
 
-function makeDb(over: { snapshots?: unknown[]; won?: unknown[]; adjustments?: unknown[] }) {
+// No `opportunity` here on purpose: accuracy must never read deals live (PG-074, frozen months).
+function makeDb(over: { snapshots?: unknown[]; actuals?: unknown[]; adjustments?: unknown[] }) {
   return {
     forecastSnapshot: { findMany: vi.fn().mockResolvedValue(over.snapshots ?? []) },
-    opportunity: { findMany: vi.fn().mockResolvedValue(over.won ?? []) },
+    forecastPeriodActual: { findMany: vi.fn().mockResolvedValue(over.actuals ?? []) },
     forecastAdjustment: { findMany: vi.fn().mockResolvedValue(over.adjustments ?? []) },
   };
 }
+
+/** A closed month's frozen actual, as the events-worker stores it. */
+const frozen = (period: string, wins: Array<[closedAt: string, wonValue: number]>) => ({
+  period: d(period),
+  actualValue: { toString: () => String(wins.reduce((sum, [, wonValue]) => sum + wonValue, 0)) },
+  wonDealCount: wins.length,
+  wins: wins.map(([closedAt, wonValue]) => ({ closedAt, wonValue })),
+});
 const asPrisma = (db: unknown) => db as PrismaClient;
 
 const snapshot = (period: string, day: string, forecast: number) => ({
@@ -146,7 +155,7 @@ describe('loadTrackedAccuracy', () => {
   it('is null, and reads nothing else, when no closed month has snapshots', async () => {
     const db = makeDb({});
     expect(await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW)).toBeNull();
-    expect(db.opportunity.findMany).not.toHaveBeenCalled();
+    expect(db.forecastPeriodActual.findMany).not.toHaveBeenCalled();
     expect(db.forecastSnapshot.findMany.mock.calls[0][0].where).toEqual({
       tenantId: 'ten-1',
       ownerId: null,
@@ -154,13 +163,14 @@ describe('loadTrackedAccuracy', () => {
     });
   });
 
-  it('scores a closed month against the closed-won value of that month', async () => {
+  it("scores a closed month against that month's frozen actual", async () => {
     const db = makeDb({
       snapshots: [snapshot('2026-10-01', '2026-09-05', 1200)],
-      won: [
-        { value: { toString: () => '400' }, closedAt: new Date('2026-10-03T10:00:00.000Z') },
-        { value: { toString: () => '600' }, closedAt: new Date('2026-10-30T23:59:00.000Z') },
-        { value: { toString: () => '5000' }, closedAt: null },
+      actuals: [
+        frozen('2026-10-01', [
+          ['2026-10-03T10:00:00.000Z', 400],
+          ['2026-10-30T23:59:00.000Z', 600],
+        ]),
       ],
     });
     const tracked = await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
@@ -173,9 +183,11 @@ describe('loadTrackedAccuracy', () => {
     // Captured 20 Oct 05:00 with 5,000 of open pipeline; 10,000 closed on the 5th, 5,000 on the 25th.
     const db = makeDb({
       snapshots: [snapshot('2026-10-01', '2026-10-20', 5000)],
-      won: [
-        { value: '10000', closedAt: new Date('2026-10-05T10:00:00.000Z') },
-        { value: '5000', closedAt: new Date('2026-10-25T10:00:00.000Z') },
+      actuals: [
+        frozen('2026-10-01', [
+          ['2026-10-05T10:00:00.000Z', 10000],
+          ['2026-10-25T10:00:00.000Z', 5000],
+        ]),
       ],
     });
     const tracked = await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
@@ -184,19 +196,57 @@ describe('loadTrackedAccuracy', () => {
     expect(tracked?.accuracy).toBe(100);
   });
 
-  it("asks only for this tenant's won deals inside the closed months", async () => {
+  it("reads only this tenant's frozen months inside the closed range, never the deals", async () => {
     const db = makeDb({ snapshots: [snapshot('2026-10-01', '2026-09-05', 1)] });
     await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
-    const where = db.opportunity.findMany.mock.calls[0][0].where;
-    expect(where).toMatchObject({ tenantId: 'ten-1', stage: 'CLOSED_WON', deletedAt: null });
-    expect(where.closedAt).toEqual({ gte: d('2026-10-01'), lt: d('2026-12-01') });
+    expect(db.forecastPeriodActual.findMany).toHaveBeenCalledWith({
+      where: { tenantId: 'ten-1', period: { gte: d('2026-10-01'), lt: d('2026-12-01') } },
+      select: { period: true, actualValue: true, wonDealCount: true, wins: true },
+    });
     expect(db.forecastAdjustment.findMany.mock.calls[0][0].where.tenantId).toBe('ten-1');
+  });
+
+  it('does not score a closed month whose actual is not frozen yet', async () => {
+    const snapshots = [
+      snapshot('2026-10-01', '2026-09-05', 1000),
+      snapshot('2026-11-01', '2026-10-05', 1000),
+    ];
+    const octOnly = makeDb({
+      snapshots,
+      actuals: [frozen('2026-10-01', [['2026-10-05T10:00:00.000Z', 1000]])],
+    });
+    const tracked = await loadTrackedAccuracy(asPrisma(octOnly), 'ten-1', NOW);
+    expect(tracked?.periods).toBe(1);
+    expect(tracked?.rows.map((r) => r.period)).toEqual(['2026-10-01']);
+
+    expect(await loadTrackedAccuracy(asPrisma(makeDb({ snapshots })), 'ten-1', NOW)).toBeNull();
+  });
+
+  it('keeps a scored month exactly as frozen, whatever happens to its deals later', async () => {
+    // The frozen row is the only source: archiving, restoring or editing a deal changes no input.
+    const input = {
+      snapshots: [snapshot('2026-10-01', '2026-10-20', 0)],
+      actuals: [
+        frozen('2026-10-01', [
+          ['2026-10-05T10:00:00.000Z', 10000],
+          ['2026-10-25T00:00:00.000Z', 5000],
+        ]),
+      ],
+    };
+    const before = await loadTrackedAccuracy(asPrisma(makeDb(input)), 'ten-1', NOW);
+    const later = await loadTrackedAccuracy(
+      asPrisma(makeDb(input)),
+      'ten-1',
+      new Date('2027-03-01T10:00:00.000Z')
+    );
+    expect(later?.rows[0]).toEqual(before?.rows[0]);
+    expect(before?.rows[0]).toMatchObject({ actual: 15000, alreadyWon: 10000 });
   });
 
   it('includes the adjustment standing when the snapshot was captured as the adjusted score', async () => {
     const db = makeDb({
       snapshots: [snapshot('2026-10-01', '2026-09-05', 1200)],
-      won: [{ value: '1000', closedAt: new Date('2026-10-05T00:00:00.000Z') }],
+      actuals: [frozen('2026-10-01', [['2026-10-05T00:00:00.000Z', 1000]])],
       adjustments: [
         {
           period: d('2026-10-01'),
@@ -209,11 +259,83 @@ describe('loadTrackedAccuracy', () => {
     expect(tracked?.adjusted).toMatchObject({ accuracy: 100 });
   });
 
-  it('tolerates a client that returns nothing for the extra reads', async () => {
-    const db = makeDb({ snapshots: [snapshot('2026-10-01', '2026-09-05', 100)] });
-    db.opportunity.findMany.mockResolvedValue(undefined);
-    db.forecastAdjustment.findMany.mockResolvedValue(undefined);
-    expect(await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW)).toBeNull(); // nothing won
+  describe('a frozen month whose wins do not reconcile (silent undercount)', () => {
+    const OCT_GOOD = [['2026-10-05T10:00:00.000Z', 1000]] as Array<[string, number]>;
+    const unreadable = (wins: unknown[], actualValue = 1100, wonDealCount = wins.length) => ({
+      period: d('2026-10-01'),
+      actualValue: { toString: () => String(actualValue) },
+      wonDealCount,
+      wins,
+    });
+    const novemberOk = frozen('2026-11-01', [['2026-11-05T10:00:00.000Z', 1000]]);
+    const snapshots = [
+      snapshot('2026-10-01', '2026-09-05', 1000),
+      snapshot('2026-11-01', '2026-10-05', 1000),
+    ];
+
+    it.each([
+      [
+        'a win with an unreadable date, value or shape',
+        unreadable([
+          { closedAt: '2026-10-05T10:00:00.000Z', wonValue: 1000 },
+          { closedAt: 'not a date', wonValue: 50 },
+          { closedAt: '2026-10-06T10:00:00.000Z', wonValue: 'lots' },
+          null,
+        ]),
+      ],
+      ['wins that are not a list', unreadable('not an array' as unknown as unknown[], 1000, 1)],
+      [
+        'a win count that differs from wonDealCount',
+        { ...frozen('2026-10-01', OCT_GOOD), wonDealCount: 2 },
+      ],
+      [
+        'wins that do not add up to actualValue',
+        {
+          ...frozen('2026-10-01', OCT_GOOD),
+          actualValue: { toString: () => '1500' },
+        },
+      ],
+    ])('leaves the month out of the score: %s', async (_label, october) => {
+      const db = makeDb({ snapshots, actuals: [october, novemberOk] });
+
+      const tracked = await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW);
+
+      // October is not scored at all (not counted at 1,000 against a truth it cannot show).
+      expect(tracked?.periods).toBe(1);
+      expect(tracked?.rows.map((r) => r.period)).toEqual(['2026-11-01']);
+    });
+
+    it('scores a month whose wins reconcile, with a rounding difference of under a penny', async () => {
+      const db = makeDb({
+        snapshots: [snapshot('2026-10-01', '2026-09-05', 1000)],
+        actuals: [
+          {
+            ...frozen('2026-10-01', [
+              ['2026-10-05T10:00:00.000Z', 0.1],
+              ['2026-10-06T10:00:00.000Z', 0.2],
+            ]),
+            actualValue: { toString: () => '0.3' },
+          },
+        ],
+      });
+      const row = (await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW))?.rows[0];
+      expect(row?.actual).toBeCloseTo(0.3, 10);
+    });
+
+    it('has nothing to score when the only closed month does not reconcile', async () => {
+      const db = makeDb({
+        snapshots: [snapshots[0]],
+        actuals: [unreadable([null], 1000, 1)],
+      });
+      expect(await loadTrackedAccuracy(asPrisma(db), 'ten-1', NOW)).toBeNull();
+    });
+  });
+
+  it('tolerates a client that returns nothing', async () => {
+    const empty = makeDb({ snapshots: [snapshot('2026-10-01', '2026-09-05', 100)] });
+    empty.forecastPeriodActual.findMany.mockResolvedValue(undefined);
+    empty.forecastAdjustment.findMany.mockResolvedValue(undefined);
+    expect(await loadTrackedAccuracy(asPrisma(empty), 'ten-1', NOW)).toBeNull(); // nothing frozen
   });
 });
 

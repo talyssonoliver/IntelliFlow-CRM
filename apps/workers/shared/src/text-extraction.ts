@@ -16,11 +16,82 @@
  * @module @intelliflow/worker-shared/text-extraction
  */
 
+/** Where an uploaded document's bytes live: the same download call the storage adapter exposes. */
+export interface DocumentStorage {
+  download(storageKey: string): Promise<Buffer>;
+}
+
+export interface FetchDocumentOptions {
+  /** Downloads a `storage://` key. Defaults to the Supabase bucket named by the worker's env. */
+  storage?: DocumentStorage;
+  /**
+   * The job's tenant. Required: a `storage://` key is read only from under `<tenantId>/`, and a
+   * stored read without a tenant is refused rather than left unchecked.
+   */
+  tenantId: string;
+}
+
+const STORAGE_SCHEME = 'storage://';
+const PRIMARY_BUCKET = 'case-documents';
+
 /**
- * Fetch a document from a storage URL into a Buffer.
+ * Download from the primary Supabase bucket over its REST API, so the lean worker library needs
+ * no storage client. The service-role key stays in the worker's own environment.
+ */
+export function createSupabaseDocumentStorage(
+  env: NodeJS.ProcessEnv = process.env
+): DocumentStorage {
+  return {
+    async download(storageKey) {
+      const base = env.SUPABASE_URL;
+      const key = env.SUPABASE_SERVICE_ROLE_KEY;
+      if (!base || !key) {
+        throw new Error('Document storage is not configured: SUPABASE_URL or key is missing');
+      }
+      const path = storageKey.split('/').map(encodeURIComponent).join('/');
+      const response = await fetch(`${base}/storage/v1/object/${PRIMARY_BUCKET}/${path}`, {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to download document: ${response.status} ${response.statusText}`);
+      }
+      return Buffer.from(await response.arrayBuffer());
+    },
+  };
+}
+
+/**
+ * The storage key a `storage://` reference names, once it is proven to sit inside the tenant's own
+ * folder. A missing or blank tenant, another tenant's key, and any empty, `.` or `..` segment are
+ * refused: the download URL is resolved by `fetch`, which would collapse `tenant/../other`.
+ */
+function tenantStorageKey(url: string, tenantId: unknown): string {
+  if (typeof tenantId !== 'string' || tenantId.trim() === '' || tenantId.includes('/')) {
+    throw new Error('Refusing to read a stored document without the job tenant');
+  }
+  const storageKey = url.slice(STORAGE_SCHEME.length);
+  const [owner, ...rest] = storageKey.split('/');
+  if (owner !== tenantId) {
+    throw new Error('Refusing to read a document outside the job tenant');
+  }
+  const unsafe = (segment: string) => segment === '' || segment === '.' || segment === '..';
+  if (rest.length === 0 || rest.some(unsafe)) {
+    throw new Error('Refusing a storage key that does not name a file inside the job tenant');
+  }
+  return storageKey;
+}
+
+/**
+ * Fetch a document into a Buffer: an http(s) URL is fetched; a `storage://<storage key>` reference
+ * (what the API enqueues for an uploaded file) is downloaded through the storage adapter, after
+ * checking the key sits under the job's own tenant.
  * Throws a descriptive error on a non-2xx response.
  */
-export async function fetchDocument(url: string): Promise<Buffer> {
+export async function fetchDocument(url: string, options: FetchDocumentOptions): Promise<Buffer> {
+  if (url.startsWith(STORAGE_SCHEME)) {
+    const storageKey = tenantStorageKey(url, options?.tenantId);
+    return (options.storage ?? createSupabaseDocumentStorage()).download(storageKey);
+  }
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Failed to fetch document: ${response.status} ${response.statusText}`);

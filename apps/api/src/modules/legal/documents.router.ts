@@ -18,6 +18,7 @@ import { recordIdSchema } from '@intelliflow/validators/record-id';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, moduleTenantProcedure } from '../../trpc';
 import { container } from '../../container';
+import { assertDocumentAccess, holdsDocumentAccess } from '../documents/document-access';
 
 // Every legal-documents procedure requires the LEGAL add-on module (PROFESSIONAL+
 // plans). `moduleTenantProcedure('LEGAL')` = tenantProcedure + server-side
@@ -68,18 +69,6 @@ async function loadTenantDocuments(ctx: DocumentContext, ids: string[]) {
   const fetched = await documentRepo.findByIds([...new Set(ids)], ctx.tenant.tenantId);
   const docMap = new Map(fetched.map((d) => [d.id, d]));
   return { userId, documentRepo, docMap };
-}
-
-/** Whether the user holds `level` on the document or created it. */
-function holdsDocumentAccess(document: CaseDocument, userId: string, level: AccessLevel): boolean {
-  return document.hasAccess(userId, level) || document.toJSON().createdBy === userId;
-}
-
-/** FORBIDDEN unless the user holds `level` on the document or created it. */
-function assertDocumentAccess(document: CaseDocument, userId: string, level: AccessLevel): void {
-  if (!holdsDocumentAccess(document, userId, level)) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Insufficient permissions' });
-  }
 }
 
 /** BAD_REQUEST unless a USER principal is a member of this tenant. */

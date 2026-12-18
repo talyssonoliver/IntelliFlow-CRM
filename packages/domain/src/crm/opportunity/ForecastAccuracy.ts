@@ -123,6 +123,12 @@ export interface ClosedWonInput {
    * counted as won after the capture.
    */
   readonly closedAt?: Date;
+  /**
+   * PG-074: when the deal was archived, if it is. A deal archived before its month ended is left
+   * out of that month (actual and already won), as the revenue figures leave it out. One archived
+   * after the month ended still counts, so archiving never changes a month already scored.
+   */
+  readonly archivedAt?: Date | null;
 }
 
 export interface AdjustedComparison {
@@ -308,16 +314,19 @@ function adjustedComparison(
   };
 }
 
+/** The month's wins that still count when it ended: none archived before `periodEnd`. */
+function winsCountedAt(wins: readonly ClosedWonInput[], periodEnd: Date): ClosedWonInput[] {
+  return wins.filter((win) => !win.archivedAt || win.archivedAt.getTime() >= periodEnd.getTime());
+}
+
 function buildLeadTimeReport(
   leadTime: ForecastLeadTime,
   input: TrackAccuracyInput,
   ownerId: string | null
 ): LeadTimeReport {
-  const wonByPeriod = new Map<string, number>();
   const closedWonByPeriod = new Map<string, ClosedWonInput[]>();
   for (const won of input.closedWon) {
     const key = forecastDay(won.period);
-    wonByPeriod.set(key, (wonByPeriod.get(key) ?? 0) + won.wonValue);
     closedWonByPeriod.set(key, [...(closedWonByPeriod.get(key) ?? []), won]);
   }
 
@@ -341,15 +350,18 @@ function buildLeadTimeReport(
     const snapshot = pickSnapshot(snapshots, leadTime, periodEnd);
     if (!snapshot) continue;
 
-    const actual = wonByPeriod.get(periodKey) ?? 0;
+    // The same wins make up the actual and what was already won, so a win left out of one is
+    // left out of the other (PG-074: archived before the month ended).
+    const wins = winsCountedAt(closedWonByPeriod.get(periodKey) ?? [], periodEnd);
+    const actual = wins.reduce((sum, win) => sum + win.wonValue, 0);
     // A snapshot holds open deals only. Revenue won before it was captured is part of the month's
     // actual but could never be in the forecast, so it is added to the forecast (and to an
     // adjustment, which is written on the same open-pipeline footing).
-    const alreadyWon = wonBefore(closedWonByPeriod.get(periodKey) ?? [], snapshot.capturedAt);
+    const alreadyWon = wonBefore(wins, snapshot.capturedAt);
     const forecast = roundTo(snapshot.forecastValue + alreadyWon, 2);
     const errorValue = roundTo(forecast - actual, 2);
     const adjustment = standingAdjustment(input.adjustments, snapshot);
-    const adjusted = adjustedComparison(adjustment, closedWonByPeriod.get(periodKey) ?? [], actual);
+    const adjusted = adjustedComparison(adjustment, wins, actual);
     rows.push({
       period: periodKey,
       leadTime,

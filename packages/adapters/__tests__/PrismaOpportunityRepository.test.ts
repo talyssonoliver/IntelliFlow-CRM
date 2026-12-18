@@ -305,7 +305,7 @@ describe('PrismaOpportunityRepository', () => {
       const results = await repository.findByAccountId('account-123');
 
       expect(findManyMock).toHaveBeenCalledWith({
-        where: { accountId: 'account-123', deletedAt: null },
+        where: { accountId: 'account-123', deletedAt: null, archivedAt: null },
         orderBy: { expectedCloseDate: 'asc' },
       });
 
@@ -351,7 +351,7 @@ describe('PrismaOpportunityRepository', () => {
       const results = await repository.findByOwnerId('owner-123');
 
       expect(findManyMock).toHaveBeenCalledWith({
-        where: { ownerId: 'owner-123', deletedAt: null },
+        where: { ownerId: 'owner-123', deletedAt: null, archivedAt: null },
         orderBy: { expectedCloseDate: 'asc' },
       });
 
@@ -386,7 +386,7 @@ describe('PrismaOpportunityRepository', () => {
       const results = await repository.findByStage('QUALIFICATION');
 
       expect(findManyMock).toHaveBeenCalledWith({
-        where: { stage: 'QUALIFICATION', deletedAt: null },
+        where: { stage: 'QUALIFICATION', deletedAt: null, archivedAt: null },
         orderBy: { expectedCloseDate: 'asc' },
       });
 
@@ -420,7 +420,7 @@ describe('PrismaOpportunityRepository', () => {
       const results = await repository.findByStage('PROPOSAL', undefined, 'owner-123');
 
       expect(findManyMock).toHaveBeenCalledWith({
-        where: { stage: 'PROPOSAL', ownerId: 'owner-123', deletedAt: null },
+        where: { stage: 'PROPOSAL', ownerId: 'owner-123', deletedAt: null, archivedAt: null },
         orderBy: { expectedCloseDate: 'asc' },
       });
 
@@ -459,6 +459,7 @@ describe('PrismaOpportunityRepository', () => {
           expectedCloseDate: { lte: expect.any(Date) },
           closedAt: null,
           deletedAt: null,
+          archivedAt: null,
         },
         orderBy: { expectedCloseDate: 'asc' },
       });
@@ -480,6 +481,7 @@ describe('PrismaOpportunityRepository', () => {
           closedAt: null,
           ownerId: 'owner-123',
           deletedAt: null,
+          archivedAt: null,
         },
         orderBy: { expectedCloseDate: 'asc' },
       });
@@ -525,7 +527,7 @@ describe('PrismaOpportunityRepository', () => {
 
       expect(groupByMock).toHaveBeenCalledWith({
         by: ['stage'],
-        where: { deletedAt: null },
+        where: { deletedAt: null, archivedAt: null },
         _sum: { value: true },
       });
 
@@ -546,7 +548,7 @@ describe('PrismaOpportunityRepository', () => {
 
       expect(groupByMock).toHaveBeenCalledWith({
         by: ['stage'],
-        where: { ownerId: 'owner-123', deletedAt: null },
+        where: { ownerId: 'owner-123', deletedAt: null, archivedAt: null },
         _sum: { value: true },
       });
 
@@ -589,7 +591,7 @@ describe('PrismaOpportunityRepository', () => {
 
       expect(groupByMock).toHaveBeenCalledWith({
         by: ['stage'],
-        where: { deletedAt: null },
+        where: { deletedAt: null, archivedAt: null },
         _count: true,
       });
 
@@ -610,7 +612,7 @@ describe('PrismaOpportunityRepository', () => {
 
       expect(groupByMock).toHaveBeenCalledWith({
         by: ['stage'],
-        where: { ownerId: 'owner-123', deletedAt: null },
+        where: { ownerId: 'owner-123', deletedAt: null, archivedAt: null },
         _count: true,
       });
 

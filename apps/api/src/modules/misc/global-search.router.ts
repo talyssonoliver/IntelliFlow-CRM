@@ -9,6 +9,7 @@
  * entity routers and in `agent/tools/search.ts`.
  */
 
+import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { ModuleId } from '@intelliflow/domain';
@@ -166,6 +167,7 @@ async function searchDeals(
   const rows = await prisma.opportunity.findMany({
     where: {
       tenantId,
+      ...ACTIVE_OPPORTUNITY,
       OR: [{ name: ilike(query) }, { description: ilike(query) }],
     },
     take: limit,

@@ -12,6 +12,7 @@
  * Target: <100ms save operations
  */
 
+import { ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import {
@@ -271,9 +272,10 @@ export const pipelineConfigRouter = createTRPCRouter({
   getStats: tenantProcedure.query(async ({ ctx }) => {
     const typedCtx = getTenantContext(ctx);
 
-    // Get deal counts per stage
+    // Deal counts per stage, over live deals only: not archived and not in the trash.
     const stageStats = await typedCtx.prismaWithTenant.opportunity.groupBy({
       by: ['stage'],
+      where: { ...ACTIVE_OPPORTUNITY },
       _count: true,
       _sum: { value: true },
     });

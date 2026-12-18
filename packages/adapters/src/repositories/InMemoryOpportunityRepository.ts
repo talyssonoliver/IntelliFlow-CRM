@@ -37,6 +37,11 @@ export class InMemoryOpportunityRepository implements OpportunityRepository {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 
+  // The in-memory store has no archive state, so nothing is ever archived here.
+  async countArchivedOpenByAccountId(_accountId: string): Promise<number> {
+    return 0;
+  }
+
   async findByStage(stage: OpportunityStage, ownerId?: string): Promise<Opportunity[]> {
     return Array.from(this.opportunities.values())
       .filter((opp) => {

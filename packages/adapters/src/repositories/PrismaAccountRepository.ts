@@ -1,4 +1,5 @@
 import {
+  ACTIVE_OPPORTUNITY,
   PrismaClient,
   Decimal,
   type Account as PrismaAccount,
@@ -37,6 +38,12 @@ function toWebsiteUrl(url: string | null): WebsiteUrl | undefined {
   }
   return result.value;
 }
+
+/** The hierarchy's counts per account. PG-074: an archived or trashed deal is not counted. */
+const HIERARCHY_COUNTS = {
+  contacts: true,
+  opportunities: { where: { ...ACTIVE_OPPORTUNITY } },
+} as const;
 
 /**
  * Prisma Account Repository
@@ -103,8 +110,13 @@ export class PrismaAccountRepository implements AccountRepository {
     }
   }
 
-  async findById(id: AccountId, tenantId: string): Promise<Account | null> {
-    const record = await this.prisma.account.findFirst({
+  async findById(
+    id: AccountId,
+    tenantId: string,
+    tx?: RepositoryTransaction
+  ): Promise<Account | null> {
+    const db = (tx as TransactionClient | undefined) ?? this.prisma;
+    const record = await db.account.findFirst({
       where: { id: id.value, tenantId },
     });
 
@@ -189,7 +201,7 @@ export class PrismaAccountRepository implements AccountRepository {
     return {
       childAccounts: {
         include: {
-          _count: { select: { contacts: true, opportunities: true } },
+          _count: { select: HIERARCHY_COUNTS },
           ...this.buildChildrenInclude(depth - 1),
         },
       },
@@ -202,7 +214,7 @@ export class PrismaAccountRepository implements AccountRepository {
     tenantId: string
   ): Promise<AccountHierarchyRecord | null> {
     const include = {
-      _count: { select: { contacts: true, opportunities: true } },
+      _count: { select: HIERARCHY_COUNTS },
       ...this.buildChildrenInclude(maxDepth),
     };
 

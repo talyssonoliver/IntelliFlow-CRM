@@ -75,7 +75,8 @@ export interface IngestionJobResult {
     extractedAt: string;
   };
   chunks: string[];
-  status: 'success' | 'partial' | 'failed';
+  /** `unsupported`: no OCR engine can read the file; nothing was stored or embedded. */
+  status: 'success' | 'partial' | 'failed' | 'unsupported';
   error?: string;
 }
 
@@ -116,7 +117,7 @@ function buildResult(params: {
   pages?: number;
   author?: string;
   title?: string;
-  status?: 'success' | 'failed';
+  status?: IngestionJobResult['status'];
   error?: string;
 }): IngestionJobResult {
   const { input, text, normalized, chunks, startTime, pages, author, title } = params;
@@ -216,7 +217,7 @@ async function processTextExtractionJob(
   jobLogger.info('Starting text extraction');
 
   try {
-    const buffer = await fetchDocument(input.sourceUrl);
+    const buffer = await fetchDocument(input.sourceUrl, { tenantId: input.tenantId });
     const { text, metadata } = await extractTextFromBuffer(buffer, input.format);
     const normalized = normalizeText(text);
     const chunks = createChunks(normalized);
@@ -281,9 +282,25 @@ async function processOCRJob(
       jobId: job.id ?? `ocr-${Date.now()}`,
       documentId: input.documentId,
       sourceUrl: input.sourceUrl,
+      tenantId: input.tenantId,
       format: ocrFormat,
       language: input.language,
     });
+
+    // Nothing was read (no OCR engine is integrated, or every attempt failed): record that and
+    // stop. No text is stored and nothing is embedded; the job completes, so it is not retried.
+    if (ocrResult.status === 'unsupported' || ocrResult.status === 'failed') {
+      jobLogger.warn({ status: ocrResult.status, error: ocrResult.error }, 'OCR read nothing');
+      return buildResult({
+        input,
+        text: '',
+        normalized: '',
+        chunks: [],
+        startTime,
+        status: ocrResult.status,
+        error: ocrResult.error,
+      });
+    }
 
     const normalized = ocrWorker.normalizeText(ocrResult.extractedText);
     const chunks = ocrWorker.createSearchableChunks(normalized);
@@ -305,8 +322,6 @@ async function processOCRJob(
       chunks,
       startTime,
       pages: ocrResult.pageCount,
-      status: ocrResult.status === 'failed' ? 'failed' : 'success',
-      error: ocrResult.error,
     });
   } catch (error) {
     jobLogger.error(

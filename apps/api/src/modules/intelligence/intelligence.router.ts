@@ -17,7 +17,7 @@ import { context as otelContext, propagation } from '@opentelemetry/api';
 import { z } from 'zod';
 import { recordIdSchema } from '@intelliflow/validators/record-id';
 import { TRPCError } from '@trpc/server';
-import { Prisma } from '@intelliflow/db';
+import { ACTIVE_OPPORTUNITY, Prisma } from '@intelliflow/db';
 import { createTRPCRouter, moduleTenantProcedure } from '../../trpc';
 import { enqueueOneShot } from '../../lib/queue-producer';
 import {
@@ -551,6 +551,8 @@ function buildRagSearchPromises(
         .findMany({
           where: {
             tenantId,
+            // PG-074: archived and trashed deals leave search.
+            ...ACTIVE_OPPORTUNITY,
             ...(dateFilter && { updatedAt: dateFilter }),
             OR: [
               { name: { contains: searchTerm, mode: insensitive } },

@@ -9,6 +9,9 @@ export * from './hosted-db-guard';
 // ADR-071: inherited-membership predicates shared by the API and the quota adapter.
 export * from './membership';
 
+// PG-074: archived deals stay out of every list, count and AI input unless asked for.
+export * from './opportunity-visibility';
+
 // Register #64: THE visibility policy for email_records (personal mail is private).
 export * from './email-visibility';
 export * from './tenant-models.generated';

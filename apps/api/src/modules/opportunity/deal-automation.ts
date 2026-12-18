@@ -31,7 +31,7 @@
  *     aiTagSuggestions / aiInsightGeneration / aiWinLossPrediction → IFC-312.
  */
 
-import type { DealAutomationSetting } from '@intelliflow/db';
+import { ACTIVE_OPPORTUNITY, type DealAutomationSetting } from '@intelliflow/db';
 import { TRPCError } from '@trpc/server';
 
 export interface DealAutomationFlags {
@@ -235,6 +235,7 @@ export async function assertCanCreateDealOrMerge(
       tenantId: ctx.tenant.tenantId,
       name: payload.name,
       accountId: payload.accountId,
+      ...ACTIVE_OPPORTUNITY,
     },
   });
 

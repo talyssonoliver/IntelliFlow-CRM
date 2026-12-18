@@ -7,6 +7,7 @@ describe('Deals sidebar segments (owner 26/11: they did nothing)', () => {
   it('reads only the known segments from the URL', () => {
     expect(parseDealSegment('hot')).toBe('hot');
     expect(parseDealSegment('stalled')).toBe('stalled');
+    expect(parseDealSegment('archived')).toBe('archived');
     expect(parseDealSegment('at-risk')).toBeNull();
     expect(parseDealSegment(null)).toBeNull();
   });
@@ -26,5 +27,19 @@ describe('Deals sidebar segments (owner 26/11: they did nothing)', () => {
     expect(
       dealSegmentFilter('stalled', new Date('2026-11-27T23:59:00.000Z')).updatedBefore
     ).toEqual(f.updatedBefore);
+  });
+
+  it('archived (PG-074): every stage, asking the list for archived deals only', () => {
+    const f = dealSegmentFilter('archived', NOW);
+    expect(f.archived).toBe('only');
+    expect(f.stage).toContain('CLOSED_WON');
+    expect(f.stage).toContain('PROSPECTING');
+    expect(f.minProbability).toBeUndefined();
+    expect(f.updatedBefore).toBeUndefined();
+  });
+
+  it('the other segments never ask for archived deals', () => {
+    expect(dealSegmentFilter('hot', NOW).archived).toBeUndefined();
+    expect(dealSegmentFilter('stalled', NOW).archived).toBeUndefined();
   });
 });

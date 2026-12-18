@@ -56,7 +56,7 @@ const TENANT = TEST_UUIDS.tenant;
 const now = new Date();
 const thisMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 2));
 const lastQuarter = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 3, 10));
-const archivedAt = new Date();
+const trashedAt = new Date();
 
 function row(stage: string, createdAt: Date, deletedAt: Date | null = null, value = 1000): Row {
   return { tenantId: TENANT, stage, value, createdAt, deletedAt };
@@ -74,7 +74,8 @@ const ROWS: Row[] = [
   row('CLOSED_WON', thisMonth),
   row('CLOSED_WON', lastQuarter),
   row('CLOSED_LOST', thisMonth),
-  row('PROPOSAL', thisMonth, archivedAt), // archived while still in an open stage
+  row('CLOSED_LOST', thisMonth),
+  row('PROPOSAL', thisMonth, trashedAt), // trashed while still in an open stage
   { ...row('PROSPECTING', thisMonth), tenantId: 'another-tenant' },
 ];
 const OPEN_DEALS = 6;
@@ -135,10 +136,10 @@ describe('dashboard Active Deals tile and Pipeline Summary agree', () => {
     expect(overview.openOpportunities).toBe(summaryDeals);
   });
 
-  it('does not count won, lost or archived deals, or deals of another workspace', async () => {
+  it('does not count won, lost or trashed deals, or deals of another workspace', async () => {
     const real = new PrismaAnalyticsRepository({ opportunity: fakeOpportunityTable() } as never);
     expect(await real.countOpenOpportunities(TENANT)).toBe(OPEN_DEALS);
-    // The old tile definition: every deal created this month in any stage.
+    // The old tile definition: every deal created this month in any stage (the trashed one is out).
     const createdThisMonth = await real.countOpportunitiesInRange(TENANT, {
       startDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
       endDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0, 23, 59, 59)),

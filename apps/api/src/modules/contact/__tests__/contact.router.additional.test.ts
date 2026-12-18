@@ -806,6 +806,9 @@ describe('Contact Router - Additional Coverage', () => {
       prismaMock.contact.findMany.mockResolvedValue([
         { ...mockContact, id: TEST_UUIDS.contact1, _count: { opportunities: 2 } },
       ] as any);
+      prismaMock.opportunity.findMany.mockResolvedValue([
+        { contactId: TEST_UUIDS.contact1, archivedAt: null },
+      ] as any);
 
       const result = await caller.bulkDelete({
         ids: [TEST_UUIDS.contact1],
@@ -814,6 +817,49 @@ describe('Contact Router - Additional Coverage', () => {
       expect(result.successful).toHaveLength(0);
       expect(result.failed).toHaveLength(1);
       expect(result.failed[0].error).toContain('2 opportunities');
+    });
+
+    // PG-074: the contact page hides archived deals, so a bare count names deals nobody can see.
+    it('says the deals are archived, and never to close them, when only those are open', async () => {
+      const ctx = createTestContext();
+      const ids = [TEST_UUIDS.contact1, TEST_UUIDS.contact2, TEST_UUIDS.user1];
+      prismaMock.contact.findMany.mockResolvedValue(
+        ids.map((id) => ({ ...mockContact, id, _count: { opportunities: 3 } })) as any
+      );
+      const archivedAt = new Date();
+      prismaMock.opportunity.findMany.mockResolvedValue([
+        { contactId: ids[0], archivedAt },
+        { contactId: ids[0], archivedAt },
+        { contactId: ids[1], archivedAt },
+        { contactId: ids[1], archivedAt: null },
+      ] as any);
+      ctx.services!.contact!.deleteContact = vi.fn();
+
+      const result = await contactRouter.createCaller(ctx).bulkDelete({ ids });
+
+      expect(result.failed).toEqual([
+        {
+          id: ids[0],
+          error:
+            'Contact has 2 archived open deals. Bulk delete needs a contact with no deals, open or closed: restore them, then move them to another contact.',
+        },
+        { id: ids[1], error: 'Contact has 3 opportunities' }, // a visible open deal comes first
+        { id: ids[2], error: 'Contact has 3 opportunities' }, // its deals are closed or trashed
+      ]);
+      // A closed deal is refused here too, so closing one would not help.
+      expect(result.failed[0].error).not.toMatch(/close (it|them|or)/);
+      expect(ctx.services!.contact!.deleteContact).not.toHaveBeenCalled();
+      // One read for the whole batch, in this tenant, of open deals that are not trashed.
+      expect(prismaMock.opportunity.findMany).toHaveBeenCalledTimes(1);
+      expect(prismaMock.opportunity.findMany).toHaveBeenCalledWith({
+        where: {
+          contactId: { in: ids },
+          tenantId: TEST_UUIDS.tenant,
+          stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
+          deletedAt: null,
+        },
+        select: { contactId: true, archivedAt: true },
+      });
     });
 
     it('should handle service delete failure in bulk', async () => {
@@ -905,6 +951,8 @@ describe('Contact Router - Additional Coverage', () => {
       expect(callsForTwo).toBe(1);
       expect(callsForTen).toBe(1);
       expect(prismaMock.contact.findUnique).not.toHaveBeenCalled();
+      // Nothing blocks these contacts, so no deal is read for the message.
+      expect(prismaMock.opportunity.findMany).not.toHaveBeenCalled();
     });
   });
 

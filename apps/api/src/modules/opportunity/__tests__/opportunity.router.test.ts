@@ -798,6 +798,11 @@ describe('Opportunity Router', () => {
         return params.type;
       });
       expect(types).toContain('deal_duplicate_suspected');
+      // PG-074: an archived or trashed deal is not a duplicate the owner can act on.
+      expect((prismaMock.opportunity.findFirst as any).mock.calls[0][0].where).toMatchObject({
+        archivedAt: null,
+        deletedAt: null,
+      });
     });
 
     it('update: emits deal_stage_changed when notifyOnStageChange and the stage actually changes', async () => {
@@ -1525,7 +1530,7 @@ describe('Opportunity Router', () => {
       });
 
       expect(result.products).toHaveLength(2);
-      expect(result.totalValue).toBe(40000);
+      expect(result.totalValue).toBe('40000.00');
     });
 
     it('should return empty array with totalValue=0 when no products', async () => {
@@ -1536,7 +1541,7 @@ describe('Opportunity Router', () => {
       });
 
       expect(result.products).toEqual([]);
-      expect(result.totalValue).toBe(0);
+      expect(result.totalValue).toBe('0.00');
     });
 
     it('should order products by createdAt ascending', async () => {
@@ -1566,7 +1571,81 @@ describe('Opportunity Router', () => {
         opportunityId: TEST_UUIDS.opportunity1,
       });
 
-      expect(result.totalValue).toBe(60000);
+      expect(result.totalValue).toBe('60000.00');
+    });
+
+    it('adds the line totals in decimal arithmetic, so the cents are exact', async () => {
+      // Six lines of 10,001 x 999,900,009.99 add up to exactly 59,999,999,999,459.94; summed as
+      // JavaScript numbers they come to ...459.95.
+      const line = new Prisma.Decimal('9999999999909.99');
+      const lines = Array.from({ length: 6 }, (_, i) => ({
+        id: `prod-${i}`,
+        totalPrice: line,
+        createdAt: new Date(),
+      }));
+      (prismaMock.dealProduct as any).findMany.mockResolvedValue(lines);
+
+      const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
+
+      expect(result.totalValue).toBe('59999999999459.94');
+    });
+  });
+
+  describe('getProducts total as a string', () => {
+    it('keeps the cent a JavaScript number would move (90000000000000.01)', async () => {
+      // Nine lines of 9,999,999,999,909.99 and one of 810.10: as a number this reads ...00.02.
+      const line = (id: string, total: string) => ({
+        id,
+        totalPrice: new Prisma.Decimal(total),
+        createdAt: new Date(),
+      });
+      (prismaMock.dealProduct as any).findMany.mockResolvedValue([
+        ...Array.from({ length: 9 }, (_, i) => line(`p${i}`, '9999999999909.99')),
+        line('last', '810.10'),
+      ]);
+
+      const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
+
+      expect(result.totalValue).toBe('90000000000000.01');
+    });
+  });
+
+  describe('getProducts total below zero', () => {
+    // deal_products.totalPrice is a signed DECIMAL(15,2), so a negative line can be stored
+    it.each([
+      [['-1.05'], '-1.05'],
+      [['-0.05'], '-0.05'],
+      [['-10.00', '0.05'], '-9.95'],
+      [['10.00', '-10.05'], '-0.05'],
+      [['-3.00', '3.00'], '0.00'],
+      [['-1234567.89'], '-1234567.89'],
+    ])('adds %j to %s', async (totals, expected) => {
+      (prismaMock.dealProduct as any).findMany.mockResolvedValue(
+        totals.map((total, i) => ({
+          id: `n${i}`,
+          totalPrice: new Prisma.Decimal(total),
+          createdAt: new Date(),
+        }))
+      );
+      const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
+      expect(result.totalValue).toBe(expected);
+    });
+  });
+
+  describe('getProducts total beyond 20 significant digits', () => {
+    it('adds in whole cents, so a sum past Decimal precision keeps every cent', async () => {
+      // 100,001 lines of 9,999,999,999,909.99: the exact total has 22 digits, which a Decimal
+      // addition (20 significant digits) rounds to ...910.00.
+      const lines = Array.from({ length: 100_001 }, (_, i) => ({
+        id: `p${i}`,
+        totalPrice: new Prisma.Decimal('9999999999909.99'),
+        createdAt: new Date(),
+      }));
+      (prismaMock.dealProduct as any).findMany.mockResolvedValue(lines);
+
+      const result = await caller.getProducts({ opportunityId: TEST_UUIDS.opportunity1 });
+
+      expect(result.totalValue).toBe('1000009999990998909.99');
     });
   });
 

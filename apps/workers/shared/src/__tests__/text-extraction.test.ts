@@ -22,7 +22,13 @@ vi.mock('mammoth', () => ({
   extractRawText: async () => ({ value: 'docx extracted text' }),
 }));
 
-import { fetchDocument, extractTextFromBuffer, htmlToText, createChunks } from '../text-extraction';
+import {
+  fetchDocument,
+  extractTextFromBuffer,
+  htmlToText,
+  createChunks,
+  createSupabaseDocumentStorage,
+} from '../text-extraction';
 
 function mockFetch(body: string, ok = true): void {
   global.fetch = vi.fn(async () => ({
@@ -36,16 +42,102 @@ function mockFetch(body: string, ok = true): void {
 describe('fetchDocument', () => {
   it('returns a Buffer for a 2xx response', async () => {
     mockFetch('hello bytes');
-    const buf = await fetchDocument('https://example.com/d');
+    const buf = await fetchDocument('https://docs.example.invalid/d', { tenantId: 'tenant-1' });
     expect(Buffer.isBuffer(buf)).toBe(true);
     expect(buf.toString('utf-8')).toBe('hello bytes');
   });
 
   it('throws a descriptive error on a non-2xx response', async () => {
     mockFetch('', false);
-    await expect(fetchDocument('https://example.com/missing')).rejects.toThrow(
-      /Failed to fetch document: 404 Not Found/
+    await expect(
+      fetchDocument('https://docs.example.invalid/missing', { tenantId: 'tenant-1' })
+    ).rejects.toThrow(/Failed to fetch document: 404 Not Found/);
+  });
+});
+
+// PG-074 review (tenant-isolation-bypass): a stored document is read only for the job's own tenant.
+describe('fetchDocument storage tenant guard', () => {
+  const bytes = Buffer.from('stored');
+
+  it("reads a key under the job's own tenant", async () => {
+    const storage = { download: vi.fn().mockResolvedValue(bytes) };
+    const buf = await fetchDocument('storage://tenant-1/docs/a.png', {
+      storage,
+      tenantId: 'tenant-1',
+    });
+    expect(buf).toBe(bytes);
+    expect(storage.download).toHaveBeenCalledWith('tenant-1/docs/a.png');
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['blank', '   '],
+  ])('refuses a stored document when the tenant is %s', async (_label, tenantId) => {
+    const storage = { download: vi.fn().mockResolvedValue(bytes) };
+    // A JavaScript caller or an untyped job payload can still arrive without a tenant.
+    const options = { storage, tenantId } as unknown as Parameters<typeof fetchDocument>[1];
+    await expect(fetchDocument('storage://tenant-1/docs/a.png', options)).rejects.toThrow(
+      /tenant/i
     );
+    expect(storage.download).not.toHaveBeenCalled();
+  });
+
+  it("refuses another tenant's key", async () => {
+    const storage = { download: vi.fn().mockResolvedValue(bytes) };
+    await expect(
+      fetchDocument('storage://tenant-2/docs/a.png', { storage, tenantId: 'tenant-1' })
+    ).rejects.toThrow(/tenant/i);
+    expect(storage.download).not.toHaveBeenCalled();
+  });
+
+  it('refuses a tenant that is a prefix of the key owner', async () => {
+    const storage = { download: vi.fn().mockResolvedValue(bytes) };
+    await expect(
+      fetchDocument('storage://tenant-10/docs/a.png', { storage, tenantId: 'tenant-1' })
+    ).rejects.toThrow(/tenant/i);
+    expect(storage.download).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'storage://tenant-1/../tenant-2/a.png',
+    'storage://tenant-1/./../tenant-2/a.png',
+    'storage://tenant-1//a.png',
+    'storage://tenant-1/',
+  ])('refuses a key that leaves or blurs the tenant folder: %s', async (url) => {
+    const storage = { download: vi.fn().mockResolvedValue(bytes) };
+    await expect(fetchDocument(url, { storage, tenantId: 'tenant-1' })).rejects.toThrow(
+      /tenant|storage key/i
+    );
+    expect(storage.download).not.toHaveBeenCalled();
+  });
+});
+
+describe('createSupabaseDocumentStorage', () => {
+  const env = {
+    SUPABASE_URL: 'https://storage.example.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'k'.repeat(12),
+  };
+
+  it('downloads a key from the primary bucket with the worker key', async () => {
+    mockFetch('stored bytes');
+    const buf = await createSupabaseDocumentStorage(env).download('tenant-1/a b');
+    expect(buf.toString('utf-8')).toBe('stored bytes');
+    expect(global.fetch).toHaveBeenCalledWith(
+      'https://storage.example.invalid/storage/v1/object/case-documents/tenant-1/a%20b',
+      { headers: { Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` } }
+    );
+  });
+
+  it('says so when the worker has no storage configuration', async () => {
+    await expect(createSupabaseDocumentStorage({}).download('t/a')).rejects.toThrow(
+      /not configured/
+    );
+  });
+
+  it('says so when the object cannot be downloaded', async () => {
+    mockFetch('', false);
+    await expect(createSupabaseDocumentStorage(env).download('t/a')).rejects.toThrow(/404/);
   });
 });
 

@@ -128,15 +128,15 @@ Respond with a structured JSON object containing riskScore, confidence, topRiskF
 
 CRM DATA SNAPSHOT:
 
-DEALS AT RISK (no interaction in 14+ days):
+DEALS AT RISK (no recent update; the first line gives the threshold when known):
 {dealsData}
 
-HOT LEADS (score >= 80, not yet converted):
+HOT LEADS (by score; the first line gives the threshold when known):
 {leadsData}
 
 OVERDUE TASKS: {overdueTasksCount}
 
-STALE CONTACTS (30+ days without contact, with open opportunities):
+STALE CONTACTS (without recent contact; the first line gives the threshold when known; each line says whether the contact has open deals: yes, no or unknown):
 {contactsData}
 
 ANALYSIS INSTRUCTIONS:

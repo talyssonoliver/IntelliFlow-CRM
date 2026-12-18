@@ -1,4 +1,4 @@
-import { PrismaClient, Prisma, AuditAction } from '@intelliflow/db';
+import { PrismaClient, Prisma, AuditAction, ACTIVE_OPPORTUNITY } from '@intelliflow/db';
 import type {
   AnalyticsRepository,
   OpportunityGroupByResult,
@@ -23,6 +23,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
       by: ['closedAt'],
       where: {
         tenantId,
+        ...ACTIVE_OPPORTUNITY,
         stage: 'CLOSED_WON',
         closedAt: {
           gte: monthsAgo,
@@ -47,6 +48,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
     const result = await this.prisma.opportunity.aggregate({
       where: {
         tenantId,
+        ...ACTIVE_OPPORTUNITY,
         stage: 'CLOSED_WON',
         closedAt: {
           gte: dateRange.startDate,
@@ -77,6 +79,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
     return this.prisma.opportunity.count({
       where: {
         tenantId,
+        ...ACTIVE_OPPORTUNITY,
         createdAt: {
           gte: dateRange.startDate,
           lte: dateRange.endDate,
@@ -89,7 +92,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
     return this.prisma.opportunity.count({
       where: {
         tenantId,
-        deletedAt: null,
+        ...ACTIVE_OPPORTUNITY,
         stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
       },
     });
@@ -102,6 +105,24 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
         createdAt: { lte: asOf },
         AND: [
           { OR: [{ deletedAt: null }, { deletedAt: { gt: asOf } }] },
+          // Archived at asOf = an archive period that had begun and not yet ended by then; a deal
+          // archived and restored since is still counted as archived over that period.
+          {
+            archivePeriods: {
+              none: {
+                archivedAt: { lte: asOf },
+                OR: [{ unarchivedAt: null }, { unarchivedAt: { gt: asOf } }],
+              },
+            },
+          },
+          // A deal archived before the periods were recorded has no row: its archivedAt decides.
+          {
+            OR: [
+              { archivedAt: null },
+              { archivedAt: { gt: asOf } },
+              { archivePeriods: { some: {} } },
+            ],
+          },
           {
             OR: [{ stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] } }, { closedAt: { gt: asOf } }],
           },
@@ -214,6 +235,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
     return this.prisma.opportunity.count({
       where: {
         tenantId,
+        ...ACTIVE_OPPORTUNITY,
         stage: 'CLOSED_WON',
         closedAt: { gte: dateRange.startDate, lte: dateRange.endDate },
         ...(ownerId ? { ownerId } : {}),
@@ -229,6 +251,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
     return this.prisma.opportunity.count({
       where: {
         tenantId,
+        ...ACTIVE_OPPORTUNITY,
         stage: 'CLOSED_LOST',
         closedAt: { gte: dateRange.startDate, lte: dateRange.endDate },
         ...(ownerId ? { ownerId } : {}),
@@ -244,6 +267,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
     const result = await this.prisma.opportunity.aggregate({
       where: {
         tenantId,
+        ...ACTIVE_OPPORTUNITY,
         stage: { notIn: ['CLOSED_WON', 'CLOSED_LOST'] },
         createdAt: { gte: dateRange.startDate, lte: dateRange.endDate },
         ...(ownerId ? { ownerId } : {}),
@@ -266,6 +290,8 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
         WHERE "tenantId" = ${tenantId}
           AND stage = 'CLOSED_WON'
           AND "closedAt" IS NOT NULL
+          AND "archivedAt" IS NULL
+          AND "deletedAt" IS NULL
           AND "closedAt" >= ${dateRange.startDate}
           AND "closedAt" <= ${dateRange.endDate}${ownerFilter}`
     );
@@ -282,6 +308,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
     const result = await this.prisma.opportunity.aggregate({
       where: {
         tenantId,
+        ...ACTIVE_OPPORTUNITY,
         stage: 'CLOSED_WON',
         closedAt: { gte: dateRange.startDate, lte: dateRange.endDate },
         ...(ownerId ? { ownerId } : {}),
@@ -347,6 +374,7 @@ export class PrismaAnalyticsRepository implements AnalyticsRepository {
       by: ['stage'],
       where: {
         tenantId,
+        ...ACTIVE_OPPORTUNITY,
         createdAt: { gte: dateRange.startDate, lte: dateRange.endDate },
       },
       _count: true,
