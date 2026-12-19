@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-17T22:25:19.867Z",
+  "timestamp": "2026-12-19T12:17:14.995Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1016,9 +1016,9 @@
   },
   "api_inventory": {
     "total_routers": 89,
-    "total_endpoints": 643,
-    "total_queries": 276,
-    "total_mutations": 367,
+    "total_endpoints": 639,
+    "total_queries": 275,
+    "total_mutations": 364,
     "routers": [
       {
         "name": "contact",
@@ -1255,12 +1255,6 @@
         "mutations": 5
       },
       {
-        "name": "queues",
-        "endpoints": 6,
-        "queries": 2,
-        "mutations": 4
-      },
-      {
         "name": "scheduledReports",
         "endpoints": 6,
         "queries": 2,
@@ -1439,6 +1433,12 @@
         "endpoints": 3,
         "queries": 1,
         "mutations": 2
+      },
+      {
+        "name": "queues",
+        "endpoints": 2,
+        "queries": 1,
+        "mutations": 1
       },
       {
         "name": "analytics",
@@ -4308,28 +4308,8 @@
       },
       {
         "name": "queues.getByName",
-        "method": "GET",
+        "method": "POST",
         "description": "Get by name"
-      },
-      {
-        "name": "queues.pause",
-        "method": "POST",
-        "description": "Pause"
-      },
-      {
-        "name": "queues.resume",
-        "method": "POST",
-        "description": "Resume"
-      },
-      {
-        "name": "queues.retryFailed",
-        "method": "POST",
-        "description": "Retry failed"
-      },
-      {
-        "name": "queues.deleteScheduler",
-        "method": "POST",
-        "description": "Delete scheduler"
       }
     ],
     "agent": [
