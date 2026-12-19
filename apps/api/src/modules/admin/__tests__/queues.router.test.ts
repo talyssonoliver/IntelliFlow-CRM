@@ -11,7 +11,7 @@
  * Total: ~20 tests
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createTestContext, createPublicContext } from '../../../test/setup';
 
 // ---------------------------------------------------------------------------
@@ -115,7 +115,17 @@ describe('queuesAdminRouter', () => {
     mockClose.mockClear();
     // Re-apply defaults (needed because some tests override via mockResolvedValueOnce)
     setupDefaultMocks();
-    caller = queuesAdminRouter.createCaller(createTestContext());
+    // A platform operator: the queues serve every workspace.
+    const context = createTestContext();
+    vi.stubEnv('PLATFORM_ADMIN_EMAILS', context.user!.email!);
+    caller = queuesAdminRouter.createCaller({
+      ...context,
+      user: { ...context.user!, emailVerified: true },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   // =========================================================================
@@ -314,6 +324,27 @@ describe('queuesAdminRouter', () => {
       await expect(publicCaller.list()).rejects.toMatchObject({
         code: 'UNAUTHORIZED',
       });
+    });
+
+    it("refuses every change from a workspace's own admin, and touches no queue", async () => {
+      const context = createTestContext();
+      vi.stubEnv('PLATFORM_ADMIN_EMAILS', 'operator@example.invalid');
+      const admin = queuesAdminRouter.createCaller({
+        ...context,
+        user: { ...context.user!, role: 'ADMIN', emailVerified: true },
+      });
+      const name = 'ai-scoring' as const;
+      for (const change of [
+        () => admin.pause({ name }),
+        () => admin.resume({ name }),
+        () => admin.retryFailed({ name, count: 1 }),
+        () => admin.deleteScheduler({ name, schedulerId: 'scheduler-1' }),
+      ]) {
+        await expect(change()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      }
+      for (const call of [mockPause, mockResume, mockRetryJobs, mockRemoveJobScheduler]) {
+        expect(call).not.toHaveBeenCalled();
+      }
     });
 
     it('unauthenticated caller on pause throws UNAUTHORIZED', async () => {

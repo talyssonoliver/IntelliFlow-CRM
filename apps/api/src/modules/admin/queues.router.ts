@@ -7,7 +7,7 @@
 
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { createTRPCRouter, protectedProcedure } from '../../trpc';
+import { createTRPCRouter, platformAdminProcedure, protectedProcedure } from '../../trpc';
 import { getBullMQConnectionOptions } from '@intelliflow/platform/queues/connection';
 import { loadBullMQ } from '../../lib/load-bullmq';
 
@@ -70,6 +70,7 @@ function formatQueueStats(
 // Router
 // ---------------------------------------------------------------------------
 
+/** The queues serve every workspace, so only a platform operator may change them. */
 export const queuesAdminRouter = createTRPCRouter({
   /** List all 3 AI queues with job counts, isPaused, and schedulers (AC-001) */
   list: protectedProcedure.query(async () => {
@@ -137,7 +138,7 @@ export const queuesAdminRouter = createTRPCRouter({
     }),
 
   /** Pause a queue — stops new job processing (AC-003) */
-  pause: protectedProcedure
+  pause: platformAdminProcedure
     .input(z.object({ name: QueueNameSchema }))
     .mutation(async ({ input }) => {
       try {
@@ -153,7 +154,7 @@ export const queuesAdminRouter = createTRPCRouter({
     }),
 
   /** Resume a paused queue (AC-004) */
-  resume: protectedProcedure
+  resume: platformAdminProcedure
     .input(z.object({ name: QueueNameSchema }))
     .mutation(async ({ input }) => {
       try {
@@ -169,7 +170,7 @@ export const queuesAdminRouter = createTRPCRouter({
     }),
 
   /** Retry failed jobs — capped at 100 (AC-005, NF-005) */
-  retryFailed: protectedProcedure
+  retryFailed: platformAdminProcedure
     .input(
       z.object({
         name: QueueNameSchema,
@@ -190,7 +191,7 @@ export const queuesAdminRouter = createTRPCRouter({
     }),
 
   /** Remove a registered job scheduler (AC-006) */
-  deleteScheduler: protectedProcedure
+  deleteScheduler: platformAdminProcedure
     .input(
       z.object({
         name: QueueNameSchema,
