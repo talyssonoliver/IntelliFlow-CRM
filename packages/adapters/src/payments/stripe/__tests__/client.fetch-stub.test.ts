@@ -175,6 +175,22 @@ describe('StripeAdapter (global fetch stubbed, no network)', () => {
     });
   });
 
+  describe('listSubscriptions', () => {
+    it("asks for the first payment's state only when checkout needs it (#1697)", async () => {
+      const page = { ok: true, json: async () => ({ data: [{ id: 'sub_1', status: 'active' }] }) };
+      mockFetch.mockResolvedValue(page);
+      await adapter.listSubscriptions('cus_1');
+      const result = await adapter.listSubscriptions('cus_1', { withApproval: true });
+      const asked = mockFetch.mock.calls.map(([url]) => new URL(url).searchParams);
+      expect(asked.map((query) => query.get('limit'))).toEqual(['100', '100']);
+      expect(asked.map((query) => query.get('expand[]'))).toEqual([
+        null,
+        'data.latest_invoice.payment_intent',
+      ]);
+      expect(result.value.map((sub) => sub.id)).toEqual(['sub_1']);
+    });
+  });
+
   describe('createSubscription', () => {
     const started = (intent: unknown) => ({
       ok: true,

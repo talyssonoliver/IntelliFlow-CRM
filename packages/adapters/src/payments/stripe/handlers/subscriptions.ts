@@ -154,10 +154,13 @@ export async function getSubscription(
 
 export async function listSubscriptions(
   config: StripeConfig,
-  customerId: string
+  customerId: string,
+  options: { withApproval?: boolean } = {}
 ): Promise<Result<StripeSubscription[], DomainError>> {
   try {
-    const params = new URLSearchParams({ customer: customerId });
+    const params = new URLSearchParams({ customer: customerId, limit: '100' });
+    // Only checkout needs the first payment's state, to continue one the bank has not approved.
+    if (options.withApproval) params.append('expand[]', 'data.latest_invoice.payment_intent');
     const response = await makeRequest(config, 'GET', `/subscriptions?${params}`);
     if (response.isFailure) return Result.fail(response.error);
 

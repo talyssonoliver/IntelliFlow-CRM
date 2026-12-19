@@ -187,7 +187,7 @@ describe('StripeAdapter', () => {
   it('should delegate listSubscriptions to handler', () => {
     mockHandlers.listSubscriptions.mockReturnValue('result');
     const result = adapter.listSubscriptions('cus_123');
-    expect(mockHandlers.listSubscriptions).toHaveBeenCalledWith(config, 'cus_123');
+    expect(mockHandlers.listSubscriptions).toHaveBeenCalledWith(config, 'cus_123', undefined);
     expect(result).toBe('result');
   });
 

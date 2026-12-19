@@ -9,6 +9,7 @@ import { TRPCError } from '@trpc/server';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import { createTRPCRouter } from '../../../trpc';
 import type { UserSession } from '../../../context';
+import { checkoutDb } from './checkout-db';
 
 // Mock subscription data
 const mockSubscription = {
@@ -1390,6 +1391,11 @@ describe('billingRouter', () => {
     });
 
     it('creates subscription with existing customer', async () => {
+      mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: [],
+      });
       mockStripeAdapterMethods.updateCustomer.mockResolvedValue({
         isSuccess: true,
         isFailure: false,
@@ -1423,11 +1429,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {
-          user: {
-            update: vi.fn(),
-          },
-        } as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1452,6 +1454,11 @@ describe('billingRouter', () => {
     });
 
     it('creates new customer when user has no stripeCustomerId', async () => {
+      mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: [],
+      });
       mockStripeAdapterMethods.updateCustomer.mockResolvedValue({
         isSuccess: true,
         isFailure: false,
@@ -1499,11 +1506,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {
-          user: {
-            update: mockPrismaUpdate,
-          },
-        } as unknown,
+        prisma: checkoutDb({ update: mockPrismaUpdate }) as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1551,11 +1554,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {
-          user: {
-            update: vi.fn(),
-          },
-        } as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1572,6 +1571,11 @@ describe('billingRouter', () => {
     });
 
     it('throws error when attaching payment method fails', async () => {
+      mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: [],
+      });
       vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_real_professional_monthly');
       mockStripeAdapterMethods.attachPaymentMethod.mockResolvedValue({
         isSuccess: false,
@@ -1589,7 +1593,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(

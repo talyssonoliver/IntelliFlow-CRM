@@ -12,6 +12,7 @@ import {
 } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import type { UserSession } from '../../../context';
+import { checkoutDb } from './checkout-db';
 
 const ok = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
 const fail = (message: string) => ({ isSuccess: false, isFailure: true, error: { message } });
@@ -48,7 +49,7 @@ const caller = () =>
       stripeCustomerId: 'cus_1',
       emailVerified: true,
     } as UserSession,
-    prisma: { user: { update: vi.fn() } },
+    prisma: checkoutDb(),
   } as never);
 
 const sub = (status: string, itemId: string | null = 'si_1') => ({
@@ -195,6 +196,7 @@ describe('createCheckoutSubscription — Stripe refuses the code (#1239)', () =>
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro_monthly');
     stripe.attachPaymentMethod.mockResolvedValue(ok({ id: 'pm_1' }));
     stripe.updateCustomer.mockResolvedValue(ok({ id: 'cus_1' }));
+    stripe.listSubscriptions.mockResolvedValue(ok([]));
     stripe.findActivePromotionCode.mockResolvedValue(
       ok({ id: 'promo_1', customerId: null, productIds: null })
     );

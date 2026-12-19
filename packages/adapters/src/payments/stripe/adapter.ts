@@ -120,7 +120,10 @@ export interface PaymentServicePort {
   ): Promise<Result<ActivePromotionCode | null, DomainError>>;
   /** #1220: the product a price belongs to. */
   getPriceProductId(priceId: string): Promise<Result<string | null, DomainError>>;
-  listSubscriptions(customerId: string): Promise<Result<StripeSubscription[], DomainError>>;
+  listSubscriptions(
+    customerId: string,
+    options?: { withApproval?: boolean }
+  ): Promise<Result<StripeSubscription[], DomainError>>;
   getInvoice(invoiceId: string): Promise<Result<StripeInvoice | null, DomainError>>;
   listInvoices(customerId: string): Promise<Result<StripeInvoice[], DomainError>>;
   payInvoice(invoiceId: string): Promise<Result<StripeInvoice, DomainError>>;
@@ -239,8 +242,8 @@ export class StripeAdapter implements PaymentServicePort {
     return getSubscriptionHandler(this.config, subscriptionId);
   }
 
-  listSubscriptions(customerId: string) {
-    return listSubscriptionsHandler(this.config, customerId);
+  listSubscriptions(customerId: string, options?: { withApproval?: boolean }) {
+    return listSubscriptionsHandler(this.config, customerId, options);
   }
 
   // Invoice Operations

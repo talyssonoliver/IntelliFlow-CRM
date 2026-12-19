@@ -413,6 +413,23 @@ export const INVALID_PROMOTION_CODE_MESSAGE = "That promotion code isn't valid."
 export const CARD_NOT_CHARGED_MESSAGE =
   'Your card was not charged. Check its details or try another card.';
 
+/** Shown when the workspace cannot start a second plan (#1697). None of them charged the card. */
+export const ALREADY_SUBSCRIBED_MESSAGE =
+  'This workspace already has a plan. Your card was not charged. Change the plan in Billing.';
+export const CHECKOUT_RUNNING_MESSAGE =
+  'Another payment for this workspace is going through. Your card was not charged. Wait a minute, then check Billing.';
+export const APPROVAL_PENDING_MESSAGE =
+  'A payment for this workspace is waiting for bank approval. Your card was not charged. Finish that payment, or try again tomorrow.';
+
+/** The messages checkout shows as they are: each says what happened and what to do. */
+export const CHECKOUT_REFUSALS: readonly string[] = [
+  INVALID_PROMOTION_CODE_MESSAGE,
+  CARD_NOT_CHARGED_MESSAGE,
+  ALREADY_SUBSCRIBED_MESSAGE,
+  CHECKOUT_RUNNING_MESSAGE,
+  APPROVAL_PENDING_MESSAGE,
+];
+
 export const createCheckoutInputSchema = z.object({
   planId: z.string().min(1, 'Plan ID is required'),
   billingCycle: billingCycleSchema,

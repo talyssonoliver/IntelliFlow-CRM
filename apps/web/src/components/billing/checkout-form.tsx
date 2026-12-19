@@ -29,7 +29,7 @@ import { cn } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { getPaymentErrorMessage } from '@/lib/billing/payment-processor';
 import {
-  CARD_NOT_CHARGED_MESSAGE,
+  CHECKOUT_REFUSALS,
   INVALID_PROMOTION_CODE_MESSAGE,
   promotionCodeSchema,
   type BillingCycle,
@@ -233,7 +233,7 @@ export function CheckoutForm({
       onSuccess?.(result.subscriptionId);
     } catch (error) {
       // A refused code or card says so; a generic payment error would hide what to fix.
-      const known = [INVALID_PROMOTION_CODE_MESSAGE, CARD_NOT_CHARGED_MESSAGE].find(
+      const known = CHECKOUT_REFUSALS.find(
         (message) => error instanceof Error && error.message === message
       );
       let errorMessage = 'An unexpected error occurred';

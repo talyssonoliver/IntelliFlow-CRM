@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import type { UserSession } from '../../../context';
+import { checkoutDb } from './checkout-db';
 
 type Form = Record<string, string>;
 interface Call {
@@ -19,9 +20,10 @@ function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
   const calls: Call[] = [];
   let defaultCard: string | undefined;
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-  const fetchMock = vi.fn(async (url: string, init: { body?: string }) => {
+  const fetchMock = vi.fn(async (url: string, init: { method?: string; body?: string }) => {
     const path = new URL(url).pathname.replace('/v1', '');
     const form = Object.fromEntries(new URLSearchParams(init.body ?? '')) as Form;
+    if (init.method === 'GET') return reply({ data: [] });
     calls.push({ path, form });
     if (path.startsWith('/payment_methods/')) return reply({ id: 'pm_card', type: 'card' });
     if (path === '/customers/cus_1') {
@@ -67,7 +69,7 @@ const caller = () =>
       emailVerified: true,
     } as UserSession,
     container: { get: () => ({ syncModulesToPlan }) },
-    prisma: { user: { update: vi.fn() } },
+    prisma: checkoutDb(),
   } as never);
 const checkout = (planId = 'professional') =>
   caller().createCheckoutSubscription({
