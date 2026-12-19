@@ -46,6 +46,7 @@ import {
   getInvoice as getInvoiceHandler,
   listInvoices as listInvoicesHandler,
   payInvoice as payInvoiceHandler,
+  voidInvoice as voidInvoiceHandler,
   retrieveUpcomingInvoice as retrieveUpcomingInvoiceHandler,
   createInvoiceItem as createInvoiceItemHandler,
   createInvoice as createInvoiceHandler,
@@ -127,6 +128,7 @@ export interface PaymentServicePort {
   getInvoice(invoiceId: string): Promise<Result<StripeInvoice | null, DomainError>>;
   listInvoices(customerId: string): Promise<Result<StripeInvoice[], DomainError>>;
   payInvoice(invoiceId: string): Promise<Result<StripeInvoice, DomainError>>;
+  voidInvoice(invoiceId: string): Promise<Result<StripeInvoice, DomainError>>;
   retrieveUpcomingInvoice(customerId: string): Promise<Result<StripeInvoice | null, DomainError>>;
   createInvoiceItem(params: CreateInvoiceItemParams): Promise<Result<{ id: string }, DomainError>>;
   createInvoice(params: CreateInvoiceParams): Promise<Result<StripeInvoice, DomainError>>;
@@ -257,6 +259,10 @@ export class StripeAdapter implements PaymentServicePort {
 
   payInvoice(invoiceId: string) {
     return payInvoiceHandler(this.config, invoiceId);
+  }
+
+  voidInvoice(invoiceId: string) {
+    return voidInvoiceHandler(this.config, invoiceId);
   }
 
   createInvoiceItem(params: CreateInvoiceItemParams) {

@@ -4,18 +4,19 @@
  * Checkout looks for one before it starts one, and the two steps run under a lock of the workspace:
  * without it, two checkouts sent at the same moment both find nothing and the customer pays twice.
  * Stripe is asked, not our table: a subscription started a second ago is not in the table until its
- * webhook arrives.
+ * webhook arrives. A first payment that was refused, or left at the bank, is closed for good before
+ * the next one starts, so it cannot be paid later and become a second plan.
  *
- * The locks are Postgres advisory locks held by a transaction, so a crash releases them. Nothing is
- * written inside the second one: if it is lost half-way, Stripe still has the subscription and the
- * next checkout finds it.
+ * The locks are Postgres advisory locks held by a transaction, so a crash releases them. Such a
+ * transaction keeps a database connection while Stripe answers, so only a few run at once and none
+ * waits for a lock. `db` must be the plain client: the tenant-scoped one takes a second connection.
  */
 
 import { TRPCError } from '@trpc/server';
 import type { PrismaClient } from '@intelliflow/db';
 import {
   ALREADY_SUBSCRIBED_MESSAGE,
-  APPROVAL_PENDING_MESSAGE,
+  CHECKOUT_BUSY_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
 } from '@intelliflow/validators';
 
@@ -24,7 +25,7 @@ type Tx = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
 
 type Answer<T> =
   | { isFailure: false; value: T }
-  | { isFailure: boolean; value?: T; error?: { message: string } };
+  | { isFailure: boolean; value?: T; error?: { message: string; reason?: string } };
 
 export interface FoundSubscription {
   id: string;
@@ -33,6 +34,7 @@ export interface FoundSubscription {
   currentPeriodEnd: Date;
   metadata?: Record<string, string>;
   latestInvoicePaymentIntentClientSecret?: string;
+  latestInvoice?: { id: string; status: string; paymentStatus?: string };
 }
 
 interface Stripe {
@@ -45,6 +47,7 @@ interface Stripe {
     customerId: string,
     options?: { withApproval?: boolean }
   ): Promise<Answer<FoundSubscription[]>>;
+  voidInvoice(invoiceId: string): Promise<Answer<unknown>>;
 }
 
 export interface Buyer {
@@ -55,11 +58,67 @@ export interface Buyer {
   stripeCustomerId?: string | null;
 }
 
-/** Long enough for the few Stripe calls inside, short enough that a lost one lets go. */
-const LIMITS = { maxWait: 10_000, timeout: 60_000 };
+/**
+ * The lock outlives the last thing done under it: a subscription is asked for in the first 45 s or
+ * not at all, and that takes two tries of 20 s at most (STRIPE_TIMEOUT_MS).
+ */
+const START_WITHIN_MS = 45_000;
+const LIMITS = { maxWait: 10_000, timeout: 90_000 };
 
-/** Statuses of a subscription that is in use or can come back: a second one must not start. */
-const TAKEN = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused']);
+/** Checkouts this process runs at once. The other database connections stay free for everyone. */
+const MAX_RUNNING = 2;
+const WAIT_FOR_TURN_MS = 15_000;
+let running = 0;
+const turns: Array<() => void> = [];
+
+async function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  if (running >= MAX_RUNNING) {
+    await new Promise<void>((resolve, reject) => {
+      const turn = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        turns.splice(turns.indexOf(turn), 1);
+        reject(new TRPCError({ code: 'TOO_MANY_REQUESTS', message: CHECKOUT_BUSY_MESSAGE }));
+      }, WAIT_FOR_TURN_MS);
+      turns.push(turn);
+    });
+  } else {
+    running++;
+  }
+  try {
+    return await work();
+  } finally {
+    const next = turns.shift();
+    if (next) next();
+    else running--;
+  }
+}
+
+/** Runs `work` in a transaction of the workspace that holds `key`, or refuses at once. */
+function underLock<T>(
+  db: Db,
+  tenantId: string,
+  key: string,
+  work: (tx: Tx) => Promise<T>
+): Promise<T> {
+  return inTurn(() =>
+    db.$transaction(async (tx) => {
+      // Without it a pooled connection can still be on another request's workspace, and reading no
+      // rows would look like "no subscription".
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+      const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS locked`;
+      if (!lock?.locked) refuse(CHECKOUT_RUNNING_MESSAGE);
+      return work(tx);
+    }, LIMITS)
+  );
+}
+
+function refuse(message: string): never {
+  throw new TRPCError({ code: 'CONFLICT', message });
+}
 
 function valueOf<T>(answer: Answer<T>): T {
   if (answer.isFailure) {
@@ -69,21 +128,10 @@ function valueOf<T>(answer: Answer<T>): T {
   return answer.value as T;
 }
 
-/**
- * Bind the workspace to this transaction: without it a pooled connection can still be on another
- * request's workspace, and reading no rows would look like "no subscription".
- */
-async function bindTenant(tx: Tx, tenantId: string): Promise<void> {
-  await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-}
-
 /** The buyer's Stripe customer, created once even when two checkouts need it at the same moment. */
 export async function customerOf(db: Db, stripe: Stripe, buyer: Buyer): Promise<string> {
   if (buyer.stripeCustomerId) return buyer.stripeCustomerId;
-  return db.$transaction(async (tx) => {
-    await bindTenant(tx, buyer.tenantId);
-    const key = `billing_customer:${buyer.userId}`;
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+  return underLock(db, buyer.tenantId, `billing_customer:${buyer.userId}`, async (tx) => {
     // The session is as old as the page, so the stored customer is read again under the lock.
     const stored = await tx.user.findUnique({
       where: { id: buyer.userId },
@@ -102,13 +150,19 @@ export async function customerOf(db: Db, stripe: Stripe, buyer: Buyer): Promise<
       data: { stripeCustomerId: customer.id },
     });
     return customer.id;
-  }, LIMITS);
+  });
 }
 
-/** Every Stripe customer that may hold this workspace's plan: its people's, and past payers'. */
+/**
+ * Every Stripe customer that may hold this workspace's plan: its people's, also those whose home is
+ * another workspace and those who left, and past payers'.
+ */
 async function customersOf(tx: Tx, tenantId: string, buyerCustomer: string): Promise<Set<string>> {
   const people = await tx.user.findMany({
-    where: { tenantId, stripeCustomerId: { not: null } },
+    where: {
+      stripeCustomerId: { not: null },
+      OR: [{ tenantId }, { memberships: { some: { tenantId } } }],
+    },
     select: { stripeCustomerId: true },
   });
   const payers = await tx.stripeSubscription.findMany({
@@ -123,42 +177,86 @@ async function customersOf(tx: Tx, tenantId: string, buyerCustomer: string): Pro
 }
 
 /** This workspace's own plan: not a client portal's subscription, nor one for another workspace. */
-function isPlanOf(subscription: FoundSubscription, tenantId: string): boolean {
+export function isPlanOf(
+  subscription: Pick<FoundSubscription, 'metadata'>,
+  tenantId: string
+): boolean {
   const { tenantSlug, tenantId: of } = subscription.metadata ?? {};
   return !tenantSlug && (of === undefined || of === tenantId);
 }
 
+async function plansOf(stripe: Stripe, customer: string, tenantId: string) {
+  const answer = await stripe.listSubscriptions(customer, { withApproval: true });
+  // An id from another Stripe account holds no subscription here, and must not stop everyone.
+  if (answer.isFailure && 'error' in answer && answer.error?.reason === 'resource_missing') {
+    return [];
+  }
+  return valueOf(answer).filter((subscription) => isPlanOf(subscription, tenantId));
+}
+
+/** Statuses of a subscription that is in use or can come back: a second one must not start. */
+const TAKEN = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused']);
+/** The first payment went through, or is about to: the subscription becomes active by itself. */
+const SETTLING = new Set(['processing', 'requires_capture', 'succeeded']);
+
+function isSettling({ status, latestInvoice }: FoundSubscription): boolean {
+  const { status: invoice, paymentStatus } = latestInvoice ?? {};
+  return status === 'incomplete' && (invoice === 'paid' || SETTLING.has(paymentStatus ?? ''));
+}
+
 /**
- * Start a subscription, unless the workspace has one. A payment its bank still has to approve is
- * given back when it is for the same price, so the customer finishes that one.
+ * Closes a subscription whose first payment never went through, by making its invoice void: nobody
+ * can pay that later, and Stripe ends the subscription as `incomplete_expired`. Not cancelled, which
+ * would look like a customer who leaves. Stripe refuses to void an invoice paid a moment ago.
  */
-export async function startOnce<T extends FoundSubscription>(
+async function closeUnfinished(
+  stripe: Stripe,
+  { latestInvoice }: FoundSubscription
+): Promise<void> {
+  if (!latestInvoice || latestInvoice.status === 'void') return;
+  const voided = await stripe.voidInvoice(latestInvoice.id);
+  if (voided.isFailure) refuse(CHECKOUT_RUNNING_MESSAGE);
+}
+
+/**
+ * Start a subscription, unless the workspace has one. `start` calls `stillInTime` right before it
+ * asks Stripe for the subscription.
+ */
+export async function startOnce<T>(
   db: Db,
   stripe: Stripe,
-  purchase: { tenantId: string; customerId: string; priceId: string },
-  start: () => Promise<T>
-): Promise<T | FoundSubscription> {
-  const { tenantId, customerId, priceId } = purchase;
-  return db.$transaction(async (tx) => {
-    await bindTenant(tx, tenantId);
-    const key = `billing_checkout:${tenantId}`;
-    const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`
-      SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS locked`;
-    if (!lock?.locked) {
-      throw new TRPCError({ code: 'CONFLICT', message: CHECKOUT_RUNNING_MESSAGE });
-    }
-    for (const customer of await customersOf(tx, tenantId, customerId)) {
-      const found = valueOf(await stripe.listSubscriptions(customer, { withApproval: true }));
-      const plans = found.filter((subscription) => isPlanOf(subscription, tenantId));
-      if (plans.some(({ status }) => TAKEN.has(status))) {
-        throw new TRPCError({ code: 'CONFLICT', message: ALREADY_SUBSCRIBED_MESSAGE });
+  purchase: { tenantId: string; customerId: string },
+  start: (stillInTime: () => void) => Promise<T>
+): Promise<T> {
+  const { tenantId, customerId } = purchase;
+  let started: { subscription: T } | undefined;
+  try {
+    return await underLock(db, tenantId, `billing_checkout:${tenantId}`, async (tx) => {
+      const deadline = Date.now() + START_WITHIN_MS;
+      const stillInTime = () => {
+        if (Date.now() > deadline) {
+          throw new TRPCError({ code: 'TIMEOUT', message: CHECKOUT_BUSY_MESSAGE });
+        }
+      };
+      const plans: FoundSubscription[] = [];
+      for (const customer of await customersOf(tx, tenantId, customerId)) {
+        stillInTime();
+        plans.push(...(await plansOf(stripe, customer, tenantId)));
       }
-      const waiting = plans.find(
-        (plan) => plan.status === 'incomplete' && plan.latestInvoicePaymentIntentClientSecret
-      );
-      if (waiting && customer === customerId && waiting.priceId === priceId) return waiting;
-      if (waiting) throw new TRPCError({ code: 'CONFLICT', message: APPROVAL_PENDING_MESSAGE });
-    }
-    return start();
-  }, LIMITS);
+      if (plans.some(({ status }) => TAKEN.has(status))) refuse(ALREADY_SUBSCRIBED_MESSAGE);
+      if (plans.some(isSettling)) refuse(CHECKOUT_RUNNING_MESSAGE);
+      for (const plan of plans.filter(({ status }) => status === 'incomplete')) {
+        stillInTime();
+        await closeUnfinished(stripe, plan);
+      }
+      const subscription = await start(stillInTime);
+      started = { subscription };
+      return subscription;
+    });
+  } catch (error) {
+    // Nothing was written here, so losing the transaction at the end loses nothing: the customer
+    // must hear that they have paid.
+    if (started) return started.subscription;
+    throw error;
+  }
 }

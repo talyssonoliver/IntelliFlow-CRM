@@ -34,9 +34,12 @@ export class StripeRateLimitError extends DomainError {
 
 export class StripeInvalidRequestError extends DomainError {
   readonly code = 'STRIPE_INVALID_REQUEST';
+  /** Stripe's own code for it, e.g. `resource_missing`. */
+  readonly reason?: string;
 
-  constructor(message: string) {
+  constructor(message: string, reason?: string) {
     super(message);
+    this.reason = reason;
   }
 }
 

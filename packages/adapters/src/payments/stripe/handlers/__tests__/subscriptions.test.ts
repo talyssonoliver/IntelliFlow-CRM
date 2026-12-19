@@ -115,7 +115,8 @@ describe('Stripe Subscription Handlers', () => {
         config,
         'POST',
         '/subscriptions',
-        expect.any(URLSearchParams)
+        expect.any(URLSearchParams),
+        expect.any(String)
       );
 
       // Verify URLSearchParams contents

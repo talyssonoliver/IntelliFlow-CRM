@@ -2,6 +2,7 @@
  * Stripe Subscription Operations
  */
 
+import { randomUUID } from 'node:crypto';
 import { Result, DomainError } from '@intelliflow/domain';
 import type {
   StripeConfig,
@@ -35,7 +36,19 @@ export async function createSubscription(
       });
     }
 
-    const response = await makeRequest(config, 'POST', '/subscriptions', body);
+    // This charges the card. When the answer is lost it is asked again with the same key, so that the
+    // customer hears what happened and is never charged twice.
+    const key = randomUUID();
+    const send = () =>
+      makeRequest(config, 'POST', '/subscriptions', body, key).catch((error: unknown) =>
+        Result.fail<Record<string, unknown>, DomainError>(
+          new StripeConnectionError(error instanceof Error ? error.message : 'Unknown error')
+        )
+      );
+    let response = await send();
+    if (response.isFailure && response.error.code === 'STRIPE_CONNECTION_ERROR') {
+      response = await send();
+    }
     if (response.isFailure) return Result.fail(response.error);
 
     return Result.ok(mapToSubscription(response.value));

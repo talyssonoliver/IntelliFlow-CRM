@@ -14,7 +14,26 @@ function stripeSignature(rawBody: string, secret = SECRET): string {
   return `t=${t},v1=${v1}`;
 }
 
+/** What Stripe answers when it is asked for the subscription: the last event's state, unless a test differs. */
+let inStripe: any;
+
+function asCurrent(object: any) {
+  return {
+    customerId: object.customer,
+    status: object.status,
+    priceId: object.items?.data?.[0]?.price?.id,
+    currentPeriodEnd: new Date((object.current_period_end ?? 0) * 1000),
+    cancelAtPeriodEnd: object.cancel_at_period_end ?? false,
+  };
+}
+
 function subscriptionEvent(overrides: Record<string, unknown> = {}): string {
+  const body = subscriptionEventBody(overrides);
+  inStripe = asCurrent(JSON.parse(body).data.object);
+  return body;
+}
+
+function subscriptionEventBody(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     id: 'evt_1',
     type: 'customer.subscription.updated',
@@ -43,6 +62,8 @@ function makeDeps(overrides: Partial<StripeWebhookDeps> = {}) {
   const syncModulesToPlan = vi.fn().mockResolvedValue([]);
   const markPaidByStripeInvoiceId = vi.fn().mockResolvedValue(undefined);
   const deps = {
+    currentSubscription: vi.fn(async () => inStripe),
+    workspaceExists: vi.fn(async () => true),
     subscriptionRepository: { upsertFromWebhook } as any,
     portalSync: { pushDelivery } as any,
     moduleAccess: { syncModulesToPlan } as any,
@@ -313,7 +334,7 @@ describe('processStripeWebhook', () => {
     expect(h.upsertFromWebhook).toHaveBeenCalledTimes(1);
   });
 
-  it('does not require moduleAccess (parity sync is optional)', async () => {
+  it('asks for a resend when a paid plan has no service to switch it on', async () => {
     const deps = { ...h.deps, moduleAccess: null };
     const body = subscriptionEvent();
     const res = await processStripeWebhook(
@@ -321,7 +342,7 @@ describe('processStripeWebhook', () => {
       { 'stripe-signature': stripeSignature(body) },
       deps
     );
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(500);
     expect(h.upsertFromWebhook).toHaveBeenCalled();
   });
 });
@@ -365,7 +386,9 @@ describe('a paid subscription switches the plan on (#1237)', () => {
   it('never switches a plan on from a deleted subscription', async () => {
     const { deps, syncModulesToPlan } = makeDeps();
     const labelled = { price: { id: 'price_pro', metadata: { planTier: 'professional' } } };
-    await send(planEvent({ items: { data: [labelled] } }, 'customer.subscription.deleted'), deps);
+    const body = planEvent({ items: { data: [labelled] } }, 'customer.subscription.deleted');
+    inStripe = { ...inStripe, status: 'canceled' };
+    await send(body, deps);
     expect(syncModulesToPlan).not.toHaveBeenCalled();
   });
 
@@ -392,5 +415,80 @@ describe('a paid subscription switches the plan on (#1237)', () => {
     await send(planEvent({ items, metadata: { tenantId: 't', tenantSlug: 'acme' } }), deps);
     expect(syncModulesToPlan).not.toHaveBeenCalled();
     expect(deps.logger.error).not.toHaveBeenCalled();
+  });
+
+  describe('follows Stripe, not the event', () => {
+    let h: ReturnType<typeof makeDeps>;
+    const send = (body: string, deps = h.deps) =>
+      processStripeWebhook(body, { 'stripe-signature': stripeSignature(body) }, deps);
+    beforeEach(() => {
+      h = makeDeps();
+      vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter');
+      vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro');
+    });
+    afterEach(() => vi.unstubAllEnvs());
+    const priced = (id: string) => ({ items: { data: [{ price: { id } }] } });
+    const own = { metadata: { tenantId: 'tenant_1' } };
+
+    it('a late event of the old plan leaves the new one on', async () => {
+      const late = subscriptionEvent({ ...own, ...priced('price_starter') });
+      inStripe = { ...inStripe, priceId: 'price_pro' };
+      expect((await send(late)).statusCode).toBe(200);
+      expect(h.syncModulesToPlan.mock.calls).toEqual([['tenant_1', 'PROFESSIONAL']]);
+    });
+
+    it('a late event of a plan cancelled since switches nothing on', async () => {
+      const late = subscriptionEvent({ ...own, ...priced('price_pro') });
+      inStripe = { ...inStripe, status: 'canceled' };
+      await send(late);
+      expect(h.syncModulesToPlan).not.toHaveBeenCalled();
+      expect(h.upsertFromWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'CANCELED' })
+      );
+    });
+
+    it('follows a change that lands while it stores the state', async () => {
+      const body = subscriptionEvent({ ...own, ...priced('price_starter') });
+      const before = inStripe;
+      const after = { ...before, priceId: 'price_pro' };
+      const currentSubscription = vi.fn().mockResolvedValueOnce(before).mockResolvedValue(after);
+      await send(body, { ...h.deps, currentSubscription });
+      expect(h.syncModulesToPlan).toHaveBeenLastCalledWith('tenant_1', 'PROFESSIONAL');
+    });
+
+    it('a first payment that expired is not a customer who left', async () => {
+      const onSubscriptionEnded = vi.fn();
+      const body = subscriptionEvent({ ...own, status: 'incomplete_expired' }).replace(
+        'customer.subscription.updated',
+        'customer.subscription.deleted'
+      );
+      await send(body, { ...h.deps, onSubscriptionEnded });
+      expect(onSubscriptionEnded).not.toHaveBeenCalled();
+      expect(h.upsertFromWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'INCOMPLETE_EXPIRED' })
+      );
+    });
+
+    it('accepts an event of a workspace that is gone, so Stripe stops sending it', async () => {
+      const body = subscriptionEvent({ ...own, ...priced('price_pro') });
+      const onSubscriptionEnded = vi.fn().mockRejectedValue(new Error('no such workspace'));
+      const workspaceExists = async () => false;
+      const result = await send(body, { ...h.deps, workspaceExists, onSubscriptionEnded });
+      expect(result.statusCode).toBe(200);
+      expect(h.syncModulesToPlan).not.toHaveBeenCalled();
+      expect(h.upsertFromWebhook).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Stripe cannot be asked', { currentSubscription: vi.fn().mockRejectedValue(new Error()) }],
+      ['this Stripe account does not know it', { currentSubscription: async () => null }],
+      ['the plan cannot be switched on', { moduleAccess: null }],
+    ])('asks Stripe to send it again when %s, and the resend works', async (_case, broken) => {
+      const body = subscriptionEvent({ ...own, ...priced('price_pro') });
+      expect((await send(body, { ...h.deps, ...broken } as any)).statusCode).toBe(500);
+      expect(h.syncModulesToPlan).not.toHaveBeenCalled();
+      expect((await send(body)).statusCode).toBe(200);
+      expect(h.syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
+    });
   });
 });

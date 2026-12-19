@@ -9,15 +9,21 @@ import {
   StripeCardError,
   StripeRateLimitError,
   StripeInvalidRequestError,
+  StripeConnectionError,
 } from './errors';
 
 const API_BASE_URL = 'https://api.stripe.com/v1';
+
+/** No answer by then counts as a lost connection. Checkout adds these up: see one-subscription.ts. */
+export const STRIPE_TIMEOUT_MS = 20_000;
 
 export async function makeRequest(
   config: StripeConfig,
   method: string,
   endpoint: string,
-  body?: URLSearchParams
+  body?: URLSearchParams,
+  /** Stripe does the work once per key, however often the request is sent. */
+  idempotencyKey?: string
 ): Promise<Result<Record<string, unknown>, DomainError>> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${config.secretKey}`,
@@ -28,10 +34,13 @@ export async function makeRequest(
     headers['Stripe-Version'] = config.apiVersion;
   }
 
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     method,
     headers,
     body: body?.toString(),
+    signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -50,6 +59,10 @@ async function handleErrorResponse(
   };
   const error = data.error ?? {};
 
+  // Stripe failed, or still works on the same key: the request may have gone through.
+  if (response.status >= 500 || response.status === 409) {
+    return Result.fail(new StripeConnectionError(error.message ?? 'Stripe failed'));
+  }
   switch (response.status) {
     case 401:
       return Result.fail(new StripeAuthenticationError(error.message ?? 'Invalid API key'));
@@ -60,6 +73,8 @@ async function handleErrorResponse(
     case 402:
       return Result.fail(new StripeCardError(error.message ?? 'Card declined', error.decline_code));
     default:
-      return Result.fail(new StripeInvalidRequestError(error.message ?? 'Request failed'));
+      return Result.fail(
+        new StripeInvalidRequestError(error.message ?? 'Request failed', error.code)
+      );
   }
 }

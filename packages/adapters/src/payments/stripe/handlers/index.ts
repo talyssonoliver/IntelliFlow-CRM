@@ -29,6 +29,7 @@ export {
   getInvoice,
   listInvoices,
   payInvoice,
+  voidInvoice,
   retrieveUpcomingInvoice,
   createInvoiceItem,
   createInvoice,

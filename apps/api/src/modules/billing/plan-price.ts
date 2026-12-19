@@ -9,6 +9,7 @@
 
 import { TRPCError } from '@trpc/server';
 import { PLAN_TIERS, type PlanTier } from '@intelliflow/domain';
+import { PLAN_NOT_SOLD_MESSAGE } from '@intelliflow/validators';
 
 /**
  * Map (planId, billingCycle) to the real Stripe price ID from environment
@@ -57,7 +58,7 @@ export function sellablePriceId(planId: string, billingCycle: 'monthly' | 'annua
   if (planTierForPriceId(priceId) !== planId.toUpperCase()) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
-      message: 'This plan cannot be bought right now. Your card was not charged.',
+      message: PLAN_NOT_SOLD_MESSAGE,
     });
   }
   return priceId;

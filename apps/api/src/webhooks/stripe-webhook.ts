@@ -84,7 +84,19 @@ interface ModuleAccessLike {
   syncModulesToPlan(tenantId: string, planTier: string): Promise<string[]>;
 }
 
+/** A subscription as Stripe has it at this moment. */
+export interface CurrentSubscription {
+  customerId: string;
+  status: string;
+  priceId: string;
+  currentPeriodEnd: Date;
+  cancelAtPeriodEnd: boolean;
+}
+
 export interface StripeWebhookDeps {
+  /** Asks Stripe. Null: this account has no such subscription. Throws when Stripe can't be asked. */
+  currentSubscription(subscriptionId: string): Promise<CurrentSubscription | null>;
+  workspaceExists(tenantId: string): Promise<boolean>;
   subscriptionRepository: StripeSubscriptionRepository;
   portalSync?: PortalSyncClient | null;
   /** Optional: sync TenantModules on a plan change (parity with the legacy handler). */
@@ -142,6 +154,8 @@ export function buildStripeWebhookHandler(deps: StripeWebhookDeps): WebhookHandl
     logger,
   });
 
+  const storeOnly = createSubscriptionSyncHandler({ repo: deps.subscriptionRepository, logger });
+
   handler.getRouter().onAll(async (event) => {
     // IFC-314 step 8: a paid setup-fee invoice → mark its instalment PAID.
     if (INVOICE_EVENTS.includes(event.type)) {
@@ -158,37 +172,111 @@ export function buildStripeWebhookHandler(deps: StripeWebhookDeps): WebhookHandl
       return;
     }
 
-    const mapped: SubscriptionWebhookEvent = {
-      type: event.type,
-      subscriptionId: obj.id,
-      customerId: obj.customer,
-      status: obj.status ?? 'active',
-      currentPeriodEnd: obj.current_period_end ?? null,
-      cancelAtPeriodEnd: obj.cancel_at_period_end ?? false,
-      tenantId: obj.metadata?.tenantId,
-      tenantSlug: obj.metadata?.tenantSlug,
-    };
-    await syncSubscription(mapped);
-
-    // A paid subscription gives the workspace its plan. A failure is thrown, so the webhook answers
-    // 5xx and Stripe sends it again: otherwise the customer has paid and stays on the trial (#1237).
-    if (!mapped.tenantId || !grantsPlan(mapped.type, mapped.status)) return;
-    const planTier = planTierOfPaidPrice(obj.items?.data?.[0]?.price);
-    if (planTier) {
-      await deps.moduleAccess?.syncModulesToPlan(mapped.tenantId, planTier);
-    } else if (!mapped.tenantSlug) {
-      // With a slug it is a client portal's subscription, which has no plan of ours.
-      logger.error(
-        { tenantId: mapped.tenantId, subscriptionId: mapped.subscriptionId },
-        '[stripe-webhook] a paid subscription has a price that belongs to no plan'
-      );
-    }
+    await followSubscription(deps, event.type, obj, { syncSubscription, storeOnly }, logger);
   });
 
   return handler;
 }
 
 type Logger = NonNullable<StripeWebhookDeps['logger']>;
+type Sync = ReturnType<typeof createSubscriptionSyncHandler>;
+
+/** A subscription that keeps changing is followed this often before Stripe is asked to resend. */
+const FOLLOW_AT_MOST = 4;
+
+/**
+ * Stores a subscription as it is in Stripe NOW, and gives a paid one its plan. Events arrive late,
+ * twice or out of order, so the state inside one is only a hint that something changed: following it
+ * could put a workspace back on an old plan. The state is read again after it is stored, so that
+ * of two events handled at once the last to finish has stored the newest.
+ *
+ * A failure is thrown, so the webhook answers 5xx and Stripe sends the event again: otherwise the
+ * customer has paid and stays on the trial (#1237).
+ */
+async function followSubscription(
+  deps: StripeWebhookDeps,
+  eventType: string,
+  obj: StripeSubscriptionObject,
+  { syncSubscription, storeOnly }: { syncSubscription: Sync; storeOnly: Sync },
+  logger: Logger
+): Promise<void> {
+  const tenantId = obj.metadata?.tenantId;
+  const asSent: SubscriptionWebhookEvent = {
+    type: eventType,
+    subscriptionId: obj.id,
+    customerId: obj.customer,
+    status: obj.status ?? 'active',
+    currentPeriodEnd: obj.current_period_end ?? null,
+    cancelAtPeriodEnd: obj.cancel_at_period_end ?? false,
+    tenantId,
+    tenantSlug: obj.metadata?.tenantSlug,
+  };
+  if (!tenantId || !(await deps.workspaceExists(tenantId))) {
+    // Deleted, or another system's on the same Stripe account. Sending it again changes nothing.
+    if (tenantId) {
+      logger.error({ tenantId, subscriptionId: obj.id }, '[stripe-webhook] no such workspace');
+    }
+    await storeOnly(asSent);
+    return;
+  }
+
+  let now = await subscriptionNow(deps, obj.id);
+  for (let round = 0; round < FOLLOW_AT_MOST; round++) {
+    await syncSubscription({
+      ...asSent,
+      // The status says whether it ended. A first payment that expired is not a customer who left.
+      type: 'customer.subscription.updated',
+      customerId: now.customerId,
+      status: now.status,
+      currentPeriodEnd: Math.floor(now.currentPeriodEnd.getTime() / 1000),
+      cancelAtPeriodEnd: now.cancelAtPeriodEnd,
+    });
+    if (grantsPlan('customer.subscription.updated', now.status))
+      await switchPlanOn(deps, obj, now, logger);
+    const after = await subscriptionNow(deps, obj.id);
+    if (sameState(now, after)) return;
+    now = after;
+  }
+  throw new Error('the subscription keeps changing');
+}
+
+async function subscriptionNow(deps: StripeWebhookDeps, id: string): Promise<CurrentSubscription> {
+  const subscription = await deps.currentSubscription(id);
+  // Our workspace, but not in the Stripe account we ask: the key is wrong, and someone may have paid.
+  if (!subscription) throw new Error('Stripe does not know this subscription');
+  return subscription;
+}
+
+function sameState(a: CurrentSubscription, b: CurrentSubscription): boolean {
+  return (
+    a.status === b.status &&
+    a.priceId === b.priceId &&
+    a.cancelAtPeriodEnd === b.cancelAtPeriodEnd &&
+    a.currentPeriodEnd.getTime() === b.currentPeriodEnd.getTime()
+  );
+}
+
+async function switchPlanOn(
+  deps: StripeWebhookDeps,
+  obj: StripeSubscriptionObject,
+  now: CurrentSubscription,
+  logger: Logger
+): Promise<void> {
+  const { tenantId, tenantSlug } = obj.metadata ?? {};
+  const sent = obj.items?.data?.[0]?.price;
+  // The event's price says more than the id, when it is still the one being paid.
+  const planTier = planTierOfPaidPrice(sent?.id === now.priceId ? sent : { id: now.priceId });
+  if (planTier) {
+    if (!deps.moduleAccess) throw new Error('no module service to switch the plan on');
+    await deps.moduleAccess.syncModulesToPlan(tenantId!, planTier);
+  } else if (!tenantSlug) {
+    // With a slug it is a client portal's subscription, which has no plan of ours.
+    logger.error(
+      { tenantId, subscriptionId: obj.id },
+      '[stripe-webhook] a paid subscription has a price that belongs to no plan'
+    );
+  }
+}
 
 /**
  * Handle an `invoice.paid` event: mark the matching setup-fee instalment paid

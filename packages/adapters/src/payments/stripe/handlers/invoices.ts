@@ -75,6 +75,23 @@ export async function retrieveUpcomingInvoice(
   }
 }
 
+/** A void invoice can never be paid. Stripe refuses when it has been paid already. */
+export async function voidInvoice(
+  config: StripeConfig,
+  invoiceId: string
+): Promise<Result<StripeInvoice, DomainError>> {
+  try {
+    const response = await makeRequest(config, 'POST', `/invoices/${invoiceId}/void`);
+    if (response.isFailure) return Result.fail(response.error);
+
+    return Result.ok(mapToInvoice(response.value));
+  } catch (error) {
+    return Result.fail(
+      new StripeConnectionError(error instanceof Error ? error.message : 'Unknown error')
+    );
+  }
+}
+
 export async function payInvoice(
   config: StripeConfig,
   invoiceId: string

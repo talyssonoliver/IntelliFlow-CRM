@@ -119,6 +119,14 @@ function approvalSecret(latestInvoice: unknown): string | undefined {
   return status === 'requires_action' && typeof secret === 'string' ? secret : undefined;
 }
 
+function latestInvoiceOf(latestInvoice: unknown): StripeSubscription['latestInvoice'] {
+  if (typeof latestInvoice !== 'object' || latestInvoice === null) return undefined;
+  const { id, status, payment_intent: intent } = latestInvoice as Record<string, unknown>;
+  if (typeof id !== 'string' || typeof status !== 'string') return undefined;
+  const payment = (intent as { status?: unknown } | null | undefined)?.status;
+  return { id, status, paymentStatus: typeof payment === 'string' ? payment : undefined };
+}
+
 export function mapToSubscription(data: Record<string, unknown>): StripeSubscription {
   const items = data.items as Record<string, unknown> | undefined;
   const itemsData = (items?.data as Array<Record<string, unknown>>) ?? [];
@@ -142,6 +150,7 @@ export function mapToSubscription(data: Record<string, unknown>): StripeSubscrip
     trialEnd: data.trial_end ? new Date(Number(data.trial_end) * 1000) : undefined,
     metadata: data.metadata as Record<string, string> | undefined,
     latestInvoicePaymentIntentClientSecret: approvalSecret(data.latest_invoice),
+    latestInvoice: latestInvoiceOf(data.latest_invoice),
   };
 }
 

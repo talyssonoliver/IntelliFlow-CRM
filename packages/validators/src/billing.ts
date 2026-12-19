@@ -415,11 +415,17 @@ export const CARD_NOT_CHARGED_MESSAGE =
 
 /** Shown when the workspace cannot start a second plan (#1697). None of them charged the card. */
 export const ALREADY_SUBSCRIBED_MESSAGE =
-  'This workspace already has a plan. Your card was not charged. Change the plan in Billing.';
+  'This workspace already has a plan, so nothing was charged now. The person who bought it can change it in Billing.';
 export const CHECKOUT_RUNNING_MESSAGE =
   'Another payment for this workspace is going through. Your card was not charged. Wait a minute, then check Billing.';
-export const APPROVAL_PENDING_MESSAGE =
-  'A payment for this workspace is waiting for bank approval. Your card was not charged. Finish that payment, or try again tomorrow.';
+export const CHECKOUT_BUSY_MESSAGE =
+  'Payments are busy right now. Your card was not charged. Try again in a minute.';
+export const PLAN_NOT_SOLD_MESSAGE =
+  'This plan cannot be bought right now. Your card was not charged.';
+
+/** Stripe did not say whether the payment went through, so paying again could charge twice. */
+export const PAYMENT_UNCONFIRMED_MESSAGE =
+  'We could not confirm your payment. Do not pay again yet: check Billing in a few minutes.';
 
 /** The messages checkout shows as they are: each says what happened and what to do. */
 export const CHECKOUT_REFUSALS: readonly string[] = [
@@ -427,7 +433,9 @@ export const CHECKOUT_REFUSALS: readonly string[] = [
   CARD_NOT_CHARGED_MESSAGE,
   ALREADY_SUBSCRIBED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
-  APPROVAL_PENDING_MESSAGE,
+  CHECKOUT_BUSY_MESSAGE,
+  PLAN_NOT_SOLD_MESSAGE,
+  PAYMENT_UNCONFIRMED_MESSAGE,
 ];
 
 export const createCheckoutInputSchema = z.object({
