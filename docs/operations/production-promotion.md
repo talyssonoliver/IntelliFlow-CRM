@@ -76,12 +76,12 @@ GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=talyssonoliver/IntelliFlow-CRM \
    - opens a ledger entry;
    - points each `:latest` at the built digest (crane copies the manifest, so
      the digest is identical) and fails unless `:latest` then resolves to it;
-   - runs `railway redeploy --service api --from-source`, which pulls the image
-     the tag now points at (plain `redeploy` restarts the previous deployment's
-     pinned digest). The `RAILWAY_TOKEN` secret is an account token, so the step
-     passes it as `RAILWAY_API_TOKEN` and names the project
-     (`vars.RAILWAY_PROJECT_ID`) and environment;
-   - waits until the API's own `/api/health/live` uptime shows a restart;
+   - runs `scripts/ops/railway-deploy-image.mjs` for each service in `redeploy`
+     (default `combined-worker api`). It pins the service to the same
+     `sha-<SHA>` image, deploys it, and fails unless the digest that is running
+     is the one resolved above. The services are pinned, so moving `:latest` and
+     restarting is not enough: on 2026-12-14 and 2026-12-19 that went green
+     while the previous build came back;
    - closes the ledger entry as success or failure.
 
 Only one promotion runs at a time (`concurrency: promote-production`).
@@ -101,7 +101,7 @@ gh api "repos/talyssonoliver/IntelliFlow-CRM/deployments?environment=railway-pro
 
 **Normal case.** Promote the previous SHA from the ledger. It passed the gates
 when it was promoted, its `sha-<SHA>` images still exist, and nothing is
-rebuilt. The redeploy step restarts the API on the old digest.
+rebuilt. The deploy step pins the services back to the old image and checks it.
 
 **When the previous image never passed the gates** (anything that reached
 production before 2026-10-05 through auto-update), the workflow refuses it by
