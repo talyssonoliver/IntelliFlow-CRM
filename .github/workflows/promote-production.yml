@@ -12,8 +12,8 @@ name: Promote to Production
 #      byte-for-byte (crane copies the manifest), and fails unless `:latest`
 #      then resolves to the same digest.
 #   4. Deploy: scripts/ops/railway-deploy-image.mjs pins each listed service to
-#      the same sha-<SHA> image, deploys it, and fails unless the digest that is
-#      running equals the digest from step 2.
+#      the digest from step 2, deploys it, and fails unless those digests are the
+#      ones running at the end. Its --check runs first, before any tag moves.
 #   5. Ledger: a GitHub deployment in environment `railway-production`, with
 #      ref = the promoted SHA and payload = digests, previous digests, reason,
 #      actor and run. `gh api repos/{owner}/{repo}/deployments?environment=railway-production`
@@ -49,8 +49,8 @@ on:
         default: 'api ai-worker events-worker ingestion-worker combined-worker'
         type: string
       redeploy:
-        description: 'Railway services to deploy, in order (space-separated; empty = none)'
-        required: false
+        description: 'Railway services to deploy, in order (space-separated, at least one)'
+        required: true
         default: 'combined-worker api'
         type: string
 
@@ -126,6 +126,18 @@ jobs:
           done
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
 
+      - name: Check Railway before anything changes
+        env:
+          # An account/workspace token (Terraform's Railway provider needs that kind), not scoped
+          # to a project, so the project is named. The script uses the production environment.
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          PLAN: ${{ steps.resolve.outputs.plan }}
+        run: |
+          set -euo pipefail
+          node scripts/ops/railway-deploy-image.mjs --services="$REDEPLOY" --check \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Dry run stops here
         if: inputs.dry_run
         run: |
@@ -171,18 +183,16 @@ jobs:
           done
 
       - name: Deploy the image on Railway and prove it is running
-        if: ${{ !inputs.dry_run && inputs.redeploy != '' }}
+        if: ${{ !inputs.dry_run }}
         env:
-          # An account/workspace token (Terraform's Railway provider needs that kind), not scoped
-          # to a project, so the project is named. The script uses the production environment.
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
           PLAN: ${{ steps.resolve.outputs.plan }}
         run: |
           set -euo pipefail
-          # The services are pinned to a sha image, so moving :latest and restarting would bring
-          # the previous build back. The script moves the pin, deploys, and fails unless the
-          # running digest is the one resolved above.
+          # The services are pinned to one image, so moving :latest and restarting would bring the
+          # previous build back. The script moves the pin, deploys, and fails unless the digests
+          # resolved above are the ones running at the end.
           node scripts/ops/railway-deploy-image.mjs --services="$REDEPLOY" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
