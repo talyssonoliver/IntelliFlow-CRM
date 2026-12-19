@@ -1,0 +1,157 @@
+/**
+ * Checkout takes the payment and switches the plan on (#1237).
+ *
+ * The real Stripe adapter runs here against a fake Stripe at the network edge, because the fault
+ * was between the two: the router passed the card and the adapter dropped it.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { billingRouter, clearBillingCache } from '../billing.router';
+import type { UserSession } from '../../../context';
+
+type Form = Record<string, string>;
+interface Call {
+  path: string;
+  form: Form;
+}
+
+/** A Stripe that charges a new subscription only when the customer has a default card, as it does. */
+function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
+  const calls: Call[] = [];
+  let defaultCard: string | undefined;
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const fetchMock = vi.fn(async (url: string, init: { body?: string }) => {
+    const path = new URL(url).pathname.replace('/v1', '');
+    const form = Object.fromEntries(new URLSearchParams(init.body ?? '')) as Form;
+    calls.push({ path, form });
+    if (path.startsWith('/payment_methods/')) return reply({ id: 'pm_card', type: 'card' });
+    if (path === '/customers/cus_1') {
+      defaultCard = form['invoice_settings[default_payment_method]'] ?? defaultCard;
+      return reply({ id: 'cus_1' });
+    }
+    if (path === '/subscriptions') {
+      const card = form.default_payment_method ?? defaultCard;
+      if (!card) {
+        return reply({ error: { message: 'This customer has no attached payment source' } }, 400);
+      }
+      const intent = {
+        paid: { status: 'succeeded', client_secret: 'pi_1_s' },
+        declined: { status: 'requires_payment_method', client_secret: 'pi_1_s' },
+        'bank-approval': { status: 'requires_action', client_secret: 'pi_1_s' },
+      }[outcome];
+      const expanded = Object.values(form).includes('latest_invoice.payment_intent');
+      return reply({
+        id: 'sub_1',
+        customer: 'cus_1',
+        status: outcome === 'paid' ? 'active' : 'incomplete',
+        items: { data: [{ id: 'si_1', quantity: 1, price: { id: form['items[0][price]'] } }] },
+        current_period_end: 1_800_000_000,
+        latest_invoice: expanded ? { id: 'in_1', payment_intent: intent } : 'in_1',
+      });
+    }
+    return reply({ error: { message: `unexpected ${path}` } }, 404);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return calls;
+}
+
+const syncModulesToPlan = vi.fn();
+const caller = () =>
+  billingRouter.createCaller({
+    user: {
+      userId: 'user_1',
+      email: 'owner@example.invalid',
+      name: 'Owner',
+      role: 'ADMIN',
+      tenantId: 'tenant_1',
+      stripeCustomerId: 'cus_1',
+      emailVerified: true,
+    } as UserSession,
+    container: { get: () => ({ syncModulesToPlan }) },
+    prisma: { user: { update: vi.fn() } },
+  } as never);
+const checkout = (planId = 'professional') =>
+  caller().createCheckoutSubscription({
+    planId,
+    billingCycle: 'monthly',
+    paymentMethodId: 'pm_card',
+  });
+const created = (calls: Call[]) => calls.filter((call) => call.path === '/subscriptions');
+
+describe('createCheckoutSubscription takes the payment (#1237)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearBillingCache();
+    syncModulesToPlan.mockResolvedValue([]);
+    // Never reaches Stripe: the network is faked above.
+    vi.stubEnv('STRIPE_SECRET_KEY', 'x'.repeat(16));
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro');
+    vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter');
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('makes the entered card the one Stripe charges, before the subscription exists', async () => {
+    const calls = fakeStripe();
+    const result = await checkout();
+    expect(result).toMatchObject({ subscriptionId: 'sub_1', status: 'active' });
+    expect(calls.map((call) => call.path)).toEqual([
+      '/payment_methods/pm_card/attach',
+      '/customers/cus_1',
+      '/subscriptions',
+    ]);
+    expect(calls[1].form['invoice_settings[default_payment_method]']).toBe('pm_card');
+  });
+
+  it('switches the plan on as soon as the payment went through', async () => {
+    fakeStripe();
+    await checkout();
+    expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
+  });
+
+  it('still reports the payment when switching the plan on fails: the webhook retries it', async () => {
+    fakeStripe();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    syncModulesToPlan.mockRejectedValue(new Error('db down'));
+    await expect(checkout()).resolves.toMatchObject({ status: 'active' });
+  });
+
+  it('hands over the secret when the bank asks for approval, and keeps the plan off', async () => {
+    fakeStripe('bank-approval');
+    await expect(checkout()).resolves.toMatchObject({
+      status: 'incomplete',
+      clientSecret: 'pi_1_s',
+    });
+    expect(syncModulesToPlan).not.toHaveBeenCalled();
+  });
+
+  it('says the card was not charged when the payment is declined, never success', async () => {
+    fakeStripe('declined');
+    await expect(checkout()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('was not charged'),
+    });
+    expect(syncModulesToPlan).not.toHaveBeenCalled();
+  });
+
+  it('refuses before touching the card when a price would not lead back to its plan', async () => {
+    // Two plans share a price: a paid subscription could not say which one was bought.
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_starter');
+    const calls = fakeStripe();
+    await expect(checkout()).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(calls).toEqual([]);
+  });
+
+  it('creates nothing when the card cannot be made the default', async () => {
+    const calls = fakeStripe();
+    const real = globalThis.fetch as unknown as (url: string, init: object) => Promise<Response>;
+    vi.stubGlobal('fetch', async (url: string, init: object) =>
+      url.endsWith('/customers/cus_1')
+        ? new Response(JSON.stringify({ error: { message: 'no such customer' } }), { status: 400 })
+        : real(url, init)
+    );
+    await expect(checkout()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(created(calls)).toEqual([]);
+  });
+});

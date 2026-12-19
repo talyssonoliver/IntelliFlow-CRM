@@ -1221,6 +1221,11 @@ describe('billingRouter', () => {
     });
 
     it('creates new customer when user has no stripeCustomerId', async () => {
+      mockStripeAdapterMethods.updateCustomer.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: mockCustomer,
+      });
       const newCustomer = {
         ...mockCustomer,
         id: 'cus_new_123',
@@ -1385,6 +1390,11 @@ describe('billingRouter', () => {
     });
 
     it('creates subscription with existing customer', async () => {
+      mockStripeAdapterMethods.updateCustomer.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: mockCustomer,
+      });
       // Stub the real env var so resolvePriceId succeeds
       vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_real_professional_monthly');
 
@@ -1442,6 +1452,11 @@ describe('billingRouter', () => {
     });
 
     it('creates new customer when user has no stripeCustomerId', async () => {
+      mockStripeAdapterMethods.updateCustomer.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: mockCustomer,
+      });
       // Stub the real env var so resolvePriceId succeeds
       vi.stubEnv('STRIPE_PRICE_ENTERPRISE_ANNUAL', 'price_real_enterprise_annual');
 
@@ -1519,6 +1534,7 @@ describe('billingRouter', () => {
     });
 
     it('throws error when customer creation fails', async () => {
+      vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_real_professional_monthly');
       mockStripeAdapterMethods.createCustomer.mockResolvedValue({
         isSuccess: false,
         isFailure: true,
@@ -1548,7 +1564,7 @@ describe('billingRouter', () => {
 
       await expect(
         caller.createCheckoutSubscription({
-          planId: 'plan_pro',
+          planId: 'professional',
           billingCycle: 'monthly',
           paymentMethodId: 'pm_123',
         })
@@ -1556,6 +1572,7 @@ describe('billingRouter', () => {
     });
 
     it('throws error when attaching payment method fails', async () => {
+      vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_real_professional_monthly');
       mockStripeAdapterMethods.attachPaymentMethod.mockResolvedValue({
         isSuccess: false,
         isFailure: true,
@@ -1581,7 +1598,7 @@ describe('billingRouter', () => {
 
       await expect(
         caller.createCheckoutSubscription({
-          planId: 'plan_pro',
+          planId: 'professional',
           billingCycle: 'monthly',
           paymentMethodId: 'pm_invalid',
         })

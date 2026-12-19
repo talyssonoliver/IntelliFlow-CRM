@@ -20,6 +20,7 @@ const stripe = {
   listSubscriptions: vi.fn(),
   updateSubscription: vi.fn(),
   attachPaymentMethod: vi.fn(),
+  updateCustomer: vi.fn(),
   createSubscription: vi.fn(),
   findActivePromotionCode: vi.fn(),
   getPriceProductId: vi.fn(),
@@ -29,6 +30,7 @@ class MockStripeAdapter {
   listSubscriptions = stripe.listSubscriptions;
   updateSubscription = stripe.updateSubscription;
   attachPaymentMethod = stripe.attachPaymentMethod;
+  updateCustomer = stripe.updateCustomer;
   createSubscription = stripe.createSubscription;
   findActivePromotionCode = stripe.findActivePromotionCode;
   getPriceProductId = stripe.getPriceProductId;
@@ -192,6 +194,7 @@ describe('createCheckoutSubscription — Stripe refuses the code (#1239)', () =>
     process.env.STRIPE_SECRET_KEY = 'x'.repeat(16);
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro_monthly');
     stripe.attachPaymentMethod.mockResolvedValue(ok({ id: 'pm_1' }));
+    stripe.updateCustomer.mockResolvedValue(ok({ id: 'cus_1' }));
     stripe.findActivePromotionCode.mockResolvedValue(
       ok({ id: 'promo_1', customerId: null, productIds: null })
     );

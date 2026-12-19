@@ -42,8 +42,8 @@ const elementChangeHandlers = vi.hoisted(() => ({
 // Module mocks
 // ============================================
 
-vi.mock('@stripe/react-stripe-js', () => {
-  const React = require('react');
+vi.mock('@stripe/react-stripe-js', async () => {
+  const React = await import('react');
   return {
     CardNumberElement: (props: any) => {
       // Capture onChange handler
@@ -451,6 +451,21 @@ describe('CheckoutForm - Supplementary', () => {
   });
 
   describe('Form Submission - Error Handling', () => {
+    it('says the card was not charged, and never reports success, when it was refused', async () => {
+      const refused = 'Your card was not charged. Check its details or try another card.';
+      mockMutateAsync.mockRejectedValue(new Error(refused));
+      const onSuccess = vi.fn();
+      const user = userEvent.setup();
+
+      render(<CheckoutForm {...defaultProps} onSuccess={onSuccess} />);
+
+      await user.type(screen.getByLabelText(/cardholder name/i), 'John Doe');
+      await user.click(screen.getByRole('button', { name: /subscribe/i }));
+
+      expect(await screen.findByText(refused)).toBeInTheDocument();
+      expect(onSuccess).not.toHaveBeenCalled();
+    });
+
     it('shows error when createPaymentMethod fails', async () => {
       mockCreatePaymentMethod.mockResolvedValue({
         error: { code: 'card_declined', decline_code: 'insufficient_funds' },

@@ -37,6 +37,7 @@ import {
   PAYMENT_ISSUE_SUBSCRIPTION_STATUSES,
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
   promotionCodeSchema,
+  CARD_NOT_CHARGED_MESSAGE,
   INVALID_PROMOTION_CODE_MESSAGE,
 } from '@intelliflow/validators';
 import { callStripeAPI } from '../../shared/external-service-wrapper';
@@ -48,9 +49,15 @@ import {
 } from './subscription-sync';
 import { buildReceiptEmail } from './receipt-email';
 import { resolvePlanState } from './plan-state';
+import {
+  grantsPlan,
+  planTierForPriceId,
+  planTierOfPaidPrice,
+  resolvePriceId,
+  sellablePriceId,
+} from './plan-price';
 import type { QuotaService } from '@intelliflow/application';
 import {
-  PLAN_TIERS,
   type PlanTier,
   getQuotaLimitsForPlan,
   SubscriptionCanceledEvent,
@@ -138,43 +145,7 @@ async function resolveStripePlanKey(customerId: string, planKeys: string[]): Pro
 // Price ID Resolution (incident 2026-06-16 onboarding redesign)
 // ============================================
 
-/**
- * Map (planId, billingCycle) to the real Stripe price ID from environment
- * variables. Throws clearly if the required env var is missing so a mis-config
- * surfaces at request time rather than silently passing a synthetic ID to Stripe.
- *
- * planId  must be one of: starter | professional | enterprise | custom (case-insensitive)
- * billingCycle must be: monthly | annual
- *
- * Env var pattern: STRIPE_PRICE_<TIER>_<CYCLE> e.g. STRIPE_PRICE_STARTER_MONTHLY
- */
-export function resolvePriceId(planId: string, billingCycle: 'monthly' | 'annual'): string {
-  const tier = planId.toUpperCase();
-  const cycle = billingCycle.toUpperCase();
-  const envKey = `STRIPE_PRICE_${tier}_${cycle}`;
-  const priceId = process.env[envKey];
-  if (!priceId) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: `Stripe price not configured. Missing environment variable: ${envKey}`,
-    });
-  }
-  return priceId;
-}
-
-/**
- * Reverse of resolvePriceId: the plan tier a configured Stripe price ID belongs to, or
- * undefined when the price is not one of the STRIPE_PRICE_<TIER>_<CYCLE> env prices.
- */
-export function planTierForPriceId(priceId: string): PlanTier | undefined {
-  for (const tier of PLAN_TIERS) {
-    for (const cycle of ['MONTHLY', 'ANNUAL']) {
-      const configured = process.env[`STRIPE_PRICE_${tier}_${cycle}`];
-      if (configured && configured === priceId) return tier;
-    }
-  }
-  return undefined;
-}
+export { resolvePriceId, planTierForPriceId };
 
 // ============================================
 // Local Type Definitions (from StripeAdapter)
@@ -342,7 +313,6 @@ interface IStripeAdapter {
   createSubscription(params: {
     customerId: string;
     priceId: string;
-    paymentMethodId: string;
     promotionCodeId?: string;
     metadata?: Record<string, string>;
   }): Promise<StripeResult<StripeSubscription>>;
@@ -420,6 +390,32 @@ function planChangePriceId(input: {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That price is not one of the plans.' });
   }
   return input.priceId;
+}
+
+/**
+ * Give the workspace the plan this price belongs to: its modules and Tenant.plan. The payment has
+ * already gone through, so a failure is logged, never thrown; the subscription webhook does the
+ * same and Stripe repeats it until it works.
+ */
+async function switchPlanOn(
+  ctx: { container?: { get<T>(name: string): T } },
+  tenantId: string | undefined,
+  priceId: string
+): Promise<void> {
+  if (!tenantId) return;
+  try {
+    const moduleAccess =
+      ctx.container?.get<import('@intelliflow/application').ModuleAccessPort>('moduleAccess');
+    if (!moduleAccess) return;
+    const plan = planTierForPriceId(priceId);
+    if (plan) {
+      await moduleAccess.syncModulesToPlan(tenantId, plan);
+    } else {
+      console.warn(`[Billing] Price ${priceId} is not a configured plan price`);
+    }
+  } catch (err) {
+    console.error('[Billing] Failed to sync modules to the plan:', err);
+  }
 }
 
 /**
@@ -1033,28 +1029,7 @@ export const billingRouter = createTRPCRouter({
       }
 
       // IFC-211: Sync modules after plan change
-      if (user.tenantId && priceId) {
-        try {
-          const moduleAccess =
-            ctx.container?.get<import('@intelliflow/application').ModuleAccessPort>('moduleAccess');
-          if (moduleAccess) {
-            // Sync to the tier the NEW price belongs to (syncModulesToPlan also records it on
-            // Tenant.plan). Re-reading the current plan here would be a no-op sync.
-            const plan = planTierForPriceId(priceId);
-            if (plan) {
-              await moduleAccess.syncModulesToPlan(user.tenantId, plan);
-            } else {
-              console.warn(
-                `[Billing] Price ${priceId} is not a configured plan price; ` +
-                  'Tenant.plan will be synced by the subscription webhook.'
-              );
-            }
-          }
-        } catch (err) {
-          // Module sync failure should not block subscription update
-          console.error('[Billing] Failed to sync modules after plan change:', err);
-        }
-      }
+      if (priceId) await switchPlanOn(ctx, user.tenantId, priceId);
 
       invalidateBillingCache(user.stripeCustomerId);
       return result.value;
@@ -1629,6 +1604,9 @@ export const billingRouter = createTRPCRouter({
         });
       }
 
+      // The server picks the price, and refuses before the card is touched when it can't be sold.
+      const priceId = sellablePriceId(input.planId, input.billingCycle);
+
       // Ensure customer exists
       let customerId = user.stripeCustomerId;
       if (!customerId) {
@@ -1667,8 +1645,14 @@ export const billingRouter = createTRPCRouter({
         });
       }
 
-      // Map planId + billingCycle to the real Stripe price ID (env-sourced)
-      const priceId = resolvePriceId(input.planId, input.billingCycle);
+      // Attaching does not choose the card: Stripe charges the customer's default one (#1237). Set on
+      // the customer, not the subscription, so a card changed later in Billing is charged too.
+      const defaultResult = await stripe.updateCustomer(customerId, {
+        defaultPaymentMethodId: input.paymentMethodId,
+      });
+      if (defaultResult.isFailure) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: defaultResult.error.message });
+      }
 
       // A typed code must be live, usable by this customer and cover this plan's product:
       // otherwise it is refused, rather than the plan being charged at full price.
@@ -1684,7 +1668,6 @@ export const billingRouter = createTRPCRouter({
       const subscriptionResult = await stripe.createSubscription({
         customerId,
         priceId,
-        paymentMethodId: input.paymentMethodId,
         promotionCodeId,
         metadata: {
           userId: user.userId,
@@ -1709,6 +1692,16 @@ export const billingRouter = createTRPCRouter({
 
       invalidateBillingCache(customerId);
 
+      const clientSecret = subscription.latestInvoicePaymentIntentClientSecret ?? null;
+      const paid = subscription.status === 'active' || subscription.status === 'trialing';
+      // Not paid and nothing for the bank to approve: the card was refused. Stripe drops the unpaid
+      // subscription by itself after a day.
+      if (!paid && !clientSecret) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_CHARGED_MESSAGE });
+      }
+      // The webhook switches the plan on too, and is the only one to when the bank approves later.
+      if (paid) await switchPlanOn(ctx, user.tenantId, priceId);
+
       return {
         subscriptionId: subscription.id,
         status: subscription.status as
@@ -1718,7 +1711,7 @@ export const billingRouter = createTRPCRouter({
           | 'canceled'
           | 'trialing'
           | 'unpaid',
-        clientSecret: subscription.latestInvoicePaymentIntentClientSecret ?? null,
+        clientSecret,
         currentPeriodEnd: new Date(subscription.currentPeriodEnd).toISOString(),
       };
     }),
@@ -1862,6 +1855,7 @@ export const billingRouter = createTRPCRouter({
                 data: z.array(
                   z.object({
                     price: z.object({
+                      id: z.string().optional(),
                       metadata: z.record(z.string(), z.string()).optional(),
                     }),
                   })
@@ -1880,10 +1874,7 @@ export const billingRouter = createTRPCRouter({
 
       await syncSubscriptionFromWebhook(ctx, input);
 
-      if (
-        input.type !== 'customer.subscription.updated' &&
-        input.type !== 'customer.subscription.created'
-      ) {
+      if (!grantsPlan(input.type, input.data.object.status ?? 'active')) {
         return { handled: false };
       }
 
@@ -1894,15 +1885,10 @@ export const billingRouter = createTRPCRouter({
         return { handled: false };
       }
 
-      // Extract plan tier from subscription price metadata
-      const priceMetadata = subscription.items?.data?.[0]?.price?.metadata;
-      const planTierRaw = priceMetadata?.planTier?.toUpperCase();
-      const planTier = PLAN_TIERS.includes(planTierRaw as PlanTier)
-        ? (planTierRaw as PlanTier)
-        : undefined;
+      const planTier = planTierOfPaidPrice(subscription.items?.data?.[0]?.price);
 
       if (!planTier) {
-        console.warn('[Billing Webhook] No valid planTier in price metadata');
+        console.warn('[Billing Webhook] The subscription price belongs to no plan');
         return { handled: false };
       }
 

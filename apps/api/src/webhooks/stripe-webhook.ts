@@ -19,6 +19,7 @@ import {
   createSubscriptionSyncHandler,
   type SubscriptionWebhookEvent,
 } from '../modules/billing/subscription-sync';
+import { grantsPlan, planTierOfPaidPrice, type PaidPrice } from '../modules/billing/plan-price';
 import type { StripeSubscriptionRepository, PortalSubscriptionStatus } from '@intelliflow/domain';
 
 const STRIPE_SOURCE = 'stripe';
@@ -115,7 +116,7 @@ interface StripeSubscriptionObject {
   current_period_end?: number;
   cancel_at_period_end?: boolean;
   metadata?: Record<string, string>;
-  items?: { data?: Array<{ price?: { metadata?: Record<string, string> } }> };
+  items?: { data?: Array<{ price?: PaidPrice }> };
 }
 
 /**
@@ -169,14 +170,18 @@ export function buildStripeWebhookHandler(deps: StripeWebhookDeps): WebhookHandl
     };
     await syncSubscription(mapped);
 
-    // Parity with the legacy handler: sync TenantModules on a plan change.
-    const planTier = obj.items?.data?.[0]?.price?.metadata?.planTier?.toUpperCase();
-    if (deps.moduleAccess && mapped.tenantId && planTier) {
-      try {
-        await deps.moduleAccess.syncModulesToPlan(mapped.tenantId, planTier);
-      } catch (err) {
-        logger.error({ err }, '[stripe-webhook] module sync failed (non-fatal)');
-      }
+    // A paid subscription gives the workspace its plan. A failure is thrown, so the webhook answers
+    // 5xx and Stripe sends it again: otherwise the customer has paid and stays on the trial (#1237).
+    if (!mapped.tenantId || !grantsPlan(mapped.type, mapped.status)) return;
+    const planTier = planTierOfPaidPrice(obj.items?.data?.[0]?.price);
+    if (planTier) {
+      await deps.moduleAccess?.syncModulesToPlan(mapped.tenantId, planTier);
+    } else if (!mapped.tenantSlug) {
+      // With a slug it is a client portal's subscription, which has no plan of ours.
+      logger.error(
+        { tenantId: mapped.tenantId, subscriptionId: mapped.subscriptionId },
+        '[stripe-webhook] a paid subscription has a price that belongs to no plan'
+      );
     }
   });
 

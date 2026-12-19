@@ -1,0 +1,94 @@
+/**
+ * Which Stripe price belongs to which plan.
+ *
+ * The configured prices (STRIPE_PRICE_<TIER>_<CYCLE>) are the one record of it, read in both
+ * directions: checkout and plan changes go from plan to price, the webhook goes from the price that
+ * was paid back to the plan. A label on the Stripe price was read before, and ours never had it, so
+ * a customer could pay and stay on the trial (#1237).
+ */
+
+import { TRPCError } from '@trpc/server';
+import { PLAN_TIERS, type PlanTier } from '@intelliflow/domain';
+
+/**
+ * Map (planId, billingCycle) to the real Stripe price ID from environment
+ * variables. Throws clearly if the required env var is missing so a mis-config
+ * surfaces at request time rather than silently passing a synthetic ID to Stripe.
+ *
+ * planId  must be one of: starter | professional | enterprise | custom (case-insensitive)
+ * billingCycle must be: monthly | annual
+ *
+ * Env var pattern: STRIPE_PRICE_<TIER>_<CYCLE> e.g. STRIPE_PRICE_STARTER_MONTHLY
+ */
+export function resolvePriceId(planId: string, billingCycle: 'monthly' | 'annual'): string {
+  const tier = planId.toUpperCase();
+  const cycle = billingCycle.toUpperCase();
+  const envKey = `STRIPE_PRICE_${tier}_${cycle}`;
+  const priceId = process.env[envKey];
+  if (!priceId) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: `Stripe price not configured. Missing environment variable: ${envKey}`,
+    });
+  }
+  return priceId;
+}
+
+/**
+ * Reverse of resolvePriceId: the plan tier a configured Stripe price ID belongs to, or
+ * undefined when the price is not one of the STRIPE_PRICE_<TIER>_<CYCLE> env prices.
+ */
+export function planTierForPriceId(priceId: string): PlanTier | undefined {
+  for (const tier of PLAN_TIERS) {
+    for (const cycle of ['MONTHLY', 'ANNUAL']) {
+      const configured = process.env[`STRIPE_PRICE_${tier}_${cycle}`];
+      if (configured && configured === priceId) return tier;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The price to sell a plan at, refused when paying it would not lead back to that plan (two plans
+ * configured with one price): the customer would pay and get something else, or nothing.
+ */
+export function sellablePriceId(planId: string, billingCycle: 'monthly' | 'annual'): string {
+  const priceId = resolvePriceId(planId, billingCycle);
+  if (planTierForPriceId(priceId) !== planId.toUpperCase()) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'This plan cannot be bought right now. Your card was not charged.',
+    });
+  }
+  return priceId;
+}
+
+/** The parts of a Stripe subscription price the webhook sends. */
+export interface PaidPrice {
+  id?: string;
+  metadata?: Record<string, string>;
+}
+
+/**
+ * The plan a paid price stands for: the configured price, or else a valid `planTier` label on the
+ * price (one made by hand in Stripe).
+ */
+export function planTierOfPaidPrice(price: PaidPrice | undefined): PlanTier | undefined {
+  const label = price?.metadata?.planTier?.toUpperCase();
+  return (
+    (price?.id ? planTierForPriceId(price.id) : undefined) ??
+    PLAN_TIERS.find((tier) => tier === label)
+  );
+}
+
+/**
+ * Whether a subscription event means the plan is in use and may be switched on. An `incomplete`
+ * one was never paid, and one that ended or is overdue must not grant anything.
+ */
+export function grantsPlan(eventType: string, status: string): boolean {
+  return (
+    (eventType === 'customer.subscription.created' ||
+      eventType === 'customer.subscription.updated') &&
+    (status === 'active' || status === 'trialing')
+  );
+}

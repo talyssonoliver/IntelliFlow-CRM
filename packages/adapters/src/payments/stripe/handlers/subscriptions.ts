@@ -21,6 +21,8 @@ export async function createSubscription(
     const body = new URLSearchParams();
     body.append('customer', params.customerId);
     body.append('items[0][price]', params.priceId);
+    // Without it Stripe returns the invoice's id only, and a bank approval is never asked for (#1237).
+    body.append('expand[0]', 'latest_invoice.payment_intent');
 
     if (params.quantity) body.append('items[0][quantity]', params.quantity.toString());
     if (params.trialPeriodDays) body.append('trial_period_days', params.trialPeriodDays.toString());

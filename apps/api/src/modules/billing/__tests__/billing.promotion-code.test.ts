@@ -23,6 +23,7 @@ const stripe = {
   findActivePromotionCode: vi.fn(),
   getPriceProductId: vi.fn(),
   createCustomer: vi.fn(),
+  updateCustomer: vi.fn(),
 };
 
 class MockStripeAdapter {
@@ -31,6 +32,7 @@ class MockStripeAdapter {
   findActivePromotionCode = stripe.findActivePromotionCode;
   getPriceProductId = stripe.getPriceProductId;
   createCustomer = stripe.createCustomer;
+  updateCustomer = stripe.updateCustomer;
 }
 
 vi.mock('@intelliflow/adapters', () => ({ StripeAdapter: MockStripeAdapter }));
@@ -73,6 +75,7 @@ describe('createCheckoutSubscription — promotion code (#1220)', () => {
     clearBillingCache();
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro_monthly');
     stripe.attachPaymentMethod.mockResolvedValue(ok({ id: 'pm_1' }));
+    stripe.updateCustomer.mockResolvedValue(ok({ id: 'cus_1' }));
     stripe.createSubscription.mockResolvedValue(
       ok({
         id: 'sub_1',

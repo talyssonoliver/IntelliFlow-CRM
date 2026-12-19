@@ -111,6 +111,8 @@ export interface StripeSubscription {
   trialStart?: Date;
   trialEnd?: Date;
   metadata?: Record<string, string>;
+  /** Set only while the first payment waits for the customer's bank: the browser confirms it. */
+  latestInvoicePaymentIntentClientSecret?: string;
 }
 
 export interface StripeInvoiceLineItem {

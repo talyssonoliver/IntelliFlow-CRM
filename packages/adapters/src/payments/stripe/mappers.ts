@@ -110,6 +110,15 @@ export function mapToRefund(data: Record<string, unknown>): StripeRefund {
   };
 }
 
+/** The first payment's secret while the customer's bank still has to approve it, else undefined. */
+function approvalSecret(latestInvoice: unknown): string | undefined {
+  if (typeof latestInvoice !== 'object' || latestInvoice === null) return undefined;
+  const intent = (latestInvoice as Record<string, unknown>).payment_intent;
+  if (typeof intent !== 'object' || intent === null) return undefined;
+  const { status, client_secret: secret } = intent as Record<string, unknown>;
+  return status === 'requires_action' && typeof secret === 'string' ? secret : undefined;
+}
+
 export function mapToSubscription(data: Record<string, unknown>): StripeSubscription {
   const items = data.items as Record<string, unknown> | undefined;
   const itemsData = (items?.data as Array<Record<string, unknown>>) ?? [];
@@ -132,6 +141,7 @@ export function mapToSubscription(data: Record<string, unknown>): StripeSubscrip
     trialStart: data.trial_start ? new Date(Number(data.trial_start) * 1000) : undefined,
     trialEnd: data.trial_end ? new Date(Number(data.trial_end) * 1000) : undefined,
     metadata: data.metadata as Record<string, string> | undefined,
+    latestInvoicePaymentIntentClientSecret: approvalSecret(data.latest_invoice),
   };
 }
 

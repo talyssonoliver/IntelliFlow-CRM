@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
 import {
   processStripeWebhook,
@@ -323,5 +323,74 @@ describe('processStripeWebhook', () => {
     );
     expect(res.statusCode).toBe(200);
     expect(h.upsertFromWebhook).toHaveBeenCalled();
+  });
+});
+
+describe('a paid subscription switches the plan on (#1237)', () => {
+  /** The CRM's own plan subscription: our prices carry iflow_plan, never planTier. */
+  const planEvent = (over: Record<string, unknown> = {}, type = 'customer.subscription.updated') =>
+    subscriptionEvent({
+      metadata: { tenantId: 'tenant_1' },
+      items: {
+        data: [{ price: { id: 'price_pro', metadata: { iflow_plan: 'professional' } } }],
+      },
+      ...over,
+    }).replace('customer.subscription.updated', type);
+  const send = (body: string, deps: StripeWebhookDeps) =>
+    processStripeWebhook(body, { 'stripe-signature': stripeSignature(body) }, deps);
+
+  beforeEach(() => {
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(['active', 'trialing'])('reads the plan from the price id when %s', async (status) => {
+    const { deps, syncModulesToPlan } = makeDeps();
+    expect((await send(planEvent({ status }), deps)).statusCode).toBe(200);
+    expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
+  });
+
+  it.each(['incomplete', 'incomplete_expired', 'past_due', 'unpaid', 'canceled', 'paused'])(
+    'never switches a plan on when the subscription is %s',
+    async (status) => {
+      const { deps, syncModulesToPlan } = makeDeps();
+      const labelled = { price: { id: 'price_pro', metadata: { planTier: 'professional' } } };
+      await send(planEvent({ status, items: { data: [labelled] } }), deps);
+      expect(syncModulesToPlan).not.toHaveBeenCalled();
+    }
+  );
+
+  it('never switches a plan on from a deleted subscription', async () => {
+    const { deps, syncModulesToPlan } = makeDeps();
+    const labelled = { price: { id: 'price_pro', metadata: { planTier: 'professional' } } };
+    await send(planEvent({ items: { data: [labelled] } }, 'customer.subscription.deleted'), deps);
+    expect(syncModulesToPlan).not.toHaveBeenCalled();
+  });
+
+  it('asks Stripe to send it again when the plan could not be switched on', async () => {
+    const syncModulesToPlan = vi.fn().mockRejectedValue(new Error('db down'));
+    const { deps } = makeDeps({ moduleAccess: { syncModulesToPlan } as any });
+    expect((await send(planEvent(), deps)).statusCode).toBe(500);
+  });
+
+  it('logs an error when a paid price belongs to no plan', async () => {
+    const { deps, syncModulesToPlan } = makeDeps();
+    const items = { data: [{ price: { id: 'price_unknown' } }] };
+    expect((await send(planEvent({ items }), deps)).statusCode).toBe(200);
+    expect(syncModulesToPlan).not.toHaveBeenCalled();
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'tenant_1', subscriptionId: 'sub_1' }),
+      expect.stringContaining('no plan')
+    );
+  });
+
+  it('leaves a client-portal subscription alone: its price is not one of our plans', async () => {
+    const { deps, syncModulesToPlan } = makeDeps();
+    const items = { data: [{ price: { id: 'price_portal' } }] };
+    await send(planEvent({ items, metadata: { tenantId: 't', tenantSlug: 'acme' } }), deps);
+    expect(syncModulesToPlan).not.toHaveBeenCalled();
+    expect(deps.logger.error).not.toHaveBeenCalled();
   });
 });

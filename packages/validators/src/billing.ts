@@ -409,6 +409,10 @@ export const promotionCodeSchema = z
 /** What checkout says when a promotion code doesn't exist, has expired or is used up. */
 export const INVALID_PROMOTION_CODE_MESSAGE = "That promotion code isn't valid.";
 
+/** Shown when the card was refused at checkout: nothing was paid and no plan was started. */
+export const CARD_NOT_CHARGED_MESSAGE =
+  'Your card was not charged. Check its details or try another card.';
+
 export const createCheckoutInputSchema = z.object({
   planId: z.string().min(1, 'Plan ID is required'),
   billingCycle: billingCycleSchema,

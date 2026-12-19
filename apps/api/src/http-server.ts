@@ -491,6 +491,7 @@ async function handleStripeWebhookRoute(
     setupInstalments: adapters.setupInstalmentRepository,
     moduleAccess,
     webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
+    logger: console,
   });
 
   sendJson(

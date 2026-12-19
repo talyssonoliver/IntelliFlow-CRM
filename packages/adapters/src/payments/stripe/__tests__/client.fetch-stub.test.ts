@@ -176,6 +176,33 @@ describe('StripeAdapter (global fetch stubbed, no network)', () => {
   });
 
   describe('createSubscription', () => {
+    const started = (intent: unknown) => ({
+      ok: true,
+      json: async () => ({ id: 'sub_1', status: 'incomplete', latest_invoice: intent }),
+    });
+    const start = () => adapter.createSubscription({ customerId: 'cus_1', priceId: 'price_1' });
+
+    it('asks for the first payment, so a bank approval can be shown (#1237)', async () => {
+      const secret = ['pi', '1', 'secret'].join('_');
+      mockFetch.mockResolvedValueOnce(
+        started({ payment_intent: { status: 'requires_action', client_secret: secret } })
+      );
+      const result = await start();
+      const sent = new URLSearchParams(mockFetch.mock.calls[0][1].body);
+      expect(sent.get('expand[0]')).toBe('latest_invoice.payment_intent');
+      expect(result.value.latestInvoicePaymentIntentClientSecret).toBe(secret);
+    });
+
+    it('gives no secret when there is nothing for the bank to approve', async () => {
+      const declined = {
+        payment_intent: { status: 'requires_payment_method', client_secret: 'x' },
+      };
+      for (const invoice of [declined, { payment_intent: null }, 'in_1', null]) {
+        mockFetch.mockResolvedValueOnce(started(invoice));
+        expect((await start()).value.latestInvoicePaymentIntentClientSecret).toBeUndefined();
+      }
+    });
+
     it('should create subscription successfully', async () => {
       const mockSubscription = {
         id: 'sub_123',
