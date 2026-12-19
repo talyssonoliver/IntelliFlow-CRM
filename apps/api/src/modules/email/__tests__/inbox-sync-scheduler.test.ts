@@ -2,6 +2,7 @@
  * #1177 Outlook inbox sync scheduler: its own timer, never overlapping, stoppable.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { INBOX_SYNC_INTERVAL_MS, mailboxSyncIntervalMs } from '../outlook-inbox-sync';
 import {
   DEFAULT_INBOX_SYNC_TICK_MS,
   inboxSyncIntervalFromEnv,
@@ -101,5 +102,21 @@ describe('startInboxSync / stopInboxSync', () => {
     await stopping;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('mailboxSyncIntervalMs', () => {
+  it('is five minutes unless a shorter wait is named', () => {
+    expect(mailboxSyncIntervalMs({})).toBe(INBOX_SYNC_INTERVAL_MS);
+    expect(mailboxSyncIntervalMs({ EMAIL_INBOX_SYNC_MAILBOX_INTERVAL_MS: '15000' })).toBe(15_000);
+    expect(mailboxSyncIntervalMs({ EMAIL_INBOX_SYNC_MAILBOX_INTERVAL_MS: '1500.9' })).toBe(1_500);
+  });
+
+  it('ignores a value that is not a number or is outside 1 second to 5 minutes', () => {
+    for (const value of ['', 'soon', '0', '999', '-5', '300001', '86400000']) {
+      expect(mailboxSyncIntervalMs({ EMAIL_INBOX_SYNC_MAILBOX_INTERVAL_MS: value })).toBe(
+        INBOX_SYNC_INTERVAL_MS
+      );
+    }
   });
 });
