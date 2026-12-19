@@ -14,8 +14,8 @@
       "reason": "Sign-in, session and MFA records belong to the user, not to a tenant, and are looked up by the authenticated user id."
     },
     "apps/api/src/modules/billing/billing.router.ts": {
-      "max": 1,
-      "reason": "Usage counts for the billing period filter every query by the caller's tenantId explicitly."
+      "max": 3,
+      "reason": "Usage counts for the billing period filter every query by the caller's tenantId explicitly. Checkout (one-subscription.ts) holds its lock in one transaction on one connection, which the tenant-scoped client cannot do; it binds the tenant inside it and filters every query by tenant or user id."
     },
     "apps/api/src/modules/calendar/public-booking.router.ts": {
       "max": 12,
