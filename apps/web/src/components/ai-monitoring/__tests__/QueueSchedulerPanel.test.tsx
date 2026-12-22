@@ -113,6 +113,7 @@ import { QueueSchedulerPanel } from '../QueueSchedulerPanel';
 
 function createMockQueueData(overrides?: Partial<QueueSchedulerData>): QueueSchedulerData {
   return {
+    canManage: true,
     queues: [
       {
         name: 'ai-scoring' as SchedulerQueueName,
@@ -190,6 +191,14 @@ describe('QueueSchedulerPanel', () => {
       expect(screen.getByTestId('queue-row-ai-scoring')).toBeInTheDocument();
       expect(screen.getByTestId('queue-row-ai-prediction')).toBeInTheDocument();
       expect(screen.getByTestId('queue-row-ai-insights')).toBeInTheDocument();
+    });
+
+    it('says who may change the queues, and offers no working button to anyone else', () => {
+      const data = createMockQueueData({ canManage: false });
+      render(<QueueSchedulerPanel {...createMockProps({ data })} />);
+      expect(screen.getByText(/Only a platform operator/)).toBeInTheDocument();
+      expect(screen.getByTestId('action-pause-ai-scoring')).toBeDisabled();
+      expect(screen.getByTestId('action-resume-ai-insights')).toBeDisabled();
     });
 
     it('renders Pause button for active queues', () => {
