@@ -87,8 +87,9 @@ const ASK_FOR_MS = 45_000;
 const HOLD_MS = 75_000;
 /**
  * A request can still be on its way to Stripe this long after it was sent: the 20 s limit of one
- * call and a wide margin. Later, a subscription it made is in the customer's list, and one that is
- * not there was never made. Sending the request again after that could charge for a plan the
+ * call and a wide margin. Later, a subscription it made is in the customer's list. The exception is
+ * a request Stripe answered with a failure of its own: Stripe may still finish that one later, which
+ * `settleAttemptOf` reports. Sending the request again after this time could charge for a plan the
  * customer has since given up.
  */
 const IN_FLIGHT_MS = 5 * 60_000;
@@ -359,13 +360,13 @@ async function settleFound(db: Db, held: Held, subscription: FoundSubscription) 
   return subscription;
 }
 
-/** From here on Stripe may have charged, so an error of ours never reads as "try again". */
-async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscription> {
+/** Once Stripe may have charged, an error of ours never reads as "try again". */
+async function mayHaveCharged<T>(id: string, work: () => Promise<T>): Promise<T> {
   try {
-    return await askStripe(db, stripe, held);
+    return await work();
   } catch (error) {
     if (error instanceof TRPCError && error.code !== 'INTERNAL_SERVER_ERROR') throw error;
-    console.error('[Billing] A checkout ended without a known result', { id: held.id, error });
+    console.error('[Billing] A checkout ended without a known result', { id, error });
     return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
   }
 }
@@ -374,7 +375,7 @@ async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSub
  * Asks Stripe for the attempt's subscription. No answer is not a refusal: it is asked again with the
  * same key, then looked for, and otherwise the attempt stays open.
  */
-async function askStripe(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscription> {
+async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscription> {
   const giveUp = Date.now() + ASK_FOR_MS;
   for (let wait = 1_000; ; wait = Math.min(wait * 2, 8_000)) {
     if (!(await keep(db, held, { askedAt: new Date() }))) {
@@ -404,6 +405,9 @@ async function askStripe(db: Db, stripe: CheckoutStripe, held: Held): Promise<Fo
   return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
 }
 
+/** What the customer asks for now, as the request that carries this attempt's id. */
+type FormFor = (attemptId: string) => Promise<string>;
+
 /** The same buyer, plan and code. The card differs on every try: the form makes a new id each time. */
 function samePurchase(form: string, other: string): boolean {
   const withoutCard = (text: string) => {
@@ -417,18 +421,31 @@ function samePurchase(form: string, other: string): boolean {
 /**
  * Finishes the attempt someone left open, looking before anything is sent. Returns its subscription
  * when that is what the customer asks for now, and refuses when it is another plan in use.
+ *
+ * The form is made last: it looks up the promotion code, which the payment we look for may have used
+ * up. Someone who has the plan must not hear that their code is not valid.
  */
 async function finishOpenAttempt(
   db: Db,
   stripe: CheckoutStripe,
   tenantId: string,
-  formFor: (attemptId: string) => string
+  formFor: FormFor
 ): Promise<FoundSubscription | undefined> {
   const open = await db.billingCheckoutAttempt.findFirst({ where: { tenantId, state: 'ASKING' } });
   if (!open) return undefined;
+  const finish = () => finishAttempt(db, stripe, open, formFor);
+  return open.askedAt ? mayHaveCharged(open.id, finish) : finish();
+}
+
+async function finishAttempt(
+  db: Db,
+  stripe: CheckoutStripe,
+  open: Prisma.BillingCheckoutAttemptGetPayload<object>,
+  formFor: FormFor
+): Promise<FoundSubscription | undefined> {
   const held: Held = {
     id: open.id,
-    tenantId,
+    tenantId: open.tenantId,
     customerId: open.stripeCustomerId,
     request: open.request,
     until: open.workedOnUntil,
@@ -441,26 +458,25 @@ async function finishOpenAttempt(
     await fail(db, held);
     return undefined;
   }
-  const today = formFor(open.id);
-  const found = await lookFor(stripe, held).catch(async (error: unknown) => {
-    console.error('[Billing] An open checkout attempt could not be looked up', {
-      id: open.id,
-      error,
-    });
+  const openAgain = async (error: unknown): Promise<never> => {
     await leaveOpen(db, held);
-    return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
-  });
+    throw error;
+  };
+  const found = await lookFor(stripe, held).catch(openAgain);
   if (found) {
-    await settle(db, held, found.id);
+    await settleFound(db, held, found);
     const inUse = TAKEN.has(found.status);
     if (!inUse && !isSettling(found)) return undefined;
-    if (samePurchase(today, open.request)) return found;
+    const today = await formFor(open.id).catch(() => null);
+    if (today !== null && samePurchase(today, open.request)) return found;
     return refuse(inUse ? ALREADY_SUBSCRIBED_MESSAGE : CHECKOUT_RUNNING_MESSAGE);
   }
   if (open.askedAt.getTime() + IN_FLIGHT_MS < Date.now()) {
     await fail(db, held);
     return undefined;
   }
+  await hold(db, held);
+  const today = await formFor(open.id).catch(openAgain);
   if (today === open.request) return ask(db, stripe, held);
   await leaveOpen(db, held);
   return refuse(CHECKOUT_RUNNING_MESSAGE);
@@ -469,11 +485,12 @@ async function finishOpenAttempt(
 async function open(
   db: Db,
   buyer: { userId: string; tenantId: string; customerId: string },
-  formFor: (attemptId: string) => string
+  formFor: FormFor
 ): Promise<Held> {
   const { userId, tenantId, customerId } = buyer;
   const id = randomUUID();
-  const held = { id, tenantId, customerId, request: formFor(id), until: from(HOLD_MS) };
+  const request = await formFor(id);
+  const held = { id, tenantId, customerId, request, until: from(HOLD_MS) };
   try {
     await db.billingCheckoutAttempt.create({
       data: {
@@ -538,17 +555,18 @@ export async function buyPlan(
     customerId: string;
     priceId: string;
     paymentMethodId: string;
-    promotionCodeId?: string;
+    /** Looks the typed code up, and refuses one that cannot be used. */
+    promotionCodeId?: () => Promise<string | undefined>;
     planTier: string;
   }
 ): Promise<FoundSubscription> {
   const { userId, tenantId, customerId, paymentMethodId, planTier } = purchase;
-  const formFor = (attemptId: string) =>
+  const formFor = async (attemptId: string) =>
     stripe.subscriptionForm({
       customerId,
       priceId: purchase.priceId,
       defaultPaymentMethodId: paymentMethodId,
-      promotionCodeId: purchase.promotionCodeId,
+      promotionCodeId: await purchase.promotionCodeId?.(),
       metadata: { userId, tenantId, planTier, attemptId },
     });
 
@@ -565,5 +583,5 @@ export async function buyPlan(
     await fail(db, held);
     throw error;
   }
-  return ask(db, stripe, held);
+  return mayHaveCharged(held.id, () => ask(db, stripe, held));
 }

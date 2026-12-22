@@ -2658,8 +2658,21 @@ describe('billingRouter', () => {
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
       );
 
+      // One plan still names the card that goes: the default card pays for it from now on.
+      const answer = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
+      mockStripeAdapterMethods.updateSubscription.mockResolvedValue(answer(mockSubscription));
+      mockStripeAdapterMethods.listSubscriptions.mockResolvedValue(
+        answer([
+          { ...mockSubscription, id: 'sub_old', defaultPaymentMethodId: 'pm_456' },
+          { ...mockSubscription, id: 'sub_new', defaultPaymentMethodId: 'pm_123' },
+        ])
+      );
+
       const result = await caller.removePaymentMethod({ paymentMethodId: 'pm_456' });
       expect(result.success).toBe(true);
+      expect(mockStripeAdapterMethods.updateSubscription.mock.calls).toEqual([
+        ['sub_old', { defaultPaymentMethodId: 'pm_123' }],
+      ]);
     });
   });
 

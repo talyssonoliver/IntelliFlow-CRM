@@ -179,6 +179,7 @@ export interface StripeSubscription {
     | 'paused';
   /** The plan item's id; a price change must name it (#1239). */
   itemId?: string;
+  defaultPaymentMethodId?: string;
   priceId: string;
   quantity: number;
   currency: string;
@@ -471,26 +472,27 @@ function planItemId(subscription: StripeSubscription, changesItem: boolean): str
 /**
  * A plan names the card it was bought with, so a new default card must reach it too: otherwise the
  * old card is charged at renewal. The card is the person's, so it reaches the plans they pay for in
- * every workspace, but not a client portal's subscription.
+ * every workspace, but not a client portal's subscription. One that fails does not stop the others.
  */
 async function chargePlansToCard(
   stripe: IStripeAdapter,
   customerId: string,
-  card: string
+  card: string,
+  concerns: (plan: StripeSubscription) => boolean = (plan) => !plan.metadata?.tenantSlug
 ): Promise<void> {
   const listed = await stripe.listSubscriptions(customerId);
   if (listed.isFailure) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: listed.error.message });
   }
+  let problem: string | undefined;
   for (const plan of listed.value) {
-    if (plan.metadata?.tenantSlug) continue;
     // One that has ended charges no card, and Stripe refuses to change it.
     if (plan.status === 'canceled' || plan.status === 'incomplete_expired') continue;
+    if (!concerns(plan)) continue;
     const changed = await stripe.updateSubscription(plan.id, { defaultPaymentMethodId: card });
-    if (changed.isFailure) {
-      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: changed.error.message });
-    }
+    if (changed.isFailure) problem ??= changed.error.message;
   }
+  if (problem) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: problem });
 }
 
 /** A subscription as it is in Stripe now, or null when this Stripe account has no such one. */
@@ -695,7 +697,8 @@ export const billingRouter = createTRPCRouter({
       );
 
       const data = activeSubscription ?? (subscriptions.length > 0 ? subscriptions[0] : null);
-      setCache(cacheKey, data);
+      // "No plan yet" is not kept: a payment may land any moment, and the customer comes to see it.
+      if (activeSubscription) setCache(cacheKey, data);
       return data;
     } catch (error) {
       if (error instanceof TRPCError) {
@@ -942,6 +945,8 @@ export const billingRouter = createTRPCRouter({
             message: updateResult.error.message,
           });
         }
+        // The default card has changed by now, also when a plan could not be moved to it.
+        invalidateBillingCache(user.stripeCustomerId);
         await chargePlansToCard(stripe, user.stripeCustomerId, input.paymentMethodId);
       }
 
@@ -1003,6 +1008,17 @@ export const billingRouter = createTRPCRouter({
             message:
               'Cannot remove default payment method while you have an active subscription. Please set another card as default first.',
           });
+        }
+
+        // A plan can still name this card, and a removed card can never be charged again. The card
+        // that stays the default pays for it from now on.
+        if (defaultPaymentMethodId) {
+          await chargePlansToCard(
+            stripe,
+            user.stripeCustomerId,
+            defaultPaymentMethodId,
+            (plan) => plan.defaultPaymentMethodId === input.paymentMethodId
+          );
         }
       }
 
@@ -1658,8 +1674,9 @@ export const billingRouter = createTRPCRouter({
       const customerId = await customerOf(ctx.prisma, stripe, user);
       // A typed code must be live, usable by this customer and cover this plan's product: otherwise
       // it is refused, rather than the plan being charged at full price.
-      const promotionCodeId = input.promotionCode
-        ? await usablePromotionCodeId(stripe, input.promotionCode, { customerId, priceId })
+      const { promotionCode } = input;
+      const promotionCodeId = promotionCode
+        ? () => usablePromotionCodeId(stripe, promotionCode, { customerId, priceId })
         : undefined;
       const subscription = await buyPlan(ctx.prisma, stripe, {
         userId: user.userId,

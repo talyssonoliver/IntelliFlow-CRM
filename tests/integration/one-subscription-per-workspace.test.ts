@@ -536,6 +536,8 @@ describeDb('one subscription per workspace (real database)', () => {
       const byWebhook = new Date('2026-01-01T00:00:00Z');
       stripe.state.onSubscribe = async (sub) => {
         const { attemptId } = sub.metadata;
+        // Written down before Stripe is asked, or a crash here would look like "never asked".
+        expect((await attempts())[0].askedAt).not.toBeNull();
         await settleAttemptOf(prisma, tenantId, { id: sub.id, attemptId });
         await prisma.billingCheckoutAttempt.update({
           where: { id: attemptId },

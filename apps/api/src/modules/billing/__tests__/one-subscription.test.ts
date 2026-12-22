@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ALREADY_SUBSCRIBED_MESSAGE,
   CARD_NOT_CHARGED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
@@ -123,6 +124,30 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     });
     expect(await buy()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
     log.mockRestore();
+  });
+
+  it('never says "try again" when our database fails around a payment found later', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    stripe.sendSubscription.mockResolvedValue(silent);
+    await buy();
+    stripe.inStripe.push(made(db.attempts[0]!.id));
+    // It is taken over, and then the result cannot be written down.
+    db.billingCheckoutAttempt.updateMany.mockImplementationOnce(async () => ({ count: 1 }));
+    db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(new Error('database gone'));
+    stripe.subscriptionForm.mockImplementation(() => db.attempts[0]!.request as string);
+    expect(await buy()).toBe('sub_1');
+    db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(new Error('database gone'));
+    expect(await buy()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+    log.mockRestore();
+  });
+
+  it('does not call a code invalid that the payment it finds has used up', async () => {
+    stripe.sendSubscription.mockResolvedValue(silent);
+    await buy();
+    stripe.inStripe.push(made(db.attempts[0]!.id));
+    const usedUp = vi.fn(async () => Promise.reject(new Error('code not valid')));
+    expect(await buy({ promotionCodeId: usedUp } as never)).toBe(ALREADY_SUBSCRIBED_MESSAGE);
+    expect(db.attempts).toMatchObject([{ state: 'SETTLED' }]);
   });
 
   it('says it could not confirm when the open attempt cannot be looked up', async () => {

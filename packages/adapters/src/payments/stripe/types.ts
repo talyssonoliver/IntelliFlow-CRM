@@ -102,6 +102,8 @@ export interface StripeSubscription {
   priceId: string;
   /** The id of the subscription's plan item: a price change must name it, or Stripe adds an item. */
   itemId?: string;
+  /** The card this plan is charged to. Without one, the customer's default card pays. */
+  defaultPaymentMethodId?: string;
   quantity: number;
   currency: string;
   currentPeriodStart: Date;
