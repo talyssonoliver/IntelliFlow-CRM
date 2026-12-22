@@ -98,7 +98,10 @@ export interface StripeWebhookDeps {
   currentSubscription(subscriptionId: string): Promise<CurrentSubscription | null>;
   workspaceExists(tenantId: string): Promise<boolean>;
   /** Settles the checkout attempt that made this subscription. It never asks Stripe for one. */
-  settleAttempt(tenantId: string, made: { id: string; attemptId?: string }): Promise<void>;
+  settleAttempt(
+    tenantId: string,
+    made: { id: string; attemptId?: string; status?: string }
+  ): Promise<void>;
   subscriptionRepository: StripeSubscriptionRepository;
   portalSync?: PortalSyncClient | null;
   /** Optional: sync TenantModules on a plan change (parity with the legacy handler). */
@@ -222,7 +225,11 @@ async function followSubscription(
     return;
   }
 
-  await deps.settleAttempt(tenantId, { id: obj.id, attemptId: obj.metadata?.attemptId });
+  await deps.settleAttempt(tenantId, {
+    id: obj.id,
+    attemptId: obj.metadata?.attemptId,
+    status: obj.status,
+  });
 
   let now = await subscriptionNow(deps, obj.id);
   for (let round = 0; round < FOLLOW_AT_MOST; round++) {

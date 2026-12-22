@@ -72,7 +72,9 @@ async function handleErrorResponse(
     return Result.fail(new StripeConnectionError(error.message ?? 'Stripe failed'));
   }
   switch (response.status) {
+    // About our key, not about the request: neither says what became of one sent before.
     case 401:
+    case 403:
       return Result.fail(new StripeAuthenticationError(error.message ?? 'Invalid API key'));
     case 429: {
       const retryAfter = Number.parseInt(response.headers.get('Retry-After') ?? '60');
@@ -80,9 +82,12 @@ async function handleErrorResponse(
     }
     case 402:
       return Result.fail(new StripeCardError(error.message ?? 'Card declined', error.decline_code));
-    default:
+    case 400:
+    case 404:
       return Result.fail(
         new StripeInvalidRequestError(error.message ?? 'Request failed', error.code)
       );
+    default:
+      return Result.fail(new StripeConnectionError(error.message ?? 'Stripe gave no clear answer'));
   }
 }

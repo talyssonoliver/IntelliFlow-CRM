@@ -8,7 +8,7 @@ import {
   CHECKOUT_RUNNING_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
 } from '@intelliflow/validators';
-import { buyPlan, settleAttemptOf, type FoundSubscription } from '../one-subscription';
+import { buyPlan, customerOf, settleAttemptOf, type FoundSubscription } from '../one-subscription';
 import { checkoutDb } from './checkout-db';
 
 const ok = <T>(value: T) => ({ isFailure: false as const, value });
@@ -104,6 +104,37 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     expect(new Set(keys()).size).toBe(1);
   });
 
+  it('gives the plan to a customer whose database write failed after the charge', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    stripe.sendSubscription.mockImplementation(async (_form: string, key: string) => {
+      db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(new Error('database gone'));
+      return ok(made(key));
+    });
+    expect(await buy()).toBe('sub_1');
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+  });
+
+  it('never says "try again" when our own database fails while Stripe may have charged', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    stripe.sendSubscription.mockImplementation(async () => {
+      db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(new Error('database gone'));
+      return silent;
+    });
+    expect(await buy()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+    log.mockRestore();
+  });
+
+  it('says it could not confirm when the open attempt cannot be looked up', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    stripe.sendSubscription.mockResolvedValue(silent);
+    await buy();
+    stripe.listSubscriptions.mockResolvedValue(silent as never);
+    expect(await buy()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+    expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+    log.mockRestore();
+  });
+
   it('does not charge another choice while the first request may still arrive', async () => {
     stripe.sendSubscription.mockResolvedValue(silent);
     await buy();
@@ -120,6 +151,18 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     expect(await buy({ priceId: 'price_starter' })).toBe('sub_1');
     expect(forms()).toEqual([expect.stringContaining('price_starter')]);
     expect(db.attempts.map(({ state }) => state)).toEqual(['FAILED', 'SETTLED']);
+  });
+
+  it('raises an alarm when a payment that was given up goes through after all', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    stripe.sendSubscription.mockResolvedValueOnce(failed('STRIPE_CARD_ERROR'));
+    await buy();
+    const attemptId = db.attempts[0]!.id;
+    await settleAttemptOf(db as never, 't1', { id: 'sub_9', attemptId, status: 'incomplete' });
+    expect(log).not.toHaveBeenCalled();
+    await settleAttemptOf(db as never, 't1', { id: 'sub_9', attemptId, status: 'active' });
+    expect(log).toHaveBeenCalledTimes(1);
+    log.mockRestore();
   });
 
   it('closes the attempt when Stripe refuses, so the customer can try again at once', async () => {
@@ -145,6 +188,37 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     });
     expect(await buy()).toBe('sub_1');
     expect(stripe.sendSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  describe('the customer', () => {
+    const buyer = { userId: 'u1', tenantId: 't1', email: 'a@example.invalid' };
+    const customer = async () => {
+      const result = customerOf(db as never, stripe as never, buyer).catch((e: Error) => e.message);
+      await vi.advanceTimersByTimeAsync(5_000);
+      return result;
+    };
+
+    it('is asked for with a new key when Stripe failed, which repeats itself for the old one', async () => {
+      stripe.createCustomer.mockResolvedValueOnce(silent).mockResolvedValue(ok({ id: 'cus_2' }));
+      expect(await customer()).toBe('cus_2');
+      const used = stripe.createCustomer.mock.calls.map(([, key]) => key);
+      expect(new Set(used).size).toBe(2);
+    });
+
+    it('is the one another tab stored meanwhile', async () => {
+      stripe.createCustomer.mockResolvedValue(silent);
+      db.user.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue({ stripeCustomerId: 'cus_1' } as never);
+      expect(await customer()).toBe('cus_1');
+      expect(stripe.createCustomer).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not asked for twice when Stripe refuses it', async () => {
+      stripe.createCustomer.mockResolvedValue(failed('STRIPE_INVALID_REQUEST'));
+      expect(await customer()).toBe('no');
+      expect(stripe.createCustomer).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('cancels and starts nothing when an old try turns out paid after it was closed', async () => {

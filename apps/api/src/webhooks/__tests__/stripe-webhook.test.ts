@@ -422,7 +422,11 @@ describe('a paid subscription switches the plan on (#1237)', () => {
   it('settles the checkout attempt that made the subscription', async () => {
     const { deps } = makeDeps();
     await send(planEvent({ metadata: { tenantId: 'tenant_1', attemptId: 'a1' } }), deps);
-    expect(deps.settleAttempt).toHaveBeenCalledWith('tenant_1', { id: 'sub_1', attemptId: 'a1' });
+    expect(deps.settleAttempt).toHaveBeenCalledWith('tenant_1', {
+      id: 'sub_1',
+      attemptId: 'a1',
+      status: 'active',
+    });
   });
 
   it('never switches our plan on from a client portal, even at one of our prices', async () => {

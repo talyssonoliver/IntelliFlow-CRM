@@ -27,6 +27,9 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
     },
     stripeSubscription: { findMany: vi.fn(async () => []) },
     billingCheckoutAttempt: {
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
+        attempts.filter((row) => matches(row, where))
+      ),
       findFirst: vi.fn(
         async ({ where }: { where: Record<string, unknown> }) =>
           attempts.find((row) => matches(row, where)) ?? null

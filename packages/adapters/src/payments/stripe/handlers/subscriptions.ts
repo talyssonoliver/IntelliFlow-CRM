@@ -154,7 +154,9 @@ export async function getSubscription(
   subscriptionId: string
 ): Promise<Result<StripeSubscription | null, DomainError>> {
   try {
-    const response = await makeRequest(config, 'GET', `/subscriptions/${subscriptionId}`);
+    // With the first payment, or one that waits for the bank looks like a refused card.
+    const params = new URLSearchParams({ 'expand[]': 'latest_invoice.payment_intent' });
+    const response = await makeRequest(config, 'GET', `/subscriptions/${subscriptionId}?${params}`);
 
     if (response.isFailure) {
       if (response.error.code === 'STRIPE_INVALID_REQUEST') {

@@ -413,11 +413,12 @@ export const INVALID_PROMOTION_CODE_MESSAGE = "That promotion code isn't valid."
 export const CARD_NOT_CHARGED_MESSAGE =
   'Your card was not charged. Check its details or try another card.';
 
-/** Shown when the workspace cannot start a second plan (#1697). None of them charged the card. */
+/** Shown when the workspace cannot start a second plan (#1697). */
 export const ALREADY_SUBSCRIBED_MESSAGE =
   'This workspace already has a plan, so nothing was charged now. The person who bought it can change it in Billing.';
+/** Another payment is open, perhaps this customer's own and paid: it says nothing about the card. */
 export const CHECKOUT_RUNNING_MESSAGE =
-  'Another payment for this workspace is going through. Your card was not charged. Wait a minute, then check Billing.';
+  'A payment for this workspace is still being confirmed. Do not pay again. Check Billing in a few minutes.';
 /** Stripe has a paid subscription for this customer that our records cannot place. */
 export const UNKNOWN_SUBSCRIPTION_MESSAGE =
   'We found a subscription we cannot match to a workspace. Your card was not charged. Contact us and we will sort it out.';

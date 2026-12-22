@@ -2410,6 +2410,45 @@ describe('billingRouter', () => {
       );
     });
 
+    it('charges the new card for the plans of every workspace this person pays for', async () => {
+      const answer = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
+      mockStripeAdapterMethods.attachPaymentMethod.mockResolvedValue(answer(mockPaymentMethod));
+      mockStripeAdapterMethods.updateCustomer = vi.fn().mockResolvedValue(answer(mockCustomer));
+      mockStripeAdapterMethods.updateSubscription.mockResolvedValue(answer(mockSubscription));
+      const plan = (id: string, metadata: object, status = 'active') => ({
+        ...mockSubscription,
+        id,
+        metadata,
+        status,
+      });
+      mockStripeAdapterMethods.listSubscriptions.mockResolvedValue(
+        answer([
+          plan('sub_here', { tenantId: 'tenant_123' }),
+          plan('sub_elsewhere', { tenantId: 'tenant_456' }),
+          plan('sub_ended', { tenantId: 'tenant_456' }, 'canceled'),
+          plan('sub_portal', { tenantId: 'tenant_123', tenantSlug: 'acme' }),
+        ])
+      );
+      const caller = billingRouter.createCaller({
+        user: {
+          userId: 'user_123',
+          email: 'test@example.com',
+          role: 'USER',
+          tenantId: 'tenant_123',
+          stripeCustomerId: 'cus_123',
+          emailVerified: true,
+        },
+        prisma: {},
+      } as never);
+
+      await caller.updatePaymentMethod({ paymentMethodId: 'pm_123', setAsDefault: true });
+
+      expect(mockStripeAdapterMethods.updateSubscription.mock.calls).toEqual([
+        ['sub_here', { defaultPaymentMethodId: 'pm_123' }],
+        ['sub_elsewhere', { defaultPaymentMethodId: 'pm_123' }],
+      ]);
+    });
+
     it('does NOT call updateCustomer when setAsDefault is false', async () => {
       const newPaymentMethod = { ...mockPaymentMethod, id: 'pm_new_789' };
 

@@ -394,7 +394,11 @@ describe('Stripe Subscription Handlers', () => {
       const result = await getSubscription(config, 'sub_123');
 
       expect(result.isSuccess).toBe(true);
-      expect(mockMakeRequest).toHaveBeenCalledWith(config, 'GET', '/subscriptions/sub_123');
+      expect(mockMakeRequest).toHaveBeenCalledWith(
+        config,
+        'GET',
+        '/subscriptions/sub_123?expand%5B%5D=latest_invoice.payment_intent'
+      );
     });
 
     it('should return null for STRIPE_INVALID_REQUEST (not found)', async () => {

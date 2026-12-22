@@ -470,19 +470,20 @@ function planItemId(subscription: StripeSubscription, changesItem: boolean): str
 
 /**
  * A plan names the card it was bought with, so a new default card must reach it too: otherwise the
- * old card is charged at renewal.
+ * old card is charged at renewal. The card is the person's, so it reaches the plans they pay for in
+ * every workspace, but not a client portal's subscription.
  */
-async function chargePlanToCard(
-  db: Parameters<typeof plansOfWorkspace>[0],
+async function chargePlansToCard(
   stripe: IStripeAdapter,
-  user: { stripeCustomerId?: string | null; tenantId: string },
+  customerId: string,
   card: string
 ): Promise<void> {
-  const listed = await stripe.listSubscriptions(user.stripeCustomerId!);
+  const listed = await stripe.listSubscriptions(customerId);
   if (listed.isFailure) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: listed.error.message });
   }
-  for (const plan of await plansOfWorkspace(db, listed.value, user.tenantId)) {
+  for (const plan of listed.value) {
+    if (plan.metadata?.tenantSlug) continue;
     // One that has ended charges no card, and Stripe refuses to change it.
     if (plan.status === 'canceled' || plan.status === 'incomplete_expired') continue;
     const changed = await stripe.updateSubscription(plan.id, { defaultPaymentMethodId: card });
@@ -941,7 +942,7 @@ export const billingRouter = createTRPCRouter({
             message: updateResult.error.message,
           });
         }
-        await chargePlanToCard(ctx.prismaWithTenant, stripe, user, input.paymentMethodId);
+        await chargePlansToCard(stripe, user.stripeCustomerId, input.paymentMethodId);
       }
 
       invalidateBillingCache(user.stripeCustomerId);
@@ -1669,6 +1670,8 @@ export const billingRouter = createTRPCRouter({
         promotionCodeId,
         planTier: input.planId.toUpperCase(),
       }).catch((error: unknown) => {
+        // The message may send the customer to Billing, which must not show what it had before.
+        invalidateBillingCache(customerId);
         // Stripe applies a code's own limits (first purchase only, minimum amount) itself and refuses
         // before charging: say the code isn't valid rather than show Stripe's text.
         const text =

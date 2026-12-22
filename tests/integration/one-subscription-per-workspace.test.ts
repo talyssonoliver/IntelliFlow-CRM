@@ -33,24 +33,30 @@ type Answer = 'paid' | 'bank-approval' | 'declined';
 /**
  * Stripe's side: customers and the subscriptions they have. Every answer takes a moment. As in
  * Stripe, an unpaid first invoice can still be paid later unless it is void, and a paid one cannot
- * be made void.
+ * be made void; the payment is only told when asked for, ended subscriptions are only listed when
+ * asked for, and a key is refused with other values or while its first request runs.
  */
 function fakeStripe(firstPayment: Answer = 'paid') {
   const subs: Sub[] = [];
-  const answered = new Map<string, () => Response>();
+  const answered = new Map<string, { sent: string; again: () => Response }>();
+  const running = new Set<string>();
   const state = {
     next: firstPayment,
     unknownCustomers: new Set<string>(),
     customers: 0,
+    /** Requests to make a subscription, also those a key answers again. */
+    asked: 0,
     /** Answers that get lost on their way back: Stripe did the work. */
     lostAnswers: 0,
     onSubscribe: async (_sub: Sub) => {},
   };
-  const shape = (sub: Sub) => ({
+  const shape = (sub: Sub, withPayment = true) => ({
     ...sub,
     items: { data: [{ id: `si_${sub.id}`, quantity: 1, price: { id: sub.price } }] },
     current_period_end: 1_800_000_000,
-    latest_invoice: { id: `in_${sub.id}`, status: sub.invoice, payment_intent: sub.intent },
+    latest_invoice: withPayment
+      ? { id: `in_${sub.id}`, status: sub.invoice, payment_intent: sub.intent }
+      : `in_${sub.id}`,
   });
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const refuse = (message: string, code?: string) => reply({ error: { message, code } }, 400);
@@ -61,10 +67,14 @@ function fakeStripe(firstPayment: Answer = 'paid') {
     Object.assign(sub, { invoice: 'void', status: 'incomplete_expired' });
     return reply({ id, status: 'void' });
   };
-  const list = (customer: string) =>
+  const list = (customer: string, ended: boolean, withPayment: boolean) =>
     state.unknownCustomers.has(customer)
       ? refuse(`No such customer: '${customer}'`, 'resource_missing')
-      : reply({ data: subs.filter((sub) => sub.customer === customer).map(shape) });
+      : reply({
+          data: subs
+            .filter((sub) => sub.customer === customer && (ended || sub.status !== 'canceled'))
+            .map((sub) => shape(sub, withPayment)),
+        });
   const subscribe = (form: Record<string, string>) => {
     const paid = state.next === 'paid';
     const waiting = state.next === 'bank-approval' ? 'requires_action' : 'requires_payment_method';
@@ -89,8 +99,20 @@ function fakeStripe(firstPayment: Answer = 'paid') {
   };
 
   type Init = { method?: string; body?: string; headers?: Record<string, string> };
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 40));
   vi.stubGlobal('fetch', async (input: string, init: Init) => {
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    const key = init.headers?.['Idempotency-Key'];
+    if (!key) return answerTo(input, init);
+    if (init.method === 'POST' && new URL(input).pathname.endsWith('/subscriptions')) state.asked++;
+    if (running.has(key)) {
+      await wait();
+      return reply({ error: { type: 'idempotency_error', message: 'in use' } }, 409);
+    }
+    running.add(key);
+    return answerTo(input, init, key).finally(() => running.delete(key));
+  });
+  async function answerTo(input: string, init: Init, key?: string): Promise<Response> {
+    await wait();
     const url = new URL(input);
     const [, kind, id] = url.pathname.replace('/v1', '').split('/');
     const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
@@ -101,29 +123,35 @@ function fakeStripe(firstPayment: Answer = 'paid') {
       invoices: () => voidInvoice(id!),
       subscriptions: () => {
         if (init.method !== 'GET') return subscribe(form);
+        const asked = url.searchParams;
+        const withPayment = (asked.get('expand[]') ?? '').endsWith('latest_invoice.payment_intent');
         const one = subs.find((sub) => sub.id === id);
-        return one ? reply(shape(one)) : list(url.searchParams.get('customer')!);
+        if (one) return reply(shape(one, withPayment));
+        return list(asked.get('customer')!, asked.get('status') === 'all', withPayment);
       },
       promotion_codes: () => reply({ data: [{ id: 'promo_1', active: true }] }),
       prices: () => reply({ id, product: 'prod_1' }),
       payment_methods: () => reply({ id, type: 'card' }),
     };
     // Once per key, however often it is asked.
-    const key = init.headers?.['Idempotency-Key'];
     const before = key ? answered.get(key) : undefined;
-    if (before) return before();
+    if (before && before.sent !== init.body) {
+      return reply({ error: { type: 'idempotency_error', message: 'other values' } }, 400);
+    }
+    if (before) return before.again();
     const had = subs.length;
     const answer = answers[kind!]!();
     if (key) {
       const body = await answer.clone().text();
-      answered.set(key, () => new Response(body, { status: answer.status }));
+      const again = () => new Response(body, { status: answer.status });
+      answered.set(key, { sent: init.body ?? '', again });
     }
     if (subs.length > had) {
       await state.onSubscribe(subs.at(-1)!);
       if (state.lostAnswers-- > 0) throw new TypeError('fetch failed');
     }
     return answer;
-  });
+  }
   return {
     subs,
     state,
@@ -437,6 +465,37 @@ describeDb('one subscription per workspace (real database)', () => {
       expect(await attempts()).toMatchObject([{ id, state: 'SETTLED' }]);
     });
 
+    it('gives the first result also when the card was typed again', async () => {
+      const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000, reached: true });
+      const again = checkout(owner, 'professional', { paymentMethodId: 'pm_typedAgain' });
+      await expect(again).resolves.toMatchObject({ subscriptionId: 'sub_1' });
+      expect(stripe.subs).toHaveLength(1);
+    });
+
+    it('starts no second plan when the one who paid is gone before we heard of it', async () => {
+      const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000, reached: true });
+      await prisma.user.update({ where: { id: owner }, data: { stripeCustomerId: null } });
+      // The first try finds the paid attempt. After it, only the attempt still names the customer.
+      for (const plan of ['starter', 'professional']) {
+        await expect(checkout(colleague, plan)).rejects.toMatchObject({
+          message: expect.stringContaining('already has a plan'),
+        });
+      }
+      expect(stripe.subs).toHaveLength(1);
+    });
+
+    it('still asks the bank when the webhook settled an attempt whose answer was lost', async () => {
+      const stripe = fakeStripe('bank-approval');
+      stripe.state.lostAnswers = 1;
+      stripe.state.onSubscribe = (sub) =>
+        settleAttemptOf(prisma, tenantId, { id: sub.id, attemptId: sub.metadata.attemptId });
+      await expect(checkout()).resolves.toMatchObject({
+        status: 'incomplete',
+        clientSecret: 'pi_1_s',
+      });
+      expect(stripe.subs).toHaveLength(1);
+    });
+
     it('does not charge another plan when the first one was paid', async () => {
       const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000, reached: true });
       await expect(checkout(owner, 'starter')).rejects.toMatchObject({
@@ -468,14 +527,25 @@ describeDb('one subscription per workspace (real database)', () => {
       const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000 });
       await Promise.allSettled([checkout(), checkout(), checkout(colleague), checkout()]);
       expect(stripe.subs).toHaveLength(1);
+      // One of them took it over. The key alone would also give one subscription, so count requests.
+      expect(stripe.state.asked).toBe(1);
     });
 
     it('keeps what the webhook wrote when it arrives before our own answer', async () => {
       const stripe = fakeStripe();
-      stripe.state.onSubscribe = (sub) =>
-        settleAttemptOf(prisma, tenantId, { id: sub.id, attemptId: sub.metadata.attemptId });
+      const byWebhook = new Date('2026-01-01T00:00:00Z');
+      stripe.state.onSubscribe = async (sub) => {
+        const { attemptId } = sub.metadata;
+        await settleAttemptOf(prisma, tenantId, { id: sub.id, attemptId });
+        await prisma.billingCheckoutAttempt.update({
+          where: { id: attemptId },
+          data: { settledAt: byWebhook },
+        });
+      };
       await expect(checkout()).resolves.toMatchObject({ status: 'active' });
-      expect(await attempts()).toMatchObject([{ state: 'SETTLED', stripeSubscriptionId: 'sub_1' }]);
+      expect(await attempts()).toMatchObject([
+        { state: 'SETTLED', stripeSubscriptionId: 'sub_1', settledAt: byWebhook },
+      ]);
     });
 
     it('goes with the workspace when that is deleted', async () => {

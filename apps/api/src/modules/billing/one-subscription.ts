@@ -108,7 +108,11 @@ function valueOf<T>(answer: Answer<T>): T {
   return answer.value as T;
 }
 
-/** The buyer's Stripe customer. Two checkouts at once ask with one key and get the same customer. */
+/**
+ * The buyer's Stripe customer. Two checkouts at once ask with one key, so the second is told to wait
+ * and then finds the first one's. Stripe repeats a failure of its own for a day for the same key, so
+ * the second request uses a new one: a customer too many holds nothing and is charged nothing.
+ */
 export async function customerOf(db: Db, stripe: CheckoutStripe, buyer: Buyer): Promise<string> {
   // The session is as old as the page, so the stored customer is read again.
   const stored = () =>
@@ -121,9 +125,14 @@ export async function customerOf(db: Db, stripe: CheckoutStripe, buyer: Buyer): 
     metadata: { userId: buyer.userId, tenantId: buyer.tenantId },
   };
   const values = createHash('sha256').update(JSON.stringify(params)).digest('hex').slice(0, 16);
-  const customer = valueOf(
-    await stripe.createCustomer(params, `customer-${buyer.userId}-${values}`)
-  );
+  let answer = await stripe.createCustomer(params, `customer-${buyer.userId}-${values}`);
+  if (answer.isFailure && !REFUSALS.has(failureOf(answer).code ?? '')) {
+    await pause(1_000);
+    const meanwhile = (await stored())?.stripeCustomerId;
+    if (meanwhile) return meanwhile;
+    answer = await stripe.createCustomer(params, randomUUID());
+  }
+  const customer = valueOf(answer);
   // Only the first one is kept: another checkout may have stored its customer meanwhile.
   await db.user.updateMany({
     where: { id: buyer.userId, stripeCustomerId: null },
@@ -136,7 +145,8 @@ export async function customerOf(db: Db, stripe: CheckoutStripe, buyer: Buyer): 
 
 /**
  * Every Stripe customer that may hold this workspace's plan: its people's, also those whose home is
- * another workspace and those who left, and past payers'.
+ * another workspace and those who left, past payers', and those of earlier attempts: a payment may
+ * have gone through for someone who was deleted before our table heard of it.
  */
 async function customersOf(db: Db, tenantId: string, buyerCustomer: string): Promise<Set<string>> {
   const people = await db.user.findMany({
@@ -151,9 +161,14 @@ async function customersOf(db: Db, tenantId: string, buyerCustomer: string): Pro
     select: { stripeCustomerId: true },
     distinct: ['stripeCustomerId'],
   });
+  const tried = await db.billingCheckoutAttempt.findMany({
+    where: { tenantId },
+    select: { stripeCustomerId: true },
+    distinct: ['stripeCustomerId'],
+  });
   return new Set([
     buyerCustomer,
-    ...[...people, ...payers].flatMap((row) => row.stripeCustomerId ?? []),
+    ...[...people, ...payers, ...tried].flatMap((row) => row.stripeCustomerId ?? []),
   ]);
 }
 
@@ -282,13 +297,25 @@ const leaveOpen = (db: Db, held: Held) => change(db, held, { workedOnUntil: new 
 export async function settleAttemptOf(
   db: Pick<Db, 'billingCheckoutAttempt'>,
   tenantId: string,
-  subscription: { id: string; attemptId?: string }
+  subscription: { id: string; attemptId?: string; status?: string }
 ): Promise<void> {
-  if (!subscription.attemptId) return;
-  await db.billingCheckoutAttempt.updateMany({
-    where: { id: subscription.attemptId, tenantId, state: 'ASKING' },
-    data: { state: 'SETTLED', stripeSubscriptionId: subscription.id, settledAt: new Date() },
+  const { id: stripeSubscriptionId, attemptId, status } = subscription;
+  if (!attemptId) return;
+  const { count } = await db.billingCheckoutAttempt.updateMany({
+    where: { id: attemptId, tenantId, state: 'ASKING' },
+    data: { state: 'SETTLED', stripeSubscriptionId, settledAt: new Date() },
   });
+  if (count > 0 || !TAKEN.has(status ?? '')) return;
+  const givenUp = await db.billingCheckoutAttempt.findFirst({
+    where: { id: attemptId, tenantId, state: 'FAILED' },
+  });
+  if (givenUp) {
+    console.error('[Billing] A payment we had given up went through: check for a second plan', {
+      tenantId,
+      attemptId,
+      stripeSubscriptionId,
+    });
+  }
 }
 
 async function lookFor(
@@ -323,23 +350,39 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 const REFUSALS = new Set(['STRIPE_CARD_ERROR', 'STRIPE_INVALID_REQUEST']);
 
+/** The customer has the subscription, so failing to write that down must not look like a failure. */
+async function settleFound(db: Db, held: Held, subscription: FoundSubscription) {
+  await settle(db, held, subscription.id).catch((error: unknown) => {
+    // It stays open. The webhook, or the next checkout, finds the subscription and settles it.
+    console.error('[Billing] A checkout attempt could not be settled', { id: held.id, error });
+  });
+  return subscription;
+}
+
+/** From here on Stripe may have charged, so an error of ours never reads as "try again". */
+async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscription> {
+  try {
+    return await askStripe(db, stripe, held);
+  } catch (error) {
+    if (error instanceof TRPCError && error.code !== 'INTERNAL_SERVER_ERROR') throw error;
+    console.error('[Billing] A checkout ended without a known result', { id: held.id, error });
+    return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
+  }
+}
+
 /**
  * Asks Stripe for the attempt's subscription. No answer is not a refusal: it is asked again with the
  * same key, then looked for, and otherwise the attempt stays open.
  */
-async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscription> {
+async function askStripe(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscription> {
   const giveUp = Date.now() + ASK_FOR_MS;
   for (let wait = 1_000; ; wait = Math.min(wait * 2, 8_000)) {
     if (!(await keep(db, held, { askedAt: new Date() }))) {
       return settledElsewhere(db, stripe, held);
     }
     const answer = await stripe.sendSubscription(held.request, held.id);
-    if (!answer.isFailure) {
-      const subscription = answer.value as FoundSubscription;
-      // Losing the claim here loses nothing: whoever has it finds the same subscription.
-      await settle(db, held, subscription.id);
-      return subscription;
-    }
+    // Losing the claim here loses nothing: whoever has it finds the same subscription.
+    if (!answer.isFailure) return settleFound(db, held, answer.value as FoundSubscription);
     const failure = failureOf(answer);
     if (REFUSALS.has(failure.code ?? '')) {
       await fail(db, held);
@@ -356,17 +399,24 @@ async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSub
   }
   if (!(await keep(db, held))) return settledElsewhere(db, stripe, held);
   const found = await lookFor(stripe, held).catch(() => undefined);
-  if (found) {
-    await settle(db, held, found.id);
-    return found;
-  }
+  if (found) return settleFound(db, held, found);
   await leaveOpen(db, held);
   return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
 }
 
+/** The same buyer, plan and code. The card differs on every try: the form makes a new id each time. */
+function samePurchase(form: string, other: string): boolean {
+  const withoutCard = (text: string) => {
+    const values = new URLSearchParams(text);
+    values.delete('default_payment_method');
+    return values.toString();
+  };
+  return withoutCard(form) === withoutCard(other);
+}
+
 /**
  * Finishes the attempt someone left open, looking before anything is sent. Returns its subscription
- * when it is the very thing the customer asks for now.
+ * when that is what the customer asks for now, and refuses when it is another plan in use.
  */
 async function finishOpenAttempt(
   db: Db,
@@ -391,17 +441,27 @@ async function finishOpenAttempt(
     await fail(db, held);
     return undefined;
   }
-  const sameChoice = formFor(open.id) === open.request;
-  const found = await lookFor(stripe, held);
+  const today = formFor(open.id);
+  const found = await lookFor(stripe, held).catch(async (error: unknown) => {
+    console.error('[Billing] An open checkout attempt could not be looked up', {
+      id: open.id,
+      error,
+    });
+    await leaveOpen(db, held);
+    return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
+  });
   if (found) {
     await settle(db, held, found.id);
-    return sameChoice && (TAKEN.has(found.status) || isSettling(found)) ? found : undefined;
+    const inUse = TAKEN.has(found.status);
+    if (!inUse && !isSettling(found)) return undefined;
+    if (samePurchase(today, open.request)) return found;
+    return refuse(inUse ? ALREADY_SUBSCRIBED_MESSAGE : CHECKOUT_RUNNING_MESSAGE);
   }
   if (open.askedAt.getTime() + IN_FLIGHT_MS < Date.now()) {
     await fail(db, held);
     return undefined;
   }
-  if (sameChoice) return ask(db, stripe, held);
+  if (today === open.request) return ask(db, stripe, held);
   await leaveOpen(db, held);
   return refuse(CHECKOUT_RUNNING_MESSAGE);
 }
