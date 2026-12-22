@@ -418,8 +418,9 @@ export const ALREADY_SUBSCRIBED_MESSAGE =
   'This workspace already has a plan, so nothing was charged now. The person who bought it can change it in Billing.';
 export const CHECKOUT_RUNNING_MESSAGE =
   'Another payment for this workspace is going through. Your card was not charged. Wait a minute, then check Billing.';
-export const CHECKOUT_BUSY_MESSAGE =
-  'Payments are busy right now. Your card was not charged. Try again in a minute.';
+/** Stripe has a paid subscription for this customer that our records cannot place. */
+export const UNKNOWN_SUBSCRIPTION_MESSAGE =
+  'We found a subscription we cannot match to a workspace. Your card was not charged. Contact us and we will sort it out.';
 export const PLAN_NOT_SOLD_MESSAGE =
   'This plan cannot be bought right now. Your card was not charged.';
 
@@ -433,7 +434,7 @@ export const CHECKOUT_REFUSALS: readonly string[] = [
   CARD_NOT_CHARGED_MESSAGE,
   ALREADY_SUBSCRIBED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
-  CHECKOUT_BUSY_MESSAGE,
+  UNKNOWN_SUBSCRIPTION_MESSAGE,
   PLAN_NOT_SOLD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
 ];

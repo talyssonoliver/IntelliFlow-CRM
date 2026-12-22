@@ -36,6 +36,8 @@ import {
   createRefund as createRefundHandler,
   getRefund as getRefundHandler,
   createSubscription as createSubscriptionHandler,
+  sendSubscription as sendSubscriptionHandler,
+  subscriptionForm,
   updateSubscription as updateSubscriptionHandler,
   cancelSubscription as cancelSubscriptionHandler,
   pauseSubscription as pauseSubscriptionHandler,
@@ -60,11 +62,14 @@ import type { CreateInvoiceItemParams, CreateInvoiceParams } from './handlers';
  * Payment Service Port Interface
  */
 export interface PaymentServicePort {
-  createCustomer(params: {
-    email?: string;
-    name?: string;
-    metadata?: Record<string, string>;
-  }): Promise<Result<StripeCustomer, DomainError>>;
+  createCustomer(
+    params: {
+      email?: string;
+      name?: string;
+      metadata?: Record<string, string>;
+    },
+    idempotencyKey?: string
+  ): Promise<Result<StripeCustomer, DomainError>>;
   getCustomer(customerId: string): Promise<Result<StripeCustomer | null, DomainError>>;
   updateCustomer(
     customerId: string,
@@ -101,6 +106,12 @@ export interface PaymentServicePort {
   createSubscription(
     params: StripeCreateSubscriptionParams
   ): Promise<Result<StripeSubscription, DomainError>>;
+  /** The exact form of a new subscription: kept, so that it can be sent again unchanged. */
+  subscriptionForm(params: StripeCreateSubscriptionParams): string;
+  sendSubscription(
+    form: string,
+    idempotencyKey: string
+  ): Promise<Result<StripeSubscription, DomainError>>;
   updateSubscription(
     subscriptionId: string,
     params: StripeUpdateSubscriptionParams
@@ -123,7 +134,7 @@ export interface PaymentServicePort {
   getPriceProductId(priceId: string): Promise<Result<string | null, DomainError>>;
   listSubscriptions(
     customerId: string,
-    options?: { withApproval?: boolean }
+    options?: { withPayment?: boolean; ended?: boolean }
   ): Promise<Result<StripeSubscription[], DomainError>>;
   getInvoice(invoiceId: string): Promise<Result<StripeInvoice | null, DomainError>>;
   listInvoices(customerId: string): Promise<Result<StripeInvoice[], DomainError>>;
@@ -153,8 +164,11 @@ export class StripeAdapter implements PaymentServicePort {
   }
 
   // Customer Operations
-  createCustomer(params: { email?: string; name?: string; metadata?: Record<string, string> }) {
-    return createCustomerHandler(this.config, params);
+  createCustomer(
+    params: { email?: string; name?: string; metadata?: Record<string, string> },
+    idempotencyKey?: string
+  ) {
+    return createCustomerHandler(this.config, params, idempotencyKey);
   }
 
   getCustomer(customerId: string) {
@@ -220,6 +234,14 @@ export class StripeAdapter implements PaymentServicePort {
     return createSubscriptionHandler(this.config, params);
   }
 
+  subscriptionForm(params: StripeCreateSubscriptionParams) {
+    return subscriptionForm(params);
+  }
+
+  sendSubscription(form: string, idempotencyKey: string) {
+    return sendSubscriptionHandler(this.config, form, idempotencyKey);
+  }
+
   findActivePromotionCode(code: string, customerId?: string) {
     return findActivePromotionCodeHandler(this.config, code, customerId);
   }
@@ -244,7 +266,7 @@ export class StripeAdapter implements PaymentServicePort {
     return getSubscriptionHandler(this.config, subscriptionId);
   }
 
-  listSubscriptions(customerId: string, options?: { withApproval?: boolean }) {
+  listSubscriptions(customerId: string, options?: { withPayment?: boolean; ended?: boolean }) {
     return listSubscriptionsHandler(this.config, customerId, options);
   }
 

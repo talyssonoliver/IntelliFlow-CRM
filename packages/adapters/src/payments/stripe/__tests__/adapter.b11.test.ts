@@ -56,8 +56,8 @@ describe('StripeAdapter', () => {
   it('should delegate createCustomer to handler', () => {
     const params = { email: 'test@example.com', name: 'Test' };
     mockHandlers.createCustomer.mockReturnValue('result');
-    const result = adapter.createCustomer(params);
-    expect(mockHandlers.createCustomer).toHaveBeenCalledWith(config, params);
+    const result = adapter.createCustomer(params, 'key_1');
+    expect(mockHandlers.createCustomer).toHaveBeenCalledWith(config, params, 'key_1');
     expect(result).toBe('result');
   });
 

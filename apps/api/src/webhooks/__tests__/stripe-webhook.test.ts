@@ -64,6 +64,7 @@ function makeDeps(overrides: Partial<StripeWebhookDeps> = {}) {
   const deps = {
     currentSubscription: vi.fn(async () => inStripe),
     workspaceExists: vi.fn(async () => true),
+    settleAttempt: vi.fn(async () => undefined),
     subscriptionRepository: { upsertFromWebhook } as any,
     portalSync: { pushDelivery } as any,
     moduleAccess: { syncModulesToPlan } as any,
@@ -102,8 +103,8 @@ describe('processStripeWebhook', () => {
     expect(h.pushDelivery).toHaveBeenCalledWith(
       expect.objectContaining({ slug: 'acme', subscriptionStatus: 'active' })
     );
-    // plan change → module sync (planTier uppercased)
-    expect(h.syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
+    // It is a client portal's subscription: the workspace that sells it keeps its own plan.
+    expect(h.syncModulesToPlan).not.toHaveBeenCalled();
   });
 
   it('marks a setup-fee instalment paid on invoice.paid (uses status_transitions.paid_at)', async () => {
@@ -336,7 +337,7 @@ describe('processStripeWebhook', () => {
 
   it('asks for a resend when a paid plan has no service to switch it on', async () => {
     const deps = { ...h.deps, moduleAccess: null };
-    const body = subscriptionEvent();
+    const body = subscriptionEvent({ metadata: { tenantId: 'tenant_1' } });
     const res = await processStripeWebhook(
       body,
       { 'stripe-signature': stripeSignature(body) },
@@ -398,15 +399,36 @@ describe('a paid subscription switches the plan on (#1237)', () => {
     expect((await send(planEvent(), deps)).statusCode).toBe(500);
   });
 
-  it('logs an error when a paid price belongs to no plan', async () => {
+  it('asks for a resend, and logs it, when a paid price belongs to no plan', async () => {
     const { deps, syncModulesToPlan } = makeDeps();
     const items = { data: [{ price: { id: 'price_unknown' } }] };
-    expect((await send(planEvent({ items }), deps)).statusCode).toBe(200);
+    expect((await send(planEvent({ items }), deps)).statusCode).toBe(500);
     expect(syncModulesToPlan).not.toHaveBeenCalled();
     expect(deps.logger.error).toHaveBeenCalledWith(
       expect.objectContaining({ tenantId: 'tenant_1', subscriptionId: 'sub_1' }),
       expect.stringContaining('no plan')
     );
+  });
+
+  it('knows the plan of a price that is no longer sold', async () => {
+    vi.stubEnv('STRIPE_PRICE_STARTER_OLD', 'price_2024, price_2025');
+    inStripe = { ...inStripe, priceId: 'price_2025' };
+    const { deps, syncModulesToPlan } = makeDeps();
+    const items = { data: [{ price: { id: 'price_2025' } }] };
+    expect((await send(planEvent({ items }), deps)).statusCode).toBe(200);
+    expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'STARTER');
+  });
+
+  it('settles the checkout attempt that made the subscription', async () => {
+    const { deps } = makeDeps();
+    await send(planEvent({ metadata: { tenantId: 'tenant_1', attemptId: 'a1' } }), deps);
+    expect(deps.settleAttempt).toHaveBeenCalledWith('tenant_1', { id: 'sub_1', attemptId: 'a1' });
+  });
+
+  it('never switches our plan on from a client portal, even at one of our prices', async () => {
+    const { deps, syncModulesToPlan } = makeDeps();
+    await send(planEvent({ metadata: { tenantId: 't', tenantSlug: 'acme' } }), deps);
+    expect(syncModulesToPlan).not.toHaveBeenCalled();
   });
 
   it('leaves a client-portal subscription alone: its price is not one of our plans', async () => {

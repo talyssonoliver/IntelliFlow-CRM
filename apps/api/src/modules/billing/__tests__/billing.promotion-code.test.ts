@@ -30,7 +30,9 @@ const stripe = {
 
 class MockStripeAdapter {
   attachPaymentMethod = stripe.attachPaymentMethod;
-  createSubscription = stripe.createSubscription;
+  // What checkout sends reaches createSubscription as the order it was made from.
+  subscriptionForm = (order: object) => JSON.stringify(order);
+  sendSubscription = (form: string) => stripe.createSubscription(JSON.parse(form));
   findActivePromotionCode = stripe.findActivePromotionCode;
   getPriceProductId = stripe.getPriceProductId;
   createCustomer = stripe.createCustomer;

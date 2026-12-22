@@ -49,7 +49,13 @@ import {
   PortalPushEnqueueError,
 } from './subscription-sync';
 import { buildReceiptEmail } from './receipt-email';
-import { customerOf, isPlanOf, startOnce } from './one-subscription';
+import {
+  buyPlan,
+  customerOf,
+  isSettling,
+  plansOfWorkspace,
+  type CheckoutStripe,
+} from './one-subscription';
 import { resolvePlanState } from './plan-state';
 import {
   grantsPlan,
@@ -275,12 +281,11 @@ interface StripeResult<T> {
 }
 
 // Mock StripeAdapter interface for type safety
-interface IStripeAdapter {
-  createCustomer(params: {
-    email?: string;
-    name?: string;
-    metadata?: Record<string, string>;
-  }): Promise<StripeResult<StripeCustomer>>;
+interface IStripeAdapter extends Pick<CheckoutStripe, 'subscriptionForm' | 'sendSubscription'> {
+  createCustomer(
+    params: { email?: string; name?: string; metadata?: Record<string, string> },
+    idempotencyKey?: string
+  ): Promise<StripeResult<StripeCustomer>>;
   getCustomer(customerId: string): Promise<StripeResult<StripeCustomer | null>>;
   getInvoice(invoiceId: string): Promise<StripeResult<StripeInvoice | null>>;
   payInvoice(invoiceId: string): Promise<StripeResult<StripeInvoice>>;
@@ -288,7 +293,7 @@ interface IStripeAdapter {
   getSubscription(subscriptionId: string): Promise<StripeResult<StripeSubscription | null>>;
   listSubscriptions(
     customerId: string,
-    options?: { withApproval?: boolean }
+    options?: { withPayment?: boolean; ended?: boolean }
   ): Promise<StripeResult<StripeSubscription[]>>;
   listInvoices(customerId: string): Promise<StripeResult<StripeInvoice[]>>;
   listPaymentMethods(customerId: string): Promise<StripeResult<StripePaymentMethod[]>>;
@@ -308,7 +313,13 @@ interface IStripeAdapter {
   ): Promise<StripeResult<StripeCustomer>>;
   updateSubscription(
     subscriptionId: string,
-    params: { itemId?: string; priceId?: string; quantity?: number; cancelAtPeriodEnd?: boolean }
+    params: {
+      itemId?: string;
+      priceId?: string;
+      quantity?: number;
+      cancelAtPeriodEnd?: boolean;
+      defaultPaymentMethodId?: string;
+    }
   ): Promise<StripeResult<StripeSubscription>>;
   cancelSubscription(
     subscriptionId: string,
@@ -318,12 +329,6 @@ interface IStripeAdapter {
     subscriptionId: string,
     resumesAt: Date
   ): Promise<StripeResult<StripeSubscription>>;
-  createSubscription(params: {
-    customerId: string;
-    priceId: string;
-    promotionCodeId?: string;
-    metadata?: Record<string, string>;
-  }): Promise<StripeResult<StripeSubscription>>;
   /** #1220: the active promotion code with this exact code, or null. */
   findActivePromotionCode(
     code: string,
@@ -461,6 +466,30 @@ function planItemId(subscription: StripeSubscription, changesItem: boolean): str
     });
   }
   return subscription.itemId;
+}
+
+/**
+ * A plan names the card it was bought with, so a new default card must reach it too: otherwise the
+ * old card is charged at renewal.
+ */
+async function chargePlanToCard(
+  db: Parameters<typeof plansOfWorkspace>[0],
+  stripe: IStripeAdapter,
+  user: { stripeCustomerId?: string | null; tenantId: string },
+  card: string
+): Promise<void> {
+  const listed = await stripe.listSubscriptions(user.stripeCustomerId!);
+  if (listed.isFailure) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: listed.error.message });
+  }
+  for (const plan of await plansOfWorkspace(db, listed.value, user.tenantId)) {
+    // One that has ended charges no card, and Stripe refuses to change it.
+    if (plan.status === 'canceled' || plan.status === 'incomplete_expired') continue;
+    const changed = await stripe.updateSubscription(plan.id, { defaultPaymentMethodId: card });
+    if (changed.isFailure) {
+      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: changed.error.message });
+    }
+  }
 }
 
 /** A subscription as it is in Stripe now, or null when this Stripe account has no such one. */
@@ -912,6 +941,7 @@ export const billingRouter = createTRPCRouter({
             message: updateResult.error.message,
           });
         }
+        await chargePlanToCard(ctx.prismaWithTenant, stripe, user, input.paymentMethodId);
       }
 
       invalidateBillingCache(user.stripeCustomerId);
@@ -1016,7 +1046,7 @@ export const billingRouter = createTRPCRouter({
       }
 
       const activeSubscription = changeableSubscription(
-        subsResult.value.filter((sub) => isPlanOf(sub, user.tenantId))
+        await plansOfWorkspace(ctx.prismaWithTenant, subsResult.value, user.tenantId)
       );
 
       const priceId = planChangePriceId(input);
@@ -1079,10 +1109,9 @@ export const billingRouter = createTRPCRouter({
         });
       }
 
-      const activeSubscription = subsResult.value.find(
-        (sub) =>
-          isPlanOf(sub, user.tenantId) && (sub.status === 'active' || sub.status === 'trialing')
-      );
+      const activeSubscription = (
+        await plansOfWorkspace(ctx.prismaWithTenant, subsResult.value, user.tenantId)
+      ).find((sub) => sub.status === 'active' || sub.status === 'trialing');
 
       if (!activeSubscription) {
         throw new TRPCError({
@@ -1146,10 +1175,9 @@ export const billingRouter = createTRPCRouter({
         });
       }
 
-      const activeSubscription = subsResult.value.find(
-        (sub) =>
-          isPlanOf(sub, user.tenantId) && (sub.status === 'active' || sub.status === 'trialing')
-      );
+      const activeSubscription = (
+        await plansOfWorkspace(ctx.prismaWithTenant, subsResult.value, user.tenantId)
+      ).find((sub) => sub.status === 'active' || sub.status === 'trialing');
 
       if (!activeSubscription) {
         throw new TRPCError({
@@ -1627,83 +1655,40 @@ export const billingRouter = createTRPCRouter({
       const priceId = sellablePriceId(input.planId, input.billingCycle);
 
       const customerId = await customerOf(ctx.prisma, stripe, user);
-      // One plan per workspace: nothing below runs when there is one, or a checkout is under way.
-      const subscription = await startOnce(
-        ctx.prisma,
-        stripe,
-        { tenantId: user.tenantId, customerId },
-        async (stillInTime) => {
-          // Attach payment method to customer
-          const attachResult = await stripe.attachPaymentMethod(input.paymentMethodId, customerId);
-
-          if (attachResult.isFailure) {
-            const cardRefused = attachResult.error.code === 'STRIPE_CARD_ERROR';
-            throw new TRPCError({
-              code: 'BAD_REQUEST',
-              message: cardRefused ? CARD_NOT_CHARGED_MESSAGE : attachResult.error.message,
-            });
-          }
-
-          // Attaching does not choose the card: Stripe charges the customer's default one (#1237). Set on
-          // the customer, not the subscription, so a card changed later in Billing is charged too.
-          const defaultResult = await stripe.updateCustomer(customerId, {
-            defaultPaymentMethodId: input.paymentMethodId,
-          });
-          if (defaultResult.isFailure) {
-            throw new TRPCError({ code: 'BAD_REQUEST', message: defaultResult.error.message });
-          }
-
-          // A typed code must be live, usable by this customer and cover this plan's product:
-          // otherwise it is refused, rather than the plan being charged at full price.
-          let promotionCodeId: string | undefined;
-          if (input.promotionCode) {
-            promotionCodeId = await usablePromotionCodeId(stripe, input.promotionCode, {
-              customerId,
-              priceId,
-            });
-          }
-
-          stillInTime();
-          const subscriptionResult = await stripe.createSubscription({
-            customerId,
-            priceId,
-            promotionCodeId,
-            metadata: {
-              userId: user.userId,
-              tenantId: user.tenantId,
-              planTier: input.planId.toUpperCase(),
-            },
-          });
-
-          if (subscriptionResult.isFailure) {
-            if (subscriptionResult.error.code === 'STRIPE_CONNECTION_ERROR') {
-              throw new TRPCError({ code: 'TIMEOUT', message: PAYMENT_UNCONFIRMED_MESSAGE });
-            }
-            // Stripe applies a code's own limits (first purchase only, minimum amount) itself and
-            // refuses before charging: say the code isn't valid rather than show Stripe's text.
-            const refusedCode =
-              promotionCodeId !== undefined &&
-              /promotion|coupon|discount/i.test(subscriptionResult.error.message);
-            throw new TRPCError({
-              code: 'BAD_REQUEST',
-              message: refusedCode
-                ? INVALID_PROMOTION_CODE_MESSAGE
-                : subscriptionResult.error.message,
-            });
-          }
-
-          return subscriptionResult.value;
+      // A typed code must be live, usable by this customer and cover this plan's product: otherwise
+      // it is refused, rather than the plan being charged at full price.
+      const promotionCodeId = input.promotionCode
+        ? await usablePromotionCodeId(stripe, input.promotionCode, { customerId, priceId })
+        : undefined;
+      const subscription = await buyPlan(ctx.prisma, stripe, {
+        userId: user.userId,
+        tenantId: user.tenantId,
+        customerId,
+        priceId,
+        paymentMethodId: input.paymentMethodId,
+        promotionCodeId,
+        planTier: input.planId.toUpperCase(),
+      }).catch((error: unknown) => {
+        // Stripe applies a code's own limits (first purchase only, minimum amount) itself and refuses
+        // before charging: say the code isn't valid rather than show Stripe's text.
+        const text =
+          error instanceof TRPCError && error.code === 'BAD_REQUEST' ? error.message : '';
+        if (promotionCodeId && /promotion|coupon|discount/i.test(text)) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: INVALID_PROMOTION_CODE_MESSAGE });
         }
-      );
+        throw error;
+      });
 
       invalidateBillingCache(customerId);
 
       const clientSecret = subscription.latestInvoicePaymentIntentClientSecret ?? null;
       const paid = subscription.status === 'active' || subscription.status === 'trialing';
-      // Not paid and nothing for the bank to approve: the card was refused. The next checkout closes
-      // this subscription, and Stripe does after a day.
       if (!paid && !clientSecret) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_CHARGED_MESSAGE });
+        // Stripe still settles the payment, or the card was refused. The next checkout closes a
+        // refused one, and Stripe does after a day.
+        throw isSettling(subscription)
+          ? new TRPCError({ code: 'CONFLICT', message: PAYMENT_UNCONFIRMED_MESSAGE })
+          : new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_CHARGED_MESSAGE });
       }
       // The webhook switches the plan on too, and is the only one to when the bank approves later.
       if (paid) await switchPlanOn(ctx, user.tenantId, priceId);

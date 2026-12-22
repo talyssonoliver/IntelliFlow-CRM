@@ -23,6 +23,8 @@ const mockSubscription = {
   currentPeriodStart: new Date('2025-01-01'),
   currentPeriodEnd: new Date('2025-02-01'),
   cancelAtPeriodEnd: false,
+  // Without this label the plan of the workspace is looked up in our own table.
+  metadata: { tenantId: 'tenant_123' },
 };
 
 // Mock invoice data
@@ -108,7 +110,10 @@ class MockStripeAdapter {
   cancelSubscription = mockStripeAdapterMethods.cancelSubscription;
   createCustomer = mockStripeAdapterMethods.createCustomer;
   updateCustomer = mockStripeAdapterMethods.updateCustomer;
-  createSubscription = mockStripeAdapterMethods.createSubscription;
+  // What checkout sends reaches createSubscription as the order it was made from.
+  subscriptionForm = (order: object) => JSON.stringify(order);
+  sendSubscription = (form: string) =>
+    mockStripeAdapterMethods.createSubscription(JSON.parse(form));
   getInvoice = mockStripeAdapterMethods.getInvoice;
   payInvoice = mockStripeAdapterMethods.payInvoice;
   retrieveUpcomingInvoice = mockStripeAdapterMethods.retrieveUpcomingInvoice;
@@ -140,6 +145,11 @@ describe('billingRouter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     clearBillingCache();
+    mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
+      isSuccess: true,
+      isFailure: false,
+      value: [],
+    });
     // #1239: a raw priceId must be a configured plan price, as it is in production.
     vi.stubEnv('STRIPE_PRICE_ENTERPRISE_MONTHLY', 'price_enterprise_monthly');
   });
@@ -1506,7 +1516,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: checkoutDb({ update: mockPrismaUpdate }) as unknown,
+        prisma: checkoutDb({ updateMany: mockPrismaUpdate }) as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1522,16 +1532,17 @@ describe('billingRouter', () => {
       expect(result.subscriptionId).toBe('sub_new_789');
       expect(result.status).toBe('active');
       expect(result.clientSecret).toBe('pi_secret_abc');
-      expect(mockStripeAdapterMethods.createCustomer).toHaveBeenCalledWith({
-        email: 'test@example.com',
-        name: 'Test User',
-        metadata: {
-          userId: 'user_123',
-          tenantId: 'tenant_123',
+      expect(mockStripeAdapterMethods.createCustomer).toHaveBeenCalledWith(
+        {
+          email: 'test@example.com',
+          name: 'Test User',
+          metadata: { userId: 'user_123', tenantId: 'tenant_123' },
         },
-      });
+        // One key per buyer, so two checkouts at once get the same customer.
+        expect.stringMatching(/^customer-user_123-/)
+      );
       expect(mockPrismaUpdate).toHaveBeenCalledWith({
-        where: { id: 'user_123' },
+        where: { id: 'user_123', stripeCustomerId: null },
         data: { stripeCustomerId: 'cus_new_456' },
       });
     });

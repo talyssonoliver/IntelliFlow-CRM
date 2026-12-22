@@ -1,31 +1,41 @@
 /**
- * A workspace has one plan subscription at most (#1697).
+ * A workspace has one plan subscription at most (#1697), and a customer pays once.
  *
- * Checkout looks for one before it starts one, and the two steps run under a lock of the workspace:
- * without it, two checkouts sent at the same moment both find nothing and the customer pays twice.
- * Stripe is asked, not our table: a subscription started a second ago is not in the table until its
- * webhook arrives. A first payment that was refused, or left at the bank, is closed for good before
- * the next one starts, so it cannot be paid later and become a second plan.
+ * An attempt to buy is written down before Stripe is asked, and its id is Stripe's idempotency key.
+ * The open attempt is also the workspace's lock (a partial unique index), so nothing holds a
+ * database connection while Stripe answers. When an answer is lost we look for the subscription by
+ * the attempt's id before anything else is started.
  *
- * The locks are Postgres advisory locks held by a transaction, so a crash releases them. Such a
- * transaction keeps a database connection while Stripe answers, so only a few run at once and none
- * waits for a lock. `db` must be the plain client: the tenant-scoped one takes a second connection.
+ * Stripe is asked what the workspace has, not our table: a subscription started a second ago is not
+ * in the table until its webhook arrives. A first payment that was refused, or left at the bank, is
+ * closed for good before the next one starts, so it cannot be paid later and become a second plan.
+ *
+ * `db` is the plain client: members whose home is another workspace count too. Every query names
+ * its workspace or user.
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import type { PrismaClient } from '@intelliflow/db';
+import { Prisma, type PrismaClient } from '@intelliflow/db';
 import {
   ALREADY_SUBSCRIBED_MESSAGE,
-  CHECKOUT_BUSY_MESSAGE,
+  CARD_NOT_CHARGED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
+  PAYMENT_UNCONFIRMED_MESSAGE,
+  UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 
-type Db = Pick<PrismaClient, '$transaction'>;
-type Tx = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
+type Db = Pick<PrismaClient, 'user' | 'stripeSubscription' | 'billingCheckoutAttempt'>;
 
+interface StripeFailure {
+  message: string;
+  code?: string;
+  reason?: string;
+  retryAfterSeconds?: number;
+}
 type Answer<T> =
   | { isFailure: false; value: T }
-  | { isFailure: boolean; value?: T; error?: { message: string; reason?: string } };
+  | { isFailure: boolean; value?: T; error?: StripeFailure };
 
 export interface FoundSubscription {
   id: string;
@@ -37,17 +47,30 @@ export interface FoundSubscription {
   latestInvoice?: { id: string; status: string; paymentStatus?: string };
 }
 
-interface Stripe {
-  createCustomer(params: {
-    email?: string;
-    name?: string;
-    metadata?: Record<string, string>;
-  }): Promise<Answer<{ id: string }>>;
+export interface SubscriptionOrder {
+  customerId: string;
+  priceId: string;
+  defaultPaymentMethodId: string;
+  promotionCodeId?: string;
+  metadata: Record<string, string>;
+}
+
+export interface CheckoutStripe {
+  createCustomer(
+    params: { email?: string; name?: string; metadata?: Record<string, string> },
+    idempotencyKey?: string
+  ): Promise<Answer<{ id: string }>>;
   listSubscriptions(
     customerId: string,
-    options?: { withApproval?: boolean }
+    options?: { withPayment?: boolean; ended?: boolean }
   ): Promise<Answer<FoundSubscription[]>>;
+  getSubscription(subscriptionId: string): Promise<Answer<FoundSubscription | null>>;
+  cancelSubscription(subscriptionId: string): Promise<Answer<unknown>>;
   voidInvoice(invoiceId: string): Promise<Answer<unknown>>;
+  attachPaymentMethod(paymentMethodId: string, customerId: string): Promise<Answer<unknown>>;
+  updateCustomer(id: string, params: { defaultPaymentMethodId: string }): Promise<Answer<unknown>>;
+  subscriptionForm(order: SubscriptionOrder): string;
+  sendSubscription(form: string, idempotencyKey: string): Promise<Answer<FoundSubscription>>;
 }
 
 export interface Buyer {
@@ -58,114 +81,72 @@ export interface Buyer {
   stripeCustomerId?: string | null;
 }
 
+/** How long Stripe is asked again when it does not answer, while the customer waits. */
+const ASK_FOR_MS = 45_000;
+/** Past it someone else may take the attempt over. No step has more than three calls of 20 s. */
+const HOLD_MS = 75_000;
 /**
- * The lock outlives the last thing done under it: a subscription is asked for in the first 45 s or
- * not at all, and that takes two tries of 20 s at most (STRIPE_TIMEOUT_MS).
+ * A request can still be on its way to Stripe this long after it was sent: the 20 s limit of one
+ * call and a wide margin. Later, a subscription it made is in the customer's list, and one that is
+ * not there was never made. Sending the request again after that could charge for a plan the
+ * customer has since given up.
  */
-const START_WITHIN_MS = 45_000;
-const LIMITS = { maxWait: 10_000, timeout: 90_000 };
-
-/** Checkouts this process runs at once. The other database connections stay free for everyone. */
-const MAX_RUNNING = 2;
-const WAIT_FOR_TURN_MS = 15_000;
-let running = 0;
-const turns: Array<() => void> = [];
-
-async function inTurn<T>(work: () => Promise<T>): Promise<T> {
-  if (running >= MAX_RUNNING) {
-    await new Promise<void>((resolve, reject) => {
-      const turn = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        turns.splice(turns.indexOf(turn), 1);
-        reject(new TRPCError({ code: 'TOO_MANY_REQUESTS', message: CHECKOUT_BUSY_MESSAGE }));
-      }, WAIT_FOR_TURN_MS);
-      turns.push(turn);
-    });
-  } else {
-    running++;
-  }
-  try {
-    return await work();
-  } finally {
-    const next = turns.shift();
-    if (next) next();
-    else running--;
-  }
-}
-
-/** Runs `work` in a transaction of the workspace that holds `key`, or refuses at once. */
-function underLock<T>(
-  db: Db,
-  tenantId: string,
-  key: string,
-  work: (tx: Tx) => Promise<T>
-): Promise<T> {
-  return inTurn(() =>
-    db.$transaction(async (tx) => {
-      // Without it a pooled connection can still be on another request's workspace, and reading no
-      // rows would look like "no subscription".
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-      const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`
-        SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS locked`;
-      if (!lock?.locked) refuse(CHECKOUT_RUNNING_MESSAGE);
-      return work(tx);
-    }, LIMITS)
-  );
-}
+const IN_FLIGHT_MS = 5 * 60_000;
 
 function refuse(message: string): never {
   throw new TRPCError({ code: 'CONFLICT', message });
 }
 
+function failureOf(answer: Answer<unknown>): StripeFailure {
+  return ('error' in answer && answer.error) || { message: 'Stripe did not answer' };
+}
+
 function valueOf<T>(answer: Answer<T>): T {
   if (answer.isFailure) {
-    const message = ('error' in answer && answer.error?.message) || 'Stripe did not answer';
-    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: failureOf(answer).message });
   }
   return answer.value as T;
 }
 
-/** The buyer's Stripe customer, created once even when two checkouts need it at the same moment. */
-export async function customerOf(db: Db, stripe: Stripe, buyer: Buyer): Promise<string> {
-  if (buyer.stripeCustomerId) return buyer.stripeCustomerId;
-  return underLock(db, buyer.tenantId, `billing_customer:${buyer.userId}`, async (tx) => {
-    // The session is as old as the page, so the stored customer is read again under the lock.
-    const stored = await tx.user.findUnique({
-      where: { id: buyer.userId },
-      select: { stripeCustomerId: true },
-    });
-    if (stored?.stripeCustomerId) return stored.stripeCustomerId;
-    const customer = valueOf(
-      await stripe.createCustomer({
-        email: buyer.email,
-        name: buyer.name || undefined,
-        metadata: { userId: buyer.userId, tenantId: buyer.tenantId },
-      })
-    );
-    await tx.user.update({
-      where: { id: buyer.userId },
-      data: { stripeCustomerId: customer.id },
-    });
-    return customer.id;
+/** The buyer's Stripe customer. Two checkouts at once ask with one key and get the same customer. */
+export async function customerOf(db: Db, stripe: CheckoutStripe, buyer: Buyer): Promise<string> {
+  // The session is as old as the page, so the stored customer is read again.
+  const stored = () =>
+    db.user.findUnique({ where: { id: buyer.userId }, select: { stripeCustomerId: true } });
+  const known = buyer.stripeCustomerId ?? (await stored())?.stripeCustomerId;
+  if (known) return known;
+  const params = {
+    email: buyer.email,
+    name: buyer.name || undefined,
+    metadata: { userId: buyer.userId, tenantId: buyer.tenantId },
+  };
+  const values = createHash('sha256').update(JSON.stringify(params)).digest('hex').slice(0, 16);
+  const customer = valueOf(
+    await stripe.createCustomer(params, `customer-${buyer.userId}-${values}`)
+  );
+  // Only the first one is kept: another checkout may have stored its customer meanwhile.
+  await db.user.updateMany({
+    where: { id: buyer.userId, stripeCustomerId: null },
+    data: { stripeCustomerId: customer.id },
   });
+  return (await stored())?.stripeCustomerId ?? customer.id;
 }
+
+// ─── What the workspace has ──────────────────────────────────────────────────
 
 /**
  * Every Stripe customer that may hold this workspace's plan: its people's, also those whose home is
  * another workspace and those who left, and past payers'.
  */
-async function customersOf(tx: Tx, tenantId: string, buyerCustomer: string): Promise<Set<string>> {
-  const people = await tx.user.findMany({
+async function customersOf(db: Db, tenantId: string, buyerCustomer: string): Promise<Set<string>> {
+  const people = await db.user.findMany({
     where: {
       stripeCustomerId: { not: null },
       OR: [{ tenantId }, { memberships: { some: { tenantId } } }],
     },
     select: { stripeCustomerId: true },
   });
-  const payers = await tx.stripeSubscription.findMany({
+  const payers = await db.stripeSubscription.findMany({
     where: { tenantId, tenantSlug: null },
     select: { stripeCustomerId: true },
     distinct: ['stripeCustomerId'],
@@ -176,22 +157,41 @@ async function customersOf(tx: Tx, tenantId: string, buyerCustomer: string): Pro
   ]);
 }
 
-/** This workspace's own plan: not a client portal's subscription, nor one for another workspace. */
-export function isPlanOf(
-  subscription: Pick<FoundSubscription, 'metadata'>,
+type Labelled = Pick<FoundSubscription, 'id' | 'metadata'>;
+
+/**
+ * Splits off this workspace's own plans. A client portal's subscription is never one. A subscription
+ * without a workspace label belongs to the workspace our own table names, and to nobody otherwise.
+ */
+async function sortOut<T extends Labelled>(
+  db: Pick<Db, 'stripeSubscription'>,
+  subscriptions: T[],
   tenantId: string
-): boolean {
-  const { tenantSlug, tenantId: of } = subscription.metadata ?? {};
-  return !tenantSlug && (of === undefined || of === tenantId);
+): Promise<{ own: T[]; unknown: T[] }> {
+  const plans = subscriptions.filter(({ metadata }) => !metadata?.tenantSlug);
+  const unlabelled = plans.filter(({ metadata }) => !metadata?.tenantId);
+  const rows = unlabelled.length
+    ? await db.stripeSubscription.findMany({
+        where: { stripeSubscriptionId: { in: unlabelled.map(({ id }) => id) } },
+        select: { stripeSubscriptionId: true, tenantId: true, tenantSlug: true },
+      })
+    : [];
+  const recorded = new Map(rows.map((row) => [row.stripeSubscriptionId, row]));
+  return {
+    own: plans.filter(({ id, metadata }) => {
+      const row = recorded.get(id);
+      return (metadata?.tenantId ?? (row && !row.tenantSlug ? row.tenantId : null)) === tenantId;
+    }),
+    unknown: unlabelled.filter(({ id }) => !recorded.has(id)),
+  };
 }
 
-async function plansOf(stripe: Stripe, customer: string, tenantId: string) {
-  const answer = await stripe.listSubscriptions(customer, { withApproval: true });
-  // An id from another Stripe account holds no subscription here, and must not stop everyone.
-  if (answer.isFailure && 'error' in answer && answer.error?.reason === 'resource_missing') {
-    return [];
-  }
-  return valueOf(answer).filter((subscription) => isPlanOf(subscription, tenantId));
+export async function plansOfWorkspace<T extends Labelled>(
+  db: Pick<Db, 'stripeSubscription'>,
+  subscriptions: T[],
+  tenantId: string
+): Promise<T[]> {
+  return (await sortOut(db, subscriptions, tenantId)).own;
 }
 
 /** Statuses of a subscription that is in use or can come back: a second one must not start. */
@@ -199,64 +199,311 @@ const TAKEN = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused']);
 /** The first payment went through, or is about to: the subscription becomes active by itself. */
 const SETTLING = new Set(['processing', 'requires_capture', 'succeeded']);
 
-function isSettling({ status, latestInvoice }: FoundSubscription): boolean {
+export function isSettling({ status, latestInvoice }: FoundSubscription): boolean {
   const { status: invoice, paymentStatus } = latestInvoice ?? {};
   return status === 'incomplete' && (invoice === 'paid' || SETTLING.has(paymentStatus ?? ''));
+}
+
+async function subscriptionsOf(
+  stripe: CheckoutStripe,
+  customer: string,
+  options: { ended?: boolean } = {}
+): Promise<FoundSubscription[]> {
+  const answer = await stripe.listSubscriptions(customer, { withPayment: true, ...options });
+  // An id from another Stripe account holds no subscription here, and must not stop everyone.
+  if (answer.isFailure && failureOf(answer).reason === 'resource_missing') return [];
+  return valueOf(answer);
 }
 
 /**
  * Closes a subscription whose first payment never went through, by making its invoice void: nobody
  * can pay that later, and Stripe ends the subscription as `incomplete_expired`. Not cancelled, which
- * would look like a customer who leaves. Stripe refuses to void an invoice paid a moment ago.
+ * would look like a customer who leaves. Stripe refuses to void an invoice paid a moment ago. The
+ * subscription is read again: should it be active after all, it is cancelled and nothing starts.
  */
-async function closeUnfinished(
-  stripe: Stripe,
-  { latestInvoice }: FoundSubscription
+async function closeUnfinished(stripe: CheckoutStripe, plan: FoundSubscription): Promise<void> {
+  if (plan.latestInvoice && plan.latestInvoice.status !== 'void') {
+    const voided = await stripe.voidInvoice(plan.latestInvoice.id);
+    if (voided.isFailure) refuse(CHECKOUT_RUNNING_MESSAGE);
+  }
+  const now = valueOf(await stripe.getSubscription(plan.id));
+  if (now && TAKEN.has(now.status)) {
+    valueOf(await stripe.cancelSubscription(plan.id));
+    refuse(CHECKOUT_RUNNING_MESSAGE);
+  }
+}
+
+// ─── The attempt ─────────────────────────────────────────────────────────────
+
+/** An attempt this process works on. `until` is its claim: whoever moves it on owns the attempt. */
+interface Held {
+  id: string;
+  tenantId: string;
+  customerId: string;
+  request: string;
+  until: Date;
+}
+
+const from = (ms: number) => new Date(Date.now() + ms);
+
+/** Every change goes through here: only while the attempt is open and still ours. */
+async function change(
+  db: Db,
+  held: Held,
+  data: Prisma.BillingCheckoutAttemptUpdateManyMutationInput
+): Promise<boolean> {
+  const { id, tenantId, until } = held;
+  const { count } = await db.billingCheckoutAttempt.updateMany({
+    where: { id, tenantId, state: 'ASKING', workedOnUntil: until },
+    data,
+  });
+  return count === 1;
+}
+
+async function keep(db: Db, held: Held, more: { askedAt?: Date } = {}): Promise<boolean> {
+  const until = from(HOLD_MS);
+  const kept = await change(db, held, { workedOnUntil: until, ...more });
+  if (kept) held.until = until;
+  return kept;
+}
+
+/** Before each step that changes something at Stripe: still ours, for one step more. */
+async function hold(db: Db, held: Held): Promise<void> {
+  if (!(await keep(db, held))) refuse(CHECKOUT_RUNNING_MESSAGE);
+}
+
+const settle = (db: Db, held: Held, stripeSubscriptionId: string) =>
+  change(db, held, { state: 'SETTLED', stripeSubscriptionId, settledAt: new Date() });
+const fail = (db: Db, held: Held) => change(db, held, { state: 'FAILED', settledAt: new Date() });
+/** Leaves it open for the next try, which looks first. */
+const leaveOpen = (db: Db, held: Held) => change(db, held, { workedOnUntil: new Date() });
+
+/** The webhook brought the subscription of an attempt: it settles it, and never asks Stripe for one. */
+export async function settleAttemptOf(
+  db: Pick<Db, 'billingCheckoutAttempt'>,
+  tenantId: string,
+  subscription: { id: string; attemptId?: string }
 ): Promise<void> {
-  if (!latestInvoice || latestInvoice.status === 'void') return;
-  const voided = await stripe.voidInvoice(latestInvoice.id);
-  if (voided.isFailure) refuse(CHECKOUT_RUNNING_MESSAGE);
+  if (!subscription.attemptId) return;
+  await db.billingCheckoutAttempt.updateMany({
+    where: { id: subscription.attemptId, tenantId, state: 'ASKING' },
+    data: { state: 'SETTLED', stripeSubscriptionId: subscription.id, settledAt: new Date() },
+  });
+}
+
+async function lookFor(
+  stripe: CheckoutStripe,
+  { id, customerId }: Pick<Held, 'id' | 'customerId'>
+): Promise<FoundSubscription | undefined> {
+  const all = await subscriptionsOf(stripe, customerId, { ended: true });
+  return all.find(({ metadata }) => metadata?.attemptId === id);
+}
+
+/** The attempt is no longer ours. When the webhook settled it, the customer hears the result. */
+async function settledElsewhere(
+  db: Db,
+  stripe: CheckoutStripe,
+  { id, tenantId }: Held
+): Promise<FoundSubscription> {
+  const row = await db.billingCheckoutAttempt.findFirst({
+    where: { id, tenantId, state: 'SETTLED' },
+    select: { stripeSubscriptionId: true },
+  });
+  const subscription = row?.stripeSubscriptionId
+    ? valueOf(await stripe.getSubscription(row.stripeSubscriptionId))
+    : null;
+  return subscription ?? refuse(CHECKOUT_RUNNING_MESSAGE);
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Stripe read the request and said no: nothing was charged. Everything else leaves it open, also a
+ * refused API key, which says nothing about a request that was sent before it.
+ */
+const REFUSALS = new Set(['STRIPE_CARD_ERROR', 'STRIPE_INVALID_REQUEST']);
+
+/**
+ * Asks Stripe for the attempt's subscription. No answer is not a refusal: it is asked again with the
+ * same key, then looked for, and otherwise the attempt stays open.
+ */
+async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscription> {
+  const giveUp = Date.now() + ASK_FOR_MS;
+  for (let wait = 1_000; ; wait = Math.min(wait * 2, 8_000)) {
+    if (!(await keep(db, held, { askedAt: new Date() }))) {
+      return settledElsewhere(db, stripe, held);
+    }
+    const answer = await stripe.sendSubscription(held.request, held.id);
+    if (!answer.isFailure) {
+      const subscription = answer.value as FoundSubscription;
+      // Losing the claim here loses nothing: whoever has it finds the same subscription.
+      await settle(db, held, subscription.id);
+      return subscription;
+    }
+    const failure = failureOf(answer);
+    if (REFUSALS.has(failure.code ?? '')) {
+      await fail(db, held);
+      const cardRefused = failure.code === 'STRIPE_CARD_ERROR';
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: cardRefused ? CARD_NOT_CHARGED_MESSAGE : failure.message,
+      });
+    }
+    const asked = failure.retryAfterSeconds ?? 0;
+    const rest = Math.max(wait, Math.min(asked * 1_000, 10_000));
+    if (Date.now() + rest > giveUp) break;
+    await pause(rest);
+  }
+  if (!(await keep(db, held))) return settledElsewhere(db, stripe, held);
+  const found = await lookFor(stripe, held).catch(() => undefined);
+  if (found) {
+    await settle(db, held, found.id);
+    return found;
+  }
+  await leaveOpen(db, held);
+  return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
 }
 
 /**
- * Start a subscription, unless the workspace has one. `start` calls `stillInTime` right before it
- * asks Stripe for the subscription.
+ * Finishes the attempt someone left open, looking before anything is sent. Returns its subscription
+ * when it is the very thing the customer asks for now.
  */
-export async function startOnce<T>(
+async function finishOpenAttempt(
   db: Db,
-  stripe: Stripe,
-  purchase: { tenantId: string; customerId: string },
-  start: (stillInTime: () => void) => Promise<T>
-): Promise<T> {
-  const { tenantId, customerId } = purchase;
-  let started: { subscription: T } | undefined;
+  stripe: CheckoutStripe,
+  tenantId: string,
+  formFor: (attemptId: string) => string
+): Promise<FoundSubscription | undefined> {
+  const open = await db.billingCheckoutAttempt.findFirst({ where: { tenantId, state: 'ASKING' } });
+  if (!open) return undefined;
+  const held: Held = {
+    id: open.id,
+    tenantId,
+    customerId: open.stripeCustomerId,
+    request: open.request,
+    until: open.workedOnUntil,
+  };
+  // One update takes it over, so two people finishing the same attempt cannot both do it.
+  if (open.workedOnUntil > new Date()) refuse(CHECKOUT_RUNNING_MESSAGE);
+  await hold(db, held);
+  // Stripe was never asked: nothing can have been charged.
+  if (!open.askedAt) {
+    await fail(db, held);
+    return undefined;
+  }
+  const sameChoice = formFor(open.id) === open.request;
+  const found = await lookFor(stripe, held);
+  if (found) {
+    await settle(db, held, found.id);
+    return sameChoice && (TAKEN.has(found.status) || isSettling(found)) ? found : undefined;
+  }
+  if (open.askedAt.getTime() + IN_FLIGHT_MS < Date.now()) {
+    await fail(db, held);
+    return undefined;
+  }
+  if (sameChoice) return ask(db, stripe, held);
+  await leaveOpen(db, held);
+  return refuse(CHECKOUT_RUNNING_MESSAGE);
+}
+
+async function open(
+  db: Db,
+  buyer: { userId: string; tenantId: string; customerId: string },
+  formFor: (attemptId: string) => string
+): Promise<Held> {
+  const { userId, tenantId, customerId } = buyer;
+  const id = randomUUID();
+  const held = { id, tenantId, customerId, request: formFor(id), until: from(HOLD_MS) };
   try {
-    return await underLock(db, tenantId, `billing_checkout:${tenantId}`, async (tx) => {
-      const deadline = Date.now() + START_WITHIN_MS;
-      const stillInTime = () => {
-        if (Date.now() > deadline) {
-          throw new TRPCError({ code: 'TIMEOUT', message: CHECKOUT_BUSY_MESSAGE });
-        }
-      };
-      const plans: FoundSubscription[] = [];
-      for (const customer of await customersOf(tx, tenantId, customerId)) {
-        stillInTime();
-        plans.push(...(await plansOf(stripe, customer, tenantId)));
-      }
-      if (plans.some(({ status }) => TAKEN.has(status))) refuse(ALREADY_SUBSCRIBED_MESSAGE);
-      if (plans.some(isSettling)) refuse(CHECKOUT_RUNNING_MESSAGE);
-      for (const plan of plans.filter(({ status }) => status === 'incomplete')) {
-        stillInTime();
-        await closeUnfinished(stripe, plan);
-      }
-      const subscription = await start(stillInTime);
-      started = { subscription };
-      return subscription;
+    await db.billingCheckoutAttempt.create({
+      data: {
+        id,
+        tenantId,
+        userId,
+        stripeCustomerId: customerId,
+        request: held.request,
+        workedOnUntil: held.until,
+      },
     });
   } catch (error) {
-    // Nothing was written here, so losing the transaction at the end loses nothing: the customer
-    // must hear that they have paid.
-    if (started) return started.subscription;
+    const taken = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+    if (taken) refuse(CHECKOUT_RUNNING_MESSAGE);
     throw error;
   }
+  return held;
+}
+
+/** Refuses when the workspace has a plan, and closes what was never paid. */
+async function clearTheWay(db: Db, stripe: CheckoutStripe, held: Held): Promise<void> {
+  const all: FoundSubscription[] = [];
+  for (const customer of await customersOf(db, held.tenantId, held.customerId)) {
+    await hold(db, held);
+    all.push(...(await subscriptionsOf(stripe, customer)));
+  }
+  const { own, unknown } = await sortOut(db, all, held.tenantId);
+  if (own.some(({ status }) => TAKEN.has(status))) refuse(ALREADY_SUBSCRIBED_MESSAGE);
+  if (own.some(isSettling)) refuse(CHECKOUT_RUNNING_MESSAGE);
+  if (unknown.some(({ status }) => TAKEN.has(status))) refuse(UNKNOWN_SUBSCRIPTION_MESSAGE);
+  for (const plan of own.filter(({ status }) => status === 'incomplete')) {
+    await hold(db, held);
+    await closeUnfinished(stripe, plan);
+  }
+}
+
+/** The entered card belongs to the customer and is the one later bills use, too. */
+async function useCard(stripe: CheckoutStripe, customerId: string, card: string): Promise<void> {
+  const answers = [
+    () => stripe.attachPaymentMethod(card, customerId),
+    () => stripe.updateCustomer(customerId, { defaultPaymentMethodId: card }),
+  ];
+  for (const step of answers) {
+    const answer = await step();
+    if (!answer.isFailure) continue;
+    const { code, message } = failureOf(answer);
+    const cardRefused = code === 'STRIPE_CARD_ERROR';
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: cardRefused ? CARD_NOT_CHARGED_MESSAGE : message,
+    });
+  }
+}
+
+/** Buys the workspace's plan, once. */
+export async function buyPlan(
+  db: Db,
+  stripe: CheckoutStripe,
+  purchase: {
+    userId: string;
+    tenantId: string;
+    customerId: string;
+    priceId: string;
+    paymentMethodId: string;
+    promotionCodeId?: string;
+    planTier: string;
+  }
+): Promise<FoundSubscription> {
+  const { userId, tenantId, customerId, paymentMethodId, planTier } = purchase;
+  const formFor = (attemptId: string) =>
+    stripe.subscriptionForm({
+      customerId,
+      priceId: purchase.priceId,
+      defaultPaymentMethodId: paymentMethodId,
+      promotionCodeId: purchase.promotionCodeId,
+      metadata: { userId, tenantId, planTier, attemptId },
+    });
+
+  const earlier = await finishOpenAttempt(db, stripe, tenantId, formFor);
+  if (earlier) return earlier;
+
+  const held = await open(db, { userId, tenantId, customerId }, formFor);
+  try {
+    await clearTheWay(db, stripe, held);
+    await hold(db, held);
+    await useCard(stripe, customerId, paymentMethodId);
+  } catch (error) {
+    // Stripe was not asked for a subscription yet, so the next try may start at once.
+    await fail(db, held);
+    throw error;
+  }
+  return ask(db, stripe, held);
 }

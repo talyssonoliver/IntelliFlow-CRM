@@ -55,12 +55,20 @@ async function handleErrorResponse(
   response: Response
 ): Promise<Result<Record<string, unknown>, DomainError>> {
   const data = (await response.json().catch(() => ({}))) as {
-    error?: { message?: string; decline_code?: string; code?: string; param?: string };
+    error?: {
+      message?: string;
+      type?: string;
+      decline_code?: string;
+      code?: string;
+      param?: string;
+    };
   };
   const error = data.error ?? {};
 
-  // Stripe failed, or still works on the same key: the request may have gone through.
-  if (response.status >= 500 || response.status === 409) {
+  // Stripe failed, still works on the same key, or was sent the key with other values: none of them
+  // says what became of the request that used the key first.
+  const unknown = response.status >= 500 || response.status === 409;
+  if (unknown || error.type === 'idempotency_error') {
     return Result.fail(new StripeConnectionError(error.message ?? 'Stripe failed'));
   }
   switch (response.status) {

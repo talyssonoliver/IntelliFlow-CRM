@@ -18,6 +18,8 @@ export { createRefund, getRefund } from './refunds';
 
 export {
   createSubscription,
+  sendSubscription,
+  subscriptionForm,
   updateSubscription,
   cancelSubscription,
   pauseSubscription,

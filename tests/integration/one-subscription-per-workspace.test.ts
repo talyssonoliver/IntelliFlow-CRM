@@ -11,6 +11,7 @@ import {
   billingRouter,
   clearBillingCache,
 } from '../../apps/api/src/modules/billing/billing.router';
+import { settleAttemptOf } from '../../apps/api/src/modules/billing/one-subscription';
 
 const describeDb = process.env.DATABASE_URL ? describe : describe.skip;
 const TAG = `onesub_${Date.now()}`;
@@ -36,8 +37,15 @@ type Answer = 'paid' | 'bank-approval' | 'declined';
  */
 function fakeStripe(firstPayment: Answer = 'paid') {
   const subs: Sub[] = [];
-  const cards: Record<string, string> = {};
-  const state = { next: firstPayment, unknownCustomers: new Set<string>(), customers: 0 };
+  const answered = new Map<string, () => Response>();
+  const state = {
+    next: firstPayment,
+    unknownCustomers: new Set<string>(),
+    customers: 0,
+    /** Answers that get lost on their way back: Stripe did the work. */
+    lostAnswers: 0,
+    onSubscribe: async (_sub: Sub) => {},
+  };
   const shape = (sub: Sub) => ({
     ...sub,
     items: { data: [{ id: `si_${sub.id}`, quantity: 1, price: { id: sub.price } }] },
@@ -64,9 +72,14 @@ function fakeStripe(firstPayment: Answer = 'paid') {
       id: `sub_${subs.length + 1}`,
       customer: form.customer!,
       status: paid ? 'active' : 'incomplete',
-      metadata: { tenantId: form['metadata[tenantId]']! },
+      metadata: Object.fromEntries(
+        Object.entries(form).flatMap(([key, value]) => {
+          const name = /^metadata\[(.+)\]$/.exec(key)?.[1];
+          return name ? [[name, value]] : [];
+        })
+      ),
       price: form['items[0][price]']!,
-      card: cards[form.customer!],
+      card: form.default_payment_method,
       code: form['discounts[0][promotion_code]'],
       invoice: paid ? 'paid' : 'open',
       intent: { status: paid ? 'succeeded' : waiting, client_secret: `pi_${subs.length + 1}_s` },
@@ -75,25 +88,41 @@ function fakeStripe(firstPayment: Answer = 'paid') {
     return reply(shape(sub));
   };
 
-  vi.stubGlobal('fetch', async (input: string, init: { method?: string; body?: string }) => {
+  type Init = { method?: string; body?: string; headers?: Record<string, string> };
+  vi.stubGlobal('fetch', async (input: string, init: Init) => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     const url = new URL(input);
     const [, kind, id] = url.pathname.replace('/v1', '').split('/');
     const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
     const answers: Record<string, () => Response> = {
       customers: () => {
-        if (!id) return reply({ id: `cus_${TAG}_${++state.customers}` });
-        cards[id] = form['invoice_settings[default_payment_method]'] ?? cards[id]!;
-        return reply({ id });
+        return reply({ id: id ?? `cus_${TAG}_${++state.customers}` });
       },
       invoices: () => voidInvoice(id!),
-      subscriptions: () =>
-        init.method === 'GET' ? list(url.searchParams.get('customer')!) : subscribe(form),
+      subscriptions: () => {
+        if (init.method !== 'GET') return subscribe(form);
+        const one = subs.find((sub) => sub.id === id);
+        return one ? reply(shape(one)) : list(url.searchParams.get('customer')!);
+      },
       promotion_codes: () => reply({ data: [{ id: 'promo_1', active: true }] }),
       prices: () => reply({ id, product: 'prod_1' }),
       payment_methods: () => reply({ id, type: 'card' }),
     };
-    return answers[kind!]!();
+    // Once per key, however often it is asked.
+    const key = init.headers?.['Idempotency-Key'];
+    const before = key ? answered.get(key) : undefined;
+    if (before) return before();
+    const had = subs.length;
+    const answer = answers[kind!]!();
+    if (key) {
+      const body = await answer.clone().text();
+      answered.set(key, () => new Response(body, { status: answer.status }));
+    }
+    if (subs.length > had) {
+      await state.onSubscribe(subs.at(-1)!);
+      if (state.lostAnswers-- > 0) throw new TypeError('fetch failed');
+    }
+    return answer;
   });
   return {
     subs,
@@ -140,6 +169,8 @@ describeDb('one subscription per workspace (real database)', () => {
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro');
     vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter');
     await prisma.user.updateMany({ where: { tenantId }, data: { stripeCustomerId: null } });
+    await prisma.billingCheckoutAttempt.deleteMany({ where: { tenantId } });
+    await prisma.stripeSubscription.deleteMany({ where: { tenantId } });
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -311,5 +342,158 @@ describeDb('one subscription per workspace (real database)', () => {
     stripe.subs[1].metadata = { tenantId: 'another-workspace' };
     await checkout();
     expect(stripe.subs).toHaveLength(3);
+  });
+
+  it('charges the entered card, also when the customer pays for another workspace too', async () => {
+    const stripe = fakeStripe();
+    await checkout(owner, 'professional', { paymentMethodId: 'pm_thisWorkspace' });
+    expect(stripe.subs[0]!.card).toBe('pm_thisWorkspace');
+  });
+
+  it('refuses when Stripe has a plan nobody can place, and ignores one our table places elsewhere', async () => {
+    const stripe = fakeStripe();
+    await checkout();
+    stripe.subs[0]!.metadata = {};
+    await expect(checkout()).rejects.toMatchObject({
+      message: expect.stringContaining('cannot match'),
+    });
+    const row = await prisma.stripeSubscription.create({
+      data: {
+        stripeSubscriptionId: 'sub_1',
+        stripeCustomerId: stripe.subs[0]!.customer,
+        status: 'ACTIVE',
+        tenantId: `${TAG}_elsewhere`,
+      },
+    });
+    try {
+      await checkout();
+      expect(stripe.subs).toHaveLength(2);
+    } finally {
+      await prisma.stripeSubscription.delete({ where: { id: row.id } });
+    }
+  });
+
+  describe('an attempt whose end nobody saw', () => {
+    const MINUTE = 60_000;
+    const attempts = () =>
+      prisma.billingCheckoutAttempt.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: 'asc' },
+      });
+
+    /** What a crash leaves behind: the row, and the subscription when Stripe had been reached. */
+    async function crashed(
+      stripe: ReturnType<typeof fakeStripe>,
+      left: { askedAgo?: number; reached?: boolean; workedOn?: boolean }
+    ) {
+      const { StripeAdapter } = await import('../../packages/adapters/src/payments/stripe/adapter');
+      const id = `attempt_${TAG}_${Math.random()}`;
+      const customerId = `cus_${TAG}_crash`;
+      await prisma.user.update({ where: { id: owner }, data: { stripeCustomerId: customerId } });
+      const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16) } as never);
+      const metadata = { userId: owner, tenantId, planTier: 'PROFESSIONAL', attemptId: id };
+      const request = adapter.subscriptionForm({
+        customerId,
+        priceId: 'price_pro',
+        defaultPaymentMethodId: 'pm_card',
+        metadata,
+      });
+      await prisma.billingCheckoutAttempt.create({
+        data: {
+          id,
+          tenantId,
+          userId: owner,
+          stripeCustomerId: customerId,
+          request,
+          workedOnUntil: new Date(Date.now() + (left.workedOn ? MINUTE : -1_000)),
+          askedAt: left.askedAgo === undefined ? null : new Date(Date.now() - left.askedAgo),
+        },
+      });
+      if (left.reached) await adapter.sendSubscription(request, id);
+      return { id, stripe };
+    }
+
+    it('charges once when the answer is lost, and still tells the customer it worked', async () => {
+      const stripe = fakeStripe();
+      stripe.state.lostAnswers = 1;
+      await expect(checkout()).resolves.toMatchObject({ status: 'active' });
+      expect(stripe.subs).toHaveLength(1);
+      expect(await attempts()).toMatchObject([
+        { state: 'SETTLED', stripeSubscriptionId: stripe.subs[0]!.id },
+      ]);
+    });
+
+    it('never sends the old choice after a crash before Stripe was asked', async () => {
+      const { stripe } = await crashed(fakeStripe(), {});
+      await checkout(owner, 'starter');
+      expect(stripe.subs.map((sub) => sub.price)).toEqual(['price_starter']);
+      expect((await attempts()).map((row: any) => row.state)).toEqual(['FAILED', 'SETTLED']);
+    });
+
+    it('gives the first result when the same thing is bought again after a crash', async () => {
+      const { stripe, id } = await crashed(fakeStripe(), { askedAgo: 1_000, reached: true });
+      await expect(checkout()).resolves.toMatchObject({ subscriptionId: 'sub_1' });
+      expect(stripe.subs).toHaveLength(1);
+      expect(await attempts()).toMatchObject([{ id, state: 'SETTLED' }]);
+    });
+
+    it('does not charge another plan when the first one was paid', async () => {
+      const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000, reached: true });
+      await expect(checkout(owner, 'starter')).rejects.toMatchObject({
+        message: expect.stringContaining('already has a plan'),
+      });
+      expect(stripe.subs).toHaveLength(1);
+    });
+
+    it('waits while the first request may still arrive and the choice is another one', async () => {
+      const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000 });
+      await expect(checkout(owner, 'starter')).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(stripe.subs).toHaveLength(0);
+      expect(await attempts()).toMatchObject([{ state: 'ASKING' }]);
+    });
+
+    it('starts afresh when the first request can no longer arrive', async () => {
+      const { stripe } = await crashed(fakeStripe(), { askedAgo: 6 * MINUTE });
+      await checkout(owner, 'starter');
+      expect(stripe.subs.map((sub) => sub.price)).toEqual(['price_starter']);
+    });
+
+    it('leaves an attempt alone while someone works on it', async () => {
+      const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000, workedOn: true });
+      await expect(checkout()).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(stripe.subs).toHaveLength(0);
+    });
+
+    it('charges once when several people finish the same attempt', async () => {
+      const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000 });
+      await Promise.allSettled([checkout(), checkout(), checkout(colleague), checkout()]);
+      expect(stripe.subs).toHaveLength(1);
+    });
+
+    it('keeps what the webhook wrote when it arrives before our own answer', async () => {
+      const stripe = fakeStripe();
+      stripe.state.onSubscribe = (sub) =>
+        settleAttemptOf(prisma, tenantId, { id: sub.id, attemptId: sub.metadata.attemptId });
+      await expect(checkout()).resolves.toMatchObject({ status: 'active' });
+      expect(await attempts()).toMatchObject([{ state: 'SETTLED', stripeSubscriptionId: 'sub_1' }]);
+    });
+
+    it('goes with the workspace when that is deleted', async () => {
+      const gone = await prisma.tenant.create({ data: { name: 'gone', slug: `${TAG}-gone` } });
+      const row = {
+        tenantId: gone.id,
+        userId: 'u',
+        stripeCustomerId: 'c',
+        request: 'r',
+        workedOnUntil: new Date(),
+      };
+      await prisma.billingCheckoutAttempt.create({ data: { id: `${TAG}_1`, ...row } });
+      // The database itself allows one open attempt per workspace.
+      await expect(
+        prisma.billingCheckoutAttempt.create({ data: { id: `${TAG}_2`, ...row } })
+      ).rejects.toMatchObject({ code: 'P2002' });
+      await prisma.tenant.delete({ where: { id: gone.id } });
+      expect(await prisma.billingCheckoutAttempt.count({ where: { tenantId: gone.id } })).toBe(0);
+    });
   });
 });

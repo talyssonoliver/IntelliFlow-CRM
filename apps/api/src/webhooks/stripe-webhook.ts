@@ -97,6 +97,8 @@ export interface StripeWebhookDeps {
   /** Asks Stripe. Null: this account has no such subscription. Throws when Stripe can't be asked. */
   currentSubscription(subscriptionId: string): Promise<CurrentSubscription | null>;
   workspaceExists(tenantId: string): Promise<boolean>;
+  /** Settles the checkout attempt that made this subscription. It never asks Stripe for one. */
+  settleAttempt(tenantId: string, made: { id: string; attemptId?: string }): Promise<void>;
   subscriptionRepository: StripeSubscriptionRepository;
   portalSync?: PortalSyncClient | null;
   /** Optional: sync TenantModules on a plan change (parity with the legacy handler). */
@@ -220,6 +222,8 @@ async function followSubscription(
     return;
   }
 
+  await deps.settleAttempt(tenantId, { id: obj.id, attemptId: obj.metadata?.attemptId });
+
   let now = await subscriptionNow(deps, obj.id);
   for (let round = 0; round < FOLLOW_AT_MOST; round++) {
     await syncSubscription({
@@ -263,19 +267,21 @@ async function switchPlanOn(
   logger: Logger
 ): Promise<void> {
   const { tenantId, tenantSlug } = obj.metadata ?? {};
+  // A client portal's subscription is for the client's own service, never for a plan of ours.
+  if (tenantSlug) return;
   const sent = obj.items?.data?.[0]?.price;
   // The event's price says more than the id, when it is still the one being paid.
   const planTier = planTierOfPaidPrice(sent?.id === now.priceId ? sent : { id: now.priceId });
-  if (planTier) {
-    if (!deps.moduleAccess) throw new Error('no module service to switch the plan on');
-    await deps.moduleAccess.syncModulesToPlan(tenantId!, planTier);
-  } else if (!tenantSlug) {
-    // With a slug it is a client portal's subscription, which has no plan of ours.
+  if (!planTier) {
     logger.error(
       { tenantId, subscriptionId: obj.id },
       '[stripe-webhook] a paid subscription has a price that belongs to no plan'
     );
+    // Someone paid and has no plan: Stripe sends it again until the price is known.
+    throw new Error('a paid price belongs to no plan');
   }
+  if (!deps.moduleAccess) throw new Error('no module service to switch the plan on');
+  await deps.moduleAccess.syncModulesToPlan(tenantId!, planTier);
 }
 
 /**

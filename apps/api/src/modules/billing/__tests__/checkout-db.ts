@@ -1,22 +1,46 @@
 import { vi } from 'vitest';
 
+interface Attempt {
+  id: string;
+  tenantId: string;
+  state: string;
+  workedOnUntil: Date;
+  [field: string]: unknown;
+}
+
 /**
- * The database as checkout sees it in unit tests: the lock is free and the workspace has no other
- * payer. The locks themselves are proven on a real database, in
+ * The database as checkout sees it in unit tests: the workspace has no other payer, and attempts are
+ * kept in memory. What two checkouts do to each other is proven on a real database, in
  * tests/integration/one-subscription-per-workspace.test.ts.
  */
 export function checkoutDb(user: Record<string, unknown> = {}) {
-  const db = {
+  const attempts: Attempt[] = [];
+  const matches = (row: Attempt, where: Record<string, unknown>) =>
+    Object.entries(where).every(([field, value]) => String(row[field]) === String(value));
+  return {
+    attempts,
     user: {
       findUnique: vi.fn(async () => null),
       findMany: vi.fn(async () => []),
-      update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
       ...user,
     },
     stripeSubscription: { findMany: vi.fn(async () => []) },
-    $executeRaw: vi.fn(async () => 0),
-    $queryRaw: vi.fn(async () => [{ locked: true }]),
-    $transaction: (work: (tx: unknown) => unknown) => work(db),
+    billingCheckoutAttempt: {
+      findFirst: vi.fn(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          attempts.find((row) => matches(row, where)) ?? null
+      ),
+      create: vi.fn(async ({ data }: { data: Omit<Attempt, 'state'> }) => {
+        attempts.push({ state: 'ASKING', ...data } as Attempt);
+      }),
+      updateMany: vi.fn(
+        async ({ where, data }: { where: Record<string, unknown>; data: Partial<Attempt> }) => {
+          const rows = attempts.filter((row) => matches(row, where));
+          for (const row of rows) Object.assign(row, data);
+          return { count: rows.length };
+        }
+      ),
+    },
   };
-  return db;
 }

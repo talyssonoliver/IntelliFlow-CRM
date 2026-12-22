@@ -241,6 +241,8 @@ model Tenant {
   termsAcceptances          TermsAcceptance[]          @relation("TenantTermsAcceptances") @ignore // IFC-309
   complianceSnapshots       ComplianceSnapshot[]       // PG-194
 
+  billingCheckoutAttempts BillingCheckoutAttempt[]
+
   @@unique([partnerId, externalRef])
   @@index([partnerId])
   @@index([slug])
@@ -1698,6 +1700,36 @@ model StripeSubscription {
   @@index([tenantSlug])
   @@index([status])
   @@map("stripe_subscriptions")
+}
+
+enum BillingCheckoutAttemptState {
+  ASKING
+  SETTLED
+  FAILED
+}
+
+/// One attempt to buy the workspace's plan, written before Stripe is asked. Its id is Stripe's
+/// idempotency key, so an answer that was lost is asked for again and never charged again.
+/// SQL-only (the migration): one ASKING row per workspace, which makes the open row its lock.
+model BillingCheckoutAttempt {
+  id                   String                      @id
+  tenantId             String
+  tenant               Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId               String
+  stripeCustomerId     String
+  /// The exact form sent to Stripe (ids only, no card data): a key is refused with other values.
+  request              String                      @db.Text
+  state                BillingCheckoutAttemptState @default(ASKING)
+  stripeSubscriptionId String?
+  /// Someone works on it until then. Taking it over is one conditional update.
+  workedOnUntil        DateTime
+  /// When Stripe was last asked. NULL: never, so nothing can have been charged.
+  askedAt              DateTime?
+  createdAt            DateTime                    @default(now())
+  settledAt            DateTime?
+
+  @@index([tenantId, createdAt])
+  @@map("billing_checkout_attempts")
 }
 
 // ============================================

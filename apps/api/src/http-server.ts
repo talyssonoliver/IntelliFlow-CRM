@@ -479,11 +479,14 @@ async function handleStripeWebhookRoute(
   // Agreement clause 5: a subscription that ends starts the customer's data export at once.
   const { prisma } = await import('@intelliflow/db');
   const { currentStripeSubscription } = await import('./modules/billing/billing.router.js');
+  const { settleAttemptOf } = await import('./modules/billing/one-subscription.js');
   const { createEndedSubscriptionExportHook } =
     await import('./modules/workspace-export/ended-subscription-export.js');
 
   const result = await processStripeWebhook(rawBody, headers, {
     currentSubscription: currentStripeSubscription,
+    settleAttempt: (tenantId, made) =>
+      settleAttemptOf(prisma as unknown as import('@intelliflow/db').PrismaClient, tenantId, made),
     workspaceExists: async (id) => (await prisma.tenant.count({ where: { id } })) > 0,
     onSubscriptionEnded: createEndedSubscriptionExportHook(
       prisma as unknown as import('@intelliflow/db').PrismaClient,

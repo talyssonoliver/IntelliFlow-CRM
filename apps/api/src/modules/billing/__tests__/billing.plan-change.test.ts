@@ -15,7 +15,12 @@ import type { UserSession } from '../../../context';
 import { checkoutDb } from './checkout-db';
 
 const ok = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
-const fail = (message: string) => ({ isSuccess: false, isFailure: true, error: { message } });
+/** Stripe read the request and refused it. Without a code the outcome is unknown. */
+const fail = (message: string, code = 'STRIPE_INVALID_REQUEST') => ({
+  isSuccess: false,
+  isFailure: true,
+  error: { message, code },
+});
 
 const stripe = {
   listSubscriptions: vi.fn(),
@@ -32,7 +37,9 @@ class MockStripeAdapter {
   updateSubscription = stripe.updateSubscription;
   attachPaymentMethod = stripe.attachPaymentMethod;
   updateCustomer = stripe.updateCustomer;
-  createSubscription = stripe.createSubscription;
+  // What checkout sends reaches createSubscription as the order it was made from.
+  subscriptionForm = (order: object) => JSON.stringify(order);
+  sendSubscription = (form: string) => stripe.createSubscription(JSON.parse(form));
   findActivePromotionCode = stripe.findActivePromotionCode;
   getPriceProductId = stripe.getPriceProductId;
 }
@@ -58,6 +65,7 @@ const sub = (status: string, itemId: string | null = 'si_1') => ({
   priceId: 'price_starter_monthly',
   itemId: itemId ?? undefined,
   quantity: 5,
+  metadata: { tenantId: 'tenant_1' },
 });
 
 describe('updateSubscription — plan change (#1239)', () => {
@@ -224,10 +232,10 @@ describe('createCheckoutSubscription — Stripe refuses the code (#1239)', () =>
   });
 
   it("keeps Stripe's own message for a failure that isn't about the code", async () => {
-    stripe.createSubscription.mockResolvedValue(fail('Your card was declined.'));
+    stripe.createSubscription.mockResolvedValue(fail('This price is not active.'));
 
     await expect(checkout('FOUNDING100')).rejects.toMatchObject({
-      message: 'Your card was declined.',
+      message: 'This price is not active.',
     });
   });
 

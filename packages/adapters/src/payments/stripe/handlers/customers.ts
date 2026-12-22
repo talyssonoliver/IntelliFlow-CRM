@@ -15,7 +15,8 @@ import { mapToCustomer } from '../mappers';
 
 export async function createCustomer(
   config: StripeConfig,
-  params: CreateCustomerParams
+  params: CreateCustomerParams,
+  idempotencyKey?: string
 ): Promise<Result<StripeCustomer, DomainError>> {
   try {
     const body = new URLSearchParams();
@@ -27,7 +28,7 @@ export async function createCustomer(
       });
     }
 
-    const response = await makeRequest(config, 'POST', '/customers', body);
+    const response = await makeRequest(config, 'POST', '/customers', body, idempotencyKey);
     if (response.isFailure) return Result.fail(response.error);
 
     return Result.ok(mapToCustomer(response.value));

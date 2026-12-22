@@ -180,7 +180,7 @@ describe('StripeAdapter (global fetch stubbed, no network)', () => {
       const page = { ok: true, json: async () => ({ data: [{ id: 'sub_1', status: 'active' }] }) };
       mockFetch.mockResolvedValue(page);
       await adapter.listSubscriptions('cus_1');
-      const result = await adapter.listSubscriptions('cus_1', { withApproval: true });
+      const result = await adapter.listSubscriptions('cus_1', { withPayment: true });
       const asked = mockFetch.mock.calls.map(([url]) => new URL(url).searchParams);
       expect(asked.map((query) => query.get('limit'))).toEqual(['100', '100']);
       expect(asked.map((query) => query.get('expand[]'))).toEqual([

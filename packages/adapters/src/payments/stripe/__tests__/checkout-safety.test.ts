@@ -18,7 +18,7 @@ function stripe(...answers: Array<Response | Error>) {
   vi.stubGlobal('fetch', fetchMock);
   return {
     count: () => fetchMock.mock.calls.length,
-    url: () => fetchMock.mock.calls[0]![0],
+    url: (n = 0) => fetchMock.mock.calls[n]![0],
     init: (n: number) => fetchMock.mock.calls[n]![1],
     key: (n: number) =>
       (fetchMock.mock.calls[n]![1].headers as Record<string, string>)['Idempotency-Key'],
@@ -32,27 +32,50 @@ describe('Stripe adapter, checkout safety', () => {
     ['the connection is lost', new Error('socket hang up')],
     ['Stripe fails', failed(500)],
     ['Stripe is still working on it', failed(409)],
-  ])('asks again with the same key when %s, so the card is charged once', async (_case, first) => {
-    const calls = stripe(first, created());
-    const result = await adapter().createSubscription(order);
-    expect(result.value.id).toBe('sub_1');
-    expect(calls.count()).toBe(2);
-    expect(calls.key(0)).toBeTruthy();
-    expect(calls.key(1)).toBe(calls.key(0));
+    ['the key was used with other values', failed(400, { type: 'idempotency_error' })],
+  ])(
+    'says the outcome is unknown when %s, and leaves asking again to checkout',
+    async (_c, first) => {
+      const calls = stripe(first);
+      const result = await adapter().sendSubscription('customer=cus_1', 'attempt_1');
+      expect(result.error.code).toBe('STRIPE_CONNECTION_ERROR');
+      expect(calls.count()).toBe(1);
+      expect(calls.key(0)).toBe('attempt_1');
+    }
+  );
+
+  it('sends the kept form as it is, with the card on the subscription itself', async () => {
+    const calls = stripe(created());
+    const form = adapter().subscriptionForm({
+      ...order,
+      defaultPaymentMethodId: 'pm_1',
+      metadata: { attemptId: 'a1' },
+    });
+    expect((await adapter().sendSubscription(form, 'a1')).value.id).toBe('sub_1');
+    expect(calls.init(0).body).toBe(form);
+    expect(Object.fromEntries(new URLSearchParams(form))).toMatchObject({
+      customer: 'cus_1',
+      default_payment_method: 'pm_1',
+      'metadata[attemptId]': 'a1',
+    });
   });
 
-  it('says the outcome is unknown when Stripe stays silent', async () => {
-    stripe(new Error('timeout'), new Error('timeout'));
-    const result = await adapter().createSubscription(order);
-    expect(result.error.code).toBe('STRIPE_CONNECTION_ERROR');
+  it('reads every page of a customer, and refuses rather than cut the list short', async () => {
+    const page = (id: string, more: boolean) =>
+      new Response(JSON.stringify({ data: [{ id, status: 'active' }], has_more: more }));
+    const calls = stripe(page('sub_1', true), page('sub_2', false));
+    const all = await adapter().listSubscriptions('cus_1', { ended: true });
+    expect(all.value.map((sub) => sub.id)).toEqual(['sub_1', 'sub_2']);
+    expect(calls.url()).toContain('status=all');
+    expect(calls.url(1)).toContain('starting_after=sub_1');
+    stripe(...Array.from({ length: 30 }, () => page('sub_1', true)));
+    expect((await adapter().listSubscriptions('cus_1')).isFailure).toBe(true);
   });
 
-  it('asks once when the card is refused, and uses a new key for the next attempt', async () => {
-    const calls = stripe(failed(402, { message: 'declined' }), created());
-    expect((await adapter().createSubscription(order)).error.code).toBe('STRIPE_CARD_ERROR');
-    expect(calls.count()).toBe(1);
-    await adapter().createSubscription(order);
-    expect(calls.key(1)).not.toBe(calls.key(0));
+  it('makes one customer when two checkouts ask with the same key', async () => {
+    const calls = stripe(new Response(JSON.stringify({ id: 'cus_1' })));
+    await adapter().createCustomer({ email: 'a@example.invalid' }, 'customer-1');
+    expect(calls.key(0)).toBe('customer-1');
   });
 
   it('never waits for an answer without a limit', async () => {
