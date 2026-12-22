@@ -1241,6 +1241,23 @@ function throwStepFailure(
   throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
 }
 
+/** A booking's follow-on records: a failed write is logged and never loses the lead. */
+async function bestEffortId(
+  what: string,
+  ids: { leadId: string; submissionId: string },
+  create: () => Promise<{ id: string }>
+): Promise<string | null> {
+  try {
+    return (await create()).id;
+  } catch (err) {
+    console.warn(`[inbound.logCallBooking] ${what} create failed:`, {
+      ...ids,
+      error: err instanceof Error ? err.message : err,
+    });
+    return null;
+  }
+}
+
 export const inboundRouter = createTRPCRouter({
   /**
    * Create a Lead from a portal /discover submission.
@@ -1468,40 +1485,63 @@ export const inboundRouter = createTRPCRouter({
       let appointmentId: string | null = null;
       let taskId: string | null = null;
 
-      // Step 5: Create Appointment
-      try {
-        const appointment = await ctx.prismaWithTenant.appointment.create({
-          data: {
-            title: `Discovery call — ${displayName}`,
-            description: input.notes ?? null,
-            notes: input.notes ?? null,
-            startTime,
-            endTime,
-            appointmentType: 'CALL',
-            status: 'SCHEDULED',
-            tenantId,
-            organizerId: ownerId,
-            externalCalendarId: externalId,
-          },
+      // A booking re-sent after its time had passed is our delay: no meeting is put in the
+      // past (nor marked as a no-show), the owner is asked to rebook. The task's title
+      // carries the slot, so a retry finds it.
+      const late = startTime.getTime() < Date.now();
+      const taskTitle = late
+        ? `Rebook discovery call — ${displayName} (${input.callDate} ${input.callTime})`
+        : `Discovery call — ${displayName}`;
+      if (late) {
+        const asked = await ctx.prismaWithTenant.task.findFirst({
+          where: { tenantId, leadId, title: taskTitle },
           select: { id: true },
         });
-        appointmentId = appointment.id;
-      } catch (err) {
-        console.warn('[inbound.logCallBooking] Appointment create failed:', {
-          leadId,
-          submissionId: input.submissionId,
-          error: err instanceof Error ? err.message : err,
-        });
+        if (asked) {
+          return {
+            leadId,
+            tenantId,
+            submissionId: input.submissionId,
+            leadCreated: false,
+            appointmentId: null,
+            taskId: asked.id,
+          };
+        }
+      }
+
+      const ids = { leadId, submissionId: input.submissionId };
+
+      // Step 5: Create Appointment
+      if (!late) {
+        appointmentId = await bestEffortId('Appointment', ids, () =>
+          ctx.prismaWithTenant.appointment.create({
+            data: {
+              title: `Discovery call — ${displayName}`,
+              description: input.notes ?? null,
+              notes: input.notes ?? null,
+              startTime,
+              endTime,
+              appointmentType: 'CALL',
+              status: 'SCHEDULED',
+              tenantId,
+              organizerId: ownerId,
+              externalCalendarId: externalId,
+            },
+            select: { id: true },
+          })
+        );
       }
 
       // Step 6: Create reminder Task
-      try {
-        const notesSuffix = input.notes ? `\n\n${input.notes}` : '';
-        const task = await ctx.prismaWithTenant.task.create({
+      const notesSuffix = input.notes ? `\n\n${input.notes}` : '';
+      const createTask = () =>
+        ctx.prismaWithTenant.task.create({
           data: {
-            title: `Discovery call — ${displayName}`,
-            description: `Scheduled discovery call with ${displayName}${notesSuffix}`,
-            dueDate: startTime,
+            title: taskTitle,
+            description: late
+              ? `This call was booked for ${input.callDate} at ${input.callTime} UTC but reached us late. Contact them to rebook.${notesSuffix}`
+              : `Scheduled discovery call with ${displayName}${notesSuffix}`,
+            dueDate: late ? new Date() : startTime,
             priority: 'HIGH',
             status: 'PENDING',
             tenantId,
@@ -1510,18 +1550,12 @@ export const inboundRouter = createTRPCRouter({
           },
           select: { id: true },
         });
-        taskId = task.id;
-      } catch (err) {
-        console.warn('[inbound.logCallBooking] Task create failed:', {
-          leadId,
-          submissionId: input.submissionId,
-          error: err instanceof Error ? err.message : err,
-        });
-      }
+      // For a late booking the task is the only trace of the call: fail so it is re-sent.
+      taskId = late ? (await createTask()).id : await bestEffortId('Task', ids, createTask);
 
       // Step 7: Create LeadActivity
-      try {
-        await ctx.prismaWithTenant.leadActivity.create({
+      await bestEffortId('LeadActivity', ids, () =>
+        ctx.prismaWithTenant.leadActivity.create({
           data: {
             type: 'MEETING',
             title: `Discovery call booked — ${displayName}`,
@@ -1541,14 +1575,9 @@ export const inboundRouter = createTRPCRouter({
               ...(taskId ? { taskId } : {}),
             },
           },
-        });
-      } catch (err) {
-        console.warn('[inbound.logCallBooking] LeadActivity create failed:', {
-          leadId,
-          submissionId: input.submissionId,
-          error: err instanceof Error ? err.message : err,
-        });
-      }
+          select: { id: true },
+        })
+      );
 
       return {
         leadId,
