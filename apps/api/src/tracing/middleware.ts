@@ -14,6 +14,7 @@
  */
 
 import { TRPCError, initTRPC } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { initializeRequestContext, runWithContext, getCorrelationId } from './correlation';
 import { trace, SpanStatusCode, type Span } from '@opentelemetry/api';
 import { captureException, setUser, setTag, setContext } from './sentry';
@@ -55,20 +56,30 @@ function safePath(path: string): string {
   return /^[A-Za-z0-9_.]{1,120}$/.test(path) ? path : 'invalid';
 }
 
+type CallResult = { ok: true } | { ok: false; error: TRPCError };
+
 /** How a call ended. One that throws comes back as a result with `ok: false`, not as an exception. */
-function outcomeOf(result: { ok: true } | { ok: false; error: TRPCError }): {
-  status: string;
-  code?: string;
-} {
+function outcomeOf(result: CallResult): { status: string; code?: string } {
   if (result.ok !== false) return { status: 'success' };
   const { code } = result.error;
   const refused = code === 'UNAUTHORIZED' || code === 'FORBIDDEN';
   return { status: refused ? 'refused' : 'error', code };
 }
 
-/** The span of a call that failed says so too, with the code only. */
-function spanStatusOf({ code }: { code?: string }) {
-  return code ? { code: SpanStatusCode.ERROR, message: code } : { code: SpanStatusCode.OK };
+/**
+ * Records on the span how the call ended, with the code only. Error status is for faults of the
+ * server: an alert counts those spans, and a refused or invalid call is not an incident.
+ */
+function recordOutcome(span: Span, result: CallResult): void {
+  if (result.ok !== false) {
+    span.setStatus({ code: SpanStatusCode.OK });
+    return;
+  }
+  const { code } = result.error;
+  span.setAttribute('trpc.error_code', code);
+  if (getHTTPStatusCodeFromError(result.error) >= 500) {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: code });
+  }
 }
 
 /** Error class name as logged; arbitrary `.name` text is not echoed. */
@@ -165,8 +176,7 @@ export const tracingMiddleware = t.middleware(async ({ path, type, next, ctx }) 
           // Calculate duration
           const duration = Date.now() - startTime;
 
-          const outcome = outcomeOf(result);
-          span.setStatus(spanStatusOf(outcome));
+          recordOutcome(span, result);
           span.setAttribute('duration.ms', duration);
 
           // ADR-053: surface the request's query-budget snapshot onto the span
@@ -201,7 +211,7 @@ export const tracingMiddleware = t.middleware(async ({ path, type, next, ctx }) 
               path: logPath,
               method: type,
               durationMs: duration,
-              ...outcome,
+              ...outcomeOf(result),
             },
             'trpc request'
           );

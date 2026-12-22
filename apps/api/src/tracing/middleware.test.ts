@@ -148,14 +148,17 @@ describe('tRPC tracing middleware (middleware.ts)', () => {
   });
 
   it.each([
-    ['FORBIDDEN', 'refused'],
-    ['UNAUTHORIZED', 'refused'],
-    ['INTERNAL_SERVER_ERROR', 'error'],
-  ])('logs a call that ended with %s as %s, not as a success', async (code, status) => {
+    ['FORBIDDEN', 'refused', false],
+    ['UNAUTHORIZED', 'refused', false],
+    ['NOT_FOUND', 'error', false],
+    ['INTERNAL_SERVER_ERROR', 'error', true],
+  ])('logs a call that ended with %s as %s, not as a success', async (code, status, incident) => {
     const { tracingMiddleware } = await import('./middleware.js');
     const next = vi.fn(async () => ({ ok: false, error: { code } }));
     await (tracingMiddleware as any)({ path: 'a.b', type: 'mutation', next, ctx: {} });
-    expect(span.setStatus.mock.calls).toEqual([[{ code: 2, message: code }]]);
+    // An alert counts spans with error status, so only a fault of the server gets it.
+    expect(span.setStatus.mock.calls).toEqual(incident ? [[{ code: 2, message: code }]] : []);
+    expect(span.setAttribute).toHaveBeenCalledWith('trpc.error_code', code);
     const logger = await apiLogger();
     expect(logger.info).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'trpc.request', status, code }),
