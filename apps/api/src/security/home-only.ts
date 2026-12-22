@@ -53,7 +53,7 @@ export const HOME_ONLY_RULES: readonly HomeOnlyRule[] = [
   // The whole-workspace data export hands out every record of the workspace: a pinned Portal
   // staff session (a guest) must not fetch it. The workspace's own administrators still pass.
   { match: 'workspaceExport.', profile: false, why: 'whole-workspace data export' },
-  // Platform operations: any signed-in user can reach these today; a guest must not.
+  // Platform queues: signed-in users can read them and platform operators change them; a guest must not.
   { match: 'queuesAdmin.', profile: false, why: 'platform queue operations' },
 ];
 

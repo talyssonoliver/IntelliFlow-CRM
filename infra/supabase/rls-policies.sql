@@ -1,4 +1,8 @@
 -- Row Level Security (RLS) Policies for IntelliFlow CRM
+--
+-- NEVER RUN THIS ON A HOSTED DATABASE. It is an early draft that only setup-local.ps1 and
+-- setup-local.sh apply, to a local Supabase. The live policies are the ones in
+-- packages/db/prisma/migrations; a change to them starts there, with a security review.
 -- Implements multi-tenant security with role-based access control
 --
 -- Access Rules:

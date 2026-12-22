@@ -208,6 +208,8 @@ export interface FailedJobsData {
 export type SchedulerQueueName = FailedJobQueue;
 
 export interface QueueSchedulerData {
+  /** Only a platform operator may pause, resume, retry or delete: the queues serve every workspace. */
+  canManage: boolean;
   queues: Array<{
     name: SchedulerQueueName;
     isPaused: boolean;

@@ -55,6 +55,22 @@ function safePath(path: string): string {
   return /^[A-Za-z0-9_.]{1,120}$/.test(path) ? path : 'invalid';
 }
 
+/** How a call ended. One that throws comes back as a result with `ok: false`, not as an exception. */
+function outcomeOf(result: { ok: true } | { ok: false; error: TRPCError }): {
+  status: string;
+  code?: string;
+} {
+  if (result.ok !== false) return { status: 'success' };
+  const { code } = result.error;
+  const refused = code === 'UNAUTHORIZED' || code === 'FORBIDDEN';
+  return { status: refused ? 'refused' : 'error', code };
+}
+
+/** The span of a call that failed says so too, with the code only. */
+function spanStatusOf({ code }: { code?: string }) {
+  return code ? { code: SpanStatusCode.ERROR, message: code } : { code: SpanStatusCode.OK };
+}
+
 /** Error class name as logged; arbitrary `.name` text is not echoed. */
 function safeErrorName(error: unknown): string {
   const name = error instanceof Error ? error.name : '';
@@ -149,8 +165,8 @@ export const tracingMiddleware = t.middleware(async ({ path, type, next, ctx }) 
           // Calculate duration
           const duration = Date.now() - startTime;
 
-          // Record success
-          span.setStatus({ code: SpanStatusCode.OK });
+          const outcome = outcomeOf(result);
+          span.setStatus(spanStatusOf(outcome));
           span.setAttribute('duration.ms', duration);
 
           // ADR-053: surface the request's query-budget snapshot onto the span
@@ -185,7 +201,7 @@ export const tracingMiddleware = t.middleware(async ({ path, type, next, ctx }) 
               path: logPath,
               method: type,
               durationMs: duration,
-              status: 'success',
+              ...outcome,
             },
             'trpc request'
           );

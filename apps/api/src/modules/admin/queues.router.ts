@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, platformAdminProcedure, protectedProcedure } from '../../trpc';
 import { getBullMQConnectionOptions } from '@intelliflow/platform/queues/connection';
+import { isPlatformAdmin } from '../../security/partner-auth';
 import { loadBullMQ } from '../../lib/load-bullmq';
 
 // ---------------------------------------------------------------------------
@@ -73,7 +74,7 @@ function formatQueueStats(
 /** The queues serve every workspace, so only a platform operator may change them. */
 export const queuesAdminRouter = createTRPCRouter({
   /** List all 3 AI queues with job counts, isPaused, and schedulers (AC-001) */
-  list: protectedProcedure.query(async () => {
+  list: protectedProcedure.query(async ({ ctx }) => {
     try {
       // Single import, then create all 3 queues from the same constructor
       const { Queue } = await loadBullMQ();
@@ -102,7 +103,7 @@ export const queuesAdminRouter = createTRPCRouter({
             }
           })
         );
-        return { queues };
+        return { queues, canManage: isPlatformAdmin(ctx.user) };
       };
 
       return await Promise.race([fetchQueues(), timeoutPromise]);

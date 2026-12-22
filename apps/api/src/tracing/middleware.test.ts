@@ -147,6 +147,22 @@ describe('tRPC tracing middleware (middleware.ts)', () => {
     expect(console.log).not.toHaveBeenCalledWith(expect.stringContaining('trpc.request'));
   });
 
+  it.each([
+    ['FORBIDDEN', 'refused'],
+    ['UNAUTHORIZED', 'refused'],
+    ['INTERNAL_SERVER_ERROR', 'error'],
+  ])('logs a call that ended with %s as %s, not as a success', async (code, status) => {
+    const { tracingMiddleware } = await import('./middleware.js');
+    const next = vi.fn(async () => ({ ok: false, error: { code } }));
+    await (tracingMiddleware as any)({ path: 'a.b', type: 'mutation', next, ctx: {} });
+    expect(span.setStatus.mock.calls).toEqual([[{ code: 2, message: code }]]);
+    const logger = await apiLogger();
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'trpc.request', status, code }),
+      'trpc request'
+    );
+  });
+
   it('records error spans and captures exceptions', async () => {
     const { tracingMiddleware } = await import('./middleware.js');
 
