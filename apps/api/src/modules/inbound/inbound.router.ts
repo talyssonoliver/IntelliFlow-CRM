@@ -165,6 +165,8 @@ export const inboundCallBookingSchema = z.object({
   notes: z.string().max(5000).optional(),
   /** Optional additional tags to attach to the Lead. */
   extraTags: z.array(z.string().max(50)).max(20).optional(),
+  /** When the visitor booked, as the portal stored it. A retry keeps the first time. */
+  receivedAt: z.string().max(40).optional(),
 });
 
 export type InboundCallBookingInput = z.infer<typeof inboundCallBookingSchema>;
@@ -1398,6 +1400,14 @@ export const inboundRouter = createTRPCRouter({
       const startTime = parseCallDateTime(input.callDate, input.callTime);
       const endTime = new Date(startTime.getTime() + durationMs);
 
+      // A booking is an enquiry: its one inbox event is stored before any processing.
+      const enquiry = {
+        tenantId,
+        submissionId: input.submissionId,
+        receivedAt: receivedAtOf({ receivedAt: input.receivedAt }),
+      };
+      await recordEnquiry(ctx.prismaWithTenant, enquiry);
+
       // --- Step 3: upsert Lead by email -------------------------------------------
       const bookingTag = `booking:${input.submissionId}`;
       const tags = [PORTAL_TAG, BOOKING_TAG, bookingTag, ...(input.extraTags ?? [])];
@@ -1415,6 +1425,8 @@ export const inboundRouter = createTRPCRouter({
         tenantId,
       });
       if (leadCreated) queueInboundLeadAi(ctx, tenantId, leadId, `call-booking-${leadId}`);
+      // Runs on a retry too, so an event left waiting by an earlier failure is finished.
+      await startReplyTimer(ctx.prismaWithTenant, { ...enquiry, ownerId, leadId });
 
       // --- Step 4: idempotency — check if appointment already exists ---------------
       const externalId = `${BOOKING_EXTERNAL_ID_PREFIX}${input.submissionId}`;

@@ -65,6 +65,66 @@ describe('inboundRouter — logCallBooking', () => {
     vi.stubEnv('PORTAL_INTERNAL_SECRET', SECRET);
     vi.stubEnv('LEANGENCY_TENANT_ID', TENANT_ID);
     vi.stubEnv('LEANGENCY_SYSTEM_USER_ID', SYSTEM_USER_ID);
+    // No event waiting unless a test says so, so the reply timer stays out of the way.
+    prismaMock.domainEvent.create.mockResolvedValue({} as never);
+    prismaMock.domainEvent.count.mockResolvedValue(0);
+  });
+
+  // ── inbox event: one per booking ───────────────────────────────────────────
+
+  it('stores the inbox event before the lead, and a replay keeps one event and one reply task', async () => {
+    const eventId = `inbox:${TENANT_ID}:website:${BASE_BOOKING_INPUT.submissionId}`;
+    const events = new Map<string, string>();
+    const taskIds = new Set<string>();
+    prismaMock.domainEvent.create.mockImplementation((async (args: {
+      data: { id: string; status: string };
+    }) => {
+      if (events.has(args.data.id)) throw Object.assign(new Error('dup'), { code: 'P2002' });
+      events.set(args.data.id, args.data.status);
+      return {};
+    }) as never);
+    prismaMock.domainEvent.count.mockImplementation((async () =>
+      events.get(eventId) === 'PROCESSING' ? 1 : 0) as never);
+    prismaMock.domainEvent.updateMany.mockImplementation((async (args: {
+      data: { status?: string };
+    }) => {
+      if (args.data.status) events.set(eventId, args.data.status);
+      return { count: 1 };
+    }) as never);
+    prismaMock.task.create.mockImplementation((async (args: { data: { id?: string } }) => {
+      if (args.data.id) taskIds.add(args.data.id);
+      return { id: args.data.id ?? TASK_ID };
+    }) as never);
+    prismaMock.lead.findFirst.mockResolvedValue({ id: LEAD_ID } as never);
+    prismaMock.appointment.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ id: APPOINTMENT_ID } as never);
+    prismaMock.appointment.create.mockResolvedValue({ id: APPOINTMENT_ID } as never);
+    prismaMock.leadActivity.create.mockResolvedValue({} as never);
+
+    const bookedAt = new Date(Date.now() - 60_000).toISOString();
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.logCallBooking({ ...BASE_BOOKING_INPUT, receivedAt: bookedAt });
+    await caller.logCallBooking({ ...BASE_BOOKING_INPUT, receivedAt: bookedAt });
+
+    expect([...events]).toEqual([[eventId, 'PROCESSED']]);
+    expect(taskIds.size).toBe(1);
+    const stored = prismaMock.domainEvent.create.mock.calls[0][0].data;
+    expect((stored.occurredAt as Date).toISOString()).toBe(bookedAt);
+  });
+
+  it('leaves the event waiting when the lead cannot be saved', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    (mockServices.lead.createLead as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      isFailure: true,
+      error: { message: 'domain rule' },
+    });
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await expect(caller.logCallBooking(BASE_BOOKING_INPUT)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(prismaMock.domainEvent.create).toHaveBeenCalledOnce();
+    expect(prismaMock.domainEvent.updateMany).not.toHaveBeenCalled();
   });
 
   // ── auth / env guards ──────────────────────────────────────────────────────
