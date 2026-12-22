@@ -253,11 +253,12 @@ const rateLimitMiddleware = t.middleware(async (opts) => {
   return _rateLimitFn({ ctx: opts.ctx, next: opts.next });
 });
 
+// Tracing comes before the checks, so a call they refuse is recorded as refused.
 export const protectedProcedure = t.procedure
-  .use(csrfMiddleware)
-  .use(isAuthed)
   .use(logContextMiddleware)
   .use(tracingMiddleware)
+  .use(csrfMiddleware)
+  .use(isAuthed)
   .use(rateLimitMiddleware);
 
 /**
@@ -273,11 +274,11 @@ const allowPendingSession = t.middleware(({ ctx, next }) => {
 });
 
 export const pendingSessionProcedure = t.procedure
-  .use(csrfMiddleware)
   .use(allowPendingSession)
-  .use(isAuthed)
   .use(logContextMiddleware)
   .use(tracingMiddleware)
+  .use(csrfMiddleware)
+  .use(isAuthed)
   .use(rateLimitMiddleware);
 
 /**
@@ -321,7 +322,7 @@ const isAdmin = t.middleware(({ ctx, next }) => {
  *     return deleteUser(input.userId);
  *   })
  */
-export const adminProcedure = t.procedure.use(isAuthed).use(isAdmin).use(tracingMiddleware);
+export const adminProcedure = t.procedure.use(tracingMiddleware).use(isAuthed).use(isAdmin);
 
 /**
  * Middleware: platform operator only (ADR-070).
@@ -581,10 +582,10 @@ export const verifiedTenantProcedure = tenantProcedure.use(isEmailVerified);
  * runs BEFORE we spin up the tenant-scoped Prisma client.
  */
 export const adminTenantProcedure = t.procedure
+  .use(tracingMiddleware)
   .use(isAuthed)
   .use(isAdmin)
-  .use(tenantMiddleware)
-  .use(tracingMiddleware);
+  .use(tenantMiddleware);
 
 /**
  * Auth procedure - applies strict rate limiting for auth endpoints (5 req/min)

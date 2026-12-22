@@ -194,6 +194,24 @@ describe('tRPC Configuration', () => {
       );
     });
 
+    it.each([
+      ['protectedProcedure', 'UNAUTHORIZED', null],
+      ['pendingSessionProcedure', 'UNAUTHORIZED', null],
+      ['adminProcedure', 'FORBIDDEN', { userId: 'u1', role: 'USER', tenantId: 't1' }],
+      ['adminTenantProcedure', 'FORBIDDEN', { userId: 'u1', role: 'USER', tenantId: 't1' }],
+    ] as const)('records a call that %s itself refuses', async (builder, code, user) => {
+      const trpc = await import('../trpc.js');
+      const router = trpc.createTRPCRouter({ test: trpc[builder].query(() => 'never') });
+
+      await expect(router.createCaller({ user } as any).test()).rejects.toMatchObject({ code });
+
+      const { getApiLogger } = await import('../tracing/logger.js');
+      expect(getApiLogger().info).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'trpc.request', path: 'test', status: 'refused', code }),
+        'trpc request'
+      );
+    });
+
     it('should warn for slow requests over 50ms', async () => {
       const { createTRPCRouter, loggedProcedure } = await import('../trpc.js');
 
