@@ -76,6 +76,11 @@ jobs:
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: terraform validate
 
+      # Mocked provider: no account and no state. Proves an apply leaves running images alone.
+      - name: Railway module tests
+        working-directory: ${{ env.TF_WORKING_DIR }}/modules/railway
+        run: terraform init -backend=false -input=false && terraform test
+
   security-scan:
     name: Security Scan
     runs-on: ubuntu-latest
