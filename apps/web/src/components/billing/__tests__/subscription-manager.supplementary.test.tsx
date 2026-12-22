@@ -50,8 +50,11 @@ const mockSubscriptionQueryResult = vi.hoisted(() => ({
 
 const mockUpdateSubscription = vi.hoisted(() => ({
   mutate: mockMutateUpdate,
+  reset: vi.fn(),
   isPending: false,
+  error: null as { message: string } | null,
 }));
+const mockPush = vi.hoisted(() => vi.fn());
 
 const mockCancelSubscription = vi.hoisted(() => ({
   mutate: mockMutateCancel,
@@ -61,6 +64,12 @@ const mockCancelSubscription = vi.hoisted(() => ({
 // ============================================
 // Module mocks
 // ============================================
+
+vi.mock('@/lib/auth/AuthContext', () => ({
+  useAuth: () => ({ isAuthenticated: true, isLoading: false, user: { role: 'ADMIN' } }),
+}));
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
@@ -177,10 +186,10 @@ const mockCanChangeAllowed = vi.hoisted(() => ({ value: true }));
 
 vi.mock('@/lib/billing/plan-changes', () => ({
   comparePlans: (currentId: string | null, targetId: string) => {
-    if (!currentId || currentId === targetId) return null;
-    // Downgrade when going from higher to lower tier
+    if (currentId === targetId) return null;
+    // Downgrade when going from higher to lower tier. No plan yet counts as an upgrade.
     const tierOrder = ['starter', 'professional', 'enterprise'];
-    const currentTier = tierOrder.indexOf(currentId);
+    const currentTier = tierOrder.indexOf(currentId ?? '');
     const targetTier = tierOrder.indexOf(targetId);
     const isDowngrade = targetTier < currentTier;
     return {
@@ -555,6 +564,28 @@ describe('SubscriptionManager', () => {
         planId: 'enterprise',
         billingCycle: 'monthly',
       });
+    });
+
+    it('says in the dialog why a plan change was refused', async () => {
+      mockUpdateSubscription.error = { message: 'The payment for this change did not go through.' };
+      const user = userEvent.setup();
+      render(<SubscriptionManager subscription={mockActiveSubscription} />);
+      await user.click(screen.getByRole('button', { name: /upgrade to enterprise/i }));
+      expect(screen.getByRole('alert')).toHaveTextContent('did not go through');
+      mockUpdateSubscription.error = null;
+    });
+
+    it('sends a first purchase to checkout, since there is no plan to change', async () => {
+      const user = userEvent.setup();
+      render(<SubscriptionManager />);
+      await user.click(screen.getByRole('button', { name: /view plans/i }));
+      const choices = screen.getAllByRole('button', {
+        name: /enterprise|select|choose|get started/i,
+      });
+      await user.click(choices[choices.length - 1]!);
+      await user.click(screen.getByRole('button', { name: /confirm/i }));
+      expect(mockPush).toHaveBeenCalledWith('/billing/checkout?plan=enterprise&cycle=monthly');
+      expect(mockMutateUpdate).not.toHaveBeenCalled();
     });
 
     it('T3: toggle to annual then confirm sends the annual period', async () => {

@@ -102,6 +102,14 @@ export interface StripeWebhookDeps {
     tenantId: string,
     made: { id: string; attemptId?: string; status?: string }
   ): Promise<void>;
+  /** Tells us when someone pays for a workspace that no longer exists. */
+  paidWithoutWorkspace(made: {
+    tenantId: string;
+    stripeSubscriptionId: string;
+    stripeCustomerId: string;
+    attemptId?: string;
+    status?: string;
+  }): void;
   subscriptionRepository: StripeSubscriptionRepository;
   portalSync?: PortalSyncClient | null;
   /** Optional: sync TenantModules on a plan change (parity with the legacy handler). */
@@ -220,6 +228,13 @@ async function followSubscription(
     // Deleted, or another system's on the same Stripe account. Sending it again changes nothing.
     if (tenantId) {
       logger.error({ tenantId, subscriptionId: obj.id }, '[stripe-webhook] no such workspace');
+      deps.paidWithoutWorkspace({
+        tenantId,
+        stripeSubscriptionId: obj.id,
+        stripeCustomerId: obj.customer,
+        attemptId: obj.metadata?.attemptId,
+        status: obj.status,
+      });
     }
     await storeOnly(asSent);
     return;

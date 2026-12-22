@@ -38,6 +38,7 @@ import {
   getPlanByPriceId,
 } from '@/lib/billing/stripe-portal';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
+import { PlanManagersNotice, useIsPlanManager } from './plan-managers';
 
 // ============================================
 // Types
@@ -53,6 +54,7 @@ interface BillingPortalProps {
 
 function SubscriptionOverviewCard() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
   const {
     data: subscription,
     isLoading,
@@ -165,23 +167,29 @@ function SubscriptionOverviewCard() {
               <p className="font-medium text-amber-800 dark:text-amber-300">Subscription Ending</p>
               <p className="text-sm text-amber-700 dark:text-amber-400 mt-1">
                 Your subscription will end on {formatBillingDate(subscription.currentPeriodEnd)}.
-                You can reactivate anytime before this date.
+                {isPlanManager && ' You can reactivate anytime before this date.'}
               </p>
             </div>
           </div>
         )}
       </CardContent>
       <CardFooter className="flex gap-3 pt-0">
-        <Button asChild>
-          <Link href="/upgrade">Upgrade Plan</Link>
-        </Button>
-        <Button
-          variant="outline"
-          className="text-red-600 hover:text-red-700 border-red-200 hover:border-red-300 dark:text-red-400 dark:border-red-800"
-          asChild
-        >
-          <Link href="/billing/cancel">Cancel Subscription</Link>
-        </Button>
+        {isPlanManager ? (
+          <>
+            <Button asChild>
+              <Link href="/upgrade">Upgrade Plan</Link>
+            </Button>
+            <Button
+              variant="outline"
+              className="text-red-600 hover:text-red-700 border-red-200 hover:border-red-300 dark:text-red-400 dark:border-red-800"
+              asChild
+            >
+              <Link href="/billing/cancel">Cancel Subscription</Link>
+            </Button>
+          </>
+        ) : (
+          <PlanManagersNotice />
+        )}
       </CardFooter>
     </Card>
   );

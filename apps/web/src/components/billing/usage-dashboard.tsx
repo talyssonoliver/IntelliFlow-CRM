@@ -24,6 +24,7 @@ import {
   getPlanByPriceId,
 } from '@/lib/billing/stripe-portal';
 import { ErrorState, CardSkeleton } from './billing-shared';
+import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import { KpiCard } from '@/components/dashboard/KpiCard';
 
 const UNLIMITED = -1;
@@ -133,6 +134,7 @@ function LimitCard({ title, icon, current, limit, formatValue }: Readonly<LimitC
 
 export function UsageDashboard() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
   const {
     data: usage,
     isLoading: usageLoading,
@@ -184,6 +186,9 @@ export function UsageDashboard() {
   const plan = subscription ? getPlanByPriceId(subscription.priceId) : null;
   const planName = plan?.name ?? 'Free';
   const { planLimits, crm, ai, activity, content } = usage;
+
+  // Without a plan it is a purchase, which is open to everyone.
+  const canUpgrade = isPlanManager || !isPlanInUse(subscription);
 
   const isMetricNearLimit = (current: number, limit: number) =>
     !isUnlimited(limit) && isNearUsageLimit(current, limit);
@@ -256,7 +261,8 @@ export function UsageDashboard() {
       </div>
 
       {/* Upgrade CTA */}
-      {nearAnyLimit && (
+      {nearAnyLimit && !canUpgrade && <PlanManagersNotice />}
+      {nearAnyLimit && canUpgrade && (
         <Card className="border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20">
           <CardContent className="p-4 flex items-center justify-between">
             <div className="flex items-center gap-3">

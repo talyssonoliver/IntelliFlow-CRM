@@ -173,7 +173,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       // Create a caller for testing
@@ -201,7 +201,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -228,7 +228,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -368,12 +368,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -405,12 +405,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -898,12 +898,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -926,12 +926,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -965,12 +965,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1006,12 +1006,12 @@ describe('billingRouter', () => {
           user: {
             userId: 'user_123',
             email: 'test@example.com',
-            role: 'USER',
+            role: 'ADMIN',
             tenantId: 'tenant_123',
             stripeCustomerId: 'cus_123',
             emailVerified: true,
           } as UserSession,
-          prisma: {} as unknown,
+          prisma: checkoutDb() as unknown,
           container: { get: vi.fn().mockReturnValue({ syncModulesToPlan }) },
         };
         const caller = billingRouter.createCaller(
@@ -1048,12 +1048,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1081,12 +1081,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1109,12 +1109,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1642,7 +1642,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1717,12 +1717,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1751,12 +1751,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1779,12 +1779,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1823,7 +1823,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1857,7 +1857,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1891,7 +1891,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2093,12 +2093,12 @@ describe('billingRouter', () => {
         user: {
           userId: 'user_123',
           email: 'test@example.com',
-          role: 'USER',
+          role: 'ADMIN',
           tenantId: 'tenant_123',
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(

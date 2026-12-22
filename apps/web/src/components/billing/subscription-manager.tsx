@@ -10,6 +10,7 @@
  */
 
 import { useState, useMemo, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
 import {
@@ -53,6 +54,7 @@ import {
   CANCELLATION_REASONS,
   CANCELLATION_REASON_LABELS,
 } from '@/lib/billing/plan-changes';
+import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 
 // ============================================
 // Types
@@ -98,10 +100,13 @@ type BillingInterval = 'monthly' | 'annual';
  */
 function CurrentPlanCard({
   subscription,
+  canManage,
   onCancelClick,
   onReactivate,
 }: Readonly<{
   subscription: Subscription;
+  /** Whether this person may cancel or resume the plan. */
+  canManage: boolean;
   onCancelClick: () => void;
   onReactivate: () => void;
 }>) {
@@ -167,19 +172,23 @@ function CurrentPlanCard({
                 </p>
               </div>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onReactivate}
-              className="mt-3 border-green-300 text-green-700 hover:bg-green-50 dark:border-green-700 dark:text-green-400 dark:hover:bg-green-900/20"
-            >
-              <span className="material-symbols-outlined mr-2 text-lg">refresh</span> Reactivate
-              Subscription
-            </Button>
+            {canManage && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onReactivate}
+                className="mt-3 border-green-300 text-green-700 hover:bg-green-50 dark:border-green-700 dark:text-green-400 dark:hover:bg-green-900/20"
+              >
+                <span className="material-symbols-outlined mr-2 text-lg">refresh</span> Reactivate
+                Subscription
+              </Button>
+            )}
           </div>
         )}
 
-        {!subscription.cancelAtPeriodEnd && (
+        {!canManage && isPlanInUse(subscription) && <PlanManagersNotice />}
+
+        {canManage && !subscription.cancelAtPeriodEnd && (
           <Button
             variant="outline"
             size="sm"
@@ -356,6 +365,7 @@ function ChangePlanDialog({
   isLoading,
   onConfirm,
   subscription,
+  errorMessage,
 }: Readonly<{
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -364,6 +374,8 @@ function ChangePlanDialog({
   isLoading: boolean;
   onConfirm: () => void;
   subscription?: Subscription | null;
+  /** Why the last try did not change the plan. */
+  errorMessage?: string;
 }>) {
   if (!targetPlan) return null;
 
@@ -470,6 +482,15 @@ function ChangePlanDialog({
             </div>
           )}
 
+          {errorMessage && (
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+            >
+              {errorMessage}
+            </p>
+          )}
+
           <p className="text-sm text-slate-500 dark:text-slate-400">
             {comparison.direction === 'upgrade'
               ? 'You will be charged the prorated difference immediately.'
@@ -570,8 +591,7 @@ function CancelDialog({
             <ul className="list-inside list-disc space-y-1">
               <li>AI-powered lead scoring</li>
               <li>Advanced analytics</li>
-              <li>Priority support</li>
-              <li>Workflow automation</li>
+              <li>Email support</li>
             </ul>
           </div>
 
@@ -676,6 +696,8 @@ export function SubscriptionManager({
   onPlanChange,
 }: Readonly<SubscriptionManagerProps>) {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
+  const router = useRouter();
 
   // State
   const [interval, setInterval] = useState<BillingInterval>('monthly');
@@ -727,18 +749,29 @@ export function SubscriptionManager({
   );
 
   // Handlers
-  const handleSelectPlan = useCallback((planId: string) => {
-    setSelectedPlanId(planId);
-    setShowChangePlanDialog(true);
-  }, []);
+  const { reset: forgetLastTry } = updateSubscription;
+  const handleSelectPlan = useCallback(
+    (planId: string) => {
+      forgetLastTry();
+      setSelectedPlanId(planId);
+      setShowChangePlanDialog(true);
+    },
+    [forgetLastTry]
+  );
 
+  const planInUse = isPlanInUse(subscription);
   const handleConfirmChange = useCallback(() => {
     if (!selectedPlan) return;
+    // Without a plan there is nothing to change: it is a purchase, which is open to everyone.
+    if (!planInUse) {
+      router.push(`/billing/checkout?plan=${selectedPlan.id}&cycle=${interval}`);
+      return;
+    }
 
     // The server resolves plan and period to the real Stripe price (#1239). The price ids built
     // here before were placeholders, not Stripe's.
     updateSubscription.mutate({ planId: selectedPlan.id, billingCycle: interval });
-  }, [selectedPlan, interval, updateSubscription]);
+  }, [selectedPlan, interval, updateSubscription, planInUse, router]);
 
   const handleCancelSubscription = useCallback(
     (atPeriodEnd: boolean, reason?: string) => {
@@ -758,6 +791,7 @@ export function SubscriptionManager({
       {subscription ? (
         <CurrentPlanCard
           subscription={subscription}
+          canManage={isPlanManager}
           onCancelClick={() => setShowCancelDialog(true)}
           onReactivate={() => updateSubscription.mutate({ cancelAtPeriodEnd: false })}
         />
@@ -766,7 +800,7 @@ export function SubscriptionManager({
       )}
 
       {/* Plan Selection */}
-      {(subscription || showPlanSelector) && (
+      {(subscription || showPlanSelector) && (isPlanManager || !planInUse) && (
         <div className="space-y-6">
           <div className="flex flex-col items-center gap-4 sm:flex-row sm:justify-between">
             <div>
@@ -816,6 +850,7 @@ export function SubscriptionManager({
         isLoading={updateSubscription.isPending}
         onConfirm={handleConfirmChange}
         subscription={subscription}
+        errorMessage={updateSubscription.error?.message}
       />
 
       {/* Cancel Dialog */}

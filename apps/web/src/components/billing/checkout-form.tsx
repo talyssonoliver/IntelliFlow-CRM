@@ -28,6 +28,7 @@ import type {
 import { cn } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { getPaymentErrorMessage } from '@/lib/billing/payment-processor';
+import { checkoutAnswer } from '@/lib/billing/checkout-answer';
 import {
   CHECKOUT_REFUSALS,
   INVALID_PROMOTION_CODE_MESSAGE,
@@ -208,12 +209,14 @@ export function CheckoutForm({
       }
 
       // Step 2: Create subscription via backend
-      const result = await createCheckoutMutation.mutateAsync({
-        planId,
-        billingCycle,
-        paymentMethodId: paymentMethod.id,
-        promotionCode: code.data,
-      });
+      const result = await checkoutAnswer(
+        createCheckoutMutation.mutateAsync({
+          planId,
+          billingCycle,
+          paymentMethodId: paymentMethod.id,
+          promotionCode: code.data,
+        })
+      );
 
       // Step 3: Handle 3D Secure if needed (Stripe returns 'incomplete' status when SCA is required)
       if (result.status === 'incomplete' && result.clientSecret) {

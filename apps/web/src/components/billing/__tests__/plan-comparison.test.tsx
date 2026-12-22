@@ -37,7 +37,11 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/auth/AuthContext', () => ({
-  useAuth: vi.fn(() => ({ isAuthenticated: true, isLoading: false })),
+  useAuth: vi.fn(() => ({
+    isAuthenticated: true,
+    isLoading: false,
+    user: { role: 'ADMIN' },
+  })),
 }));
 
 vi.mock('next/link', () => ({

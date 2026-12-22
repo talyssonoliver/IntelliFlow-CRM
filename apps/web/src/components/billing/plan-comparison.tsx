@@ -25,9 +25,12 @@ import pricingData from '@/data/pricing-data.json';
 import { PlanCard } from './plan-card';
 import { PlanComparisonTable, PlanFaq } from './plan-comparison-table';
 import { ErrorState, CardSkeleton } from './billing-shared';
+import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
+import { PLAN_MANAGERS_ONLY_MESSAGE } from '@intelliflow/validators';
 
 export function PlanComparison() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
   const [interval, setInterval] = React.useState<'monthly' | 'annual'>('annual');
 
   const {
@@ -56,6 +59,7 @@ export function PlanComparison() {
 
   const currentPlan = subscription ? getPlanByPriceId(subscription.priceId) : null;
   const currentPlanId = currentPlan?.id ?? null;
+  const locked = isPlanInUse(subscription) && !isPlanManager;
 
   return (
     <div className="space-y-8">
@@ -90,6 +94,8 @@ export function PlanComparison() {
         </div>
       </div>
 
+      {locked && <PlanManagersNotice />}
+
       {/* Plan cards grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {PLANS.map((plan) => {
@@ -119,8 +125,8 @@ export function PlanComparison() {
               direction={direction}
               directionLabel={directionDisplay.label}
               directionIcon={directionDisplay.icon}
-              changeAllowed={changeCheck.allowed}
-              changeBlockedReason={changeCheck.reason}
+              changeAllowed={changeCheck.allowed && !locked}
+              changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
               compact
             />

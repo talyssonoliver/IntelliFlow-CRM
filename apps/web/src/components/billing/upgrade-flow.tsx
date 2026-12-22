@@ -39,10 +39,12 @@ import {
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_ISSUE_SUBSCRIPTION_STATUSES,
+  PLAN_MANAGERS_ONLY_MESSAGE,
 } from '@intelliflow/validators';
 import pricingData from '@/data/pricing-data.json';
 import { PlanCard } from './plan-card';
 import { ErrorState, CardSkeleton } from './billing-shared';
+import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 
 // =============================================
 // Helpers
@@ -71,11 +73,14 @@ function priceDiffClass(isIncrease: boolean, isDecrease: boolean): string {
 interface PlanSelectionViewProps {
   currentPlanId: string | null;
   subscriptionQuantity: number;
+  /** The workspace has a plan, and this person may not change it. */
+  locked: boolean;
 }
 
 function PlanSelectionView({
   currentPlanId,
   subscriptionQuantity,
+  locked,
 }: Readonly<PlanSelectionViewProps>) {
   const [interval, setInterval] = React.useState<'monthly' | 'annual'>('annual');
 
@@ -112,6 +117,8 @@ function PlanSelectionView({
         </div>
       </div>
 
+      {locked && <PlanManagersNotice />}
+
       {/* Full plan cards (non-compact — with features) */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {PLANS.map((plan) => {
@@ -141,8 +148,8 @@ function PlanSelectionView({
               direction={direction}
               directionLabel={directionDisplay.label}
               directionIcon={directionDisplay.icon}
-              changeAllowed={changeCheck.allowed}
-              changeBlockedReason={changeCheck.reason}
+              changeAllowed={changeCheck.allowed && !locked}
+              changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
             />
           );
@@ -459,6 +466,7 @@ const ENDED_SUBSCRIPTION_STATUSES = new Set(['canceled', 'incomplete_expired']);
 
 export function UpgradeFlow() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
   const searchParams = useSearchParams();
   const router = useRouter();
   const planId = searchParams.get('plan');
@@ -504,6 +512,7 @@ export function UpgradeFlow() {
   const currentPlan = liveSubscription ? getPlanByPriceId(liveSubscription.priceId) : null;
   const currentPlanId = currentPlan?.id ?? null;
   const targetPlan = planId ? getPlanById(planId) : null;
+  const locked = isPlanInUse(liveSubscription) && !isPlanManager;
 
   // MODE 1: No ?plan= param → full plan selection
   if (!planId || !targetPlan) {
@@ -511,6 +520,7 @@ export function UpgradeFlow() {
       <PlanSelectionView
         currentPlanId={currentPlanId}
         subscriptionQuantity={liveSubscription?.quantity ?? 0}
+        locked={locked}
       />
     );
   }
@@ -525,6 +535,17 @@ export function UpgradeFlow() {
     }
     // The server resolves the plan and period to the Stripe price, as checkout does (#1239).
     updateMutation.mutate({ planId: planId ?? undefined, billingCycle: cycle });
+  }
+
+  if (locked) {
+    return (
+      <div className="max-w-2xl mx-auto space-y-4">
+        <PlanManagersNotice />
+        <Button variant="outline" asChild>
+          <Link href="/billing/plans">Back to plans</Link>
+        </Button>
+      </div>
+    );
   }
 
   // A subscription whose last payment failed can't change plan until the payment is fixed.

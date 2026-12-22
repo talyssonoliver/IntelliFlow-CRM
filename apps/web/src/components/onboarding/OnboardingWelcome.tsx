@@ -48,6 +48,7 @@ import { cn } from '@intelliflow/ui';
 import type { TenantBusinessType } from '@intelliflow/domain';
 import { BusinessTypePicker } from '@/components/workspace/BusinessTypePicker';
 import { trpc } from '@/lib/trpc';
+import { checkoutAnswer } from '@/lib/billing/checkout-answer';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { isPublicAuthRoute, isProtectedAppRoute } from '@/lib/auth/route-protection';
 import { isHomePath } from '@/lib/auth/home-paths';
@@ -164,11 +165,13 @@ function StripeCardForm({
         return;
       }
 
-      const result = await createCheckoutMutation.mutateAsync({
-        planId: planId.toUpperCase(),
-        billingCycle,
-        paymentMethodId: paymentMethod.id,
-      });
+      const result = await checkoutAnswer(
+        createCheckoutMutation.mutateAsync({
+          planId: planId.toUpperCase(),
+          billingCycle,
+          paymentMethodId: paymentMethod.id,
+        })
+      );
 
       // Handle 3D Secure / SCA
       if (result.status === 'incomplete' && result.clientSecret) {

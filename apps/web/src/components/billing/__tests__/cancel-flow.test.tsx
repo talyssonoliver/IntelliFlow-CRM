@@ -84,7 +84,11 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/auth/AuthContext', () => ({
-  useAuth: vi.fn(() => ({ isAuthenticated: true, isLoading: false })),
+  useAuth: vi.fn(() => ({
+    isAuthenticated: true,
+    isLoading: false,
+    user: { role: 'ADMIN' },
+  })),
 }));
 
 vi.mock('next/link', () => ({
@@ -195,10 +199,11 @@ describe('CancelFlow', () => {
 
   it('step 1: shows dynamic feature loss cards for plan', () => {
     render(<CancelFlow />);
-    // Professional plan has 6 included features
     expect(screen.getByText("What you'll lose access to:")).toBeInTheDocument();
     expect(screen.getByText('Up to 25 users')).toBeInTheDocument();
-    expect(screen.getByText('Workflow automation')).toBeInTheDocument();
+    expect(screen.getByText('Priority email support')).toBeInTheDocument();
+    // Planned, so nobody can lose it.
+    expect(screen.queryByText(/workflow automation/i)).not.toBeInTheDocument();
   });
 
   it('step 1: "Back to Billing" link goes to /billing', () => {

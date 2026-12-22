@@ -84,6 +84,7 @@ vi.mock('@/lib/auth/AuthContext', () => ({
   useAuth: vi.fn(() => ({
     isAuthenticated: true,
     isLoading: false,
+    user: { role: 'ADMIN' },
   })),
 }));
 
@@ -508,7 +509,11 @@ describe('BillingPortal', () => {
       const { container } = render(<BillingPortal />);
       const skeletons = container.querySelectorAll('[class*="animate-pulse"]');
       expect(skeletons.length).toBeGreaterThan(0);
-      useAuth.mockReturnValue({ isAuthenticated: true, isLoading: false });
+      useAuth.mockReturnValue({
+        isAuthenticated: true,
+        isLoading: false,
+        user: { role: 'ADMIN' },
+      });
     });
 
     it('does not show content during loading', () => {

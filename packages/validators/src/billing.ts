@@ -217,6 +217,14 @@ export const updateSubscriptionInputSchema = z
 export const PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE =
   'Update your payment method before changing plans.';
 
+/** Anyone with a confirmed email may buy a plan; only these people may do anything else to it. */
+export const PLAN_MANAGERS_ONLY_MESSAGE =
+  "Only the workspace's owner and admins can change, pause or cancel the plan.";
+
+/** The charge for a plan change failed. Stripe then leaves the subscription as it was. */
+export const PLAN_CHANGE_CARD_REFUSED_MESSAGE =
+  'The payment for this change did not go through, so your plan has not changed. Check the card in Billing, or use another one, and try again.';
+
 /** Subscription statuses whose payment needs fixing before the plan can change. */
 export const PAYMENT_ISSUE_SUBSCRIPTION_STATUSES = ['past_due', 'unpaid', 'incomplete'] as const;
 
@@ -415,7 +423,7 @@ export const CARD_NOT_CHARGED_MESSAGE =
 
 /** Shown when the workspace cannot start a second plan (#1697). */
 export const ALREADY_SUBSCRIBED_MESSAGE =
-  'This workspace already has a plan, so nothing was charged now. The person who bought it can change it in Billing.';
+  "This workspace already has a plan, so nothing was charged now. The workspace's owner and admins can change it in Billing.";
 /** Another payment is open, perhaps this customer's own and paid: it says nothing about the card. */
 export const CHECKOUT_RUNNING_MESSAGE =
   'A payment for this workspace is still being confirmed. Do not pay again. Check Billing in a few minutes.';

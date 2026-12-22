@@ -15,7 +15,7 @@ interface Call {
   form: Form;
 }
 
-/** A Stripe that charges a new subscription only when the customer has a default card, as it does. */
+/** A Stripe that charges a new subscription only when it, or the customer, names a card. */
 function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
   const calls: Call[] = [];
   let defaultCard: string | undefined;
@@ -44,6 +44,7 @@ function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
       return reply({
         id: 'sub_1',
         customer: 'cus_1',
+        default_payment_method: card,
         status: outcome === 'paid' ? 'active' : 'incomplete',
         items: { data: [{ id: 'si_1', quantity: 1, price: { id: form['items[0][price]'] } }] },
         current_period_end: 1_800_000_000,
@@ -94,17 +95,28 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     vi.unstubAllEnvs();
   });
 
-  it('makes the entered card the one Stripe charges, before the subscription exists', async () => {
+  it('charges the entered card, and makes it the default only once it paid', async () => {
     const calls = fakeStripe();
     const result = await checkout();
     expect(result).toMatchObject({ subscriptionId: 'sub_1', status: 'active' });
     expect(calls.map((call) => call.path)).toEqual([
       '/payment_methods/pm_card/attach',
-      '/customers/cus_1',
       '/subscriptions',
+      '/customers/cus_1',
     ]);
-    expect(calls[1].form['invoice_settings[default_payment_method]']).toBe('pm_card');
+    expect(calls[1].form.default_payment_method).toBe('pm_card');
+    expect(calls[2].form['invoice_settings[default_payment_method]']).toBe('pm_card');
   });
+
+  it.each(['declined', 'bank-approval'] as const)(
+    'leaves the default card alone when the payment is %s',
+    async (outcome) => {
+      const calls = fakeStripe(outcome);
+      await checkout().catch(() => undefined);
+      expect(created(calls)).toHaveLength(1);
+      expect(calls.filter(({ path }) => path === '/customers/cus_1')).toEqual([]);
+    }
+  );
 
   it('switches the plan on as soon as the payment went through', async () => {
     fakeStripe();
@@ -145,15 +157,28 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     expect(calls).toEqual([]);
   });
 
-  it('creates nothing when the card cannot be made the default', async () => {
-    const calls = fakeStripe();
+  /** Stripe refuses every request to addresses that end with this. */
+  function refuseAt(ending: string) {
     const real = globalThis.fetch as unknown as (url: string, init: object) => Promise<Response>;
     vi.stubGlobal('fetch', async (url: string, init: object) =>
-      url.endsWith('/customers/cus_1')
-        ? new Response(JSON.stringify({ error: { message: 'no such customer' } }), { status: 400 })
+      url.endsWith(ending)
+        ? new Response(JSON.stringify({ error: { message: 'refused' } }), { status: 400 })
         : real(url, init)
     );
+  }
+
+  it('creates nothing when the card cannot be used', async () => {
+    const calls = fakeStripe();
+    refuseAt('/attach');
     await expect(checkout()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(created(calls)).toEqual([]);
+  });
+
+  it('keeps the plan it sold when the card cannot be made the default', async () => {
+    fakeStripe();
+    refuseAt('/customers/cus_1');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(checkout()).resolves.toMatchObject({ status: 'active' });
+    expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
   });
 });

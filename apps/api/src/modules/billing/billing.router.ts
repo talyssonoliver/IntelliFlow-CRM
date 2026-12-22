@@ -36,6 +36,8 @@ import {
   PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_ISSUE_SUBSCRIPTION_STATUSES,
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
+  PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+  PLAN_MANAGERS_ONLY_MESSAGE,
   promotionCodeSchema,
   CARD_NOT_CHARGED_MESSAGE,
   INVALID_PROMOTION_CODE_MESSAGE,
@@ -54,9 +56,9 @@ import {
   releaseHeldAttempt,
   customerOf,
   isSettling,
-  plansOfWorkspace,
   type CheckoutStripe,
 } from './one-subscription';
+import { isLive, payersOf, planToShow, plansPaidBy } from './workspace-plan';
 import { resolvePlanState } from './plan-state';
 import {
   grantsPlan,
@@ -439,7 +441,7 @@ async function switchPlanOn(
  * a subscription whose last payment failed must have its payment fixed first (#1239).
  */
 function changeableSubscription(subscriptions: StripeSubscription[]): StripeSubscription {
-  const live = subscriptions.find((sub) => sub.status === 'active' || sub.status === 'trialing');
+  const live = subscriptions.find(isLive);
   if (live) return live;
   if (subscriptions.some((sub) => sub.status === 'paused')) {
     throw new TRPCError({
@@ -663,45 +665,103 @@ async function syncSubscriptionFromWebhook(
   }
 }
 
+/** The cached plan of one payer in one workspace. The customer comes first: see invalidateBillingCache. */
+const planCacheKey = (customerId: string, tenantId: string) =>
+  `${customerId}:subscription:${tenantId}`;
+
+/**
+ * For everything that changes a plan the workspace already has. Buying one stays open to anyone with
+ * a confirmed email. Nobody is stored as a workspace's owner: whoever starts a workspace is its
+ * first admin, so the admins are the owner and the admins.
+ */
+const planManagerProcedure = verifiedTenantProcedure.use(({ ctx, next }) => {
+  if (ctx.user.role !== 'ADMIN') {
+    throw new TRPCError({ code: 'FORBIDDEN', message: PLAN_MANAGERS_ONLY_MESSAGE });
+  }
+  return next();
+});
+
+/** Every plan of the caller's workspace, whoever pays for it, to change one of them. */
+async function workspacePlans(
+  ctx: { prisma: import('@intelliflow/db').PrismaClient },
+  stripe: IStripeAdapter,
+  user: { tenantId: string; stripeCustomerId?: string | null }
+): Promise<StripeSubscription[]> {
+  const payers = await payersOf(ctx.prisma, user);
+  if (payers.length === 0) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'No billing account found.' });
+  }
+  return plansPaidBy(
+    ctx.prisma,
+    user.tenantId,
+    payers,
+    (customerId) => stripe.listSubscriptions(customerId),
+    ({ message }) => new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message })
+  );
+}
+
+/** Why a plan change did not happen, for the person who asked for it. */
+function planChangeRefused({ message, code }: { message: string; code?: string }): TRPCError {
+  const cardRefused = code === 'STRIPE_CARD_ERROR';
+  return new TRPCError({
+    code: 'BAD_REQUEST',
+    message: cardRefused ? PLAN_CHANGE_CARD_REFUSED_MESSAGE : message,
+  });
+}
+
+/**
+ * Whether plans are charged to this card. A card paid with at checkout can be a plan's without being
+ * the default (#1697): without a default there is no other card the plan could move to.
+ */
+function plansNeedCard(
+  cardId: string,
+  defaultCardId: string | null | undefined,
+  plans: StripeSubscription[]
+): boolean {
+  if (defaultCardId) return cardId === defaultCardId;
+  return plans.some((plan) => plan.defaultPaymentMethodId === cardId);
+}
+
+/** The plan in use, to cancel or pause it. */
+function livePlan(plans: StripeSubscription[]): StripeSubscription {
+  const live = plans.find(isLive);
+  if (!live) throw new TRPCError({ code: 'NOT_FOUND', message: 'No active subscription found.' });
+  return live;
+}
+
 // ============================================
 // Billing Router
 // ============================================
 
 export const billingRouter = createTRPCRouter({
   /**
-   * Get current subscription for the authenticated user
+   * Get the plan of the caller's workspace, whoever pays for it
    *
-   * Returns null if user has no Stripe customer ID or no active subscription.
+   * Returns null when nobody has bought one.
    * Uses server-side cache to avoid hitting Stripe on every page load.
    */
   getSubscription: tenantProcedure.query(async ({ ctx }) => {
-    const user = ctx.user;
-
-    if (!user?.stripeCustomerId) {
-      return null;
+    const { tenantId } = ctx.user;
+    const payers = await payersOf(ctx.prisma, ctx.user);
+    for (const customerId of payers) {
+      const cached = getCached<StripeSubscription>(planCacheKey(customerId, tenantId));
+      if (cached) return cached;
     }
-
-    const cacheKey = `${user.stripeCustomerId}:subscription`;
-    const cached = getCached<StripeSubscription | null>(cacheKey);
-    if (cached !== undefined) return cached;
+    if (payers.length === 0) return null;
 
     try {
       const stripe = await getStripeAdapter();
-      const result = await callStripeAPI(() => stripe.listSubscriptions(user.stripeCustomerId!));
-
-      if (result.isFailure) {
-        throw mapErrorToTRPCError(result.error);
-      }
-
-      const subscriptions = result.value;
-      const activeSubscription = subscriptions.find(
-        (sub) => sub.status === 'active' || sub.status === 'trialing'
+      const plans = await plansPaidBy(
+        ctx.prisma,
+        tenantId,
+        payers,
+        (customerId) => callStripeAPI(() => stripe.listSubscriptions(customerId)),
+        (error) => mapErrorToTRPCError(error)
       );
-
-      const data = activeSubscription ?? (subscriptions.length > 0 ? subscriptions[0] : null);
+      const plan = planToShow(plans, ctx.user.stripeCustomerId);
       // "No plan yet" is not kept: a payment may land any moment, and the customer comes to see it.
-      if (activeSubscription) setCache(cacheKey, data);
-      return data;
+      if (plan && isLive(plan)) setCache(planCacheKey(plan.customerId, tenantId), plan);
+      return plan;
     } catch (error) {
       if (error instanceof TRPCError) {
         throw error;
@@ -988,7 +1048,11 @@ export const billingRouter = createTRPCRouter({
         const defaultPaymentMethodId = customerResult.isSuccess
           ? customerResult.value?.defaultPaymentMethodId
           : null;
-        const isDefault = input.paymentMethodId === defaultPaymentMethodId;
+        const isDefault = plansNeedCard(
+          input.paymentMethodId,
+          defaultPaymentMethodId,
+          subsResult.value
+        );
 
         // Check if there are other payment methods
         const pmResult = await stripe.listPaymentMethods(user.stripeCustomerId);
@@ -1038,35 +1102,14 @@ export const billingRouter = createTRPCRouter({
     }),
 
   /**
-   * Update subscription (change plan or quantity)
+   * Update subscription (change plan or quantity, or resume one that was set to end)
    */
-  updateSubscription: verifiedTenantProcedure
+  updateSubscription: planManagerProcedure
     .input(updateSubscriptionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'No billing account found.',
-        });
-      }
-
       const stripe = await getStripeAdapter();
-
-      // Get current subscription
-      const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
-
-      if (subsResult.isFailure) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: subsResult.error.message,
-        });
-      }
-
-      const activeSubscription = changeableSubscription(
-        await plansOfWorkspace(ctx.prismaWithTenant, subsResult.value, user.tenantId)
-      );
+      const activeSubscription = changeableSubscription(await workspacePlans(ctx, stripe, user));
 
       const priceId = planChangePriceId(input);
       const updateParams: {
@@ -1086,58 +1129,32 @@ export const billingRouter = createTRPCRouter({
       }
 
       const result = await stripe.updateSubscription(activeSubscription.id, updateParams);
+      // Also after a failure: without a clear answer the change may have gone through.
+      invalidateBillingCache(activeSubscription.customerId);
 
       if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
+        throw planChangeRefused(result.error);
+      }
+      // Stripe is asked to refuse a change it cannot charge for. Should the subscription be left
+      // unpaid all the same, its plan does not go on either: the webhook does that once it is paid.
+      if (priceId && !isLive(result.value)) {
+        throw planChangeRefused({ message: '', code: 'STRIPE_CARD_ERROR' });
       }
 
       // IFC-211: Sync modules after plan change
       if (priceId) await switchPlanOn(ctx, user.tenantId, priceId);
-
-      invalidateBillingCache(user.stripeCustomerId);
       return result.value;
     }),
 
   /**
    * Cancel subscription
    */
-  cancelSubscription: verifiedTenantProcedure
+  cancelSubscription: planManagerProcedure
     .input(cancelSubscriptionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'No billing account found.',
-        });
-      }
-
       const stripe = await getStripeAdapter();
-
-      // Get current subscription
-      const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
-
-      if (subsResult.isFailure) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: subsResult.error.message,
-        });
-      }
-
-      const activeSubscription = (
-        await plansOfWorkspace(ctx.prismaWithTenant, subsResult.value, user.tenantId)
-      ).find((sub) => sub.status === 'active' || sub.status === 'trialing');
-
-      if (!activeSubscription) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No active subscription found.',
-        });
-      }
+      const activeSubscription = livePlan(await workspacePlans(ctx, stripe, user));
 
       const result = await stripe.cancelSubscription(activeSubscription.id, input.atPeriodEnd);
 
@@ -1151,7 +1168,7 @@ export const billingRouter = createTRPCRouter({
       // Emit domain event
       const cancelEvent = new SubscriptionCanceledEvent(
         activeSubscription.id,
-        user.stripeCustomerId,
+        activeSubscription.customerId,
         input.reason,
         input.atPeriodEnd,
         new Date(result.value.currentPeriodEnd),
@@ -1160,7 +1177,7 @@ export const billingRouter = createTRPCRouter({
       const eventBus = ctx.container?.adapters?.eventBus;
       if (eventBus) await eventBus.publish(cancelEvent);
 
-      invalidateBillingCache(user.stripeCustomerId);
+      invalidateBillingCache(activeSubscription.customerId);
       return result.value;
     }),
 
@@ -1170,40 +1187,12 @@ export const billingRouter = createTRPCRouter({
    * Uses Stripe's pause_collection to temporarily suspend billing.
    * CRM data and AI training progress are preserved during pause.
    */
-  pauseSubscription: verifiedTenantProcedure
+  pauseSubscription: planManagerProcedure
     .input(pauseSubscriptionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'No billing account found.',
-        });
-      }
-
       const stripe = await getStripeAdapter();
-
-      // Get current subscription
-      const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
-
-      if (subsResult.isFailure) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: subsResult.error.message,
-        });
-      }
-
-      const activeSubscription = (
-        await plansOfWorkspace(ctx.prismaWithTenant, subsResult.value, user.tenantId)
-      ).find((sub) => sub.status === 'active' || sub.status === 'trialing');
-
-      if (!activeSubscription) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No active subscription found.',
-        });
-      }
+      const activeSubscription = livePlan(await workspacePlans(ctx, stripe, user));
 
       // Calculate resume date
       const resumesAt = new Date();
@@ -1221,7 +1210,7 @@ export const billingRouter = createTRPCRouter({
       // Emit domain event
       const pauseEvent = new SubscriptionPausedEvent(
         activeSubscription.id,
-        user.stripeCustomerId,
+        activeSubscription.customerId,
         input.durationMonths,
         resumesAt,
         user.tenantId
@@ -1229,7 +1218,7 @@ export const billingRouter = createTRPCRouter({
       const eventBus = ctx.container?.adapters?.eventBus;
       if (eventBus) await eventBus.publish(pauseEvent);
 
-      invalidateBillingCache(user.stripeCustomerId);
+      invalidateBillingCache(activeSubscription.customerId);
       return {
         ...result.value,
         pauseDurationMonths: input.durationMonths,

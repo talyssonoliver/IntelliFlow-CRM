@@ -49,6 +49,7 @@ export interface FoundSubscription {
   metadata?: Record<string, string>;
   latestInvoicePaymentIntentClientSecret?: string;
   latestInvoice?: { id: string; status: string; paymentStatus?: string };
+  defaultPaymentMethodId?: string;
 }
 
 export interface SubscriptionOrder {
@@ -342,6 +343,24 @@ export async function settleAttemptOf(
     stripeSubscriptionId,
   });
   await db.billingCheckoutAttempt.updateMany({ where: givenUp, data: { stripeSubscriptionId } });
+}
+
+/**
+ * A subscription came for a workspace that no longer exists. Its attempt went with the workspace, so
+ * nothing here can settle it, and the customer pays for a plan nobody has. The alarm comes with
+ * every event of it, renewals too, until someone ends the subscription in Stripe.
+ */
+export function reportPaidWithoutWorkspace(made: {
+  tenantId: string;
+  stripeSubscriptionId: string;
+  stripeCustomerId: string;
+  attemptId?: string;
+  status?: string;
+}): void {
+  const { status, ...names } = made;
+  // Only what our own checkout sold: the rest may be another system's on the same Stripe account.
+  if (!made.attemptId || !TAKEN.has(status ?? '')) return;
+  alarm('A plan is paid for a workspace that no longer exists: end it and refund it', names);
 }
 
 async function lookFor(
@@ -664,22 +683,36 @@ async function clearTheWay(db: Db, stripe: CheckoutStripe, held: Held): Promise<
   }
 }
 
-/** The entered card belongs to the customer and is the one later bills use, too. */
+/** The entered card belongs to the customer: Stripe charges no other. */
 async function useCard(stripe: CheckoutStripe, customerId: string, card: string): Promise<void> {
-  const answers = [
-    () => stripe.attachPaymentMethod(card, customerId),
-    () => stripe.updateCustomer(customerId, { defaultPaymentMethodId: card }),
-  ];
-  for (const step of answers) {
-    const answer = await step();
-    if (!answer.isFailure) continue;
-    const { code, message } = failureOf(answer);
-    const cardRefused = code === 'STRIPE_CARD_ERROR';
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: cardRefused ? CARD_NOT_CHARGED_MESSAGE : message,
-    });
-  }
+  const answer = await stripe.attachPaymentMethod(card, customerId);
+  if (!answer.isFailure) return;
+  const { code, message } = failureOf(answer);
+  const cardRefused = code === 'STRIPE_CARD_ERROR';
+  throw new TRPCError({
+    code: 'BAD_REQUEST',
+    message: cardRefused ? CARD_NOT_CHARGED_MESSAGE : message,
+  });
+}
+
+/**
+ * The card that paid is the one the customer's other bills use from now on. Only then: a card that
+ * was refused, or left at the bank, must not replace the one that works. The plan names its own
+ * card, so it renews without this, and a failure here is not one of the payment.
+ */
+async function makeDefault(
+  stripe: CheckoutStripe,
+  customerId: string,
+  bought: FoundSubscription
+): Promise<FoundSubscription> {
+  const { id, status, defaultPaymentMethodId } = bought;
+  if (!defaultPaymentMethodId || (status !== 'active' && status !== 'trialing')) return bought;
+  const problem = await stripe.updateCustomer(customerId, { defaultPaymentMethodId }).then(
+    (answer) => (answer.isFailure ? failureOf(answer).message : undefined),
+    (error: unknown) => error
+  );
+  if (problem) console.error('[Billing] The card that paid is not the default', { id, problem });
+  return bought;
 }
 
 /** Buys the workspace's plan, once. */
@@ -708,7 +741,7 @@ export async function buyPlan(
     });
 
   const earlier = await finishOpenAttempt(db, stripe, tenantId, formFor);
-  if (earlier) return earlier;
+  if (earlier) return makeDefault(stripe, customerId, earlier);
 
   const held = await open(db, { userId, tenantId, customerId }, formFor);
   try {
@@ -720,5 +753,6 @@ export async function buyPlan(
     await fail(db, held);
     throw error;
   }
-  return mayHaveCharged(namesOf(held), () => ask(db, stripe, held));
+  const bought = await mayHaveCharged(namesOf(held), () => ask(db, stripe, held));
+  return makeDefault(stripe, customerId, bought);
 }

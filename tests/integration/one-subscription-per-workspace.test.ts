@@ -208,31 +208,40 @@ describeDb('one subscription per workspace (real database)', () => {
     vi.unstubAllEnvs();
   });
 
-  /** A browser tab's checkout. The session is as old as the page: it knows of no customer yet. */
+  /** A browser tab. The session is as old as the page: it knows of no customer yet. */
+  const tab = (userId: string) =>
+    billingRouter.createCaller({
+      user: {
+        userId,
+        email: `${userId}@example.invalid`,
+        name: 'Buyer',
+        role: 'ADMIN',
+        tenantId,
+        emailVerified: true,
+      },
+      prisma,
+      container: { get: () => ({ syncModulesToPlan: async () => [] }) },
+    } as never);
   const checkout = (
     userId = owner,
     planId = 'professional',
     card: { paymentMethodId?: string; promotionCode?: string } = {}
   ) =>
-    billingRouter
-      .createCaller({
-        user: {
-          userId,
-          email: `${userId}@example.invalid`,
-          name: 'Buyer',
-          role: 'ADMIN',
-          tenantId,
-          emailVerified: true,
-        },
-        prisma,
-        container: { get: () => ({ syncModulesToPlan: async () => [] }) },
-      } as never)
-      .createCheckoutSubscription({
-        planId,
-        billingCycle: 'monthly',
-        paymentMethodId: 'pm_card',
-        ...card,
-      });
+    tab(userId).createCheckoutSubscription({
+      planId,
+      billingCycle: 'monthly',
+      paymentMethodId: 'pm_card',
+      ...card,
+    });
+
+  it('shows a colleague the plan of the workspace, and no payment someone left unfinished', async () => {
+    const stripe = fakeStripe();
+    stripe.state.next = 'bank-approval';
+    await checkout();
+    expect(await tab(colleague).getSubscription()).toBeNull();
+    stripe.payLater(stripe.subs[0]!);
+    expect(await tab(colleague).getSubscription()).toMatchObject({ id: 'sub_1', status: 'active' });
+  });
 
   it('starts one subscription and one customer when two tabs pay at the same moment', async () => {
     const stripe = fakeStripe();

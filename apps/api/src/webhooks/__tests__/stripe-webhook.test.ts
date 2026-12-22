@@ -65,6 +65,7 @@ function makeDeps(overrides: Partial<StripeWebhookDeps> = {}) {
     currentSubscription: vi.fn(async () => inStripe),
     workspaceExists: vi.fn(async () => true),
     settleAttempt: vi.fn(async () => undefined),
+    paidWithoutWorkspace: vi.fn(),
     subscriptionRepository: { upsertFromWebhook } as any,
     portalSync: { pushDelivery } as any,
     moduleAccess: { syncModulesToPlan } as any,
@@ -503,6 +504,21 @@ describe('a paid subscription switches the plan on (#1237)', () => {
       expect(result.statusCode).toBe(200);
       expect(h.syncModulesToPlan).not.toHaveBeenCalled();
       expect(h.upsertFromWebhook).toHaveBeenCalled();
+    });
+
+    it('tells us when someone pays for a workspace that is gone, and only then', async () => {
+      const metadata = { ...own.metadata, attemptId: 'attempt_1' };
+      const body = subscriptionEvent({ ...own, ...priced('price_pro'), metadata });
+      await send(body);
+      expect(h.deps.paidWithoutWorkspace).not.toHaveBeenCalled();
+      await send(body, { ...h.deps, workspaceExists: async () => false });
+      expect(h.deps.paidWithoutWorkspace).toHaveBeenCalledWith({
+        tenantId: 'tenant_1',
+        stripeSubscriptionId: 'sub_1',
+        stripeCustomerId: 'cus_1',
+        attemptId: 'attempt_1',
+        status: 'active',
+      });
     });
 
     it.each([

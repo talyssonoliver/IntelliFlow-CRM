@@ -33,6 +33,7 @@ import {
 } from '@/lib/billing/plan-changes';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
 import { PauseSubscriptionModal } from './pause-subscription-modal';
+import { PlanManagersNotice, useIsPlanManager } from './plan-managers';
 
 // ============================================
 // Step configuration (leads/new pattern)
@@ -78,17 +79,9 @@ const FEATURE_LOSS_DESCRIPTIONS: Record<string, string> = {
   'Unlimited AI predictions':
     'All AI predictions including deal outcomes, lead conversion, and revenue forecasting will stop immediately.',
   'Email support': 'You will lose access to customer support channels.',
-  'Priority support (4h response)':
-    'Priority support with 4-hour response time will be downgraded.',
-  '24/7 priority support': '24/7 dedicated priority support will no longer be available.',
-  'Workflow automation':
-    'All active workflows, email sequences, and automated lead routing rules will be deactivated immediately.',
-  'Advanced workflow automation':
-    'All active workflows, multi-step email sequences, and automated lead routing rules will be deactivated immediately.',
+  'Priority email support': 'You will lose priority when you email support.',
   'Custom integrations':
     'Custom API integrations and third-party connections will be disconnected.',
-  'Dedicated account manager':
-    'Your dedicated account manager will no longer be assigned to your account.',
 };
 
 function getFeatureLossDescription(feature: PlanFeature): string {
@@ -472,6 +465,7 @@ function CancelActionBar({
 
 export function CancelFlow() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
   const [currentStep, setCurrentStep] = React.useState<StepId>('plan');
   const [reason, setReason] = React.useState<string>('');
   const [feedback, setFeedback] = React.useState('');
@@ -554,6 +548,17 @@ export function CancelFlow() {
             </div>
           </CardContent>
         </Card>
+      </div>
+    );
+  }
+
+  if (!isPlanManager) {
+    return (
+      <div className="max-w-3xl space-y-4">
+        <PlanManagersNotice />
+        <Button asChild variant="outline" size="sm">
+          <Link href="/billing">Back to Billing</Link>
+        </Button>
       </div>
     );
   }

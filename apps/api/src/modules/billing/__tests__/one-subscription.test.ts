@@ -14,6 +14,7 @@ import {
   buyPlan,
   customerOf,
   releaseHeldAttempt,
+  reportPaidWithoutWorkspace,
   settleAttemptOf,
   type FoundSubscription,
 } from '../one-subscription';
@@ -41,6 +42,7 @@ const made = (attemptId: string): FoundSubscription => ({
   status: 'active',
   priceId: 'price_pro',
   currentPeriodEnd: new Date(0),
+  defaultPaymentMethodId: 'pm_1',
   metadata: { tenantId: 't1', attemptId },
 });
 
@@ -417,6 +419,70 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     stripe.sendSubscription.mockResolvedValue(ok(made('second')));
     expect(await buy()).toBe('sub_1');
     expect(new Set(keys()).size).toBe(2);
+  });
+
+  describe('the card the customer pays other bills with', () => {
+    it('is replaced only after the payment went through', async () => {
+      stripe.sendSubscription.mockImplementation(async (_form: string, key: string) => {
+        expect(stripe.updateCustomer).not.toHaveBeenCalled();
+        return ok(made(key));
+      });
+      expect(await buy()).toBe('sub_1');
+      expect(stripe.updateCustomer).toHaveBeenCalledWith('cus_1', {
+        defaultPaymentMethodId: 'pm_1',
+      });
+    });
+
+    it.each([
+      ['refused', failed('STRIPE_CARD_ERROR')],
+      ['not answered', silent],
+      ['left at the bank', ok({ ...made('any'), status: 'incomplete' })],
+    ])('stays when the payment was %s', async (_name, answer) => {
+      stripe.sendSubscription.mockResolvedValue(answer);
+      await buy();
+      expect(stripe.updateCustomer).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['refuses', async () => failed('STRIPE_INVALID_REQUEST')],
+      ['is not reached', async () => Promise.reject(new Error('network'))],
+    ])('does not undo the purchase when Stripe %s', async (_name, answer) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      stripe.sendSubscription.mockResolvedValue(ok(made('any')));
+      stripe.updateCustomer.mockImplementation(answer as never);
+      expect(await buy()).toBe('sub_1');
+      expect(log).toHaveBeenCalled();
+      log.mockRestore();
+    });
+  });
+
+  describe('a subscription of a workspace that no longer exists', () => {
+    const gone = {
+      tenantId: 't_gone',
+      stripeSubscriptionId: 'sub_9',
+      stripeCustomerId: 'cus_9',
+      attemptId: 'attempt_9',
+      status: 'active',
+    };
+
+    it('raises an alarm that says where the money is', () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      reportPaidWithoutWorkspace(gone);
+      expect(alarms()).toEqual([expect.stringContaining('no longer exists')]);
+      expect(vi.mocked(captureException).mock.calls[0]![1]).toMatchObject({
+        extra: { tenantId: 't_gone', stripeSubscriptionId: 'sub_9', stripeCustomerId: 'cus_9' },
+      });
+      log.mockRestore();
+    });
+
+    it.each([
+      ['was never paid', { status: 'incomplete' }],
+      ['has ended', { status: 'canceled' }],
+      ['was not sold by our checkout', { attemptId: undefined }],
+    ])('is not news when it %s', (_name, over) => {
+      reportPaidWithoutWorkspace({ ...gone, ...over });
+      expect(alarms()).toEqual([]);
+    });
   });
 
   it('closes the attempt when the card cannot be used, before Stripe is asked', async () => {

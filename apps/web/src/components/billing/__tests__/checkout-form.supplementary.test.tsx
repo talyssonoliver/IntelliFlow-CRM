@@ -20,6 +20,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { PAYMENT_UNCONFIRMED_MESSAGE } from '@intelliflow/validators';
 import type { CheckoutFormProps } from '../checkout-form';
 
 // ============================================
@@ -453,7 +454,9 @@ describe('CheckoutForm - Supplementary', () => {
   describe('Form Submission - Error Handling', () => {
     it('says the card was not charged, and never reports success, when it was refused', async () => {
       const refused = 'Your card was not charged. Check its details or try another card.';
-      mockMutateAsync.mockRejectedValue(new Error(refused));
+      mockMutateAsync.mockRejectedValue(
+        Object.assign(new Error(refused), { data: { code: 'BAD_REQUEST' } })
+      );
       const onSuccess = vi.fn();
       const user = userEvent.setup();
 
@@ -487,8 +490,8 @@ describe('CheckoutForm - Supplementary', () => {
       expect(mockMutateAsync).not.toHaveBeenCalled();
     });
 
-    it('shows error when mutation throws', async () => {
-      mockMutateAsync.mockRejectedValue(new Error('Network error'));
+    it('says the payment is not confirmed when the connection is lost, never "try again"', async () => {
+      mockMutateAsync.mockRejectedValue(new Error('Failed to fetch'));
       const onError = vi.fn();
       const user = userEvent.setup();
 
@@ -498,14 +501,14 @@ describe('CheckoutForm - Supplementary', () => {
       await user.click(screen.getByRole('button', { name: /subscribe/i }));
 
       await waitFor(() => {
-        expect(screen.getByRole('alert')).toBeInTheDocument();
+        expect(screen.getByRole('alert')).toHaveTextContent(PAYMENT_UNCONFIRMED_MESSAGE);
       });
 
       expect(onError).toHaveBeenCalled();
     });
 
     it('shows generic error for non-Error exceptions', async () => {
-      mockMutateAsync.mockRejectedValue('unknown');
+      mockCreatePaymentMethod.mockRejectedValue('unknown');
       const user = userEvent.setup();
 
       render(<CheckoutForm {...defaultProps} />);

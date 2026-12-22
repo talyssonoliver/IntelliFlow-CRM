@@ -140,6 +140,7 @@ vi.mock('@stripe/react-stripe-js', () => ({
 // Component under test (imported AFTER vi.mock calls)
 // ============================================================
 
+import { PAYMENT_UNCONFIRMED_MESSAGE } from '@intelliflow/validators';
 import { OnboardingWelcome } from '../OnboardingWelcome';
 
 // ============================================================
@@ -691,8 +692,19 @@ describe('OnboardingWelcome', () => {
     expect(mockCreateCheckout).not.toHaveBeenCalled();
   });
 
-  it('createCheckoutSubscription rejection → shows generic error message', async () => {
-    mockCreateCheckout.mockRejectedValueOnce(new Error('Backend subscription error'));
+  it.each([
+    [
+      'our server refuses → says why',
+      Object.assign(new Error('Backend subscription error'), { data: { code: 'BAD_REQUEST' } }),
+      'Backend subscription error',
+    ],
+    [
+      'the connection is lost → says the payment is not confirmed',
+      new Error('Failed to fetch'),
+      PAYMENT_UNCONFIRMED_MESSAGE,
+    ],
+  ])('checkout: %s', async (_case, problem, said) => {
+    mockCreateCheckout.mockRejectedValueOnce(problem);
 
     render(<OnboardingWelcome />);
     fireEvent.click(screen.getByRole('button', { name: /continue/i }));
@@ -706,9 +718,7 @@ describe('OnboardingWelcome', () => {
     fireEvent.change(screen.getByPlaceholderText(/jane smith/i), { target: { value: 'Alice' } });
     fireEvent.submit(screen.getByRole('form', { name: /card payment form/i }));
 
-    await waitFor(() =>
-      expect(screen.getByRole('alert').textContent).toContain('Backend subscription error')
-    );
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(said));
   });
 
   it('submitting with empty name shows validation error without calling stripe', async () => {

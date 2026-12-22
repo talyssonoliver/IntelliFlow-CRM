@@ -65,3 +65,21 @@ then its customer.
 3. The workspace now has the plan of whichever event came last, which may be the
    cancelled one. Resend the latest event of the subscription you kept, and
    check that the workspace shows that plan.
+
+## A payment for a workspace that is gone
+
+The alert is
+`A plan is paid for a workspace that no longer exists: end it and refund it`,
+with the ids of the subscription, the customer and the workspace. The workspace
+was deleted while its payment was still open, or while it had a plan. Deleting
+it also deletes its checkout attempts, so nothing here can settle the payment.
+The alert comes with every event of the subscription, renewals too, until the
+subscription is ended.
+
+1. Open the subscription in Stripe and check that its `tenantId` really is a
+   workspace that no longer exists.
+2. Cancel the subscription and refund what was paid after the deletion.
+3. Tell the customer. Their address is on the Stripe customer.
+
+Before you delete a workspace, cancel its subscription in Stripe and make sure
+it has no checkout in the last 24 hours. Then this alert does not come.

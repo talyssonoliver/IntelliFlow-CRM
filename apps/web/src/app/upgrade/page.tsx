@@ -12,7 +12,7 @@
  * - Plan → module mapping from trpc.moduleAccess.getPlans
  * - Pricing tiers from pricing-data.json
  * - Current plan from useEnabledModules()
- * - User role from useAuth()
+ * - User role from useIsPlanManager()
  */
 
 import { Suspense, useState } from 'react';
@@ -26,7 +26,8 @@ import {
   CRM_MODULES,
 } from '@intelliflow/domain';
 import { trpc } from '@/lib/trpc';
-import { useAuth, useRequireAuth } from '@/lib/auth/AuthContext';
+import { useRequireAuth } from '@/lib/auth/AuthContext';
+import { useIsPlanManager } from '@/components/billing/plan-managers';
 import { useEnabledModules } from '@/hooks/useEnabledModules';
 import { PublicFooter } from '@/components/public/PublicFooter';
 import pricingData from '@/data/pricing-data.json';
@@ -107,7 +108,6 @@ const _TIER_TO_PRICING_ID: Record<string, string> = {
 function UpgradePageContent() {
   const searchParams = useSearchParams();
   const { isLoading: authLoading, isAuthenticated } = useRequireAuth();
-  const { user } = useAuth();
   const { plan: currentPlan } = useEnabledModules();
 
   // Optional module context from paywall redirect
@@ -126,7 +126,7 @@ function UpgradePageContent() {
 
   const [billing, setBilling] = useState<'monthly' | 'annual'>('annual');
 
-  const isAdmin = user?.role === 'admin' || user?.role === 'owner';
+  const isAdmin = useIsPlanManager();
   const currentPlanLabel = currentPlan ? (PLAN_LABELS[currentPlan] ?? currentPlan) : null;
 
   if (authLoading || !isAuthenticated) {

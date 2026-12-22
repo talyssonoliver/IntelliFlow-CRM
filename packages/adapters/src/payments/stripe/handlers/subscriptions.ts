@@ -76,6 +76,11 @@ export async function updateSubscription(
     }
     if (params.priceId) body.append('items[0][price]', params.priceId);
     if (params.quantity) body.append('items[0][quantity]', params.quantity.toString());
+    // A change that costs money now happens only when it is paid: otherwise Stripe makes the change
+    // and leaves its invoice open. With this it answers 402 and leaves the subscription as it was.
+    if (params.priceId || params.quantity) {
+      body.append('payment_behavior', 'error_if_incomplete');
+    }
     if (params.cancelAtPeriodEnd !== undefined) {
       body.append('cancel_at_period_end', params.cancelAtPeriodEnd.toString());
     }
