@@ -12,6 +12,7 @@ CREATE TABLE "billing_checkout_attempts" (
     "stripeSubscriptionId" TEXT,
     "workedOnUntil" TIMESTAMP(3) NOT NULL,
     "askedAt" TIMESTAMP(3),
+    "stripeFailedAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "settledAt" TIMESTAMP(3),
 

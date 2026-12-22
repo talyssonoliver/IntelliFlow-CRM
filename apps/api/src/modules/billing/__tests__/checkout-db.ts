@@ -16,7 +16,7 @@ interface Attempt {
 export function checkoutDb(user: Record<string, unknown> = {}) {
   const attempts: Attempt[] = [];
   const matches = (row: Attempt, where: Record<string, unknown>) =>
-    Object.entries(where).every(([field, value]) => String(row[field]) === String(value));
+    Object.entries(where).every(([field, value]) => String(row[field] ?? null) === String(value));
   return {
     attempts,
     user: {

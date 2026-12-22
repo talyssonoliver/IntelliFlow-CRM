@@ -51,6 +51,7 @@ import {
 import { buildReceiptEmail } from './receipt-email';
 import {
   buyPlan,
+  releaseHeldAttempt,
   customerOf,
   isSettling,
   plansOfWorkspace,
@@ -409,27 +410,28 @@ function planChangePriceId(input: {
 /**
  * Give the workspace the plan this price belongs to: its modules and Tenant.plan. The payment has
  * already gone through, so a failure is logged, never thrown; the subscription webhook does the
- * same and Stripe repeats it until it works.
+ * same and Stripe repeats it until it works. Says whether the plan is on.
  */
 async function switchPlanOn(
   ctx: { container?: { get<T>(name: string): T } },
   tenantId: string | undefined,
   priceId: string
-): Promise<void> {
-  if (!tenantId) return;
+): Promise<boolean> {
+  if (!tenantId) return false;
   try {
     const moduleAccess =
       ctx.container?.get<import('@intelliflow/application').ModuleAccessPort>('moduleAccess');
-    if (!moduleAccess) return;
+    if (!moduleAccess) return false;
     const plan = planTierForPriceId(priceId);
     if (plan) {
       await moduleAccess.syncModulesToPlan(tenantId, plan);
-    } else {
-      console.warn(`[Billing] Price ${priceId} is not a configured plan price`);
+      return true;
     }
+    console.warn(`[Billing] Price ${priceId} is not a configured plan price`);
   } catch (err) {
     console.error('[Billing] Failed to sync modules to the plan:', err);
   }
+  return false;
 }
 
 /**
@@ -1725,6 +1727,37 @@ export const billingRouter = createTRPCRouter({
         clientSecret,
         currentPeriodEnd: new Date(subscription.currentPeriodEnd).toISOString(),
       };
+    }),
+
+  /**
+   * Lets a workspace buy again after Stripe failed on its payment, without waiting for the day the
+   * checkout is held. For platform operators, after checking Stripe:
+   * docs/operations/runbooks/held-checkout.md.
+   */
+  releaseHeldCheckout: platformAdminProcedure
+    .input(z.object({ tenantId: z.string().min(1), attemptId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      const { released, stripeCustomerId, subscription } = await releaseHeldAttempt(
+        ctx.prisma,
+        await getStripeAdapter(),
+        input
+      );
+      invalidateBillingCache(stripeCustomerId);
+      // A payment that went through gives its plan here too: its webhook may never have worked.
+      const paid =
+        !!subscription && grantsPlan('customer.subscription.updated', subscription.status);
+      const result = {
+        released,
+        stripeSubscriptionId: subscription?.id,
+        status: subscription?.status,
+        planSwitchedOn: paid && (await switchPlanOn(ctx, input.tenantId, subscription.priceId)),
+      };
+      console.warn('[Billing] A held checkout was ended by hand', {
+        ...input,
+        ...result,
+        by: ctx.user?.userId,
+      });
+      return result;
     }),
 
   /**

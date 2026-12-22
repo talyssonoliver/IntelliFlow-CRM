@@ -429,6 +429,10 @@ export const PLAN_NOT_SOLD_MESSAGE =
 export const PAYMENT_UNCONFIRMED_MESSAGE =
   'We could not confirm your payment. Do not pay again yet: check Billing in a few minutes.';
 
+/** Stripe itself failed on the payment and may still finish it, so it stays blocked for a day. */
+export const PAYMENT_HELD_MESSAGE =
+  'We could not confirm your payment and are checking it. Do not pay again: this can take up to a day. Contact us if you need your plan sooner.';
+
 /** The messages checkout shows as they are: each says what happened and what to do. */
 export const CHECKOUT_REFUSALS: readonly string[] = [
   INVALID_PROMOTION_CODE_MESSAGE,
@@ -438,6 +442,7 @@ export const CHECKOUT_REFUSALS: readonly string[] = [
   UNKNOWN_SUBSCRIPTION_MESSAGE,
   PLAN_NOT_SOLD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
+  PAYMENT_HELD_MESSAGE,
 ];
 
 export const createCheckoutInputSchema = z.object({

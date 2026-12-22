@@ -7,17 +7,33 @@ import {
   ALREADY_SUBSCRIBED_MESSAGE,
   CARD_NOT_CHARGED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
+  PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
 } from '@intelliflow/validators';
-import { buyPlan, customerOf, settleAttemptOf, type FoundSubscription } from '../one-subscription';
+import {
+  buyPlan,
+  customerOf,
+  releaseHeldAttempt,
+  settleAttemptOf,
+  type FoundSubscription,
+} from '../one-subscription';
+import { captureException } from '../../../tracing/sentry';
 import { checkoutDb } from './checkout-db';
 
+vi.mock('../../../tracing/sentry', () => ({ captureException: vi.fn() }));
+
 const ok = <T>(value: T) => ({ isFailure: false as const, value });
-const failed = (code: string, more: { message?: string; retryAfterSeconds?: number } = {}) => ({
+const failed = (
+  code: string,
+  more: { message?: string; retryAfterSeconds?: number; stripeFailed?: boolean } = {}
+) => ({
   isFailure: true as const,
   error: { message: 'no', code, ...more },
 });
 const silent = failed('STRIPE_CONNECTION_ERROR');
+/** Stripe's own failure (5xx): it may still finish the request. */
+const broken = failed('STRIPE_CONNECTION_ERROR', { stripeFailed: true });
+const alarms = () => vi.mocked(captureException).mock.calls.map(([error]) => error.message);
 
 /** The subscription Stripe made for the attempt whose key this is. */
 const made = (attemptId: string): FoundSubscription => ({
@@ -58,6 +74,7 @@ describe('buyPlan when Stripe gives no clear answer', () => {
   let stripe: ReturnType<typeof fakeStripe>;
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.mocked(captureException).mockClear();
     db = checkoutDb();
     stripe = fakeStripe();
   });
@@ -184,10 +201,167 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     await buy();
     const attemptId = db.attempts[0]!.id;
     await settleAttemptOf(db as never, 't1', { id: 'sub_9', attemptId, status: 'incomplete' });
-    expect(log).not.toHaveBeenCalled();
-    await settleAttemptOf(db as never, 't1', { id: 'sub_9', attemptId, status: 'active' });
-    expect(log).toHaveBeenCalledTimes(1);
+    expect(alarms()).toEqual([]);
+    const paid = { id: 'sub_9', attemptId, status: 'active' };
+    await settleAttemptOf(db as never, 't1', paid);
+    expect(alarms()).toEqual([expect.stringContaining('went through')]);
+    // Its renewals are not news.
+    await settleAttemptOf(db as never, 't1', paid);
+    expect(alarms()).toHaveLength(1);
     log.mockRestore();
+  });
+
+  describe('after Stripe itself failed', () => {
+    const HOUR = 60 * 60_000;
+    let log: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      stripe.sendSubscription.mockResolvedValue(broken);
+    });
+    afterEach(() => log.mockRestore());
+    const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+    const release = () =>
+      releaseHeldAttempt(db as never, stripe as never, {
+        tenantId: 't1',
+        attemptId: db.attempts[0]!.id,
+      });
+
+    it('tells us at once, and the customer that it takes longer than minutes', async () => {
+      expect(await buy()).toBe(PAYMENT_HELD_MESSAGE);
+      expect(alarms()).toEqual([expect.stringContaining('checkout is held')]);
+      expect(vi.mocked(captureException).mock.calls[0]![1]).toMatchObject({
+        extra: { tenantId: 't1', attemptId: db.attempts[0]!.id, stripeCustomerId: 'cus_1' },
+      });
+    });
+
+    it('holds also when the answers after the failure were lost', async () => {
+      stripe.sendSubscription.mockResolvedValue(silent).mockResolvedValueOnce(broken);
+      expect(await buy()).toBe(PAYMENT_HELD_MESSAGE);
+    });
+
+    it('tells us before the next try, which may still go through', async () => {
+      stripe.sendSubscription.mockResolvedValueOnce(broken).mockImplementation(async () => {
+        expect(alarms()).toHaveLength(1);
+        return ok(made('any'));
+      });
+      expect(await buy()).toBe('sub_1');
+      expect(alarms()).toHaveLength(1);
+    });
+
+    it('holds also when our database fails at that moment', async () => {
+      stripe.sendSubscription.mockResolvedValue(silent).mockImplementationOnce(async () => {
+        db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(new Error('database gone'));
+        return broken;
+      });
+      expect(await buy()).toBe(PAYMENT_HELD_MESSAGE);
+      later(HOUR);
+      stripe.sendSubscription.mockClear();
+      expect(await buy({ priceId: 'price_starter' })).toBe(PAYMENT_HELD_MESSAGE);
+      expect(stripe.sendSubscription).not.toHaveBeenCalled();
+      expect(alarms()).toHaveLength(1);
+    });
+
+    it('says which attempt it is when the hold cannot be written down at all', async () => {
+      stripe.sendSubscription.mockImplementationOnce(async () => {
+        const gone = new Error('database gone');
+        db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(gone);
+        db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(gone);
+        db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(gone);
+        return broken;
+      });
+      expect(await buy()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+      expect(alarms()).toEqual([
+        expect.stringContaining('checkout is held'),
+        expect.stringContaining('without a known result'),
+      ]);
+      expect(vi.mocked(captureException).mock.calls[1]![1]).toMatchObject({
+        extra: { tenantId: 't1', attemptId: db.attempts[0]!.id, stripeCustomerId: 'cus_1' },
+      });
+    });
+
+    it('sends nothing for a day, whatever is chosen, and then starts afresh', async () => {
+      await buy();
+      stripe.sendSubscription.mockClear().mockResolvedValue(ok(made('second')));
+      expect(await buy({ priceId: 'price_starter' })).toBe(PAYMENT_HELD_MESSAGE);
+      later(22 * HOUR);
+      expect(await buy({ priceId: 'price_starter' })).toBe(PAYMENT_HELD_MESSAGE);
+      stripe.subscriptionForm.mockImplementationOnce(() => db.attempts[0]!.request as string);
+      expect(await buy()).toBe(PAYMENT_HELD_MESSAGE);
+      expect(stripe.sendSubscription).not.toHaveBeenCalled();
+      expect(alarms()).toHaveLength(1);
+      later(2 * HOUR);
+      expect(await buy({ priceId: 'price_starter' })).toBe('sub_1');
+      expect(db.attempts.map(({ state }) => state)).toEqual(['FAILED', 'SETTLED']);
+    });
+
+    it('gives the plan when Stripe finished the request hours later', async () => {
+      await buy();
+      later(5 * HOUR);
+      stripe.inStripe.push(made(db.attempts[0]!.id));
+      stripe.subscriptionForm.mockImplementation(() => db.attempts[0]!.request as string);
+      expect(await buy()).toBe('sub_1');
+      expect(db.attempts).toMatchObject([{ state: 'SETTLED' }]);
+    });
+
+    it('can be released by hand, and a payment that comes later raises the alarm', async () => {
+      await buy();
+      await expect(release()).rejects.toMatchObject({ code: 'CONFLICT' });
+      later(HOUR);
+      expect(await release()).toMatchObject({ released: true, subscription: undefined });
+      const attemptId = db.attempts[0]!.id;
+      stripe.sendSubscription.mockResolvedValue(ok(made('second')));
+      expect(await buy()).toBe('sub_1');
+      vi.mocked(captureException).mockClear();
+      await settleAttemptOf(db as never, 't1', { id: 'sub_9', attemptId, status: 'active' });
+      expect(alarms()).toEqual([expect.stringContaining('went through')]);
+    });
+
+    it('is not released when the subscription is there after all', async () => {
+      await buy();
+      later(HOUR);
+      stripe.inStripe.push(made(db.attempts[0]!.id));
+      expect(await release()).toMatchObject({ released: false, subscription: { id: 'sub_1' } });
+      expect(db.attempts).toMatchObject([{ state: 'SETTLED', stripeSubscriptionId: 'sub_1' }]);
+    });
+
+    it.each([
+      ['was never paid', { status: 'incomplete' }, true],
+      ['has expired unpaid', { status: 'incomplete_expired' }, true],
+      ['has ended', { status: 'canceled' }, true],
+      ['is overdue', { status: 'past_due' }, false],
+      [
+        'is being paid now',
+        {
+          status: 'incomplete',
+          latestInvoice: { id: 'in_1', status: 'open', paymentStatus: 'processing' },
+        },
+        false,
+      ],
+    ])(
+      'says whether the workspace can buy again when the one it finds %s',
+      async (_n, as, free) => {
+        await buy();
+        later(HOUR);
+        stripe.inStripe.push({ ...made(db.attempts[0]!.id), ...as });
+        expect(await release()).toMatchObject({ released: free, subscription: as });
+        expect(db.attempts).toMatchObject([{ state: 'SETTLED' }]);
+      }
+    );
+
+    it('stays held when Stripe cannot be asked at the release', async () => {
+      await buy();
+      later(HOUR);
+      stripe.listSubscriptions.mockResolvedValue(silent as never);
+      await expect(release()).rejects.toThrow();
+      expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+    });
+
+    it('releases only what is held', async () => {
+      stripe.sendSubscription.mockResolvedValue(silent);
+      await buy();
+      later(HOUR);
+      await expect(release()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
   });
 
   it('closes the attempt when Stripe refuses, so the customer can try again at once', async () => {

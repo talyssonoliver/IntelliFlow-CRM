@@ -69,7 +69,9 @@ async function handleErrorResponse(
   // says what became of the request that used the key first.
   const unknown = response.status >= 500 || response.status === 409;
   if (unknown || error.type === 'idempotency_error') {
-    return Result.fail(new StripeConnectionError(error.message ?? 'Stripe failed'));
+    return Result.fail(
+      new StripeConnectionError(error.message ?? 'Stripe failed', response.status >= 500)
+    );
   }
   switch (response.status) {
     // About our key, not about the request: neither says what became of one sent before.

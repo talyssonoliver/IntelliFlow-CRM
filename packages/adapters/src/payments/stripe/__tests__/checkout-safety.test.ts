@@ -29,16 +29,17 @@ describe('Stripe adapter, checkout safety', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([
-    ['the connection is lost', new Error('socket hang up')],
-    ['Stripe fails', failed(500)],
-    ['Stripe is still working on it', failed(409)],
-    ['the key was used with other values', failed(400, { type: 'idempotency_error' })],
+    ['the connection is lost', new Error('socket hang up'), false],
+    ['Stripe fails', failed(500), true],
+    ['something in front of Stripe fails', new Response('<html>', { status: 503 }), true],
+    ['Stripe is still working on it', failed(409), false],
+    ['the key was used with other values', failed(400, { type: 'idempotency_error' }), false],
   ])(
     'says the outcome is unknown when %s, and leaves asking again to checkout',
-    async (_c, first) => {
+    async (_c, first, stripeFailed) => {
       const calls = stripe(first);
       const result = await adapter().sendSubscription('customer=cus_1', 'attempt_1');
-      expect(result.error.code).toBe('STRIPE_CONNECTION_ERROR');
+      expect(result.error).toMatchObject({ code: 'STRIPE_CONNECTION_ERROR', stripeFailed });
       expect(calls.count()).toBe(1);
       expect(calls.key(0)).toBe('attempt_1');
     }

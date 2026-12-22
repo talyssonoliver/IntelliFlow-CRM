@@ -45,8 +45,11 @@ export class StripeInvalidRequestError extends DomainError {
 
 export class StripeConnectionError extends DomainError {
   readonly code = 'STRIPE_CONNECTION_ERROR';
+  /** Stripe answered with a failure of its own (5xx): it may still finish the request later. */
+  readonly stripeFailed: boolean;
 
-  constructor(message: string) {
+  constructor(message: string, stripeFailed = false) {
     super(message);
+    this.stripeFailed = stripeFailed;
   }
 }

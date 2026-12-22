@@ -21,9 +21,11 @@ import {
   ALREADY_SUBSCRIBED_MESSAGE,
   CARD_NOT_CHARGED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
+  PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
+import { captureException } from '../../tracing/sentry';
 
 type Db = Pick<PrismaClient, 'user' | 'stripeSubscription' | 'billingCheckoutAttempt'>;
 
@@ -32,6 +34,8 @@ interface StripeFailure {
   code?: string;
   reason?: string;
   retryAfterSeconds?: number;
+  /** Stripe answered with a failure of its own (5xx). */
+  stripeFailed?: boolean;
 }
 type Answer<T> =
   | { isFailure: false; value: T }
@@ -87,15 +91,28 @@ const ASK_FOR_MS = 45_000;
 const HOLD_MS = 75_000;
 /**
  * A request can still be on its way to Stripe this long after it was sent: the 20 s limit of one
- * call and a wide margin. Later, a subscription it made is in the customer's list. The exception is
- * a request Stripe answered with a failure of its own: Stripe may still finish that one later, which
- * `settleAttemptOf` reports. Sending the request again after this time could charge for a plan the
- * customer has since given up.
+ * call and a wide margin. Later, a subscription it made is in the customer's list. Sending the
+ * request again after this time could charge for a plan the customer has since given up.
  */
 const IN_FLIGHT_MS = 5 * 60_000;
+/**
+ * A request Stripe answered with a failure of its own may still be finished by Stripe later, so its
+ * absence from the list proves nothing yet. The attempt is held for a day, which is also how long
+ * Stripe repeats that answer for the key. `releaseHeldAttempt` ends it sooner.
+ */
+const HELD_AFTER_FAILURE_MS = 24 * 60 * 60_000;
 
 function refuse(message: string): never {
   throw new TRPCError({ code: 'CONFLICT', message });
+}
+
+/** Something a person must look at in Stripe. A log line alone would reach nobody. */
+function alarm(message: string, details: Record<string, string | undefined>, cause?: unknown) {
+  console.error(`[Billing] ${message}`, { ...details, cause });
+  captureException(new Error(message, { cause }), {
+    tags: { area: 'billing-checkout' },
+    extra: details,
+  });
 }
 
 function failureOf(answer: Answer<unknown>): StripeFailure {
@@ -258,6 +275,8 @@ interface Held {
   customerId: string;
   request: string;
   until: Date;
+  /** When Stripe last failed on it: from then on it is held. */
+  stripeFailedAt?: Date | null;
 }
 
 const from = (ms: number) => new Date(Date.now() + ms);
@@ -276,10 +295,15 @@ async function change(
   return count === 1;
 }
 
-async function keep(db: Db, held: Held, more: { askedAt?: Date } = {}): Promise<boolean> {
+async function keep(
+  db: Db,
+  held: Held,
+  more: { askedAt?: Date; stripeFailedAt?: Date } = {}
+): Promise<boolean> {
   const until = from(HOLD_MS);
   const kept = await change(db, held, { workedOnUntil: until, ...more });
   if (kept) held.until = until;
+  if (kept && more.stripeFailedAt) held.stripeFailedAt = more.stripeFailedAt;
   return kept;
 }
 
@@ -307,11 +331,13 @@ export async function settleAttemptOf(
     data: { state: 'SETTLED', stripeSubscriptionId, settledAt: new Date() },
   });
   if (count > 0 || !TAKEN.has(status ?? '')) return;
-  const givenUp = await db.billingCheckoutAttempt.findFirst({
-    where: { id: attemptId, tenantId, state: 'FAILED' },
+  // Written down, so that its later events (renewals, changes) do not raise the alarm again.
+  const givenUp = await db.billingCheckoutAttempt.updateMany({
+    where: { id: attemptId, tenantId, state: 'FAILED', stripeSubscriptionId: null },
+    data: { stripeSubscriptionId },
   });
-  if (givenUp) {
-    console.error('[Billing] A payment we had given up went through: check for a second plan', {
+  if (givenUp.count > 0) {
+    alarm('A payment we had given up went through: check for a second plan', {
       tenantId,
       attemptId,
       stripeSubscriptionId,
@@ -360,15 +386,66 @@ async function settleFound(db: Db, held: Held, subscription: FoundSubscription) 
   return subscription;
 }
 
+/** What a person needs to find an attempt in Stripe. */
+interface AttemptNames {
+  tenantId: string;
+  attemptId: string;
+  stripeCustomerId: string;
+}
+
+const namesOf = ({ id, tenantId, customerId }: Omit<Held, 'request' | 'until'>): AttemptNames => ({
+  tenantId,
+  attemptId: id,
+  stripeCustomerId: customerId,
+});
+
 /** Once Stripe may have charged, an error of ours never reads as "try again". */
-async function mayHaveCharged<T>(id: string, work: () => Promise<T>): Promise<T> {
+async function mayHaveCharged<T>(names: AttemptNames, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
     if (error instanceof TRPCError && error.code !== 'INTERNAL_SERVER_ERROR') throw error;
-    console.error('[Billing] A checkout ended without a known result', { id, error });
+    alarm('A checkout ended without a known result', { ...names }, error);
     return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
   }
+}
+
+/**
+ * Stripe failed on the request, so from now on the attempt is held. We are told before it is written
+ * down, and once for each attempt. Without the hold the next checkout could buy a second plan, so
+ * writing it down is tried again when our database fails.
+ */
+async function startHold(db: Db, held: Held): Promise<boolean> {
+  if (!held.stripeFailedAt) {
+    alarm('Stripe failed on a payment: checkout is held until it is clear', { ...namesOf(held) });
+  }
+  for (let triesLeft = 2; ; triesLeft--) {
+    try {
+      return await keep(db, held, { stripeFailedAt: new Date() });
+    } catch (error) {
+      if (triesLeft === 0) throw error;
+      await pause(500);
+    }
+  }
+}
+
+async function leaveUnconfirmed(db: Db, held: Held): Promise<never> {
+  await leaveOpen(db, held);
+  return refuse(held.stripeFailedAt ? PAYMENT_HELD_MESSAGE : PAYMENT_UNCONFIRMED_MESSAGE);
+}
+
+/** Stripe said no: the attempt is over, and the customer hears why. */
+async function endRefused(
+  db: Db,
+  held: Held,
+  { code, message }: ReturnType<typeof failureOf>
+): Promise<never> {
+  await fail(db, held);
+  const cardRefused = code === 'STRIPE_CARD_ERROR';
+  throw new TRPCError({
+    code: 'BAD_REQUEST',
+    message: cardRefused ? CARD_NOT_CHARGED_MESSAGE : message,
+  });
 }
 
 /**
@@ -385,13 +462,9 @@ async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSub
     // Losing the claim here loses nothing: whoever has it finds the same subscription.
     if (!answer.isFailure) return settleFound(db, held, answer.value as FoundSubscription);
     const failure = failureOf(answer);
-    if (REFUSALS.has(failure.code ?? '')) {
-      await fail(db, held);
-      const cardRefused = failure.code === 'STRIPE_CARD_ERROR';
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: cardRefused ? CARD_NOT_CHARGED_MESSAGE : failure.message,
-      });
+    if (REFUSALS.has(failure.code ?? '')) return endRefused(db, held, failure);
+    if (failure.stripeFailed && !(await startHold(db, held))) {
+      return settledElsewhere(db, stripe, held);
     }
     const asked = failure.retryAfterSeconds ?? 0;
     const rest = Math.max(wait, Math.min(asked * 1_000, 10_000));
@@ -401,8 +474,7 @@ async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSub
   if (!(await keep(db, held))) return settledElsewhere(db, stripe, held);
   const found = await lookFor(stripe, held).catch(() => undefined);
   if (found) return settleFound(db, held, found);
-  await leaveOpen(db, held);
-  return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
+  return leaveUnconfirmed(db, held);
 }
 
 /** What the customer asks for now, as the request that carries this attempt's id. */
@@ -434,22 +506,45 @@ async function finishOpenAttempt(
   const open = await db.billingCheckoutAttempt.findFirst({ where: { tenantId, state: 'ASKING' } });
   if (!open) return undefined;
   const finish = () => finishAttempt(db, stripe, open, formFor);
-  return open.askedAt ? mayHaveCharged(open.id, finish) : finish();
+  return open.askedAt ? mayHaveCharged(namesOf(heldFrom(open)), finish) : finish();
+}
+
+type OpenAttempt = Prisma.BillingCheckoutAttemptGetPayload<object>;
+
+const heldFrom = (open: OpenAttempt): Held => ({
+  id: open.id,
+  tenantId: open.tenantId,
+  customerId: open.stripeCustomerId,
+  request: open.request,
+  until: open.workedOnUntil,
+  stripeFailedAt: open.stripeFailedAt,
+});
+
+const isWithin = (ms: number, since: Date | null) => !!since && since.getTime() + ms >= Date.now();
+
+/** The open attempt has a subscription: it is the answer only when the customer still asks for it. */
+async function settleOpen(
+  db: Db,
+  open: OpenAttempt,
+  held: Held,
+  found: FoundSubscription,
+  formFor: FormFor
+): Promise<FoundSubscription | undefined> {
+  await settleFound(db, held, found);
+  const inUse = TAKEN.has(found.status);
+  if (!inUse && !isSettling(found)) return undefined;
+  const today = await formFor(open.id).catch(() => null);
+  if (today !== null && samePurchase(today, open.request)) return found;
+  return refuse(inUse ? ALREADY_SUBSCRIBED_MESSAGE : CHECKOUT_RUNNING_MESSAGE);
 }
 
 async function finishAttempt(
   db: Db,
   stripe: CheckoutStripe,
-  open: Prisma.BillingCheckoutAttemptGetPayload<object>,
+  open: OpenAttempt,
   formFor: FormFor
 ): Promise<FoundSubscription | undefined> {
-  const held: Held = {
-    id: open.id,
-    tenantId: open.tenantId,
-    customerId: open.stripeCustomerId,
-    request: open.request,
-    until: open.workedOnUntil,
-  };
+  const held = heldFrom(open);
   // One update takes it over, so two people finishing the same attempt cannot both do it.
   if (open.workedOnUntil > new Date()) refuse(CHECKOUT_RUNNING_MESSAGE);
   await hold(db, held);
@@ -463,23 +558,52 @@ async function finishAttempt(
     throw error;
   };
   const found = await lookFor(stripe, held).catch(openAgain);
-  if (found) {
-    await settleFound(db, held, found);
-    const inUse = TAKEN.has(found.status);
-    if (!inUse && !isSettling(found)) return undefined;
-    const today = await formFor(open.id).catch(() => null);
-    if (today !== null && samePurchase(today, open.request)) return found;
-    return refuse(inUse ? ALREADY_SUBSCRIBED_MESSAGE : CHECKOUT_RUNNING_MESSAGE);
-  }
-  if (open.askedAt.getTime() + IN_FLIGHT_MS < Date.now()) {
+  if (found) return settleOpen(db, open, held, found, formFor);
+  if (!isWithin(IN_FLIGHT_MS, open.askedAt)) {
+    if (isWithin(HELD_AFTER_FAILURE_MS, open.stripeFailedAt)) return leaveUnconfirmed(db, held);
     await fail(db, held);
     return undefined;
   }
   await hold(db, held);
   const today = await formFor(open.id).catch(openAgain);
   if (today === open.request) return ask(db, stripe, held);
+  if (held.stripeFailedAt) return leaveUnconfirmed(db, held);
   await leaveOpen(db, held);
   return refuse(CHECKOUT_RUNNING_MESSAGE);
+}
+
+/**
+ * Ends a hold before its day is over, for a person who has checked Stripe. It looks once more itself:
+ * a subscription that is there after all settles the attempt. The workspace can buy again when there
+ * is none, or one that was never paid or has ended: the next checkout closes what is left of it.
+ * Should Stripe still finish the old request, `settleAttemptOf` raises the alarm.
+ */
+export async function releaseHeldAttempt(
+  db: Db,
+  stripe: CheckoutStripe,
+  { tenantId, attemptId }: { tenantId: string; attemptId: string }
+): Promise<{ released: boolean; stripeCustomerId: string; subscription?: FoundSubscription }> {
+  const open = await db.billingCheckoutAttempt.findFirst({
+    where: { id: attemptId, tenantId, state: 'ASKING' },
+  });
+  if (!open?.stripeFailedAt) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'This checkout is not held.' });
+  }
+  if (open.workedOnUntil > new Date() || isWithin(IN_FLIGHT_MS, open.askedAt)) {
+    refuse('Stripe was asked a moment ago. Try again in a few minutes.');
+  }
+  const held = heldFrom(open);
+  await hold(db, held);
+  try {
+    const found = await lookFor(stripe, held);
+    const done = found ? await settle(db, held, found.id) : await fail(db, held);
+    if (!done) refuse('Someone else has just finished this checkout.');
+    const counts = !!found && (TAKEN.has(found.status) || isSettling(found));
+    return { released: !counts, stripeCustomerId: held.customerId, subscription: found };
+  } catch (error) {
+    await leaveOpen(db, held);
+    throw error;
+  }
 }
 
 async function open(
@@ -583,5 +707,5 @@ export async function buyPlan(
     await fail(db, held);
     throw error;
   }
-  return mayHaveCharged(held.id, () => ask(db, stripe, held));
+  return mayHaveCharged(namesOf(held), () => ask(db, stripe, held));
 }

@@ -11,7 +11,10 @@ import {
   billingRouter,
   clearBillingCache,
 } from '../../apps/api/src/modules/billing/billing.router';
-import { settleAttemptOf } from '../../apps/api/src/modules/billing/one-subscription';
+import {
+  releaseHeldAttempt,
+  settleAttemptOf,
+} from '../../apps/api/src/modules/billing/one-subscription';
 
 const describeDb = process.env.DATABASE_URL ? describe : describe.skip;
 const TAG = `onesub_${Date.now()}`;
@@ -412,7 +415,7 @@ describeDb('one subscription per workspace (real database)', () => {
     /** What a crash leaves behind: the row, and the subscription when Stripe had been reached. */
     async function crashed(
       stripe: ReturnType<typeof fakeStripe>,
-      left: { askedAgo?: number; reached?: boolean; workedOn?: boolean }
+      left: { askedAgo?: number; failedAgo?: number; reached?: boolean; workedOn?: boolean }
     ) {
       const { StripeAdapter } = await import('../../packages/adapters/src/payments/stripe/adapter');
       const id = `attempt_${TAG}_${Math.random()}`;
@@ -435,6 +438,8 @@ describeDb('one subscription per workspace (real database)', () => {
           request,
           workedOnUntil: new Date(Date.now() + (left.workedOn ? MINUTE : -1_000)),
           askedAt: left.askedAgo === undefined ? null : new Date(Date.now() - left.askedAgo),
+          stripeFailedAt:
+            left.failedAgo === undefined ? null : new Date(Date.now() - left.failedAgo),
         },
       });
       if (left.reached) await adapter.sendSubscription(request, id);
@@ -514,6 +519,27 @@ describeDb('one subscription per workspace (real database)', () => {
     it('starts afresh when the first request can no longer arrive', async () => {
       const { stripe } = await crashed(fakeStripe(), { askedAgo: 6 * MINUTE });
       await checkout(owner, 'starter');
+      expect(stripe.subs.map((sub) => sub.price)).toEqual(['price_starter']);
+    });
+
+    it('holds a workspace for a day after Stripe failed, until it is released by hand', async () => {
+      const ago = { askedAgo: 60 * MINUTE, failedAgo: 60 * MINUTE };
+      const { stripe, id } = await crashed(fakeStripe(), ago);
+      await expect(checkout(colleague, 'starter')).rejects.toMatchObject({
+        message: expect.stringContaining('up to a day'),
+      });
+      expect(stripe.subs).toHaveLength(0);
+
+      const { StripeAdapter } = await import('../../packages/adapters/src/payments/stripe/adapter');
+      const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16) } as never);
+      const release = (workspace: string) =>
+        releaseHeldAttempt(prisma, adapter as never, { tenantId: workspace, attemptId: id });
+      await expect(release('another-workspace')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      // Two operators at once: one of them ends it.
+      const both = await Promise.allSettled([release(tenantId), release(tenantId)]);
+      expect(both.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+
+      await checkout(colleague, 'starter');
       expect(stripe.subs.map((sub) => sub.price)).toEqual(['price_starter']);
     });
 

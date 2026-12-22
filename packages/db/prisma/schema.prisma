@@ -1725,6 +1725,8 @@ model BillingCheckoutAttempt {
   workedOnUntil        DateTime
   /// When Stripe was last asked. NULL: never, so nothing can have been charged.
   askedAt              DateTime?
+  /// When Stripe last failed on the request (5xx). It may still finish it, so the attempt is held.
+  stripeFailedAt       DateTime?
   createdAt            DateTime                    @default(now())
   settledAt            DateTime?
 
