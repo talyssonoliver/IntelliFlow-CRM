@@ -183,10 +183,12 @@ api_domain = "api.intelliflow-crm.com"
 
 Deployments are automatically triggered when:
 
-- Docker image tag changes
-- Replica count changes
 - Environment variables change
 - Service configuration changes
+
+Not by an image change: the image is used only when a service is created.
+Afterwards the production promotion decides which image runs
+(`docs/operations/production-promotion.md`).
 
 ## Scaling
 
