@@ -42,8 +42,8 @@ operator)
 > Removing an entry would make the next `terraform apply` destroy the Railway
 > service; do that only on the owner's explicit go. Note that the
 > `modules/railway` module only documents `replicas`/`cpu`/`memory` (it does not
-> apply them), so the real scale-to-0 is the manual step above. The module still
-> sets `source_image` from the tfvars image
+> apply them), so the real scale-to-0 is the manual step above. The module uses
+> the tfvars image only when it creates a service
 > (`ghcr.io/.../intelliflow-crm-notifications-worker:latest`), but
 > `build-images.yml` no longer builds it. The last published `:latest` stays in
 > GHCR, so an apply against the existing service does not need a new image;

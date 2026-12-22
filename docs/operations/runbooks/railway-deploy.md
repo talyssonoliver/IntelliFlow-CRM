@@ -21,13 +21,13 @@ covered by their own runbooks.
 
 ## 1. Deployment topology
 
-| Layer       | Source of truth                                    | What it does                                                            |
-| ----------- | -------------------------------------------------- | ----------------------------------------------------------------------- |
-| Provision   | `infra/terraform/modules/railway/`                 | Creates project, services (`api`, `ai-worker`), env vars, custom domain |
-| Image build | `.github/workflows/build-images.yml`               | Publishes `ghcr.io/<owner>/intelliflow-crm-<svc>:sha-<full sha>` only   |
-| Promote     | `.github/workflows/promote-production.yml`         | Gated, manual: moves `:latest` to a built digest, redeploys, ledger     |
-| Deploy A    | Terraform re-apply OR Railway auto-pull on new tag | Production-grade, reproducible                                          |
-| Deploy B    | `.github/workflows/railway-deploy.yml`             | Direct `railway up` for hot-fixes / matrixed dev+staging                |
+| Layer       | Source of truth                               | What it does                                                            |
+| ----------- | --------------------------------------------- | ----------------------------------------------------------------------- |
+| Provision   | `infra/terraform/modules/railway/`            | Creates project, services (`api`, `ai-worker`), env vars, custom domain |
+| Image build | `.github/workflows/build-images.yml`          | Publishes `ghcr.io/<owner>/intelliflow-crm-<svc>:sha-<full sha>` only   |
+| Promote     | `.github/workflows/promote-production.yml`    | Gated, manual: moves `:latest` to a built digest, redeploys, ledger     |
+| Deploy A    | The promotion above; Terraform ignores images | Production-grade, reproducible                                          |
+| Deploy B    | `.github/workflows/railway-deploy.yml`        | Direct `railway up` for hot-fixes / matrixed dev+staging                |
 
 Both deploy paths read `RAILWAY_TOKEN` from the same secret.
 
@@ -170,7 +170,10 @@ Two mechanisms:
 - **Railway dashboard:** Deployments tab -> three-dot menu on the last good
   deployment -> _Promote to active_. Sub-30s.
 - **Promotion:** promote an earlier commit, as in
-  [`../production-promotion.md`](../production-promotion.md).
+  [`../production-promotion.md`](../production-promotion.md). Until #1698 is
+  fixed, a green promotion is no proof: a service that is pinned to one image
+  restarts with that image. Read the image that runs in the dashboard
+  afterwards, or use the first mechanism.
 
 Terraform cannot roll an image back: it ignores images after creation.
 
@@ -198,7 +201,7 @@ cd infra/terraform && source .env && terraform plan -var-file=environments/dev/t
 | Service crash-loops on PORT bind                    | `PORT` env var not propagated                                     | Check `railway_services.<svc>.env_vars.PORT`, must match `EXPOSE` in `infra/docker/Dockerfile.*` (api=4000, worker=5000) |
 | Healthcheck 504s for 30+s                           | First boot of ai-worker takes ~20s on cold start                  | Raise `healthcheckTimeout` in `apps/ai-worker/railway.json`; redeploy                                                    |
 | GHCR pull denied                                    | Railway can't reach the GHCR image                                | Ensure image is `public`, or add Railway's deploy key in the GHCR package settings                                       |
-| `terraform plan` is empty after pushing a new image | Image tag (`:latest`) is unchanged                                | Push a SHA-pinned tag and update `railway_services.<svc>.image`; trigger re-deploy                                       |
+| `terraform plan` is empty after pushing a new image | Expected: Terraform ignores images after a service exists         | Production: run the promotion. Dev and staging: Path B, or change the image in the Railway dashboard                     |
 
 ## 9. Cost / quota notes
 

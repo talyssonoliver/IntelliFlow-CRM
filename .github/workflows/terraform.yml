@@ -79,6 +79,8 @@ jobs:
       # Mocked provider: no account and no state. Proves an apply leaves running images alone.
       - name: Railway module tests
         working-directory: ${{ env.TF_WORKING_DIR }}/modules/railway
+        env:
+          TF_TOKEN_app_terraform_io: ''
         run: terraform init -backend=false -input=false && terraform test
 
   security-scan:

@@ -1,5 +1,16 @@
 # Which image runs is decided by the promotion workflow, never by an apply here.
-mock_provider "railway" {}
+# The provider checks that ids are UUIDs, also when it is mocked.
+mock_provider "railway" {
+  mock_resource "railway_project" {
+    defaults = { id = "00000000-0000-0000-0000-000000000001" }
+  }
+  mock_resource "railway_environment" {
+    defaults = { id = "00000000-0000-0000-0000-000000000002" }
+  }
+  mock_resource "railway_service" {
+    defaults = { id = "00000000-0000-0000-0000-000000000003" }
+  }
+}
 
 variables {
   project_name    = "test"
