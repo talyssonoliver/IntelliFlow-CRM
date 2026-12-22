@@ -21,13 +21,13 @@ covered by their own runbooks.
 
 ## 1. Deployment topology
 
-| Layer       | Source of truth                                    | What it does                                                            |
-| ----------- | -------------------------------------------------- | ----------------------------------------------------------------------- |
-| Provision   | `infra/terraform/modules/railway/`                 | Creates project, services (`api`, `ai-worker`), env vars, custom domain |
-| Image build | `.github/workflows/build-images.yml`               | Publishes `ghcr.io/<owner>/intelliflow-crm-<svc>:sha-<full sha>` only   |
-| Promote     | `.github/workflows/promote-production.yml`         | Gated, manual: moves `:latest` to a built digest, redeploys, ledger     |
-| Deploy A    | Terraform re-apply OR Railway auto-pull on new tag | Production-grade, reproducible                                          |
-| Deploy B    | `.github/workflows/railway-deploy.yml`             | Direct `railway up` for hot-fixes / matrixed dev+staging                |
+| Layer       | Source of truth                               | What it does                                                            |
+| ----------- | --------------------------------------------- | ----------------------------------------------------------------------- |
+| Provision   | `infra/terraform/modules/railway/`            | Creates project, services (`api`, `ai-worker`), env vars, custom domain |
+| Image build | `.github/workflows/build-images.yml`          | Publishes `ghcr.io/<owner>/intelliflow-crm-<svc>:sha-<full sha>` only   |
+| Promote     | `.github/workflows/promote-production.yml`    | Gated, manual: moves `:latest` to a built digest, redeploys, ledger     |
+| Deploy A    | The promotion above; Terraform ignores images | Production-grade, reproducible                                          |
+| Deploy B    | `.github/workflows/railway-deploy.yml`        | Direct `railway up` for hot-fixes / matrixed dev+staging                |
 
 Both deploy paths read `RAILWAY_TOKEN` from the same secret.
 
@@ -115,55 +115,13 @@ terraform output railway_worker_url
 
 ## 4. Ongoing deploys
 
-### Path A — Image refresh (production-grade, digest-pinned)
+### Path A — Image refresh (production-grade)
 
-> **Correction, 2026-10-05.** The digest pin below is in Terraform, but the live
-> production `api` service tracks `:latest` with Railway image auto-updates.
-> Railway's "Image Auto Upgraded" emails show it redeploying after merges. Until
-> the pin is applied, production promotion is
-> [`../production-promotion.md`](../production-promotion.md): `build-images.yml`
-> no longer writes `:latest`, and only the gated `promote-production.yml` moves
-> it.
-
-**Production `api` is pinned to an immutable digest** (ENG-OPS-003.Gap8), NOT
-the mutable `:latest` tag.
-`infra/terraform/environments/production/terraform.tfvars` sets
-`api_image_digest = "sha256:…"`, and `main.tf` rewrites the api service's
-`source_image` to `<repo>@<digest>`. This means:
-
-- `terraform plan` **detects** an api image change (the digest string changes),
-  so promotions are explicit and reviewable — no silent `:latest` drift.
-- Railway **cannot auto-pull** a newer `:latest` onto a digest-pinned service,
-  so every production api deploy is reproducible and intentional.
-  (Belt-and-braces: the community railway provider `~> 0.3` does not expose an
-  auto-deploy toggle, so also confirm "Deploy on image update / watch" is
-  **off** for `api` in the Railway dashboard — one-time.)
-
-**Promotion procedure (production api):**
-
-1. Push to `main` — triggers `build-images.yml`, which lands `:sha-<full sha>`
-   on GHCR (never `:latest`).
-2. Read the new image's immutable digest:
-   ```bash
-   docker buildx imagetools inspect \
-     ghcr.io/<owner>/intelliflow-crm-api:sha-<full sha> | grep '^Digest:'
-   ```
-3. Update the pin — either edit `api_image_digest` in
-   `environments/production/terraform.tfvars`, or pass it at apply time:
-   ```bash
-   terraform apply -var api_image_digest=sha256:<new-digest>
-   ```
-   ⚠️ **Production `terraform apply` requires owner approval** (see the
-   escalation note in this repo's infra discipline) — never apply autonomously.
-4. `terraform plan` first; confirm the only api change is `source_image`
-   `…@sha256:<old>` → `…@sha256:<new>`, then apply. **This apply is a live
-   redeploy of the api replicas, not a metadata-only change** — the railway
-   provider calls `redeployAllInstances()` on any `source_image` diff, so even
-   re-pinning to the same-content digest restarts the instances. Apply in a
-   low-traffic window and run the §5 health checks immediately afterward.
-
-dev/staging leave `api_image_digest` empty and keep their `:latest` tag behavior
-(the digest pin is opt-in per environment).
+**Terraform does not decide which image runs.** `modules/railway` uses the image
+of a service only to create it and ignores it afterwards, so an apply for
+something else can never put an older image back. Production images move only
+through the gated promotion:
+[`../production-promotion.md`](../production-promotion.md).
 
 ### Path B — Direct `railway up` (hot-fix or local-only changes)
 
@@ -211,8 +169,13 @@ Two mechanisms:
 
 - **Railway dashboard:** Deployments tab -> three-dot menu on the last good
   deployment -> _Promote to active_. Sub-30s.
-- **Terraform:** pin the previous image SHA in
-  `railway_services.{api,ai-worker}.image` and re-`apply`.
+- **Promotion:** promote an earlier commit, as in
+  [`../production-promotion.md`](../production-promotion.md). Until #1698 is
+  fixed, a green promotion is no proof: a service that is pinned to one image
+  restarts with that image. Read the image that runs in the dashboard
+  afterwards, or use the first mechanism.
+
+Terraform cannot roll an image back: it ignores images after creation.
 
 If a bad config landed in env vars, edit the matching block in
 `environments/<env>/terraform.tfvars` and re-`apply`.
@@ -238,7 +201,7 @@ cd infra/terraform && source .env && terraform plan -var-file=environments/dev/t
 | Service crash-loops on PORT bind                    | `PORT` env var not propagated                                     | Check `railway_services.<svc>.env_vars.PORT`, must match `EXPOSE` in `infra/docker/Dockerfile.*` (api=4000, worker=5000) |
 | Healthcheck 504s for 30+s                           | First boot of ai-worker takes ~20s on cold start                  | Raise `healthcheckTimeout` in `apps/ai-worker/railway.json`; redeploy                                                    |
 | GHCR pull denied                                    | Railway can't reach the GHCR image                                | Ensure image is `public`, or add Railway's deploy key in the GHCR package settings                                       |
-| `terraform plan` is empty after pushing a new image | Image tag (`:latest`) is unchanged                                | Push a SHA-pinned tag and update `railway_services.<svc>.image`; trigger re-deploy                                       |
+| `terraform plan` is empty after pushing a new image | Expected: Terraform ignores images after a service exists         | Production: run the promotion. Dev and staging: Path B, or change the image in the Railway dashboard                     |
 
 ## 9. Cost / quota notes
 

@@ -17,9 +17,8 @@ after Railway's polling delay, with no gate. Evidence:
 - That commit's Merge Coverage Gate was red on main (Unit Shard 12/20). It could
   not pass the gates below.
 
-`infra/terraform/environments/production/terraform.tfvars` pins
-`api_image_digest`, but the live service tracks `:latest`. The pin is not what
-runs. See "Railway settings" below.
+Terraform leaves images alone after a service is created, so it cannot undo a
+promotion. See "Railway settings" below.
 
 ## Who does what
 
