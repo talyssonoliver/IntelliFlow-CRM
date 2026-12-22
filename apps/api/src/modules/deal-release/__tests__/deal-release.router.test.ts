@@ -52,6 +52,9 @@ describe('writes are an allow-list', () => {
     await expect(
       tenantAdmin().approveStartUnpaid({ opportunityId: ID, approvalId: 'a1' })
     ).rejects.toThrow();
+    await expect(
+      tenantAdmin().withdrawStartUnpaid({ opportunityId: ID, approvalId: 'a1', reason: 'r' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expectNothingWritten();
   });
 
@@ -180,6 +183,85 @@ describe('approveStartUnpaid', () => {
       owner().approveStartUnpaid({ opportunityId: ID, approvalId: 'a2' })
     ).rejects.toThrow('already has');
     await owner().approveStartUnpaid({ opportunityId: ID, approvalId: 'a1' });
+    expectNothingWritten();
+  });
+});
+
+describe('withdrawStartUnpaid', () => {
+  const approvedAt = new Date('2026-12-01T10:00:00.000Z');
+  const stored = {
+    startUnpaidApprovalId: 'a1',
+    startUnpaidApprovedById: 'user-7',
+    startUnpaidApprovedAt: approvedAt,
+  };
+  const withdraw = (over = {}) =>
+    owner().withdrawStartUnpaid({
+      opportunityId: ID,
+      approvalId: 'a1',
+      reason: 'Recorded on the wrong deal',
+      ...over,
+    });
+
+  beforeEach(() => {
+    mocks.dealRelease.findFirst.mockResolvedValue(stored);
+  });
+
+  it('clears the approval only while nothing has been released on it', async () => {
+    await expect(withdraw()).resolves.toEqual({ approvalId: 'a1' });
+    expect(mocks.dealRelease.updateMany).toHaveBeenCalledWith({
+      where: {
+        opportunityId: ID,
+        tenantId: TEST_UUIDS.tenant,
+        startUnpaidApprovalId: 'a1',
+        releasedAt: null,
+        releaseBasis: null,
+      },
+      data: {
+        startUnpaidApprovalId: null,
+        startUnpaidApprovedById: null,
+        startUnpaidApprovedAt: null,
+        updatedById: TEST_UUIDS.admin1,
+      },
+    });
+  });
+
+  it('keeps on the deal who approved it, when, who withdrew it and why', async () => {
+    await withdraw();
+    const note = mocks.activityEvent.create.mock.calls[0][0].data;
+    expect(note).toMatchObject({ opportunityId: ID, userId: TEST_UUIDS.admin1 });
+    for (const part of ['a1', 'user-7', approvedAt.toISOString(), 'Recorded on the wrong deal']) {
+      expect(note.description).toContain(part);
+    }
+  });
+
+  it('asks for the gate to run again on a won deal only', async () => {
+    await withdraw();
+    expect(mocks.domainEvent.create).toHaveBeenCalledTimes(1);
+    mocks.opportunity.findFirst.mockResolvedValue({ id: ID, stage: 'NEGOTIATION' });
+    await withdraw();
+    expect(mocks.domainEvent.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses, and notes nothing, when the release was faster', async () => {
+    mocks.dealRelease.updateMany.mockResolvedValue({ count: 0 });
+    await expect(withdraw()).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mocks.activityEvent.create).not.toHaveBeenCalled();
+    expect(mocks.domainEvent.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another approval than the stored one', { approvalId: 'a2' }],
+    ['a withdrawal without a reason', { reason: ' ' }],
+  ])('refuses %s', async (_label, over) => {
+    await expect(withdraw(over)).rejects.toThrow();
+    expectNothingWritten();
+  });
+
+  it('refuses when there is no approval, or no record', async () => {
+    mocks.dealRelease.findFirst.mockResolvedValue({ startUnpaidApprovalId: null });
+    await expect(withdraw()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    mocks.dealRelease.findFirst.mockResolvedValue(null);
+    await expect(withdraw()).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expectNothingWritten();
   });
 });
