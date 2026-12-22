@@ -211,6 +211,21 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     log.mockRestore();
   });
 
+  it('raises that alarm also when writing it down fails, and again when Stripe repeats it', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    stripe.sendSubscription.mockResolvedValueOnce(failed('STRIPE_CARD_ERROR'));
+    await buy();
+    const paid = { id: 'sub_9', attemptId: db.attempts[0]!.id, status: 'active' };
+    const { updateMany } = db.billingCheckoutAttempt;
+    const real = updateMany.getMockImplementation()!;
+    updateMany.mockImplementationOnce(real).mockRejectedValueOnce(new Error('database gone'));
+    await expect(settleAttemptOf(db as never, 't1', paid)).rejects.toThrow('database gone');
+    expect(alarms()).toHaveLength(1);
+    await settleAttemptOf(db as never, 't1', paid);
+    expect(alarms()).toHaveLength(2);
+    log.mockRestore();
+  });
+
   describe('after Stripe itself failed', () => {
     const HOUR = 60 * 60_000;
     let log: ReturnType<typeof vi.spyOn>;
@@ -239,6 +254,37 @@ describe('buyPlan when Stripe gives no clear answer', () => {
       expect(await buy()).toBe(PAYMENT_HELD_MESSAGE);
     });
 
+    it.each([
+      ['a refused request', failed('STRIPE_INVALID_REQUEST')],
+      ['a refused card', failed('STRIPE_CARD_ERROR')],
+    ])(
+      'stays held when the next try gets %s: that says nothing about the first',
+      async (_n, no) => {
+        stripe.sendSubscription.mockResolvedValue(no).mockResolvedValueOnce(broken);
+        expect(await buy()).toBe(PAYMENT_HELD_MESSAGE);
+        expect(stripe.sendSubscription).toHaveBeenCalledTimes(2);
+        later(HOUR);
+        expect(await buy({ priceId: 'price_starter' })).toBe(PAYMENT_HELD_MESSAGE);
+        expect(stripe.sendSubscription).toHaveBeenCalledTimes(2);
+        expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+        // Stripe finished the first request after all: that is the plan, and there is no second one.
+        stripe.inStripe.push(made(db.attempts[0]!.id));
+        stripe.subscriptionForm.mockImplementation(() => db.attempts[0]!.request as string);
+        expect(await buy()).toBe('sub_1');
+      }
+    );
+
+    it('gives the plan when the refusal came because the first request had gone through', async () => {
+      stripe.sendSubscription
+        .mockResolvedValueOnce(broken)
+        .mockImplementationOnce(async (_form: string, key: string) => {
+          stripe.inStripe.push(made(key));
+          return failed('STRIPE_INVALID_REQUEST');
+        });
+      expect(await buy()).toBe('sub_1');
+      expect(db.attempts).toMatchObject([{ state: 'SETTLED' }]);
+    });
+
     it('tells us before the next try, which may still go through', async () => {
       stripe.sendSubscription.mockResolvedValueOnce(broken).mockImplementation(async () => {
         expect(alarms()).toHaveLength(1);
@@ -248,9 +294,11 @@ describe('buyPlan when Stripe gives no clear answer', () => {
       expect(alarms()).toHaveLength(1);
     });
 
-    it('holds also when our database fails at that moment', async () => {
+    it('holds also when our database is gone for some seconds at that moment', async () => {
       stripe.sendSubscription.mockResolvedValue(silent).mockImplementationOnce(async () => {
-        db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(new Error('database gone'));
+        for (let i = 0; i < 4; i++) {
+          db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(new Error('database gone'));
+        }
         return broken;
       });
       expect(await buy()).toBe(PAYMENT_HELD_MESSAGE);
@@ -263,10 +311,9 @@ describe('buyPlan when Stripe gives no clear answer', () => {
 
     it('says which attempt it is when the hold cannot be written down at all', async () => {
       stripe.sendSubscription.mockImplementationOnce(async () => {
-        const gone = new Error('database gone');
-        db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(gone);
-        db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(gone);
-        db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(gone);
+        for (let i = 0; i < 6; i++) {
+          db.billingCheckoutAttempt.updateMany.mockRejectedValueOnce(new Error('database gone'));
+        }
         return broken;
       });
       expect(await buy()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);

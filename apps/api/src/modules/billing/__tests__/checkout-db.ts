@@ -15,8 +15,11 @@ interface Attempt {
  */
 export function checkoutDb(user: Record<string, unknown> = {}) {
   const attempts: Attempt[] = [];
+  // Dates to the millisecond, as the database compares them: a claim is one.
+  const text = (value: unknown) =>
+    value instanceof Date ? value.toISOString() : String(value ?? null);
   const matches = (row: Attempt, where: Record<string, unknown>) =>
-    Object.entries(where).every(([field, value]) => String(row[field] ?? null) === String(value));
+    Object.entries(where).every(([field, value]) => text(row[field]) === text(value));
   return {
     attempts,
     user: {

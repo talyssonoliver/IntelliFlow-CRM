@@ -331,18 +331,17 @@ export async function settleAttemptOf(
     data: { state: 'SETTLED', stripeSubscriptionId, settledAt: new Date() },
   });
   if (count > 0 || !TAKEN.has(status ?? '')) return;
-  // Written down, so that its later events (renewals, changes) do not raise the alarm again.
-  const givenUp = await db.billingCheckoutAttempt.updateMany({
-    where: { id: attemptId, tenantId, state: 'FAILED', stripeSubscriptionId: null },
-    data: { stripeSubscriptionId },
+  const givenUp = { id: attemptId, tenantId, state: 'FAILED' as const, stripeSubscriptionId: null };
+  if (!(await db.billingCheckoutAttempt.findFirst({ where: givenUp, select: { id: true } })))
+    return;
+  // Told first: twice is better than never. Then written down, so that its later events (renewals,
+  // changes) do not raise the alarm again.
+  alarm('A payment we had given up went through: check for a second plan', {
+    tenantId,
+    attemptId,
+    stripeSubscriptionId,
   });
-  if (givenUp.count > 0) {
-    alarm('A payment we had given up went through: check for a second plan', {
-      tenantId,
-      attemptId,
-      stripeSubscriptionId,
-    });
-  }
+  await db.billingCheckoutAttempt.updateMany({ where: givenUp, data: { stripeSubscriptionId } });
 }
 
 async function lookFor(
@@ -413,18 +412,18 @@ async function mayHaveCharged<T>(names: AttemptNames, work: () => Promise<T>): P
 /**
  * Stripe failed on the request, so from now on the attempt is held. We are told before it is written
  * down, and once for each attempt. Without the hold the next checkout could buy a second plan, so
- * writing it down is tried again when our database fails.
+ * writing it down is tried again for some 15 seconds when our database fails.
  */
 async function startHold(db: Db, held: Held): Promise<boolean> {
   if (!held.stripeFailedAt) {
     alarm('Stripe failed on a payment: checkout is held until it is clear', { ...namesOf(held) });
   }
-  for (let triesLeft = 2; ; triesLeft--) {
+  for (let wait = 500; ; wait *= 2) {
     try {
       return await keep(db, held, { stripeFailedAt: new Date() });
     } catch (error) {
-      if (triesLeft === 0) throw error;
-      await pause(500);
+      if (wait > 8_000) throw error;
+      await pause(wait);
     }
   }
 }
@@ -448,6 +447,21 @@ async function endRefused(
   });
 }
 
+/** What follows a try without a subscription: ask again, stop asking, or the attempt is not ours. */
+async function afterFailure(
+  db: Db,
+  held: Held,
+  failure: StripeFailure
+): Promise<'again' | 'stop' | 'lost'> {
+  if (REFUSALS.has(failure.code ?? '')) {
+    // Stripe failed on an earlier try and may still finish that one: this refusal is only about
+    // the later try (a code the first one has used up, for example). So look, and stay held.
+    return held.stripeFailedAt ? 'stop' : endRefused(db, held, failure);
+  }
+  if (failure.stripeFailed && !(await startHold(db, held))) return 'lost';
+  return 'again';
+}
+
 /**
  * Asks Stripe for the attempt's subscription. No answer is not a refusal: it is asked again with the
  * same key, then looked for, and otherwise the attempt stays open.
@@ -462,10 +476,9 @@ async function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSub
     // Losing the claim here loses nothing: whoever has it finds the same subscription.
     if (!answer.isFailure) return settleFound(db, held, answer.value as FoundSubscription);
     const failure = failureOf(answer);
-    if (REFUSALS.has(failure.code ?? '')) return endRefused(db, held, failure);
-    if (failure.stripeFailed && !(await startHold(db, held))) {
-      return settledElsewhere(db, stripe, held);
-    }
+    const next = await afterFailure(db, held, failure);
+    if (next === 'lost') return settledElsewhere(db, stripe, held);
+    if (next === 'stop') break;
     const asked = failure.retryAfterSeconds ?? 0;
     const rest = Math.max(wait, Math.min(asked * 1_000, 10_000));
     if (Date.now() + rest > giveUp) break;
