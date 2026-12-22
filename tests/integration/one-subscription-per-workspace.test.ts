@@ -422,6 +422,7 @@ describeDb('one subscription per workspace (real database)', () => {
       const customerId = `cus_${TAG}_crash`;
       await prisma.user.update({ where: { id: owner }, data: { stripeCustomerId: customerId } });
       const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16) } as never);
+      const now = Date.now();
       const metadata = { userId: owner, tenantId, planTier: 'PROFESSIONAL', attemptId: id };
       const request = adapter.subscriptionForm({
         customerId,
@@ -436,10 +437,9 @@ describeDb('one subscription per workspace (real database)', () => {
           userId: owner,
           stripeCustomerId: customerId,
           request,
-          workedOnUntil: new Date(Date.now() + (left.workedOn ? MINUTE : -1_000)),
-          askedAt: left.askedAgo === undefined ? null : new Date(Date.now() - left.askedAgo),
-          stripeFailedAt:
-            left.failedAgo === undefined ? null : new Date(Date.now() - left.failedAgo),
+          workedOnUntil: new Date(now + (left.workedOn ? MINUTE : -1_000)),
+          askedAt: left.askedAgo === undefined ? null : new Date(now - left.askedAgo),
+          stripeFailedAt: left.failedAgo === undefined ? null : new Date(now - left.failedAgo),
         },
       });
       if (left.reached) await adapter.sendSubscription(request, id);
@@ -543,6 +543,35 @@ describeDb('one subscription per workspace (real database)', () => {
       expect(stripe.subs.map((sub) => sub.price)).toEqual(['price_starter']);
     });
 
+    it('holds a workspace whose payment nobody saw the end of, and tells us once', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const ago = { askedAgo: 60 * MINUTE, failedAgo: 60 * MINUTE };
+      const { stripe } = await crashed(fakeStripe(), ago);
+      for (const who of [owner, colleague]) {
+        await expect(checkout(who, 'starter')).rejects.toMatchObject({
+          message: expect.stringContaining('up to a day'),
+        });
+      }
+      const told = log.mock.calls.filter(([text]) => String(text).includes('checkout is held'));
+      log.mockRestore();
+      expect(told).toHaveLength(1);
+      expect(stripe.subs).toHaveLength(0);
+    });
+
+    it('reports a late payment once when its events come at the same moment', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { id } = await crashed(fakeStripe(), { askedAgo: 60 * MINUTE });
+      await prisma.billingCheckoutAttempt.update({ where: { id }, data: { state: 'FAILED' } });
+      const event = () =>
+        settleAttemptOf(prisma, tenantId, { id: 'sub_9', attemptId: id, status: 'active' });
+      await Promise.allSettled([event(), event(), event(), event()]);
+      await event();
+      const told = log.mock.calls.filter(([text]) => String(text).includes('went through'));
+      log.mockRestore();
+      expect(told).toHaveLength(1);
+      expect(await attempts()).toMatchObject([{ state: 'FAILED', stripeSubscriptionId: 'sub_9' }]);
+    });
+
     it('leaves an attempt alone while someone works on it', async () => {
       const { stripe } = await crashed(fakeStripe(), { askedAgo: 1_000, workedOn: true });
       await expect(checkout()).rejects.toMatchObject({ code: 'CONFLICT' });
@@ -563,7 +592,10 @@ describeDb('one subscription per workspace (real database)', () => {
       stripe.state.onSubscribe = async (sub) => {
         const { attemptId } = sub.metadata;
         // Written down before Stripe is asked, or a crash here would look like "never asked".
-        expect((await attempts())[0].askedAt).not.toBeNull();
+        const [row] = await attempts();
+        expect(row.askedAt).not.toBeNull();
+        // Held already, or a crash after a failure of Stripe would look like a plain timeout.
+        expect(row.stripeFailedAt).toEqual(row.askedAt);
         await settleAttemptOf(prisma, tenantId, { id: sub.id, attemptId });
         await prisma.billingCheckoutAttempt.update({
           where: { id: attemptId },

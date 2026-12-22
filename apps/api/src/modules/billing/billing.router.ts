@@ -60,6 +60,7 @@ import {
 import { resolvePlanState } from './plan-state';
 import {
   grantsPlan,
+  isPriceSold,
   planTierForPriceId,
   planTierOfPaidPrice,
   resolvePriceId,
@@ -392,7 +393,7 @@ async function usablePromotionCodeId(
 /**
  * The Stripe price a plan change moves to (#1239), or undefined when the plan isn't changing.
  * A plan and billing period resolve on the server, as checkout does. A raw price id must be
- * one of the configured plan prices: the browser can't pick an arbitrary price.
+ * one of the plan prices sold today: the browser can't pick an arbitrary or a retired price.
  */
 function planChangePriceId(input: {
   planId?: string;
@@ -401,7 +402,7 @@ function planChangePriceId(input: {
 }): string | undefined {
   if (input.planId) return resolvePriceId(input.planId, input.billingCycle ?? 'monthly');
   if (input.priceId === undefined) return undefined;
-  if (!planTierForPriceId(input.priceId)) {
+  if (!isPriceSold(input.priceId)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That price is not one of the plans.' });
   }
   return input.priceId;
@@ -471,30 +472,90 @@ function planItemId(subscription: StripeSubscription, changesItem: boolean): str
   return subscription.itemId;
 }
 
-/**
- * A plan names the card it was bought with, so a new default card must reach it too: otherwise the
- * old card is charged at renewal. The card is the person's, so it reaches the plans they pay for in
- * every workspace, but not a client portal's subscription. One that fails does not stop the others.
- */
-async function chargePlansToCard(
+/** Stripe refuses another card for these: they have ended, or wait for their first payment. */
+const KEEPS_ITS_CARD = new Set(['canceled', 'incomplete_expired', 'incomplete']);
+/** Two changes at once need two rounds. More means that someone keeps changing the card. */
+const CARD_ROUNDS = 4;
+
+async function defaultCardOf(
+  stripe: IStripeAdapter,
+  customerId: string
+): Promise<string | undefined> {
+  const customer = await stripe.getCustomer(customerId);
+  if (customer.isFailure) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: customer.error.message });
+  }
+  return customer.value?.defaultPaymentMethodId || undefined;
+}
+
+/** Moves plans to a card. One that fails does not stop the others: returns what went wrong. */
+async function movePlansToCard(
   stripe: IStripeAdapter,
   customerId: string,
   card: string,
-  concerns: (plan: StripeSubscription) => boolean = (plan) => !plan.metadata?.tenantSlug
-): Promise<void> {
+  concerns: (plan: StripeSubscription) => boolean
+): Promise<string | undefined> {
   const listed = await stripe.listSubscriptions(customerId);
-  if (listed.isFailure) {
-    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: listed.error.message });
-  }
+  if (listed.isFailure) return listed.error.message;
   let problem: string | undefined;
   for (const plan of listed.value) {
-    // One that has ended charges no card, and Stripe refuses to change it.
-    if (plan.status === 'canceled' || plan.status === 'incomplete_expired') continue;
-    if (!concerns(plan)) continue;
+    if (KEEPS_ITS_CARD.has(plan.status) || !concerns(plan)) continue;
     const changed = await stripe.updateSubscription(plan.id, { defaultPaymentMethodId: card });
     if (changed.isFailure) problem ??= changed.error.message;
   }
-  if (problem) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: problem });
+  return problem;
+}
+
+/**
+ * A plan names the card it was bought with, so a new default card must reach it too: otherwise the
+ * old card is charged at renewal. The card is the person's, so it reaches the plans they pay for in
+ * every workspace, but not a client portal's subscription.
+ *
+ * The default in Stripe decides, not the card of this request: another change may run at the same
+ * time. It is read again after the plans were moved, and whoever moves plans last has therefore seen
+ * the last default. Returns that card.
+ */
+async function chargePlansToDefault(
+  stripe: IStripeAdapter,
+  customerId: string,
+  concerns: (plan: StripeSubscription) => boolean = (plan) => !plan.metadata?.tenantSlug
+): Promise<string | undefined> {
+  let card = await defaultCardOf(stripe, customerId);
+  for (let round = 0; card && round < CARD_ROUNDS; round++) {
+    const problem = await movePlansToCard(stripe, customerId, card, concerns);
+    const now = await defaultCardOf(stripe, customerId);
+    if (now === card) {
+      if (problem) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: problem });
+      return card;
+    }
+    card = now;
+  }
+  if (!card) return undefined;
+  throw new TRPCError({
+    code: 'CONFLICT',
+    message: 'Your card is being changed somewhere else. Check Billing, then try again.',
+  });
+}
+
+function refuseDefaultCard(): never {
+  throw new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message:
+      'Cannot remove default payment method while you have an active subscription. Please set another card as default first.',
+  });
+}
+
+/**
+ * Before a card is removed: a plan can still name it, and a removed card can never be charged again.
+ * The default card pays for that plan from now on. The card may have become the default a moment ago.
+ */
+async function freePlansOfCard(
+  stripe: IStripeAdapter,
+  customerId: string,
+  card: string
+): Promise<void> {
+  const namesIt = (plan: StripeSubscription) => plan.defaultPaymentMethodId === card;
+  if ((await chargePlansToDefault(stripe, customerId, namesIt)) === card) refuseDefaultCard();
 }
 
 /** A subscription as it is in Stripe now, or null when this Stripe account has no such one. */
@@ -949,7 +1010,7 @@ export const billingRouter = createTRPCRouter({
         }
         // The default card has changed by now, also when a plan could not be moved to it.
         invalidateBillingCache(user.stripeCustomerId);
-        await chargePlansToCard(stripe, user.stripeCustomerId, input.paymentMethodId);
+        await chargePlansToDefault(stripe, user.stripeCustomerId);
       }
 
       invalidateBillingCache(user.stripeCustomerId);
@@ -1004,23 +1065,9 @@ export const billingRouter = createTRPCRouter({
           });
         }
 
-        if (isDefault) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message:
-              'Cannot remove default payment method while you have an active subscription. Please set another card as default first.',
-          });
-        }
-
-        // A plan can still name this card, and a removed card can never be charged again. The card
-        // that stays the default pays for it from now on.
+        if (isDefault) refuseDefaultCard();
         if (defaultPaymentMethodId) {
-          await chargePlansToCard(
-            stripe,
-            user.stripeCustomerId,
-            defaultPaymentMethodId,
-            (plan) => plan.defaultPaymentMethodId === input.paymentMethodId
-          );
+          await freePlansOfCard(stripe, user.stripeCustomerId, input.paymentMethodId);
         }
       }
 
@@ -1706,14 +1753,16 @@ export const billingRouter = createTRPCRouter({
       const clientSecret = subscription.latestInvoicePaymentIntentClientSecret ?? null;
       const paid = subscription.status === 'active' || subscription.status === 'trialing';
       if (!paid && !clientSecret) {
-        // Stripe still settles the payment, or the card was refused. The next checkout closes a
-        // refused one, and Stripe does after a day.
-        throw isSettling(subscription)
-          ? new TRPCError({ code: 'CONFLICT', message: PAYMENT_UNCONFIRMED_MESSAGE })
-          : new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_CHARGED_MESSAGE });
+        // The card was refused, or Stripe still settles the payment. The next checkout closes a
+        // refused one, and Stripe does after a day. One with another status was paid at some time.
+        const neverPaid = subscription.status.startsWith('incomplete') && !isSettling(subscription);
+        throw neverPaid
+          ? new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_CHARGED_MESSAGE })
+          : new TRPCError({ code: 'CONFLICT', message: PAYMENT_UNCONFIRMED_MESSAGE });
       }
       // The webhook switches the plan on too, and is the only one to when the bank approves later.
-      if (paid) await switchPlanOn(ctx, user.tenantId, priceId);
+      // An earlier try may have made this subscription and its plan changed since: its price counts.
+      if (paid) await switchPlanOn(ctx, user.tenantId, subscription.priceId);
 
       return {
         subscriptionId: subscription.id,

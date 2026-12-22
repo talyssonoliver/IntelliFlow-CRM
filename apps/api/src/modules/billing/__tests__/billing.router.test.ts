@@ -150,6 +150,11 @@ describe('billingRouter', () => {
       isFailure: false,
       value: [],
     });
+    mockStripeAdapterMethods.getCustomer.mockResolvedValue({
+      isSuccess: true,
+      isFailure: false,
+      value: mockCustomer,
+    });
     // #1239: a raw priceId must be a configured plan price, as it is in production.
     vi.stubEnv('STRIPE_PRICE_ENTERPRISE_MONTHLY', 'price_enterprise_monthly');
   });
