@@ -3,7 +3,7 @@
  * that matches nothing (or a procedure that should be covered and is not) fails here.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 import { HOME_ONLY_RULES, findHomeOnlyRule, homeOnlyViolation } from '../home-only';
 
 vi.mock('../../container', () => ({
@@ -30,6 +30,12 @@ async function realProcedurePaths(): Promise<string[]> {
 }
 
 describe('home-only rules vs the real router', () => {
+  // Loading the whole API takes most of a minute on a busy machine. Loaded here, it does not
+  // count against the limit of the first test.
+  beforeAll(async () => {
+    await realProcedurePaths();
+  }, 180_000);
+
   it('every non-reserved rule matches at least one real procedure', async () => {
     const paths = await realProcedurePaths();
     const dead = HOME_ONLY_RULES.filter(

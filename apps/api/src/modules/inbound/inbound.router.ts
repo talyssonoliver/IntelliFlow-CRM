@@ -56,6 +56,7 @@ import {
   hasSourceTime,
   receivedAtOf,
   recordEnquiry,
+  rebookTaskId,
   startReplyTimer,
   stampLead,
 } from './enquiry-intake';
@@ -165,6 +166,8 @@ export const inboundCallBookingSchema = z.object({
   notes: z.string().max(5000).optional(),
   /** Optional additional tags to attach to the Lead. */
   extraTags: z.array(z.string().max(50)).max(20).optional(),
+  /** When the visitor booked, as the portal stored it. A retry keeps the first time. */
+  receivedAt: z.string().max(40).optional(),
 });
 
 export type InboundCallBookingInput = z.infer<typeof inboundCallBookingSchema>;
@@ -1239,6 +1242,23 @@ function throwStepFailure(
   throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
 }
 
+/** A booking's follow-on records: a failed write is logged and never loses the lead. */
+async function bestEffortId(
+  what: string,
+  ids: { leadId: string; submissionId: string },
+  create: () => Promise<{ id: string }>
+): Promise<string | null> {
+  try {
+    return (await create()).id;
+  } catch (err) {
+    console.warn(`[inbound.logCallBooking] ${what} create failed:`, {
+      ...ids,
+      error: err instanceof Error ? err.message : err,
+    });
+    return null;
+  }
+}
+
 export const inboundRouter = createTRPCRouter({
   /**
    * Create a Lead from a portal /discover submission.
@@ -1398,6 +1418,14 @@ export const inboundRouter = createTRPCRouter({
       const startTime = parseCallDateTime(input.callDate, input.callTime);
       const endTime = new Date(startTime.getTime() + durationMs);
 
+      // A booking is an enquiry: its one inbox event is stored before any processing.
+      const enquiry = {
+        tenantId,
+        submissionId: input.submissionId,
+        receivedAt: receivedAtOf({ receivedAt: input.receivedAt }),
+      };
+      await recordEnquiry(ctx.prismaWithTenant, enquiry);
+
       // --- Step 3: upsert Lead by email -------------------------------------------
       const bookingTag = `booking:${input.submissionId}`;
       const tags = [PORTAL_TAG, BOOKING_TAG, bookingTag, ...(input.extraTags ?? [])];
@@ -1415,6 +1443,8 @@ export const inboundRouter = createTRPCRouter({
         tenantId,
       });
       if (leadCreated) queueInboundLeadAi(ctx, tenantId, leadId, `call-booking-${leadId}`);
+      // Runs on a retry too, so an event left waiting by an earlier failure is finished.
+      await startReplyTimer(ctx.prismaWithTenant, { ...enquiry, ownerId, leadId });
 
       // --- Step 4: idempotency — check if appointment already exists ---------------
       const externalId = `${BOOKING_EXTERNAL_ID_PREFIX}${input.submissionId}`;
@@ -1456,60 +1486,76 @@ export const inboundRouter = createTRPCRouter({
       let appointmentId: string | null = null;
       let taskId: string | null = null;
 
+      // A booking re-sent after its time had passed is our delay: no meeting is put in the
+      // past (nor marked as a no-show), the owner is asked to rebook. The task's id comes
+      // from the booking, so a retry finds its own task and another booking gets its own.
+      const late = startTime.getTime() < Date.now();
+      const taskTitle = late
+        ? `Rebook discovery call — ${displayName} (${input.callDate} ${input.callTime})`
+        : `Discovery call — ${displayName}`;
+      const ids = { leadId, submissionId: input.submissionId };
+
       // Step 5: Create Appointment
-      try {
-        const appointment = await ctx.prismaWithTenant.appointment.create({
-          data: {
-            title: `Discovery call — ${displayName}`,
-            description: input.notes ?? null,
-            notes: input.notes ?? null,
-            startTime,
-            endTime,
-            appointmentType: 'CALL',
-            status: 'SCHEDULED',
-            tenantId,
-            organizerId: ownerId,
-            externalCalendarId: externalId,
-          },
-          select: { id: true },
-        });
-        appointmentId = appointment.id;
-      } catch (err) {
-        console.warn('[inbound.logCallBooking] Appointment create failed:', {
-          leadId,
-          submissionId: input.submissionId,
-          error: err instanceof Error ? err.message : err,
-        });
+      if (!late) {
+        appointmentId = await bestEffortId('Appointment', ids, () =>
+          ctx.prismaWithTenant.appointment.create({
+            data: {
+              title: `Discovery call — ${displayName}`,
+              description: input.notes ?? null,
+              notes: input.notes ?? null,
+              startTime,
+              endTime,
+              appointmentType: 'CALL',
+              status: 'SCHEDULED',
+              tenantId,
+              organizerId: ownerId,
+              externalCalendarId: externalId,
+            },
+            select: { id: true },
+          })
+        );
       }
 
       // Step 6: Create reminder Task
-      try {
-        const notesSuffix = input.notes ? `\n\n${input.notes}` : '';
-        const task = await ctx.prismaWithTenant.task.create({
-          data: {
-            title: `Discovery call — ${displayName}`,
-            description: `Scheduled discovery call with ${displayName}${notesSuffix}`,
-            dueDate: startTime,
-            priority: 'HIGH',
-            status: 'PENDING',
-            tenantId,
-            ownerId,
+      const notesSuffix = input.notes ? `\n\n${input.notes}` : '';
+      const taskData = {
+        title: taskTitle,
+        description: late
+          ? `This call was booked for ${input.callDate} at ${input.callTime} UTC but reached us late. Contact them to rebook.${notesSuffix}`
+          : `Scheduled discovery call with ${displayName}${notesSuffix}`,
+        dueDate: late ? new Date() : startTime,
+        priority: 'HIGH' as const,
+        status: 'PENDING' as const,
+        tenantId,
+        ownerId,
+        leadId,
+      };
+      if (late) {
+        // The task is the only trace of the call: a failure is thrown so the booking is re-sent.
+        taskId = rebookTaskId(tenantId, input.submissionId);
+        const { count } = await ctx.prismaWithTenant.task.createMany({
+          data: { id: taskId, ...taskData },
+          skipDuplicates: true,
+        });
+        if (count === 0) {
+          return {
             leadId,
-          },
-          select: { id: true },
-        });
-        taskId = task.id;
-      } catch (err) {
-        console.warn('[inbound.logCallBooking] Task create failed:', {
-          leadId,
-          submissionId: input.submissionId,
-          error: err instanceof Error ? err.message : err,
-        });
+            tenantId,
+            submissionId: input.submissionId,
+            leadCreated: false,
+            appointmentId: null,
+            taskId,
+          };
+        }
+      } else {
+        taskId = await bestEffortId('Task', ids, () =>
+          ctx.prismaWithTenant.task.create({ data: taskData, select: { id: true } })
+        );
       }
 
       // Step 7: Create LeadActivity
-      try {
-        await ctx.prismaWithTenant.leadActivity.create({
+      await bestEffortId('LeadActivity', ids, () =>
+        ctx.prismaWithTenant.leadActivity.create({
           data: {
             type: 'MEETING',
             title: `Discovery call booked — ${displayName}`,
@@ -1529,14 +1575,9 @@ export const inboundRouter = createTRPCRouter({
               ...(taskId ? { taskId } : {}),
             },
           },
-        });
-      } catch (err) {
-        console.warn('[inbound.logCallBooking] LeadActivity create failed:', {
-          leadId,
-          submissionId: input.submissionId,
-          error: err instanceof Error ? err.message : err,
-        });
-      }
+          select: { id: true },
+        })
+      );
 
       return {
         leadId,

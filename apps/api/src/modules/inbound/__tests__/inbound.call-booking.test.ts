@@ -11,7 +11,8 @@
  *  - Invalid callDate/callTime → 400 BAD_REQUEST
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { taskIdSchema } from '@intelliflow/validators';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // The lead AI enqueue (scoring, qualification, next best action) is detached and reads the
 // lead itself; it is asserted in its own tests and must not consume this file's prisma mocks.
@@ -65,6 +66,75 @@ describe('inboundRouter — logCallBooking', () => {
     vi.stubEnv('PORTAL_INTERNAL_SECRET', SECRET);
     vi.stubEnv('LEANGENCY_TENANT_ID', TENANT_ID);
     vi.stubEnv('LEANGENCY_SYSTEM_USER_ID', SYSTEM_USER_ID);
+    // No event waiting unless a test says so, so the reply timer stays out of the way.
+    prismaMock.domainEvent.createMany.mockResolvedValue({ count: 1 });
+    prismaMock.domainEvent.findFirst.mockResolvedValue(null);
+    // The calls below are still to come on this day.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-07-01T09:00:00Z'));
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  // ── inbox event: one per booking ───────────────────────────────────────────
+
+  it('stores the inbox event before the lead, and a replay keeps one event and one reply task', async () => {
+    const eventId = `inbox:${TENANT_ID}:website:${BASE_BOOKING_INPUT.submissionId}`;
+    const events = new Map<string, string>();
+    const taskIds = new Set<string>();
+    const bookedAt = new Date(Date.now() - 60_000).toISOString();
+    prismaMock.domainEvent.createMany.mockImplementation((async (args: {
+      data: { id: string; status: string };
+      skipDuplicates?: boolean;
+    }) => {
+      expect(args.skipDuplicates).toBe(true);
+      if (events.has(args.data.id)) return { count: 0 };
+      events.set(args.data.id, args.data.status);
+      return { count: 1 };
+    }) as never);
+    prismaMock.domainEvent.findFirst.mockImplementation((async () =>
+      events.get(eventId) === 'PROCESSING' ? { occurredAt: new Date(bookedAt) } : null) as never);
+    prismaMock.domainEvent.updateMany.mockImplementation((async (args: {
+      data: { status?: string };
+    }) => {
+      if (args.data.status) events.set(eventId, args.data.status);
+      return { count: 1 };
+    }) as never);
+    prismaMock.task.create.mockImplementation((async (args: { data: { id?: string } }) => {
+      if (args.data.id) taskIds.add(args.data.id);
+      return { id: args.data.id ?? TASK_ID };
+    }) as never);
+    prismaMock.lead.findFirst.mockResolvedValue({ id: LEAD_ID } as never);
+    prismaMock.appointment.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ id: APPOINTMENT_ID } as never);
+    prismaMock.appointment.create.mockResolvedValue({ id: APPOINTMENT_ID } as never);
+    prismaMock.leadActivity.create.mockResolvedValue({} as never);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.logCallBooking({ ...BASE_BOOKING_INPUT, receivedAt: bookedAt });
+    await caller.logCallBooking({ ...BASE_BOOKING_INPUT, receivedAt: bookedAt });
+
+    expect([...events]).toEqual([[eventId, 'PROCESSED']]);
+    expect(taskIds.size).toBe(1);
+    const stored = prismaMock.domainEvent.createMany.mock.calls[0]![0]!.data as {
+      occurredAt: Date;
+    };
+    expect(stored.occurredAt.toISOString()).toBe(bookedAt);
+  });
+
+  it('leaves the event waiting when the lead cannot be saved', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    (mockServices.lead.createLead as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      isFailure: true,
+      error: { message: 'domain rule' },
+    });
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await expect(caller.logCallBooking(BASE_BOOKING_INPUT)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(prismaMock.domainEvent.createMany).toHaveBeenCalledOnce();
+    expect(prismaMock.domainEvent.updateMany).not.toHaveBeenCalled();
   });
 
   // ── auth / env guards ──────────────────────────────────────────────────────
@@ -185,6 +255,74 @@ describe('inboundRouter — logCallBooking', () => {
       source: 'discovery-call-booking',
       submissionId: BASE_BOOKING_INPUT.submissionId,
     });
+  });
+
+  it('asks the owner to rebook a call that reached us late, and books nothing in the past', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    (mockServices.lead.createLead as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      isFailure: false,
+      value: { id: { value: LEAD_ID } },
+    });
+    prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
+    prismaMock.task.createMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.leadActivity.create.mockResolvedValueOnce({} as never);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.logCallBooking({ ...BASE_BOOKING_INPUT, callDate: '2026-06-01' });
+
+    expect(prismaMock.appointment.create).not.toHaveBeenCalled();
+    const task = prismaMock.task.createMany.mock.calls[0]![0]!.data as {
+      id: string;
+      title: string;
+      description: string;
+      dueDate: Date;
+    };
+    expect(result).toMatchObject({ appointmentId: null, taskId: task.id });
+    expect(taskIdSchema.safeParse(task.id).success).toBe(true);
+    expect(task.title).toContain('Rebook discovery call');
+    expect(task.description).toContain('booked for 2026-06-01 at 10:00 UTC but reached us late');
+    expect(task.dueDate).toEqual(new Date());
+  });
+
+  it('asks once per late booking: a retry finds its own task, another booking gets its own', async () => {
+    const stored = new Set<string>();
+    prismaMock.task.createMany.mockImplementation((async (args: {
+      data: { id: string };
+      skipDuplicates?: boolean;
+    }) => {
+      expect(args.skipDuplicates).toBe(true);
+      if (stored.has(args.data.id)) return { count: 0 };
+      stored.add(args.data.id);
+      return { count: 1 };
+    }) as never);
+    prismaMock.lead.findFirst.mockResolvedValue({ id: LEAD_ID } as never);
+    prismaMock.appointment.findFirst.mockResolvedValue(null);
+    prismaMock.leadActivity.create.mockResolvedValue({} as never);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const late = { ...BASE_BOOKING_INPUT, callDate: '2026-06-01' };
+    const first = await caller.logCallBooking(late);
+    const retry = await caller.logCallBooking(late);
+    // Same person, same name, same slot, but a booking of its own.
+    const other = await caller.logCallBooking({ ...late, submissionId: 'booking_xyz_002' });
+
+    expect(retry.taskId).toBe(first.taskId);
+    expect(other.taskId).not.toBe(first.taskId);
+    expect(stored).toEqual(new Set([first.taskId, other.taskId]));
+    // The retry adds no second entry to the lead's history.
+    expect(prismaMock.leadActivity.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails a late booking whose task cannot be saved, so that it is sent again', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: LEAD_ID } as never);
+    prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
+    prismaMock.task.createMany.mockRejectedValueOnce(new Error('DB error'));
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await expect(
+      caller.logCallBooking({ ...BASE_BOOKING_INPUT, callDate: '2026-06-01' })
+    ).rejects.toThrow();
+    expect(prismaMock.leadActivity.create).not.toHaveBeenCalled();
   });
 
   // ── known email — dedupes lead, still attaches artifacts ──────────────────
