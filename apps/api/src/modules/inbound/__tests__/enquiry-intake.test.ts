@@ -39,13 +39,14 @@ const prisma = {
     }),
   },
   task: {
-    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+    createMany: vi.fn(async ({ data, skipDuplicates }: { data: Row; skipDuplicates?: boolean }) => {
       if (taskFails) throw new Error('database down');
       if (tasks.some((t) => t.id === data.id)) {
+        if (skipDuplicates) return { count: 0 };
         throw Object.assign(new Error('unique'), { code: 'P2002' });
       }
       tasks.push(data);
-      return { id: `task-${tasks.length}` };
+      return { count: 1 };
     }),
   },
 } as never;

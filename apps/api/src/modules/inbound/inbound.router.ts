@@ -53,6 +53,7 @@ import type { Context } from '../../context';
 import { createTenantScopedPrisma, serviceTenantContext } from '../../security/tenant-context';
 import { describePipelineSyncCopy } from './pipeline-sync-copy';
 import {
+  bookingIds,
   hasSourceTime,
   receivedAtOf,
   recordEnquiry,
@@ -1242,20 +1243,19 @@ function throwStepFailure(
   throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
 }
 
-/** A booking's follow-on records: a failed write is logged and never loses the lead. */
-async function bestEffortId(
+/** The history entry of a booking: a failed write is logged and never fails the booking. */
+async function bestEffort(
   what: string,
   ids: { leadId: string; submissionId: string },
-  create: () => Promise<{ id: string }>
-): Promise<string | null> {
+  write: () => Promise<unknown>
+): Promise<void> {
   try {
-    return (await create()).id;
+    await write();
   } catch (err) {
     console.warn(`[inbound.logCallBooking] ${what} create failed:`, {
       ...ids,
       error: err instanceof Error ? err.message : err,
     });
-    return null;
   }
 }
 
@@ -1397,16 +1397,15 @@ export const inboundRouter = createTRPCRouter({
    *   - 401 UNAUTHORIZED — missing or wrong bearer
    *   - 500 INTERNAL     — env not configured (secret / tenant / user / service)
    *   - 400 BAD_REQUEST  — invalid callDate/callTime or domain validation failure
+   *   - 500              — the appointment or its task could not be saved: send it again
    *   - 200              — lead upserted, appointment + task + activity attached
-   *                         (appointment/task ids null if best-effort create failed)
-   *   - 200              — idempotent retry (same submissionId) returns existing ids
+   *                         (appointmentId null for a call that reached us late)
+   *   - 200              — the same submissionId again returns the same ids
    *
-   * Idempotency: Appointment.externalCalendarId is set to `booking:<submissionId>`.
-   * A second call with the same submissionId returns early once it finds that
-   * appointment, attaching `leadCreated: false`.
-   *
-   * Steps 5–7 (Appointment, Task, LeadActivity) are best-effort relative to the
-   * lead upsert: creation failures are logged as warnings but do not throw.
+   * Idempotency: the appointment, task and activity ids are derived from the booking, and a
+   * row that is already there is skipped. So a second send, even at the same moment, adds
+   * nothing, and a send after a failure adds only what is missing. Bookings stored before
+   * that are found by Appointment.externalCalendarId (`booking:<submissionId>`).
    */
   logCallBooking: inboundProcedure
     .input(inboundCallBookingSchema)
@@ -1452,12 +1451,12 @@ export const inboundRouter = createTRPCRouter({
         where: { tenantId, externalCalendarId: externalId },
         select: {
           id: true,
-          // Retrieve task linked via the externalCalendarId-prefixed title search below
         },
       });
 
-      if (existingAppointment) {
-        // Also look up the companion task for completeness
+      const bookedIds = bookingIds(tenantId, input.submissionId);
+      if (existingAppointment && existingAppointment.id !== bookedIds.meeting) {
+        // Stored before the ids were derived: its task can only be found by title.
         const existingTask = await ctx.prismaWithTenant.task.findFirst({
           where: {
             tenantId,
@@ -1479,46 +1478,44 @@ export const inboundRouter = createTRPCRouter({
         };
       }
 
-      // --- Steps 5–7: best-effort artifact creation --------------------------------
+      // --- Steps 5–7: appointment, task and history entry ---------------------------
       const displayName =
         [input.firstName, input.lastName].filter(Boolean).join(' ').trim() || input.email;
 
-      let appointmentId: string | null = null;
-      let taskId: string | null = null;
-
       // A booking re-sent after its time had passed is our delay: no meeting is put in the
-      // past (nor marked as a no-show), the owner is asked to rebook. The task's id comes
-      // from the booking, so a retry finds its own task and another booking gets its own.
-      const late = startTime.getTime() < Date.now();
+      // past (nor marked as a no-show), the owner is asked to rebook. A booking that already
+      // has its meeting was on time, however late this send is.
+      const late = !existingAppointment && startTime.getTime() < Date.now();
       const taskTitle = late
-        ? `Rebook discovery call — ${displayName} (${input.callDate} ${input.callTime})`
+        ? `Rebook discovery call — ${displayName} (${input.callDate} ${input.callTime} UTC)`
         : `Discovery call — ${displayName}`;
-      const ids = { leadId, submissionId: input.submissionId };
+      const appointmentId = late ? null : bookedIds.meeting;
+      const taskId = late ? rebookTaskId(tenantId, input.submissionId) : bookedIds.callTask;
 
-      // Step 5: Create Appointment
-      if (!late) {
-        appointmentId = await bestEffortId('Appointment', ids, () =>
-          ctx.prismaWithTenant.appointment.create({
-            data: {
-              title: `Discovery call — ${displayName}`,
-              description: input.notes ?? null,
-              notes: input.notes ?? null,
-              startTime,
-              endTime,
-              appointmentType: 'CALL',
-              status: 'SCHEDULED',
-              tenantId,
-              organizerId: ownerId,
-              externalCalendarId: externalId,
-            },
-            select: { id: true },
-          })
-        );
+      // Step 5: Create Appointment. A failure here or in step 6 is thrown, so the booking is sent again.
+      if (appointmentId) {
+        await ctx.prismaWithTenant.appointment.createMany({
+          skipDuplicates: true,
+          data: {
+            id: appointmentId,
+            title: `Discovery call — ${displayName}`,
+            description: input.notes ?? null,
+            notes: input.notes ?? null,
+            startTime,
+            endTime,
+            appointmentType: 'CALL',
+            status: 'SCHEDULED',
+            tenantId,
+            organizerId: ownerId,
+            externalCalendarId: externalId,
+          },
+        });
       }
 
       // Step 6: Create reminder Task
       const notesSuffix = input.notes ? `\n\n${input.notes}` : '';
       const taskData = {
+        id: taskId,
         title: taskTitle,
         description: late
           ? `This call was booked for ${input.callDate} at ${input.callTime} UTC but reached us late. Contact them to rebook.${notesSuffix}`
@@ -1530,33 +1527,14 @@ export const inboundRouter = createTRPCRouter({
         ownerId,
         leadId,
       };
-      if (late) {
-        // The task is the only trace of the call: a failure is thrown so the booking is re-sent.
-        taskId = rebookTaskId(tenantId, input.submissionId);
-        const { count } = await ctx.prismaWithTenant.task.createMany({
-          data: { id: taskId, ...taskData },
-          skipDuplicates: true,
-        });
-        if (count === 0) {
-          return {
-            leadId,
-            tenantId,
-            submissionId: input.submissionId,
-            leadCreated: false,
-            appointmentId: null,
-            taskId,
-          };
-        }
-      } else {
-        taskId = await bestEffortId('Task', ids, () =>
-          ctx.prismaWithTenant.task.create({ data: taskData, select: { id: true } })
-        );
-      }
+      await ctx.prismaWithTenant.task.createMany({ data: taskData, skipDuplicates: true });
 
       // Step 7: Create LeadActivity
-      await bestEffortId('LeadActivity', ids, () =>
-        ctx.prismaWithTenant.leadActivity.create({
+      await bestEffort('LeadActivity', { leadId, submissionId: input.submissionId }, () =>
+        ctx.prismaWithTenant.leadActivity.createMany({
+          skipDuplicates: true,
           data: {
+            id: bookedIds.history,
             type: 'MEETING',
             title: `Discovery call booked — ${displayName}`,
             description: `Discovery call booked for ${input.callDate} at ${input.callTime} UTC (${input.durationMinutes ?? 30} min)`,
@@ -1572,10 +1550,9 @@ export const inboundRouter = createTRPCRouter({
               durationMinutes: input.durationMinutes ?? 30,
               ...(input.notes ? { notes: input.notes } : {}),
               ...(appointmentId ? { appointmentId } : {}),
-              ...(taskId ? { taskId } : {}),
+              taskId,
             },
           },
-          select: { id: true },
         })
       );
 

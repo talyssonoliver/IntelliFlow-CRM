@@ -210,6 +210,37 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
     );
   });
 
+  it('a booking sent twice at the same moment is one meeting, one task and one history entry', async () => {
+    const twice = { submissionId: `${TAG}-twice`, callDate: '2030-01-03' };
+    const parallel = new (await import('../../packages/db/src')).PrismaClient({
+      adapter: new PrismaPg({ connectionString: DB_URL!, max: 8 }),
+    });
+    const single = pinned;
+    pinned = parallel;
+    try {
+      const sent = await Promise.all(Array.from({ length: 6 }, () => bookAsTenantA(twice)));
+      expect(new Set(sent.map((r) => r.appointmentId)).size).toBe(1);
+      expect(new Set(sent.map((r) => r.taskId)).size).toBe(1);
+
+      const externalCalendarId = `booking:${twice.submissionId}`;
+      expect(await prisma.appointment.count({ where: { tenantId: tA, externalCalendarId } })).toBe(
+        1
+      );
+      expect(await prisma.task.count({ where: { id: sent[0]!.taskId } })).toBe(1);
+      const history = await prisma.leadActivity.findMany({ where: { tenantId: tA } });
+      expect(
+        history.filter((h: any) => h.metadata?.submissionId === twice.submissionId)
+      ).toHaveLength(1);
+      const calls = await prisma.task.count({
+        where: { tenantId: tA, dueDate: new Date('2030-01-03T09:00:00Z') },
+      });
+      expect(calls).toBe(1);
+    } finally {
+      pinned = single;
+      await parallel.$disconnect();
+    }
+  });
+
   it("the call's client cannot read or change tenant B's rows without a filter of its own", async () => {
     vi.stubEnv('VITEST', 'false');
     vi.stubEnv('NODE_ENV', 'development');
