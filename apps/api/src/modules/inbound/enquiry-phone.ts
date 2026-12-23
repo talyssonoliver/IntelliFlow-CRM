@@ -25,7 +25,10 @@ export interface EnquiryLead {
   readonly sourceId: string;
 }
 
-/** Keeps an unread phone where people see it. The lead is already saved, so a failure is only logged. */
+/**
+ * Keeps an unread phone where people see it. A failure is only logged, so call it after the lead is
+ * committed, never inside a transaction: there Postgres would undo the lead as well.
+ */
 export async function noteUnreadPhone(
   prisma: Pick<PrismaClient, 'leadActivity'>,
   lead: EnquiryLead,

@@ -42,6 +42,7 @@ describe('PhoneNumber', () => {
       ['016977 0000', '+44169770000'],
       ['0800 000000', '+44800000000'],
       ['0800 1111', '+448001111'],
+      ['0845 46 47', '+448454647'],
     ])('reads %s as %s', (typed, expected) => {
       expect(PhoneNumber.create(typed).value.value).toBe(expected);
     });
@@ -89,6 +90,22 @@ describe('PhoneNumber', () => {
       expect(result.isFailure).toBe(true);
       expect(result.error.message).toBe(
         `Invalid phone number: ${typed}. A UK number has 11 digits counting the 0, or 10 in a few areas. For another country, start with its code, such as +49.`
+      );
+    });
+
+    it.each([
+      ['020 7946 0000 ext 12', 'Write only the number, without letters or an extension.'],
+      ['020 7946 0000 x12', 'Write only the number, without letters or an extension.'],
+      ['+44 77OO 900000', 'Write only the number, without letters or an extension.'],
+      ['+49 123', 'This number is too short or too long for its country.'],
+      ['0049 123', 'This number is too short or too long for its country.'],
+      ['+1 415 555 2671 0000 0000', 'This number is too short or too long for its country.'],
+      ['+44 (7700 900000', 'Write it without brackets or other signs: +447700900000.'],
+      ['020/7946/0000', 'Write it without brackets or other signs: 02079460000.'],
+      ['020\u20137946\u20130000', 'Write it without brackets or other signs: 02079460000.'],
+    ])('does not ask for what %s already has', (typed, advice) => {
+      expect(PhoneNumber.create(typed).error.message).toBe(
+        `Invalid phone number: ${typed}. ${advice}`
       );
     });
 

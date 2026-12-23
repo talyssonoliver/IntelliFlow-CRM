@@ -54,19 +54,26 @@ export function readTypedPhone(typed: string, options?: NormalizeE164Options): s
   return normalized !== null && couldBeUkNumber(normalized) ? normalized : null;
 }
 
-/** What to change, for a number readTypedPhone refused. */
+/** What to change, for a number readTypedPhone refused. Never something the person already did. */
 function adviceFor(typed: string): string {
+  if (/[\p{L}#]/u.test(typed)) return 'Write only the number, without letters or an extension.';
   const withoutZero = typed.replace(ZERO_LEFT_AFTER_CODE, '$1');
   if (withoutZero !== typed && readTypedPhone(withoutZero) !== null) {
     return `Leave out the 0 after the country code: ${withoutZero}.`;
   }
   const digits = typed.replaceAll(/[^\d+]/g, '').replace(/^00/, '+');
-  if (/[^\d ().+-]/.test(typed) || couldBeUkNumber(digits.replace(/^0/, '+44'))) {
-    return START_WITH_ZERO_OR_CODE;
+  if (readTypedPhone(digits) !== null) {
+    return `Write it without brackets or other signs: ${digits}.`;
   }
-  return digits.startsWith('0')
-    ? 'A UK number has 11 digits counting the 0, or 10 in a few areas. For another country, start with its code, such as +49.'
-    : 'A UK number has 10 digits after +44, or 9 in a few areas.';
+  if (digits.startsWith('0')) {
+    return 'A UK number has 11 digits counting the 0, or 10 in a few areas. For another country, start with its code, such as +49.';
+  }
+  if (digits.startsWith('+44')) {
+    return 'A UK number has 10 digits after +44, or 9 in a few areas.';
+  }
+  return /^\+[1-9]/.test(digits)
+    ? 'This number is too short or too long for its country.'
+    : START_WITH_ZERO_OR_CODE;
 }
 
 /**
