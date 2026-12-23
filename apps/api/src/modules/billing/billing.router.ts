@@ -23,7 +23,11 @@ import {
   verifiedTenantProcedure,
   platformAdminProcedure,
 } from '../../trpc';
-import { createTenantScopedPrisma, serviceTenantContext } from '../../security/tenant-context';
+import {
+  createTenantScopedPrisma,
+  isTenantIdFormat,
+  serviceTenantContext,
+} from '../../security/tenant-context';
 import {
   listInvoicesInputSchema,
   getInvoiceInputSchema,
@@ -1784,12 +1788,19 @@ export const billingRouter = createTRPCRouter({
    * checkout is held. For platform operators, after checking Stripe:
    * docs/operations/runbooks/held-checkout.md.
    *
-   * The checkout is another workspace's, so `ctx.prismaWithTenant` (the operator's own) would not
-   * find it. The client is scoped to the workspace that is named: nothing else can be changed.
+   * The operator names the workspace; it is not their own. The checkout is read and ended on a
+   * client scoped to the named workspace. The plan is switched on by the module service, which has
+   * its own client and is given the same workspace id.
    */
   releaseHeldCheckout: platformAdminProcedure
     .input(z.object({ tenantId: z.string().min(1), attemptId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
+      if (!isTenantIdFormat(input.tenantId)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'This is not a workspace id. Copy the tenantId from the alert.',
+        });
+      }
       const { released, stripeCustomerId, subscription } = await releaseHeldAttempt(
         createTenantScopedPrisma(ctx.prisma, serviceTenantContext(input.tenantId)),
         await getStripeAdapter(),

@@ -543,6 +543,77 @@ describeDb('one subscription per workspace (real database)', () => {
       expect(stripe.subs.map((sub) => sub.price)).toEqual(['price_starter']);
     });
 
+    it('is released through the router by an operator only, in the workspace they name', async () => {
+      const ago = { askedAgo: 60 * MINUTE, failedAgo: 60 * MINUTE };
+      const { stripe, id } = await crashed(fakeStripe(), ago);
+      // The operator's own workspace has a held checkout too.
+      const home = await prisma.tenant.create({ data: { name: 'home', slug: `${TAG}-operator` } });
+      const [row] = await attempts();
+      const homeId = `${id}_home`;
+      await prisma.billingCheckoutAttempt.create({
+        data: { ...row, id: homeId, tenantId: home.id, stripeCustomerId: `cus_${TAG}_home` },
+      });
+      const stored = (attemptId: string) =>
+        prisma.billingCheckoutAttempt.findUnique({ where: { id: attemptId } });
+      const homeRow = await stored(homeId);
+
+      const operator = `operator_${TAG}@example.invalid`;
+      vi.stubEnv('PLATFORM_ADMIN_EMAILS', operator);
+      // The tenant-scoped client steps aside under Vitest; this test needs the real one.
+      vi.stubEnv('VITEST', 'false');
+      vi.stubEnv('NODE_ENV', 'production');
+      const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const syncModulesToPlan = vi.fn();
+      const release = (email: string, from: string, workspace: string, attemptId: string) =>
+        billingRouter
+          .createCaller({
+            user: { userId: 'u', email, role: 'ADMIN', tenantId: from, emailVerified: true },
+            prisma,
+            container: { get: () => ({ syncModulesToPlan }) },
+          } as never)
+          .releaseHeldCheckout({ tenantId: workspace, attemptId });
+      try {
+        // An admin of the held workspace, and one of another.
+        for (const from of [tenantId, home.id]) {
+          await expect(
+            release(`admin_${TAG}@example.invalid`, from, tenantId, id)
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        }
+        // A checkout and a workspace that do not belong together.
+        for (const [workspace, attemptId] of [
+          [home.id, id],
+          [tenantId, homeId],
+        ]) {
+          await expect(release(operator, home.id, workspace, attemptId)).rejects.toMatchObject({
+            code: 'NOT_FOUND',
+          });
+        }
+        expect(await stored(id)).toEqual(row);
+        expect(await stored(homeId)).toEqual(homeRow);
+
+        await expect(release(operator, home.id, tenantId, id)).resolves.toMatchObject({
+          released: true,
+        });
+        expect(await stored(id)).toMatchObject({ state: 'FAILED' });
+        expect(await stored(homeId)).toEqual(homeRow);
+
+        // The workspace buys, and then someone releases the old checkout once more.
+        await checkout(colleague, 'starter');
+        const bought = await attempts();
+        expect(bought.map((one: any) => one.state)).toEqual(['FAILED', 'SETTLED']);
+        await expect(release(operator, home.id, tenantId, id)).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+        });
+        expect(await attempts()).toEqual(bought);
+        expect(stripe.active().map((sub) => sub.price)).toEqual(['price_starter']);
+        expect(await stored(homeId)).toEqual(homeRow);
+        expect(syncModulesToPlan).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+        await prisma.tenant.delete({ where: { id: home.id } });
+      }
+    });
+
     it('holds a workspace whose payment nobody saw the end of, and tells us once', async () => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const ago = { askedAgo: 60 * MINUTE, failedAgo: 60 * MINUTE };
