@@ -34,6 +34,7 @@ import {
   resolvedSessionTtlMs,
   resolvedSessionKey,
 } from './security/session-cache';
+import { recordFirstRequestOfSession } from './security/sign-in-records';
 
 /**
  * User session interface (will be replaced with actual auth implementation)
@@ -684,6 +685,14 @@ function normalizeRequestedTenant(value: string | null | undefined): string | nu
   return raw && raw.length <= 64 ? raw : null;
 }
 
+/**
+ * True for the call that opens a sign-in link. It names no workspace yet: the link does, and the
+ * answer tells the browser which. The next request carries it, so the sign-in is recorded there.
+ */
+function isLoginGrantClaim(req?: Request): boolean {
+  return Boolean(req?.url?.split('?', 1)[0].endsWith('/user.claimLoginGrant'));
+}
+
 let warnedMissingAuthSessions = false;
 
 /** True for the error Postgres gives when `auth.sessions` (or the `auth` schema) does not exist. */
@@ -725,10 +734,13 @@ async function isSessionStillAlive(userId: string, sessionId: string | null): Pr
  * Uses local JWT verification + in-process session caches to minimize latency, then decides the
  * ACTIVE tenant (home, a membership via `x-active-tenant`, or a pinned staff grant).
  * Returns `none` when the token is invalid or the Supabase user cannot be verified.
+ *
+ * `claimsLoginGrant`: the request opens a sign-in link, see `isLoginGrantClaim`.
  */
 async function resolveUserFromToken(
   token: string,
-  requestedTenantId: string | null
+  requestedTenantId: string | null,
+  claimsLoginGrant = false
 ): Promise<TokenResolution> {
   const { user: supabaseUser, error } = await verifyToken(token);
 
@@ -779,6 +791,10 @@ async function resolveUserFromToken(
   // claimed, including on instances that did not handle the claim.
   if (resolution.pinPending) return { kind: 'pending', user: session };
 
+  if (!claimsLoginGrant) {
+    // Not awaited: the record never delays or refuses the request.
+    void recordFirstRequestOfSession(apiPrisma, home, claims, { resolution, requestedTenantId });
+  }
   resolvedSessionCache.set(home.userId, key, session, resolvedSessionTtlMs(!!session.pinned));
   return { kind: 'ok', user: session };
 }
@@ -879,7 +895,11 @@ export const createContext = async (opts?: {
   // shared internal secret by the inbound routes, so neither is a session to resolve.
   if (token && !token.startsWith('pk_') && isJwtShaped(token)) {
     try {
-      const resolved = await resolveUserFromToken(token, readRequestedTenant(opts?.req));
+      const resolved = await resolveUserFromToken(
+        token,
+        readRequestedTenant(opts?.req),
+        isLoginGrantClaim(opts?.req)
+      );
       if (resolved.kind === 'ok') user = resolved.user;
       else if (resolved.kind === 'pending') pendingUser = resolved.user;
       else if (resolved.kind === 'denied') authError = resolved.error;

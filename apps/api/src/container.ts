@@ -318,8 +318,9 @@ function createNotificationServiceAdapter():
  * deployments that never use those providers (perf/container-lazy-wiring).
  *
  * @param prismaClient - Prisma client instance to use for repositories
+ * @param auditPrisma - Client for the audit adapter, whose entries name their own tenant
  */
-const createAdapters = async (prismaClient: PrismaClient) => {
+const createAdapters = async (prismaClient: PrismaClient, auditPrisma: PrismaClient) => {
   // Repositories (Prisma implementations)
   const leadRepository = new PrismaLeadRepository(prismaClient);
   const contactRepository = new PrismaContactRepository(prismaClient);
@@ -485,7 +486,7 @@ const createAdapters = async (prismaClient: PrismaClient) => {
         })()
       : 'dev-only-signing-key-not-for-production');
   const auditSigningKey = Buffer.from(_resolvedSigningKey, 'utf-8');
-  const auditLogAdapter = new DurableAuditLogAdapter(prismaClient as any, auditSigningKey, {
+  const auditLogAdapter = new DurableAuditLogAdapter(auditPrisma as any, auditSigningKey, {
     encryptPII: !!process.env.AI_AUDIT_ENCRYPTION_KEY,
   });
   const aiService = new GuardrailsAIService(baseAIService, auditLogAdapter, {
@@ -580,8 +581,8 @@ const createServices = async (basePrisma: PrismaClient) => {
   // Every service and repository below acts for the current request's tenant, or for marked
   // system work; anything else is refused (security/request-scope.ts).
   const prismaClient = createRequestScopedPrisma(basePrisma);
-  const adapters = await createAdapters(prismaClient);
   // Audit entries name their own tenant and must never be refused, so they use the base client.
+  const adapters = await createAdapters(prismaClient, basePrisma);
   const security = createSecurityServices(basePrisma);
 
   const leadService = new LeadService(

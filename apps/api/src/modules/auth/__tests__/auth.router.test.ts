@@ -4,12 +4,17 @@
  * @implements PG-015 (Sign In page), FLOW-001 (Login with MFA/SSO)
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { authRouter, clearStatusCache } from '../auth.router';
 import type { UserSession } from '../../../context';
 import { createTestContext, prismaMock } from '../../../test/setup';
-import { membershipError, reasonFromCause } from '../../../security/membership';
+import {
+  ACTIVE_TENANT_HEADER,
+  membershipError,
+  reasonFromCause,
+} from '../../../security/membership';
+import { resetSeenSessions } from '../../../security/sign-in-records';
 
 const {
   mockLoginLimiter,
@@ -282,6 +287,8 @@ describe('authRouter', () => {
     // authenticated flow (login / oauthCallback / verifyMfa). Without a default
     // thenable, `.catch` is called on undefined and throws.
     prismaMock.user.update.mockResolvedValue(defaultUserRow as any);
+    // No membership rows: the person belongs to their home workspace only.
+    prismaMock.tenantMembership.findMany.mockResolvedValue([]);
   }
 
   beforeEach(() => {
@@ -374,7 +381,7 @@ describe('authRouter', () => {
       ).rejects.toThrow(TRPCError);
 
       expect(mockLoginLimiter.recordFailed).toHaveBeenCalled();
-      expect(mockAuditLogger.logLoginFailure).toHaveBeenCalled();
+      await vi.waitFor(() => expect(mockAuditLogger.logLoginFailure).toHaveBeenCalled());
     });
 
     it.each([
@@ -470,6 +477,173 @@ describe('authRouter', () => {
           redirectTo: 'https://app.example.com/callback',
         })
       ).rejects.toThrow(TRPCError);
+    });
+  });
+
+  // ============================================
+  // Sign-in records
+  // ============================================
+
+  describe('sign-in records', () => {
+    const SESSION_ID = '12345678-1234-4000-8000-000000000005';
+    // Shaped like a token only where the session id is read.
+    const accessToken = [
+      'h',
+      Buffer.from(JSON.stringify({ session_id: SESSION_ID, amr: [] })).toString('base64url'),
+      's',
+    ].join('.');
+    const session = { ...mockSupabaseSession, access_token: accessToken };
+    const credentials = {
+      email: 'test@example.com',
+      password: fixtureValue('passwor', 'd123!!'),
+    };
+    const callerFrom = (headers: Record<string, string>) =>
+      authRouter.createCaller({
+        ...createMockContext(),
+        req: new Request('http://localhost/api/trpc/x', { headers }),
+      });
+    let consoleError: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mockSignIn.mockResolvedValue({ user: mockSupabaseUser, session, error: null });
+      resetSeenSessions();
+    });
+
+    afterEach(() => {
+      consoleError.mockRestore();
+    });
+
+    it('records a sign-in in the home workspace, without address or browser', async () => {
+      await callerFrom({
+        'x-real-ip': '192.0.2.10',
+        'user-agent': 'TestBrowser/1.0',
+      }).login(credentials);
+
+      expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledTimes(1);
+      expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledWith(TEST_UUIDS.tenant, {
+        userId: TEST_UUIDS.user,
+        email: 'test@example.com',
+        mfaUsed: false,
+        workspaceSource: 'default',
+        sessionId: SESSION_ID,
+      });
+      // The application session keeps the address and browser it always had.
+      expect(mockSessionService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ ipAddress: '192.0.2.10', userAgent: 'TestBrowser/1.0' })
+      );
+    });
+
+    it('does not take a selection left from an earlier session for the workspace', async () => {
+      const client = 'tenant-client';
+      vi.stubEnv('INHERITED_MEMBERSHIP_ENABLED', '1');
+      prismaMock.tenantMembership.findMany.mockResolvedValue([
+        { tenantId: client, role: 'USER', pinned: false, expiresAt: null, revokedAt: null },
+      ] as any);
+
+      await callerFrom({ [ACTIVE_TENANT_HEADER]: client }).login(credentials);
+      vi.unstubAllEnvs();
+
+      expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledTimes(1);
+      expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledWith(
+        TEST_UUIDS.tenant,
+        expect.objectContaining({ workspaceSource: 'default' })
+      );
+    });
+
+    it('signs in but writes nothing in a home workspace that refuses the person', async () => {
+      prismaMock.tenantMembership.findMany.mockResolvedValue([
+        {
+          tenantId: TEST_UUIDS.tenant,
+          role: 'USER',
+          pinned: false,
+          expiresAt: null,
+          revokedAt: new Date(0),
+        },
+      ] as any);
+
+      const result = await callerFrom({}).login(credentials);
+
+      expect(result.success).toBe(true);
+      expect(mockAuditLogger.logLoginSuccess).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'a provider sign-in',
+        false,
+        (caller: ReturnType<typeof callerFrom>) =>
+          caller.oauthCallback({ code: 'auth_code_123', state: 'state_123' }),
+      ],
+      [
+        'an MFA sign-in',
+        true,
+        (caller: ReturnType<typeof callerFrom>) =>
+          caller.verifyMfa({ challengeId: TEST_UUIDS.challenge, code: '123456', method: 'totp' }),
+      ],
+    ])('records %s in the workspace of the user', async (_name, mfaUsed, signInWith) => {
+      await signInWith(callerFrom({}));
+
+      expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledWith(
+        TEST_UUIDS.tenant,
+        expect.objectContaining({ userId: TEST_UUIDS.user, mfaUsed })
+      );
+    });
+
+    it('signs in and logs the failure when the records cannot be written', async () => {
+      mockSessionService.createSession.mockRejectedValueOnce(new Error('write failed'));
+      mockAuditLogger.logLoginSuccess.mockRejectedValueOnce(new Error('write failed'));
+
+      const result = await callerFrom({}).login(credentials);
+
+      expect(result.success).toBe(true);
+      expect(result.session?.accessToken).toBe(accessToken);
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('[Auth] Application session not stored')
+      );
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('[SignInRecords] Sign-in not recorded')
+      );
+    });
+
+    it('records a refused sign-in in the workspace of the account', async () => {
+      mockSignIn.mockResolvedValueOnce({
+        user: null,
+        session: null,
+        error: { message: 'Invalid credentials' } as Error,
+      });
+
+      await expect(
+        callerFrom({ 'x-real-ip': '192.0.2.10' }).login(credentials)
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      await vi.waitFor(() =>
+        expect(mockAuditLogger.logLoginFailure).toHaveBeenCalledWith(TEST_UUIDS.tenant, {
+          email: 'test@example.com',
+          failureReason: 'Invalid credentials',
+          workspaceSource: 'default',
+        })
+      );
+    });
+
+    it('answers a refused sign-in the same way when the record cannot be written', async () => {
+      mockSignIn.mockResolvedValueOnce({
+        user: null,
+        session: null,
+        error: { message: 'Invalid credentials' } as Error,
+      });
+      mockAuditLogger.logLoginFailure.mockRejectedValueOnce(new Error('write failed'));
+
+      await expect(callerFrom({}).login(credentials)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'Invalid email or password',
+      });
+
+      await vi.waitFor(() =>
+        expect(consoleError).toHaveBeenCalledWith(
+          expect.stringContaining('[SignInRecords] Refused sign-in not recorded')
+        )
+      );
     });
   });
 

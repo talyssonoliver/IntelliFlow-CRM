@@ -1,4 +1,5 @@
 import type { AuditLogInput, SecurityEventInput } from '../types';
+import { signInRecordId } from '../utils';
 
 export interface AuthLogOptions {
   userId?: string;
@@ -7,6 +8,10 @@ export interface AuthLogOptions {
   userAgent?: string;
   mfaUsed?: boolean;
   failureReason?: string;
+  /** Supabase session id. A successful login is then stored once per session; the id is not. */
+  sessionId?: string;
+  /** Whether the workspace was named by the person's request or link, or is their home one. */
+  workspaceSource?: 'chosen' | 'default';
 }
 
 /**
@@ -14,6 +19,7 @@ export interface AuthLogOptions {
  */
 export function createLoginSuccessEntry(tenantId: string, options: AuthLogOptions): AuditLogInput {
   return {
+    id: options.sessionId && signInRecordId('audit-entry', options.sessionId),
     tenantId,
     eventType: 'UserLogin',
     action: 'LOGIN',
@@ -24,7 +30,7 @@ export function createLoginSuccessEntry(tenantId: string, options: AuthLogOption
     actorEmail: options.email,
     ipAddress: options.ipAddress,
     userAgent: options.userAgent,
-    metadata: { mfaUsed: options.mfaUsed },
+    metadata: { mfaUsed: options.mfaUsed, workspaceSource: options.workspaceSource },
   };
 }
 
@@ -36,6 +42,7 @@ export function createLoginSuccessSecurityEvent(
   options: AuthLogOptions
 ): SecurityEventInput {
   return {
+    id: options.sessionId && signInRecordId('security-event', options.sessionId),
     eventType: 'LOGIN_SUCCESS',
     severity: 'INFO',
     tenantId,
@@ -43,7 +50,7 @@ export function createLoginSuccessSecurityEvent(
     actorEmail: options.email,
     actorIp: options.ipAddress,
     description: `Successful login for ${options.email}`,
-    details: { mfaUsed: options.mfaUsed },
+    details: { mfaUsed: options.mfaUsed, workspaceSource: options.workspaceSource },
   };
 }
 
@@ -62,6 +69,7 @@ export function createLoginFailureEntry(tenantId: string, options: AuthLogOption
     ipAddress: options.ipAddress,
     userAgent: options.userAgent,
     actionReason: options.failureReason,
+    metadata: options.workspaceSource && { workspaceSource: options.workspaceSource },
   };
 }
 
@@ -79,6 +87,6 @@ export function createLoginFailureSecurityEvent(
     actorEmail: options.email,
     actorIp: options.ipAddress,
     description: `Failed login attempt for ${options.email}`,
-    details: { reason: options.failureReason },
+    details: { reason: options.failureReason, workspaceSource: options.workspaceSource },
   };
 }

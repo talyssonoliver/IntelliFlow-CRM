@@ -145,6 +145,9 @@ export const ROLE_LEVELS: Record<RoleName, number> = {
  * Audit log entry for creating new audit records
  */
 export interface AuditLogInput {
+  /** Primary key, for an entry that must exist once. A second write of it changes nothing. */
+  id?: string;
+
   // Multi-tenancy
   tenantId: string;
 
@@ -198,6 +201,8 @@ export interface AuditLogInput {
  * Security event input for creating security events
  */
 export interface SecurityEventInput {
+  /** Primary key, for an event that must exist once. A second write of it changes nothing. */
+  id?: string;
   eventType: SecurityEventType;
   severity?: SecuritySeverity;
   tenantId: string;

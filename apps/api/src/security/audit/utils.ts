@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   AuditLogInput,
   DataClassification,
@@ -28,6 +28,38 @@ export function prepareEntry(
     dataClassification: input.dataClassification ?? config.defaultClassification,
     permissionGranted: input.permissionGranted ?? true,
     retentionExpiresAt,
+  };
+}
+
+/**
+ * Primary key of the record of a sign-in: the same for every write about one session, so the
+ * database keeps one. A hash, so the session id cannot be read from it. Shaped like the ids Prisma
+ * generates.
+ */
+export function signInRecordId(
+  record: 'audit-entry' | 'security-event',
+  sessionId: string
+): string {
+  const digest = createHash('sha256').update(`sign-in:${record}:${sessionId}`).digest('hex');
+  return `c${digest.slice(0, 40)}`;
+}
+
+/**
+ * True for the database's refusal of a duplicate key. The primary key is the only unique key of
+ * audit_log_entries and security_events, so for these tables it means "this id is already stored".
+ */
+export function isDuplicateKeyError(error: unknown): boolean {
+  return (error as { code?: unknown } | null | undefined)?.code === 'P2002';
+}
+
+/**
+ * Error handler for the write of a record that may bring its own id: a duplicate of that id counts
+ * as stored, any other error goes on.
+ */
+export function acceptStoredId(id: string | undefined): (error: unknown) => { id: string } {
+  return (error) => {
+    if (id && isDuplicateKeyError(error)) return { id };
+    throw error;
   };
 }
 

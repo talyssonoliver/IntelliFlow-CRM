@@ -1,6 +1,7 @@
 import { PrismaClient } from '@intelliflow/db';
 import { randomUUID } from 'node:crypto';
 import type { AuditLogInput, RequiredAuditLoggerConfig } from './types';
+import { acceptStoredId } from './utils';
 import { getAuditEncryption } from '../../shared/audit-encryption-module';
 
 /**
@@ -32,6 +33,9 @@ async function validateTenant(prisma: PrismaClient, tenantId: string): Promise<b
  *
  * If the tenantId is invalid (empty or doesn't exist), logs to console only
  * to avoid foreign key constraint violations.
+ *
+ * An entry that brings its own id and is already stored counts as written, so it neither reports
+ * an error nor makes the rest of a batch fail.
  */
 export async function writeEntry(
   prisma: PrismaClient,
@@ -84,38 +88,41 @@ export async function writeEntry(
     }
 
     // Write to consolidated AuditLogEntry table
-    const auditLogEntry = await prisma.auditLogEntry.create({
-      data: {
-        tenantId: entry.tenantId,
-        eventType: entry.eventType,
-        eventVersion: entry.eventVersion ?? 'v1',
-        eventId: entry.eventId || randomUUID(),
-        actorType: entry.actorType ?? 'USER',
-        actorId: entry.actorId,
-        actorEmail: entry.actorEmail,
-        actorRole: entry.actorRole,
-        resourceType: entry.resourceType,
-        resourceId: entry.resourceId,
-        resourceName: entry.resourceName,
-        action: entry.action,
-        actionResult: entry.actionResult ?? 'SUCCESS',
-        actionReason: entry.actionReason,
-        beforeState,
-        afterState,
-        changedFields: entry.changedFields ?? [],
-        ipAddress: entry.ipAddress,
-        userAgent: entry.userAgent,
-        requestId: entry.requestId,
-        traceId: entry.traceId,
-        sessionId: entry.sessionId,
-        dataClassification: entry.dataClassification ?? config.defaultClassification,
-        retentionExpiresAt: entry.retentionExpiresAt,
-        requiredPermission: entry.requiredPermission,
-        permissionGranted: entry.permissionGranted ?? true,
-        permissionDeniedReason: entry.permissionDeniedReason,
-        metadata,
-      },
-    });
+    const auditLogEntry = await prisma.auditLogEntry
+      .create({
+        data: {
+          id: entry.id,
+          tenantId: entry.tenantId,
+          eventType: entry.eventType,
+          eventVersion: entry.eventVersion ?? 'v1',
+          eventId: entry.eventId || randomUUID(),
+          actorType: entry.actorType ?? 'USER',
+          actorId: entry.actorId,
+          actorEmail: entry.actorEmail,
+          actorRole: entry.actorRole,
+          resourceType: entry.resourceType,
+          resourceId: entry.resourceId,
+          resourceName: entry.resourceName,
+          action: entry.action,
+          actionResult: entry.actionResult ?? 'SUCCESS',
+          actionReason: entry.actionReason,
+          beforeState,
+          afterState,
+          changedFields: entry.changedFields ?? [],
+          ipAddress: entry.ipAddress,
+          userAgent: entry.userAgent,
+          requestId: entry.requestId,
+          traceId: entry.traceId,
+          sessionId: entry.sessionId,
+          dataClassification: entry.dataClassification ?? config.defaultClassification,
+          retentionExpiresAt: entry.retentionExpiresAt,
+          requiredPermission: entry.requiredPermission,
+          permissionGranted: entry.permissionGranted ?? true,
+          permissionDeniedReason: entry.permissionDeniedReason,
+          metadata,
+        },
+      })
+      .catch(acceptStoredId(entry.id));
 
     return auditLogEntry.id;
   } catch (error) {

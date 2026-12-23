@@ -60,8 +60,17 @@ import {
 } from '../../context';
 import { getLoginLimiter } from '../../security/login-limiter';
 import { getAuditLogger } from '../../security/audit-logger';
-import { reasonFromCause, ACTIVE_TENANT_HEADER } from '../../security/membership';
+import {
+  decodeSessionClaims,
+  reasonFromCause,
+  ACTIVE_TENANT_HEADER,
+} from '../../security/membership';
 import { pickTrustedForwardedIp } from '../../security/client-ip';
+import {
+  describeRecordError,
+  recordCompletedSignIn,
+  recordFailedSignIn,
+} from '../../security/sign-in-records';
 import { getMfaService } from '../../services/mfa.service';
 import { getSessionService } from '../../services/session.service';
 import {
@@ -307,6 +316,49 @@ async function resolveAuthenticatedAppUser(
   };
 }
 
+/**
+ * Store the application session and the audit records of a completed sign-in. Neither may stop
+ * the sign-in: the person already holds a valid session, so a failure is logged and it goes on.
+ */
+async function storeSignIn(
+  ctx: Pick<Context, 'prisma' | 'req'>,
+  appUser: AuthenticatedAppUser,
+  details: {
+    accessToken: string;
+    refreshToken: string;
+    rememberMe: boolean;
+    mfaUsed: boolean;
+  }
+): Promise<void> {
+  const headers = ctx.req?.headers;
+  const ipAddress =
+    pickTrustedForwardedIp(getHeaderFromContext(headers, 'x-forwarded-for')) ||
+    getHeaderFromContext(headers, 'x-real-ip');
+  const userAgent = getHeaderFromContext(headers, 'user-agent');
+
+  try {
+    const sessionService = getSessionService(ctx.prisma);
+    await sessionService.createSession({
+      userId: appUser.session.userId,
+      tenantId: appUser.session.tenantId,
+      deviceInfo: sessionService.parseDeviceInfo(userAgent),
+      ipAddress,
+      userAgent,
+      refreshToken: details.refreshToken,
+      rememberMe: details.rememberMe,
+    });
+  } catch (error) {
+    console.error(`[Auth] Application session not stored: ${describeRecordError(error)}`);
+  }
+
+  await recordCompletedSignIn(
+    ctx.prisma,
+    appUser.session,
+    decodeSessionClaims(details.accessToken),
+    details.mfaUsed
+  );
+}
+
 function buildAuthUserPayload(user: AuthenticatedAppUser) {
   return {
     id: user.session.userId,
@@ -355,17 +407,14 @@ export const authRouter = createTRPCRouter({
    */
   login: authProcedure.input(loginSchema).mutation(async ({ ctx, input }) => {
     const loginLimiter = getLoginLimiter();
-    const auditLogger = getAuditLogger(ctx.prisma);
     const mfaService = getMfaService(ctx.prisma);
-    const sessionService = getSessionService(ctx.prisma);
 
-    // Extract IP and user agent from context. Use the rightmost (trusted
+    // Extract the IP from context for the login limiter. Use the rightmost (trusted
     // edge-set) x-forwarded-for hop so a spoofed leftmost entry can't forge it.
     const headers = ctx.req?.headers;
     const ipAddress =
       pickTrustedForwardedIp(getHeaderFromContext(headers, 'x-forwarded-for')) ||
       getHeaderFromContext(headers, 'x-real-ip');
-    const userAgent = getHeaderFromContext(headers, 'user-agent');
 
     try {
       // Check rate limit
@@ -378,12 +427,10 @@ export const authRouter = createTRPCRouter({
         // Record failed attempt
         const attemptResult = loginLimiter.recordFailed(input.email, ipAddress);
 
-        // Log failed login
-        await auditLogger.logLoginFailure('system', {
+        // Log failed login. Not awaited: see recordFailedSignIn.
+        void recordFailedSignIn(ctx.prisma, {
           email: input.email,
-          ipAddress,
-          userAgent,
-          failureReason: error?.message || 'Invalid credentials',
+          reason: error?.message || 'Invalid credentials',
         });
 
         if (attemptResult.isLocked) {
@@ -430,21 +477,10 @@ export const authRouter = createTRPCRouter({
       if (mfaRequiredGlobally) {
         // Record success and create session so the user is authenticated
         loginLimiter.recordSuccess(input.email, ipAddress);
-        const deviceInfoEnroll = sessionService.parseDeviceInfo(userAgent);
-        await sessionService.createSession({
-          userId: appUser.session.userId,
-          tenantId: appUser.session.tenantId,
-          deviceInfo: deviceInfoEnroll,
-          ipAddress,
-          userAgent,
+        await storeSignIn(ctx, appUser, {
+          accessToken: session.access_token,
           refreshToken: session.refresh_token,
           rememberMe: input.rememberMe,
-        });
-        await auditLogger.logLoginSuccess(appUser.session.userId, {
-          userId: appUser.session.userId,
-          email: appUser.session.email,
-          ipAddress,
-          userAgent,
           mfaUsed: false,
         });
 
@@ -466,24 +502,11 @@ export const authRouter = createTRPCRouter({
       // Record successful login
       loginLimiter.recordSuccess(input.email, ipAddress);
 
-      // Create application session
-      const deviceInfo = sessionService.parseDeviceInfo(userAgent);
-      await sessionService.createSession({
-        userId: appUser.session.userId,
-        tenantId: appUser.session.tenantId,
-        deviceInfo,
-        ipAddress,
-        userAgent,
+      // Create application session and log successful login
+      await storeSignIn(ctx, appUser, {
+        accessToken: session.access_token,
         refreshToken: session.refresh_token,
         rememberMe: input.rememberMe,
-      });
-
-      // Log successful login
-      await auditLogger.logLoginSuccess(appUser.session.userId, {
-        userId: appUser.session.userId,
-        email: appUser.session.email,
-        ipAddress,
-        userAgent,
         mfaUsed: false,
       });
 
@@ -627,9 +650,6 @@ export const authRouter = createTRPCRouter({
    * Exchanges the authorization code for a session.
    */
   oauthCallback: publicProcedure.input(oauthCallbackSchema).mutation(async ({ ctx, input }) => {
-    const auditLogger = getAuditLogger(ctx.prisma);
-    const sessionService = getSessionService(ctx.prisma);
-
     // Check for OAuth errors
     if (input.error) {
       throw new TRPCError({
@@ -648,31 +668,13 @@ export const authRouter = createTRPCRouter({
       });
     }
 
-    const oauthHeaders = ctx.req?.headers;
-    const ipAddress =
-      pickTrustedForwardedIp(getHeaderFromContext(oauthHeaders, 'x-forwarded-for')) ||
-      getHeaderFromContext(oauthHeaders, 'x-real-ip');
-    const userAgent = getHeaderFromContext(oauthHeaders, 'user-agent');
     const appUser = await resolveAuthenticatedAppUser(ctx.prisma, user);
 
-    // Create application session
-    const deviceInfo = sessionService.parseDeviceInfo(userAgent);
-    await sessionService.createSession({
-      userId: appUser.session.userId,
-      tenantId: appUser.session.tenantId,
-      deviceInfo,
-      ipAddress,
-      userAgent,
+    // Create application session and log successful login
+    await storeSignIn(ctx, appUser, {
+      accessToken: session.access_token,
       refreshToken: session.refresh_token,
       rememberMe: true, // OAuth sessions default to remember
-    });
-
-    // Log successful login
-    await auditLogger.logLoginSuccess(appUser.session.userId, {
-      userId: appUser.session.userId,
-      email: appUser.session.email,
-      ipAddress,
-      userAgent,
       mfaUsed: false,
     });
 
@@ -694,14 +696,6 @@ export const authRouter = createTRPCRouter({
    */
   verifyMfa: publicProcedure.input(mfaVerifySchema).mutation(async ({ ctx, input }) => {
     const mfaService = getMfaService(ctx.prisma);
-    const sessionService = getSessionService(ctx.prisma);
-    const auditLogger = getAuditLogger(ctx.prisma);
-
-    const mfaHeaders = ctx.req?.headers;
-    const ipAddress =
-      pickTrustedForwardedIp(getHeaderFromContext(mfaHeaders, 'x-forwarded-for')) ||
-      getHeaderFromContext(mfaHeaders, 'x-real-ip');
-    const userAgent = getHeaderFromContext(mfaHeaders, 'user-agent');
 
     // Get challenge info
     const challengeInfo = mfaService.getChallengeInfo(input.challengeId);
@@ -734,24 +728,11 @@ export const authRouter = createTRPCRouter({
     }
     const appUser = await resolveAuthenticatedAppUser(ctx.prisma, session.user);
 
-    // Create application session
-    const deviceInfo = sessionService.parseDeviceInfo(userAgent);
-    await sessionService.createSession({
-      userId: appUser.session.userId,
-      tenantId: appUser.session.tenantId,
-      deviceInfo,
-      ipAddress,
-      userAgent,
+    // Create application session and log successful MFA login
+    await storeSignIn(ctx, appUser, {
+      accessToken: session.access_token,
       refreshToken: session.refresh_token,
       rememberMe: true,
-    });
-
-    // Log successful MFA login
-    await auditLogger.logLoginSuccess(appUser.session.userId, {
-      userId: appUser.session.userId,
-      email: appUser.session.email,
-      ipAddress,
-      userAgent,
       mfaUsed: true,
     });
 
