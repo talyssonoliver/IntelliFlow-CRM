@@ -47,7 +47,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { createTRPCRouter, publicProcedure } from '../../trpc';
+import { createTRPCRouter, serviceProcedure } from '../../trpc';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
 import type { Context } from '../../context';
 import { createTenantScopedPrisma, serviceTenantContext } from '../../security/tenant-context';
@@ -509,8 +509,7 @@ type InboundContext = Context & {
  * model query of the call then carries the tenant filter and sets the RLS tenant, as a user's
  * request does (#1302); the raw SQL below still filters by tenantId itself.
  */
-const inboundProcedure = publicProcedure.use(({ ctx, next }) => {
-  assertAuthorised(ctx);
+const inboundProcedure = serviceProcedure(assertAuthorised).use(({ ctx, next }) => {
   const inbound = getInboundBinding();
   const prismaWithTenant = createTenantScopedPrisma(
     ctx.prisma,

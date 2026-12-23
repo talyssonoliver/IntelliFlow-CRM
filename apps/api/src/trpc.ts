@@ -22,6 +22,7 @@ import {
   retryAfterFromCause,
 } from './middleware/rate-limit';
 import { createTenantScopedPrisma } from './security/tenant-context';
+import { runAsSystem, runInRequestScope } from './security/request-scope';
 import { runWithLogContext } from '@intelliflow/observability';
 import {
   authenticatePartner,
@@ -98,8 +99,8 @@ export const createTRPCRouter = t.router;
  * publicProcedure.query(() => ({ status: 'ok' }))
  */
 // Public rate limit — anonymous PUBLIC tier (100/min per client IP). Distributed
-// via Redis when a managed rediss:// URL is configured (prod); pass-through in
-// dev/test so the suite is unaffected. Issue #316 (caveat 3a).
+// via Redis when a managed rediss:// URL is configured, else in memory in production, where
+// each API process counts on its own; pass-through in dev/test so the suite is unaffected. Issue #316 (caveat 3a).
 const _publicRateLimitFn = createDistributedRateLimitMiddleware(RATE_LIMIT_TIERS.PUBLIC, {
   fallback: 'pass-through',
 });
@@ -107,7 +108,41 @@ const publicRateLimitMiddleware = t.middleware(async (opts) => {
   return _publicRateLimitFn({ ctx: opts.ctx, next: opts.next });
 });
 
-export const publicProcedure = t.procedure.use(tracingMiddleware).use(publicRateLimitMiddleware);
+/** No session on purpose: the procedure finds and passes the tenant itself. */
+const systemScope = (reason: string) =>
+  t.middleware(({ next }) => runAsSystem(reason, () => next()));
+
+export const publicProcedure = t.procedure
+  .use(tracingMiddleware)
+  .use(publicRateLimitMiddleware)
+  .use(systemScope('public procedure'));
+
+const _serviceRateLimitFn = createDistributedRateLimitMiddleware(RATE_LIMIT_TIERS.SERVICE, {
+  fallback: 'pass-through',
+});
+
+/**
+ * Procedure for our own services, which prove themselves with a shared secret instead of a
+ * session. `authorise` throws when the secret is wrong. A call that passes counts towards the
+ * service limit; one that fails counts towards the public limit, like any anonymous call.
+ */
+export const serviceProcedure = (authorise: (ctx: Context) => void) =>
+  t.procedure
+    .use(tracingMiddleware)
+    .use(async ({ ctx, next }) => {
+      try {
+        authorise(ctx);
+      } catch (error) {
+        return _publicRateLimitFn({
+          ctx,
+          next: () => {
+            throw error;
+          },
+        });
+      }
+      return _serviceRateLimitFn({ ctx, next });
+    })
+    .use(systemScope('service procedure'));
 
 /**
  * Middleware that binds correlationId / tenantId / userId into pino's
@@ -158,12 +193,11 @@ const isAuthed = t.middleware(({ ctx, path, next }) => {
   // session, and (profile and billing only) to a member acting outside their home tenant.
   const refusal = homeOnlyViolation(path, ctx.user);
   if (refusal) throw membershipError('FORBIDDEN', 'HOME_ONLY', refusal);
-  return next({
-    ctx: {
-      ...ctx,
-      user: ctx.user, // user is now guaranteed to be defined
-    },
-  });
+  const user = ctx.user; // user is now guaranteed to be defined
+  const proceed = () => next({ ctx: { ...ctx, user } });
+  // The container's services act for this tenant only (security/request-scope.ts). A session
+  // without a tenant gets no scope, so those services refuse it.
+  return user.tenantId ? runInRequestScope(user.tenantId, proceed) : proceed();
 });
 
 /**
@@ -342,7 +376,9 @@ const isPlatformAdminMiddleware = t.middleware(({ ctx, next }) => {
 });
 
 /** Platform-operator procedure: authenticated + verified email on PLATFORM_ADMIN_EMAILS. */
-export const platformAdminProcedure = protectedProcedure.use(isPlatformAdminMiddleware);
+export const platformAdminProcedure = protectedProcedure
+  .use(isPlatformAdminMiddleware)
+  .use(systemScope('platform operator')); // acts on any tenant, after the operator check
 
 /**
  * Partner procedure (ADR-070): authenticated by `Authorization: Bearer pk_<...>`
@@ -354,7 +390,10 @@ const partnerAuthMiddleware = t.middleware(async ({ ctx, next }) => {
   return next({ ctx: { ...ctx, partner } });
 });
 
-export const partnerProcedure = t.procedure.use(tracingMiddleware).use(partnerAuthMiddleware);
+export const partnerProcedure = t.procedure
+  .use(tracingMiddleware)
+  .use(partnerAuthMiddleware)
+  .use(systemScope('partner API'));
 
 /** Require a scope on `ctx.partner`; FORBIDDEN otherwise. Use after `partnerProcedure`. */
 export function requirePartnerScope(scope: PartnerScope) {
@@ -608,7 +647,10 @@ const authRateLimitMiddleware = t.middleware(async (opts) => {
   return _authRateLimitFn({ ctx: opts.ctx, next: opts.next });
 });
 
-export const authProcedure = t.procedure.use(tracingMiddleware).use(authRateLimitMiddleware);
+export const authProcedure = t.procedure
+  .use(tracingMiddleware)
+  .use(authRateLimitMiddleware)
+  .use(systemScope('sign-in procedure'));
 
 /**
  * Re-export router for backward compatibility

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import * as check from '../check-unscoped-prisma.mjs';
 
-const { evaluate, findUses, isScannedFile, run } = check as {
+const { evaluate, findScopeProblems, findUses, isScannedFile, run } = check as {
+  findScopeProblems: (rel: string, src: string) => string[];
   evaluate: (
     uses: Record<string, { line: number; kind: string }[]>,
     allowlist: Record<string, { max: number; reason: string }>
@@ -17,6 +18,40 @@ describe('isScannedFile', () => {
     expect(isScannedFile('apps/api/src/modules/user/user-membership.procedures.ts')).toBe(true);
     expect(isScannedFile('apps/api/src/modules/lead/__tests__/lead.router.test.ts')).toBe(false);
     expect(isScannedFile('apps/api/src/modules/lead/lead.service.ts')).toBe(false);
+  });
+});
+
+describe('findScopeProblems', () => {
+  const service = 'apps/api/src/services/ThingService.ts';
+
+  it('reports a service or repository that imports the shared client', () => {
+    for (const src of [
+      "import { prisma } from '@intelliflow/db';",
+      "import { Prisma, prisma as db } from '@intelliflow/db';",
+      "const { prisma } = await import('@intelliflow/db');",
+    ]) {
+      expect(findScopeProblems(service, src)).toHaveLength(1);
+      expect(findScopeProblems('packages/adapters/src/repositories/X.ts', src)).toHaveLength(1);
+    }
+  });
+
+  it('accepts types, the Prisma namespace and tests', () => {
+    expect(findScopeProblems(service, "import { Prisma } from '@intelliflow/db';")).toEqual([]);
+    expect(
+      findScopeProblems(service, "import type { PrismaClient } from '@intelliflow/db';")
+    ).toEqual([]);
+    expect(
+      findScopeProblems(
+        'apps/api/src/services/__tests__/X.test.ts',
+        "import { prisma } from '@intelliflow/db';"
+      )
+    ).toEqual([]);
+  });
+
+  it('allows runAsSystem only at the entry points', () => {
+    const src = "await runAsSystem('timer', () => sweep());";
+    expect(findScopeProblems('apps/api/src/modules/lead/lead.router.ts', src)).toHaveLength(1);
+    expect(findScopeProblems('apps/api/src/background-jobs.ts', src)).toEqual([]);
   });
 });
 

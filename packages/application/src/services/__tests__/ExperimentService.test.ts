@@ -648,6 +648,19 @@ describe('ExperimentService', () => {
   // =========================================================================
 
   describe('getVariant', () => {
+    beforeEach(() => {
+      experimentRepo.findById.mockResolvedValue(makeExperiment());
+    });
+
+    it('should throw when the experiment is not found', async () => {
+      experimentRepo.findById.mockResolvedValue(null);
+
+      await expect(service.getVariant('missing', 'lead-1')).rejects.toThrow(
+        'Experiment missing not found'
+      );
+      expect(assignmentRepo.findByExperimentAndLead).not.toHaveBeenCalled();
+    });
+
     it('should return variant for assigned lead', async () => {
       assignmentRepo.findByExperimentAndLead.mockResolvedValue(
         makeAssignment({ variant: 'treatment' })
@@ -672,6 +685,19 @@ describe('ExperimentService', () => {
   // =========================================================================
 
   describe('recordScore', () => {
+    beforeEach(() => {
+      experimentRepo.findById.mockResolvedValue(makeExperiment());
+    });
+
+    it('should throw when the experiment is not found', async () => {
+      experimentRepo.findById.mockResolvedValue(null);
+
+      await expect(
+        service.recordScore({ experimentId: 'missing', leadId: 'lead-1', score: 85 })
+      ).rejects.toThrow('Experiment missing not found');
+      expect(assignmentRepo.updateScore).not.toHaveBeenCalled();
+    });
+
     it('should record score for existing assignment', async () => {
       const assignment = makeAssignment();
       assignmentRepo.findByExperimentAndLead.mockResolvedValue(assignment);
@@ -706,6 +732,19 @@ describe('ExperimentService', () => {
   // =========================================================================
 
   describe('recordConversion', () => {
+    beforeEach(() => {
+      experimentRepo.findById.mockResolvedValue(makeExperiment());
+    });
+
+    it('should throw when the experiment is not found', async () => {
+      experimentRepo.findById.mockResolvedValue(null);
+
+      await expect(
+        service.recordConversion({ experimentId: 'missing', leadId: 'lead-1' })
+      ).rejects.toThrow('Experiment missing not found');
+      expect(assignmentRepo.updateConversion).not.toHaveBeenCalled();
+    });
+
     it('should record conversion for existing assignment', async () => {
       const assignment = makeAssignment();
       assignmentRepo.findByExperimentAndLead.mockResolvedValue(assignment);
@@ -1048,6 +1087,17 @@ describe('ExperimentService', () => {
   // =========================================================================
 
   describe('getResults', () => {
+    beforeEach(() => {
+      experimentRepo.findById.mockResolvedValue(makeExperiment());
+    });
+
+    it('should throw when the experiment is not found', async () => {
+      experimentRepo.findById.mockResolvedValue(null);
+
+      await expect(service.getResults('missing')).rejects.toThrow('Experiment missing not found');
+      expect(resultRepo.findByExperimentId).not.toHaveBeenCalled();
+    });
+
     it('should return formatted results', async () => {
       resultRepo.findByExperimentId.mockResolvedValue(makeResultRecord());
 

@@ -18,6 +18,11 @@
  * A file whose uses exceed its maximum, or that is not listed, fails the check. Lower a
  * maximum when uses go away; the check reports entries that allow more than they need.
  *
+ * Services and repositories are checked too. The container hands them a client that follows the
+ * request (apps/api/src/security/request-scope.ts), so they must not import the shared `prisma`
+ * client themselves, and `runAsSystem`, which lifts the tenant filter, may be called only from the
+ * entry points in SYSTEM_ENTRY_POINTS.
+ *
  * Usage: node tools/scripts/check-unscoped-prisma.mjs [--list]
  */
 
@@ -28,6 +33,48 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SCAN_ROOT = 'apps/api/src';
 export const ALLOWLIST_PATH = 'tools/scripts/unscoped-prisma-allowlist.json';
+
+/** Code that must work on the client it is given. */
+export const INJECTED_CLIENT_ROOTS = [
+  'packages/adapters/src',
+  'packages/application/src',
+  'apps/api/src/services',
+];
+
+/** Entry points without a session: timers, webhooks and the public procedures. */
+export const SYSTEM_ENTRY_POINTS = [
+  'apps/api/src/security/request-scope.ts',
+  'apps/api/src/trpc.ts',
+  'apps/api/src/background-jobs.ts',
+  'apps/api/src/http-server.ts',
+];
+
+function isTestFile(p) {
+  return /(^|\/)(__tests__|test)\//.test(p) || /\.(test|spec|bench)\.ts$/.test(p);
+}
+
+/** True when `src` imports the shared client (a value import of `prisma`) from the db package. */
+export function importsSharedClient(src) {
+  const code = stripComments(src).replace(/\s+/g, ' ');
+  const statics = code.matchAll(/import ?\{([^{}]*)\} ?from ?['"]@intelliflow\/db['"]/g);
+  const dynamics = code.matchAll(/\{([^{}]*)\} ?= ?await import\( ?['"]@intelliflow\/db['"]/g);
+  return [...statics, ...dynamics].some((m) =>
+    m[1].split(',').some((name) => /^\s*prisma\s*(?:$|as\b|:)/.test(name))
+  );
+}
+
+/** Problems in one service, repository or other API file; empty when there are none. */
+export function findScopeProblems(rel, src) {
+  if (isTestFile(rel) || !rel.endsWith('.ts')) return [];
+  const problems = [];
+  if (INJECTED_CLIENT_ROOTS.some((r) => rel.startsWith(`${r}/`)) && importsSharedClient(src)) {
+    problems.push(`${rel}: imports the shared prisma client; use the client it is given`);
+  }
+  if (!SYSTEM_ENTRY_POINTS.includes(rel) && /\brunAsSystem\s*[(<]/.test(stripComments(src))) {
+    problems.push(`${rel}: calls runAsSystem outside SYSTEM_ENTRY_POINTS`);
+  }
+  return problems;
+}
 
 /** Router and procedure files; tests are excluded. */
 export function isScannedFile(rel) {
@@ -107,6 +154,18 @@ export function scan(root = repoRoot) {
   return usesByFile;
 }
 
+export function scanScope(root = repoRoot) {
+  const roots = [...INJECTED_CLIENT_ROOTS.filter((r) => !r.startsWith(`${SCAN_ROOT}/`)), SCAN_ROOT];
+  return roots.flatMap((dir) =>
+    walk(path.join(root, dir)).flatMap((full) =>
+      findScopeProblems(
+        path.relative(root, full).replaceAll('\\', '/'),
+        fs.readFileSync(full, 'utf8')
+      )
+    )
+  );
+}
+
 export function run(argv, { root = repoRoot, log = console.log, error = console.error } = {}) {
   const allowlist = JSON.parse(fs.readFileSync(path.join(root, ALLOWLIST_PATH), 'utf8')).files;
   const usesByFile = scan(root);
@@ -124,7 +183,10 @@ export function run(argv, { root = repoRoot, log = console.log, error = console.
   for (const s of slack) {
     log(`unscoped-prisma: ${s.file} allows ${s.max} direct uses but has ${s.direct}; lower it.`);
   }
+  const scopeProblems = scanScope(root);
+  for (const problem of scopeProblems) error(`unscoped-prisma: ${problem}`);
   if (failures.length === 0) {
+    if (scopeProblems.length > 0) return 1;
     log('unscoped-prisma: every unscoped ctx.prisma use in routers is accounted for');
     return 0;
   }

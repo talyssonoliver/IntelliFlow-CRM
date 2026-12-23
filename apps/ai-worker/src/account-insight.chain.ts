@@ -75,6 +75,13 @@ export async function generateAccountInsight(
 ): Promise<GenerateAccountInsightResult> {
   const { accountId, tenantId, context } = input;
 
+  // The job names both ids; look the account up by both.
+  const account = await prisma.account.findFirst({
+    where: { id: accountId, tenantId },
+    select: { id: true },
+  });
+  if (!account) return { success: false, reason: 'account-not-found' };
+
   let parsed: z.infer<typeof InsightLLMSchema> | null = null;
   let source: 'llm' | 'fallback' = 'llm';
 

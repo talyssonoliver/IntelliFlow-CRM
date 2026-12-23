@@ -36,6 +36,11 @@ const mockPrismaInstance = {
   tenant: { findUnique: vi.fn() },
 };
 
+// These tests check the wiring; the scope itself has its own tests.
+vi.mock('../security/request-scope', () => ({
+  createRequestScopedPrisma: (client: unknown) => client,
+}));
+
 vi.mock('@intelliflow/db', () => {
   return {
     PrismaClient: class MockPrismaClient {

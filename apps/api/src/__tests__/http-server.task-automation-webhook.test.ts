@@ -23,6 +23,7 @@ vi.mock('../modules/task/automation/task-automation-runtime', () => ({
 }));
 
 import { createApiServer } from '../http-server';
+import { getRequestScope } from '../security/request-scope';
 import { createTRPCRouter, publicProcedure } from '../trpc';
 
 let server: Server;
@@ -93,6 +94,22 @@ describe('task-automation webhook route (PG-208)', () => {
       await expect(res.json()).resolves.toEqual({ accepted: true, duplicate: false });
     }
     expect(store.runs).toHaveLength(2);
+  });
+
+  it('handles the call as system work', async () => {
+    let scope: unknown;
+    holder.deps.now = () => {
+      scope = getRequestScope();
+      return new Date();
+    };
+    const raw = JSON.stringify({ orderId: 'A-1' });
+    const res = await fetch(`${baseUrl}/api/webhooks/task-automation/${token}`, {
+      method: 'POST',
+      headers: headersFor(raw),
+      body: raw,
+    });
+    expect(res.status).toBe(202);
+    expect(scope).toEqual({ kind: 'system', reason: 'task automation webhook' });
   });
 
   it('answers GET with 405 and Allow: POST', async () => {
