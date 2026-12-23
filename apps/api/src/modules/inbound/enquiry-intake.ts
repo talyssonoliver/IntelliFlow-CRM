@@ -85,8 +85,6 @@ export function receivedAtOf(
   return parsed;
 }
 
-const isDuplicate = (err: unknown): boolean => (err as { code?: string } | null)?.code === 'P2002';
-
 /** Name and code only: a database error message can repeat the values of the row. */
 const reason = (err: unknown): string => {
   const code = (err as { code?: unknown } | null)?.code;
@@ -148,12 +146,19 @@ export const replyTaskId = (tenantId: string, submissionId: string): string =>
 export const rebookTaskId = (tenantId: string, submissionId: string): string =>
   stableUuid(`rebook:${inboxEventId(tenantId, submissionId)}`);
 
+/** The ids of a booking's meeting, call task and history entry: the same for every send of it. */
+export const bookingIds = (tenantId: string, submissionId: string) => {
+  const id = (what: string) =>
+    stableUuid(`booking-${what}:${inboxEventId(tenantId, submissionId)}`);
+  return { meeting: id('meeting'), callTask: id('task'), history: id('history') };
+};
+
 /**
  * Create the reply task due 2 h after the enquiry FIRST arrived, once: the stored event
  * holds that time, a retry may only know its own. The task comes
  * first and the event is closed after it, so a crash in between leaves the event
- * PROCESSING for the next retry. The derived task id makes the primary key refuse
- * a second task from a concurrent or repeated run.
+ * PROCESSING for the next retry. The derived task id keeps it to one task, and a
+ * concurrent or repeated run skips it instead of raising a duplicate.
  */
 export async function startReplyTimer(
   prisma: IntakePrisma,
@@ -173,7 +178,8 @@ export async function startReplyTimer(
     if (!event) return;
     const arrivedAt = event.occurredAt;
     try {
-      await prisma.task.create({
+      await prisma.task.createMany({
+        skipDuplicates: true,
         data: {
           id: replyTaskId(tenantId, submissionId),
           title: 'Reply to website enquiry',
@@ -185,16 +191,13 @@ export async function startReplyTimer(
           ownerId,
           leadId,
         },
-        select: { id: true },
       });
     } catch (err) {
-      if (!isDuplicate(err)) {
-        await prisma.domainEvent.updateMany({
-          where: waiting,
-          data: { lastError: `${REPLY_TASK_FAILED}: ${reason(err)}`.slice(0, 500) },
-        });
-        throw err;
-      }
+      await prisma.domainEvent.updateMany({
+        where: waiting,
+        data: { lastError: `${REPLY_TASK_FAILED}: ${reason(err)}`.slice(0, 500) },
+      });
+      throw err;
     }
     await prisma.domainEvent.updateMany({
       where: waiting,

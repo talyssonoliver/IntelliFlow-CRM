@@ -26,6 +26,7 @@ vi.mock('../agent/approval-sweep-scheduler', () => ({
 vi.mock('../container', () => ({ container: {}, containerReady: Promise.resolve() }));
 
 import { createApiServer, startApiServer } from '../http-server';
+import { getRequestScope } from '../security/request-scope';
 
 async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -58,8 +59,13 @@ describe('task automation runner wiring', () => {
     expect(automation.createTaskAutomationRuntime).toHaveBeenCalledTimes(1);
     const options = automation.startTaskAutomationRunner.mock.calls[0]![0];
     expect(options.intervalMs).toBe(15_000);
+    let scope: unknown;
+    automation.tick.mockImplementation(async () => {
+      scope = getRequestScope();
+    });
     await options.run();
     expect(automation.tick).toHaveBeenCalled();
+    expect(scope).toEqual({ kind: 'system', reason: 'task automation runner' });
   });
 
   it('builds nothing (no event intake) when the interval is 0', async () => {
