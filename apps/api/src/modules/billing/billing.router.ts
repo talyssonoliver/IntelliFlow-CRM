@@ -23,6 +23,7 @@ import {
   verifiedTenantProcedure,
   platformAdminProcedure,
 } from '../../trpc';
+import { createTenantScopedPrisma, serviceTenantContext } from '../../security/tenant-context';
 import {
   listInvoicesInputSchema,
   getInvoiceInputSchema,
@@ -1782,12 +1783,15 @@ export const billingRouter = createTRPCRouter({
    * Lets a workspace buy again after Stripe failed on its payment, without waiting for the day the
    * checkout is held. For platform operators, after checking Stripe:
    * docs/operations/runbooks/held-checkout.md.
+   *
+   * The checkout is another workspace's, so `ctx.prismaWithTenant` (the operator's own) would not
+   * find it. The client is scoped to the workspace that is named: nothing else can be changed.
    */
   releaseHeldCheckout: platformAdminProcedure
     .input(z.object({ tenantId: z.string().min(1), attemptId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
       const { released, stripeCustomerId, subscription } = await releaseHeldAttempt(
-        ctx.prisma,
+        createTenantScopedPrisma(ctx.prisma, serviceTenantContext(input.tenantId)),
         await getStripeAdapter(),
         input
       );
