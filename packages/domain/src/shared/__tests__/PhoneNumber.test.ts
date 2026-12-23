@@ -31,9 +31,66 @@ describe('PhoneNumber', () => {
       ['+353 1 234 5678', '+35312345678'],
       ['1 (415) 555-2671', '+14155552671'],
       ['+1 (415) 555-2671', '+14155552671'],
+      ['020.7946.0000', '+442079460000'],
+      ['(+44) 20 7946 0000', '+442079460000'],
+      ['(+44) (0)20 7946 0000', '+442079460000'],
+      ['+39 (0)6 1234 5678', '+390612345678'],
+      ['0039 (0)6 1234 5678', '+390612345678'],
+      ['+378 (0)549 123456', '+3780549123456'],
+      ['01632 96000', '+44163296000'],
     ])('reads %s as %s', (typed, expected) => {
       expect(PhoneNumber.create(typed).value.value).toBe(expected);
     });
+
+    it.each([
+      ['non-breaking space', '\u00A0'],
+      ['narrow non-breaking space', '\u202F'],
+      ['tab', '\t'],
+    ])('reads a %s between the digits as a space', (_name, space) => {
+      expect(PhoneNumber.create(`+44${space}20${space}7946${space}0000`).value.value).toBe(
+        '+442079460000'
+      );
+    });
+
+    it.each([
+      ['+44 07700 900000', '+44 7700 900000'],
+      ['0044 (07700) 900000', '0044 (7700) 900000'],
+      ['+4407700900000', '+447700900000'],
+      ['+353 01 234 5678', '+353 1 234 5678'],
+    ])('tells who typed %s to leave out the 0', (typed, better) => {
+      const result = PhoneNumber.create(typed);
+
+      expect(result.isFailure).toBe(true);
+      expect(result.error.message).toBe(
+        `Invalid phone number: ${typed}. Leave out the 0 after the country code: ${better}.`
+      );
+      expect(PhoneNumber.create(better).isSuccess).toBe(true);
+    });
+
+    it.each(['0151 1234 5678', '(011) 91234-5678', '07700', '0'])(
+      'does not save %s as a UK number: it has the wrong length for one',
+      (typed) => {
+        const result = PhoneNumber.create(typed);
+
+        expect(result.isFailure).toBe(true);
+        expect(result.error.message).toBe(
+          `Invalid phone number: ${typed}. A UK number has 10 or 11 digits, counting the 0. For another country, start with its code, such as +49.`
+        );
+      }
+    );
+
+    it('says how long a number after +44 is', () => {
+      expect(PhoneNumber.create('+44 7700 9000').error.message).toBe(
+        'Invalid phone number: +44 7700 9000. A UK number has 9 or 10 digits after +44.'
+      );
+    });
+
+    it.each(['11 91234 5678', '1 091 234 5678'])(
+      'does not read %s as a US number: no area code there starts with 0 or 1',
+      (typed) => {
+        expect(PhoneNumber.create(typed).isFailure).toBe(true);
+      }
+    );
 
     it.each(['4155552671', '(415) 555-2671', '7700900000', '2079460000', '447700900000'])(
       'refuses %s: neither a 0 nor a country code says which country it is in',

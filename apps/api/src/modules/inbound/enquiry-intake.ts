@@ -146,6 +146,10 @@ export const replyTaskId = (tenantId: string, submissionId: string): string =>
 export const rebookTaskId = (tenantId: string, submissionId: string): string =>
   stableUuid(`rebook:${inboxEventId(tenantId, submissionId)}`);
 
+/** The id of the note about an unread phone: the same for every retry, so there is one note. */
+export const phoneNoteId = (tenantId: string, sourceId: string): string =>
+  stableUuid(`phone-note:${inboxEventId(tenantId, sourceId)}`);
+
 /** The ids of a booking's meeting, call task and history entry: the same for every send of it. */
 export const bookingIds = (tenantId: string, submissionId: string) => {
   const id = (what: string) =>

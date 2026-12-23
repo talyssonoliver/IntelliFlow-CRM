@@ -16,6 +16,7 @@ import {
   type SelectOption,
 } from '@/lib/leads/lead-form-utils';
 import { emailSchema, updateLeadSchema } from '@intelliflow/validators';
+import { phoneProblem } from '@/lib/shared/phone-number';
 import { useTenantCurrency } from '@/lib/format/useTenantCurrency';
 import { currencySymbol } from '@/lib/format/money';
 
@@ -94,6 +95,8 @@ function validateCreateBasic(
   if (!values.email.trim()) errs.email = 'Email is required';
   else if (!emailSchema.safeParse(values.email).success)
     errs.email = 'Please enter a valid email address';
+  const phone = phoneProblem(values.phone);
+  if (phone) errs.phone = phone;
   if (values.source === 'other' && !values.sourceOther.trim())
     errs.sourceOther = 'Please specify where the lead came from';
 }

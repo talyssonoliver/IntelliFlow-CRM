@@ -438,6 +438,16 @@ describe('validateLeadFormValues', () => {
   // Create mode — required fields
   // -------------------------------------------------------------------------
 
+  it('checks the phone with the shared rule in create mode', () => {
+    const named = { ...blank(), firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com' };
+
+    expect(validateLeadFormValues({ ...named, phone: '7700900000' }, 'create').phone).toContain(
+      'Start it with 0 for a UK number'
+    );
+    expect(validateLeadFormValues({ ...named, phone: '020.7946.0000' }, 'create')).toEqual({});
+    expect(validateLeadFormValues(named, 'create')).toEqual({});
+  });
+
   it('errors on missing firstName in create mode', () => {
     const errs = validateLeadFormValues(
       { ...blank(), lastName: 'Doe', email: 'a@b.com' },

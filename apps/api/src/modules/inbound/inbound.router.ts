@@ -62,7 +62,7 @@ import {
   stampLead,
 } from './enquiry-intake';
 import { normaliseActor } from './enquiry-actor';
-import { noteUnreadPhone, readEnquiryPhone } from './enquiry-phone';
+import { noteUnreadPhone, noteUnreadPhoneOnRetry, readEnquiryPhone } from './enquiry-phone';
 import { applyLastContact, isCoaReplyStage } from './pipeline-last-contact';
 import { enqueueLeadAiById } from '../lead/lead-scoring-enqueue';
 import { restrictionReader } from '../privacy/restriction-reader';
@@ -612,6 +612,8 @@ async function upsertLeadByEmail(
     location?: string;
     website?: string;
     tags: string[];
+    /** The booking or pipeline lead this call is about, and the tag that marks a lead it made. */
+    origin: { id: string; tag: string };
     ownerId: string;
     tenantId: string;
     /** Source stamped on a NEWLY created lead. Defaults to 'WEBSITE'. */
@@ -628,9 +630,17 @@ async function upsertLeadByEmail(
   // Fast path: lead already exists?
   const existing = await ctx.prismaWithTenant.lead.findFirst({
     where: { tenantId: input.tenantId, email },
-    select: { id: true, company: true },
+    select: { id: true, company: true, phone: true, tags: true },
   });
+  const phoneSource = { tenantId: input.tenantId, sourceId: input.origin.id };
   if (existing) {
+    if (Array.isArray(existing.tags) && existing.tags.includes(input.origin.tag)) {
+      await noteUnreadPhoneOnRetry(
+        ctx.prismaWithTenant,
+        { ...phoneSource, leadId: existing.id, savedPhone: existing.phone },
+        input.phone
+      );
+    }
     return { leadId: existing.id, leadCreated: false, existingCompany: existing.company };
   }
 
@@ -677,7 +687,7 @@ async function upsertLeadByEmail(
   }
 
   const leadId = result.value.id.value;
-  await noteUnreadPhone(ctx.prismaWithTenant, { leadId, tenantId: input.tenantId }, unread);
+  await noteUnreadPhone(ctx.prismaWithTenant, { ...phoneSource, leadId }, unread);
   return { leadId, leadCreated: true };
 }
 
@@ -1500,9 +1510,19 @@ export const inboundRouter = createTRPCRouter({
             email: input.email,
             tags: { has: submissionTag },
           },
-          select: { id: true },
+          select: { id: true, phone: true },
         });
         if (existing) {
+          await noteUnreadPhoneOnRetry(
+            ctx.prismaWithTenant,
+            {
+              leadId: existing.id,
+              tenantId,
+              sourceId: input.submissionId,
+              savedPhone: existing.phone,
+            },
+            input.phone
+          );
           // Same submission again: fills a lead stored before the columns, never moves a value.
           await stampLead(ctx.prismaWithTenant, existing.id, tenantId, enquiry, {
             existingLead: true,
@@ -1568,7 +1588,7 @@ export const inboundRouter = createTRPCRouter({
       await stampLead(ctx.prismaWithTenant, result.value.id.value, tenantId, enquiry);
       await noteUnreadPhone(
         ctx.prismaWithTenant,
-        { leadId: result.value.id.value, tenantId },
+        { leadId: result.value.id.value, tenantId, sourceId: input.submissionId },
         unread
       );
       await startTimer(result.value.id.value);
@@ -1641,6 +1661,7 @@ export const inboundRouter = createTRPCRouter({
         location: input.location,
         website: input.website,
         tags,
+        origin: { id: input.submissionId, tag: bookingTag },
         ownerId,
         tenantId,
       });
@@ -1922,7 +1943,8 @@ export const inboundRouter = createTRPCRouter({
       if (input.dryRun === true) return previewPipelineSync(ctx, input, tenantId);
       const leadService = getLeadService(ctx);
 
-      const coaTags = [COA_PIPELINE_TAG, `${COA_LEAD_TAG_PREFIX}${input.coaLeadId}`];
+      const coaLeadTag = `${COA_LEAD_TAG_PREFIX}${input.coaLeadId}`;
+      const coaTags = [COA_PIPELINE_TAG, coaLeadTag];
 
       // --- Step 1: upsert by (tenant, email) ---------------------------------
       const { leadId, leadCreated, existingCompany } = await upsertLeadByEmail(ctx, {
@@ -1934,6 +1956,7 @@ export const inboundRouter = createTRPCRouter({
         location: input.location,
         website: input.website,
         tags: coaTags,
+        origin: { id: input.coaLeadId, tag: coaLeadTag },
         ownerId,
         tenantId,
         source: 'EMAIL',

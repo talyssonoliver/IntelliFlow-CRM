@@ -42,7 +42,6 @@ import {
   BOOKING_CONSENT_VERSION,
   BOOKING_HORIZON_DAYS,
   CAP_COUNTED_STATUSES,
-  PhoneNumber,
   listOpenSlots,
   localDayBoundsUtc,
   splitBookerName,
@@ -83,6 +82,7 @@ import {
 import { sendBookingEmails } from './booking-email';
 import { recurringBusyIntervals, type RecurringBusyRow } from './recurring-busy';
 import { requiredProdEnv } from '@intelliflow/validators/required-url';
+import { noteUnreadPhone, readEnquiryPhone } from '../inbound/enquiry-phone';
 import { enqueueLeadAi } from '../lead/lead-scoring-enqueue';
 import { restrictionReader } from '../privacy/restriction-reader';
 import { onAppointmentCreated } from '../legal/appointment-side-effects';
@@ -421,10 +421,7 @@ async function createBookingLead(
       return outcomeFor(match);
     }
     const { firstName, lastName } = splitBookerName(booker.name);
-    const phone =
-      booker.answers.phone && PhoneNumber.create(booker.answers.phone).isSuccess
-        ? booker.answers.phone
-        : undefined;
+    const { phone, unread } = readEnquiryPhone(booker.answers.phone);
     const result = await leadService.createLeadInTransaction(
       {
         email: booker.email,
@@ -439,10 +436,12 @@ async function createBookingLead(
       tx as unknown as RepositoryTransaction
     );
     if (result.isFailure) throw new Error('lead rejected by the domain');
-    await linkAppointmentLead(tx, tenantId, appointmentId, result.value.id.value);
+    const leadId = result.value.id.value;
+    await linkAppointmentLead(tx, tenantId, appointmentId, leadId);
+    await noteUnreadPhone(tx, { leadId, tenantId, sourceId: appointmentId }, unread);
     return {
       ...outcomeFor({ kind: 'new' }),
-      leadId: result.value.id.value,
+      leadId,
       created: result.value,
     };
   });

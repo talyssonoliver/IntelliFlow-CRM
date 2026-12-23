@@ -176,6 +176,24 @@ describe('ContactAddSheet', () => {
     expect(mutateFn).not.toHaveBeenCalled();
   });
 
+  it('checks the phone with the shared rule before sending', async () => {
+    const user = userEvent.setup();
+    render(<ContactAddSheet {...defaultProps} />);
+    await user.type(screen.getByLabelText(/First Name/), 'Studio Pilates Demo');
+    await user.type(screen.getByLabelText(/Email/), 'owner@pilates.example.invalid');
+    await user.type(screen.getByLabelText(/Phone/), '7700900000');
+    const form = screen.getByLabelText(/First Name/).closest('form')!;
+
+    fireEvent.submit(form);
+    expect(await screen.findByText(/Start it with 0 for a UK number/)).toBeInTheDocument();
+    expect(mutateFn).not.toHaveBeenCalled();
+
+    await user.clear(screen.getByLabelText(/Phone/));
+    await user.type(screen.getByLabelText(/Phone/), '020.7946.0000');
+    fireEvent.submit(form);
+    await waitFor(() => expect(mutateFn).toHaveBeenCalledTimes(1));
+  });
+
   it('validates phone is required', async () => {
     const user = userEvent.setup();
     render(<ContactAddSheet {...defaultProps} />);

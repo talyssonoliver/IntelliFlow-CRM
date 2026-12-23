@@ -244,6 +244,21 @@ describe('CreateNewContactPage - Step Validation (T-03)', () => {
     expect(screen.getByRole('heading', { name: 'Contact Information' })).toBeInTheDocument();
   });
 
+  it('checks the phone with the shared rule before the next step', () => {
+    render(<CreateNewContactPage />);
+    fillPersonalStep();
+    const phone = screen.getByLabelText(/Phone Number/i);
+
+    fireEvent.change(phone, { target: { value: '7700900000' } });
+    clickNext();
+    expect(screen.getByText(/Start it with 0 for a UK number/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Contact Information' })).toBeInTheDocument();
+
+    fireEvent.change(phone, { target: { value: '020.7946.0000' } });
+    clickNext();
+    expect(screen.queryByRole('heading', { name: 'Contact Information' })).not.toBeInTheDocument();
+  });
+
   it('clears a field error once the user types', () => {
     render(<CreateNewContactPage />);
     clickNext();

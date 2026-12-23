@@ -4,6 +4,7 @@
  */
 import type { PrismaClient } from '@intelliflow/db';
 import { PhoneNumber } from '@intelliflow/domain';
+import { phoneNoteId } from './enquiry-intake';
 
 export interface EnquiryPhone {
   /** Safe to save on the lead. */
@@ -17,19 +18,28 @@ export function readEnquiryPhone(sent: string | undefined): EnquiryPhone {
   return PhoneNumber.create(sent).isSuccess ? { phone: sent } : { unread: sent };
 }
 
+export interface EnquiryLead {
+  readonly leadId: string;
+  readonly tenantId: string;
+  /** The enquiry or booking the phone came with: one note for each, however often it is sent. */
+  readonly sourceId: string;
+}
+
 /** Keeps an unread phone where people see it. The lead is already saved, so a failure is only logged. */
 export async function noteUnreadPhone(
   prisma: Pick<PrismaClient, 'leadActivity'>,
-  lead: { readonly leadId: string; readonly tenantId: string },
+  lead: EnquiryLead,
   unread: string | undefined
 ): Promise<void> {
   if (unread === undefined) return;
   try {
-    await prisma.leadActivity.create({
+    await prisma.leadActivity.createMany({
+      skipDuplicates: true,
       data: {
+        id: phoneNoteId(lead.tenantId, lead.sourceId),
         type: 'NOTE',
         title: 'Phone number to check',
-        description: `The enquiry gave this phone number, which has no 0 or country code or is not complete: ${unread}`,
+        description: `This phone number came with the enquiry. It could not be read, so it is not saved as the lead's phone: ${unread}`,
         timestamp: new Date(),
         userName: 'System (portal)',
         leadId: lead.leadId,
@@ -43,4 +53,17 @@ export async function noteUnreadPhone(
       error: err instanceof Error ? err.name : 'Error',
     });
   }
+}
+
+/**
+ * The same enquiry again, for a lead it already made: an earlier run may have stopped between the
+ * lead and the note. A lead with a phone needs none.
+ */
+export async function noteUnreadPhoneOnRetry(
+  prisma: Pick<PrismaClient, 'leadActivity'>,
+  lead: EnquiryLead & { readonly savedPhone: string | null },
+  sent: string | undefined
+): Promise<void> {
+  if (lead.savedPhone) return;
+  await noteUnreadPhone(prisma, lead, readEnquiryPhone(sent).unread);
 }

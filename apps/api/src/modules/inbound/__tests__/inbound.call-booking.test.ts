@@ -352,21 +352,40 @@ describe('inboundRouter — logCallBooking', () => {
       value: { id: { value: LEAD_ID } },
     } as never);
     prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
-    prismaMock.appointment.create.mockResolvedValueOnce({ id: APPOINTMENT_ID } as never);
-    prismaMock.task.create.mockResolvedValueOnce({ id: TASK_ID } as never);
 
     const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
     const result = await caller.logCallBooking({ ...BASE_BOOKING_INPUT, phone: '7700900000' });
 
-    expect(result).toMatchObject({ leadId: LEAD_ID, appointmentId: APPOINTMENT_ID });
+    expect(result).toMatchObject({ leadId: LEAD_ID, appointmentId: BOOKED.meeting });
     expect(vi.mocked(mockServices.lead.createLead).mock.calls[0][0].phone).toBeUndefined();
-    expect(prismaMock.leadActivity.create).toHaveBeenCalledWith({
+    expect(prismaMock.leadActivity.createMany).toHaveBeenCalledWith({
+      skipDuplicates: true,
       data: expect.objectContaining({
         title: 'Phone number to check',
         tenantId: TENANT_ID,
         description: expect.stringContaining('7700900000'),
       }),
     });
+  });
+
+  it.each([
+    [
+      'a retry of the booking that made the lead',
+      [`booking:${BASE_BOOKING_INPUT.submissionId}`],
+      1,
+    ],
+    ['a lead that was there before', ['customer'], 0],
+  ])('with an unread phone, %s', async (_name, tags, notes) => {
+    prismaMock.lead.findFirst.mockResolvedValue({ id: LEAD_ID, phone: null, tags } as never);
+    prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.logCallBooking({ ...BASE_BOOKING_INPUT, phone: '7700900000' });
+
+    const written = prismaMock.leadActivity.createMany.mock.calls.filter(
+      ([args]) => (args?.data as { title: string }).title === 'Phone number to check'
+    );
+    expect(written).toHaveLength(notes);
   });
 
   // ── known email — dedupes lead, still attaches artifacts ──────────────────

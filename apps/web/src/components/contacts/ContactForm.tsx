@@ -1,6 +1,7 @@
 'use client';
 
 import { isValidEmailAddress } from '@/lib/shared/email-address';
+import { phoneProblem } from '@/lib/shared/phone-number';
 import React, { useState, useRef, useCallback, useMemo } from 'react';
 import { Card } from '@intelliflow/ui';
 import { EntitySearchField } from '@/components/tasks/EntitySearchField';
@@ -145,9 +146,9 @@ export function ContactForm({
       } else if (!isValidEmailAddress(formData.email)) {
         newErrors.email = 'Please enter a valid email address';
       }
-      if (formData.phone && !/^\+?[\d\s()-]+$/.test(formData.phone)) {
-        newErrors.phone = 'Please enter a valid phone number';
-      }
+      // A saved phone nobody touched is not sent, so it never stops the other fields.
+      const phone = formData.phone === initialData.phone ? undefined : phoneProblem(formData.phone);
+      if (phone) newErrors.phone = phone;
     }
 
     setErrors(newErrors);
@@ -157,7 +158,7 @@ export function ContactForm({
       return false;
     }
     return true;
-  }, [currentStep, formData]);
+  }, [currentStep, formData, initialData.phone]);
 
   const handleNextStep = useCallback(() => {
     if (!validateStep()) return;

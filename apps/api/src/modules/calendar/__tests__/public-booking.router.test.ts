@@ -941,6 +941,26 @@ describe('book — after commit (AC-016, AC-019)', () => {
     ]);
   });
 
+  it('keeps a phone that cannot be read in a note on the new lead', async () => {
+    await caller().book({ ...bookInput, answers: { phone: '7700900000' } });
+    await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(2));
+    expect(prismaMock.leadActivity.createMany).toHaveBeenCalledExactlyOnceWith({
+      skipDuplicates: true,
+      data: expect.objectContaining({
+        title: 'Phone number to check',
+        leadId: 'clhlead000000000000',
+        tenantId: TENANT,
+        description: expect.stringContaining('7700900000'),
+      }),
+    });
+  });
+
+  it('writes no such note when the phone can be read', async () => {
+    await caller().book(bookInput);
+    await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(2));
+    expect(prismaMock.leadActivity.createMany).not.toHaveBeenCalled();
+  });
+
   it('a scoring call that never settles (Redis down) does not hold up the emails', async () => {
     vi.mocked(enqueueLeadAi).mockImplementationOnce(() => new Promise<void>(() => {}));
     await caller().book(bookInput);
