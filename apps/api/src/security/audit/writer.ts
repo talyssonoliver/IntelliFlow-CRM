@@ -92,6 +92,7 @@ export async function writeEntry(
       .create({
         data: {
           id: entry.id,
+          timestamp: entry.occurredAt,
           tenantId: entry.tenantId,
           eventType: entry.eventType,
           eventVersion: entry.eventVersion ?? 'v1',

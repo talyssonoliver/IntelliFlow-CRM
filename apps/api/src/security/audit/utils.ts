@@ -17,7 +17,7 @@ export function prepareEntry(
   input: AuditLogInput,
   config: RequiredAuditLoggerConfig
 ): AuditLogInput & { eventId: string; retentionExpiresAt: Date } {
-  const retentionExpiresAt = new Date();
+  const retentionExpiresAt = new Date(input.occurredAt ?? Date.now());
   retentionExpiresAt.setUTCDate(retentionExpiresAt.getUTCDate() + config.defaultRetentionDays);
 
   return {

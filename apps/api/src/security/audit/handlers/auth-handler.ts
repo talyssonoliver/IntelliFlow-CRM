@@ -6,12 +6,32 @@ export interface AuthLogOptions {
   email: string;
   ipAddress?: string;
   userAgent?: string;
-  mfaUsed?: boolean;
+  mfaUsed?: boolean | 'unknown';
   failureReason?: string;
   /** Supabase session id. A successful login is then stored once per session; the id is not. */
   sessionId?: string;
   /** Whether the workspace was named by the person's request or link, or is their home one. */
-  workspaceSource?: 'chosen' | 'default';
+  workspaceSource?: 'chosen' | 'default' | 'unknown';
+  /** When the person authenticated, if the record is not written at that moment. */
+  signedInAt?: Date | 'unknown';
+  /** The record was written long after the sign-in. */
+  recordedLate?: boolean;
+}
+
+function loginDetails(options: AuthLogOptions): Record<string, unknown> {
+  const { mfaUsed, workspaceSource, signedInAt, recordedLate } = options;
+  return {
+    mfaUsed,
+    workspaceSource,
+    ...(signedInAt && {
+      authenticatedAt: signedInAt === 'unknown' ? signedInAt : signedInAt.toISOString(),
+    }),
+    ...(recordedLate && { recordedLate }),
+  };
+}
+
+function loginTime({ signedInAt }: AuthLogOptions): Date | undefined {
+  return signedInAt === 'unknown' ? undefined : signedInAt;
 }
 
 /**
@@ -20,6 +40,7 @@ export interface AuthLogOptions {
 export function createLoginSuccessEntry(tenantId: string, options: AuthLogOptions): AuditLogInput {
   return {
     id: options.sessionId && signInRecordId('audit-entry', options.sessionId),
+    occurredAt: loginTime(options),
     tenantId,
     eventType: 'UserLogin',
     action: 'LOGIN',
@@ -30,7 +51,7 @@ export function createLoginSuccessEntry(tenantId: string, options: AuthLogOption
     actorEmail: options.email,
     ipAddress: options.ipAddress,
     userAgent: options.userAgent,
-    metadata: { mfaUsed: options.mfaUsed, workspaceSource: options.workspaceSource },
+    metadata: loginDetails(options),
   };
 }
 
@@ -43,6 +64,7 @@ export function createLoginSuccessSecurityEvent(
 ): SecurityEventInput {
   return {
     id: options.sessionId && signInRecordId('security-event', options.sessionId),
+    occurredAt: loginTime(options),
     eventType: 'LOGIN_SUCCESS',
     severity: 'INFO',
     tenantId,
@@ -50,7 +72,7 @@ export function createLoginSuccessSecurityEvent(
     actorEmail: options.email,
     actorIp: options.ipAddress,
     description: `Successful login for ${options.email}`,
-    details: { mfaUsed: options.mfaUsed, workspaceSource: options.workspaceSource },
+    details: loginDetails(options),
   };
 }
 

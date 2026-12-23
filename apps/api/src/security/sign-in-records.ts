@@ -12,24 +12,37 @@
  *
  * Both rows take their primary key from the session id (`signInRecordId`), so the database keeps
  * one of each per session, whichever request or API process writes first.
+ *
+ * A session of any age that has no record gets one, dated at the time the person authenticated.
+ * What a later request cannot know about the sign-in is stored as `unknown`.
  */
 
 import type { PrismaClient } from '@intelliflow/db';
 import { getAuditLogger } from './audit-logger';
-import { resolveActiveTenant, type ActiveTenantResolution, type SessionClaims } from './membership';
+import { signInRecordId } from './audit/utils';
+import {
+  resolveActiveTenant,
+  type ActiveTenantResolution,
+  type AmrEntry,
+  type SessionClaims,
+} from './membership';
 
-/** A session counts as new for this long after the person authenticated. */
+/** A record written later than this after the person authenticated is marked as late. */
 export const NEW_SESSION_WINDOW_MS = 15 * 60_000;
 const MAX_REMEMBERED_SESSIONS = 10_000;
 
-/** Sessions this process has recorded. Only saves work: the database keeps the entry single. */
+/** Sessions this process has dealt with. Only saves work: the database keeps the entry single. */
 const seenSessions = new Set<string>();
+
+/** Late records wait for the one before them: after a release many sessions can need one. */
+let lateRecords: Promise<void> = Promise.resolve();
 
 /**
  * How the workspace of a sign-in was found: `chosen` when the request or the sign-in link named
- * it, `default` when nothing did and the home workspace was used.
+ * it, `default` when nothing did and the home workspace was used, `unknown` when the record is
+ * late: it is stored in the home workspace, but the person may have signed in to another.
  */
-export type WorkspaceSource = 'chosen' | 'default';
+export type WorkspaceSource = 'chosen' | 'default' | 'unknown';
 
 interface SignInUser {
   userId: string;
@@ -39,9 +52,12 @@ interface SignInUser {
 interface SignInRecord extends SignInUser {
   tenantId: string;
   workspaceSource: WorkspaceSource;
-  mfaUsed: boolean;
+  mfaUsed: boolean | 'unknown';
   /** Supabase session id. */
   sessionId: string | null;
+  /** When the person authenticated, for a record that a request of the session writes. */
+  signedInAt?: Date | 'unknown';
+  recordedLate?: boolean;
 }
 
 /** Name and code only: a database message can repeat the values of the query. */
@@ -52,25 +68,28 @@ function describeRecordError(error: unknown): string {
 }
 
 function rememberSession(sessionId: string): void {
-  if (seenSessions.size >= MAX_REMEMBERED_SESSIONS) seenSessions.clear();
+  if (seenSessions.size >= MAX_REMEMBERED_SESSIONS) {
+    const [oldest] = seenSessions;
+    seenSessions.delete(oldest);
+  }
   seenSessions.add(sessionId);
 }
 
-/**
- * A failed write forgets the session, so it is tried again when the session is next resolved
- * from the database, as long as it still counts as new.
- */
-async function recordSignIn(prisma: PrismaClient, record: SignInRecord): Promise<void> {
+async function writeRecord(prisma: PrismaClient, record: SignInRecord): Promise<void> {
   const { tenantId, sessionId, ...options } = record;
-  if (sessionId) {
-    if (seenSessions.has(sessionId)) return;
-    rememberSession(sessionId);
-  }
+  await getAuditLogger(prisma).logLoginSuccess(tenantId, {
+    ...options,
+    sessionId: sessionId ?? undefined,
+  });
+}
+
+/**
+ * A failed write forgets the session, so it is tried again when the session is next resolved from
+ * the database.
+ */
+async function attempt(sessionId: string | null, write: () => Promise<void>): Promise<void> {
   try {
-    await getAuditLogger(prisma).logLoginSuccess(tenantId, {
-      ...options,
-      sessionId: sessionId ?? undefined,
-    });
+    await write();
   } catch (error) {
     if (sessionId) seenSessions.delete(sessionId);
     console.error(`[SignInRecords] Sign-in not recorded: ${describeRecordError(error)}`);
@@ -91,28 +110,30 @@ export async function recordCompletedSignIn(
   claims: SessionClaims,
   mfaUsed: boolean
 ): Promise<void> {
-  let resolution: ActiveTenantResolution;
-  try {
-    resolution = await resolveActiveTenant(prisma, {
+  const { sessionId } = claims;
+  // Before the first wait: the caller answers next, and a request of the session can follow.
+  if (sessionId) rememberSession(sessionId);
+
+  await attempt(sessionId, async () => {
+    const resolution = await resolveActiveTenant(prisma, {
       userId: user.userId,
       homeTenantId: user.tenantId,
       homeRole: user.role,
       claims,
       requestedTenantId: null,
     });
-  } catch (error) {
-    console.error(`[SignInRecords] Sign-in not recorded: ${describeRecordError(error)}`);
-    return;
-  }
-  if (resolution.pinPending) return;
-
-  await recordSignIn(prisma, {
-    userId: user.userId,
-    email: user.email,
-    tenantId: resolution.activeTenantId,
-    workspaceSource: resolution.pinned ? 'chosen' : 'default',
-    mfaUsed,
-    sessionId: claims.sessionId,
+    if (resolution.pinPending) {
+      if (sessionId) seenSessions.delete(sessionId);
+      return;
+    }
+    await writeRecord(prisma, {
+      userId: user.userId,
+      email: user.email,
+      tenantId: resolution.activeTenantId,
+      workspaceSource: resolution.pinned ? 'chosen' : 'default',
+      mfaUsed,
+      sessionId,
+    });
   });
 }
 
@@ -142,11 +163,38 @@ export async function recordFailedSignIn(
 }
 
 /**
+ * The earliest time in the token's list of sign-in methods. Supabase sets that time when a method
+ * is used, and a refresh of the token leaves it alone.
+ */
+function authenticationTime(amr: AmrEntry[]): Date | 'unknown' {
+  const times = amr.map((entry) => entry.timestamp).filter((seconds) => seconds > 0);
+  if (times.length === 0) return 'unknown';
+  return new Date(Math.min(Math.min(...times) * 1000, Date.now()));
+}
+
+/** The auth router checks the second factor of a password session; the token does not say so. */
+function secondFactor(amr: AmrEntry[]): boolean | 'unknown' {
+  const methods = amr.map((entry) => entry.method);
+  if (methods.some((method) => method === 'totp' || method.startsWith('mfa/'))) return true;
+  return methods.length === 0 || methods.includes('password') ? 'unknown' : false;
+}
+
+function findWorkspace(
+  isNew: boolean,
+  resolution: ActiveTenantResolution,
+  requestedTenantId: string | null
+): Pick<SignInRecord, 'tenantId' | 'workspaceSource'> {
+  const { activeTenantId, homeTenantId, pinned } = resolution;
+  if (!isNew && !pinned) return { tenantId: homeTenantId, workspaceSource: 'unknown' };
+  const chosen = pinned || requestedTenantId !== null;
+  return { tenantId: activeTenantId, workspaceSource: chosen ? 'chosen' : 'default' };
+}
+
+/**
  * Record the sign-in behind a session on a request that a workspace has accepted. Requests after
  * the first change nothing, also when they act in another workspace.
  *
- * Only for a session whose person authenticated in the last `NEW_SESSION_WINDOW_MS`, so sessions
- * from before a restart are not recorded as new sign-ins.
+ * After a restart this costs one read for each session, not one for each request.
  */
 export async function recordFirstRequestOfSession(
   prisma: PrismaClient,
@@ -155,21 +203,37 @@ export async function recordFirstRequestOfSession(
   workspace: { resolution: ActiveTenantResolution; requestedTenantId: string | null }
 ): Promise<void> {
   const { sessionId, amr } = claims;
-  if (!sessionId || amr.length === 0) return;
+  if (!sessionId || seenSessions.has(sessionId)) return;
+  rememberSession(sessionId);
 
-  const authenticatedAt = Math.min(...amr.map((entry) => entry.timestamp)) * 1000;
-  if (Date.now() - authenticatedAt > NEW_SESSION_WINDOW_MS) return;
+  const signedInAt = authenticationTime(amr);
+  const timeKnown = signedInAt !== 'unknown';
+  const isNew = timeKnown && Date.now() - signedInAt.getTime() <= NEW_SESSION_WINDOW_MS;
 
-  const { resolution, requestedTenantId } = workspace;
-  const chosen = resolution.pinned || requestedTenantId !== null;
-  await recordSignIn(prisma, {
-    userId: user.userId,
-    email: user.email,
-    tenantId: resolution.activeTenantId,
-    workspaceSource: chosen ? 'chosen' : 'default',
-    mfaUsed: amr.some((entry) => entry.method === 'totp' || entry.method.startsWith('mfa/')),
-    sessionId,
-  });
+  const write = async () => {
+    // The event is written after the entry, so one read of the event answers for both.
+    const stored = await prisma.securityEvent.findUnique({
+      where: { id: signInRecordId('security-event', sessionId) },
+      select: { id: true },
+    });
+    if (stored) return;
+    await writeRecord(prisma, {
+      userId: user.userId,
+      email: user.email,
+      ...findWorkspace(isNew, workspace.resolution, workspace.requestedTenantId),
+      mfaUsed: secondFactor(amr),
+      sessionId,
+      signedInAt,
+      recordedLate: timeKnown && !isNew,
+    });
+  };
+
+  if (isNew) {
+    await attempt(sessionId, write);
+    return;
+  }
+  lateRecords = lateRecords.then(() => attempt(sessionId, write));
+  await lateRecords;
 }
 
 /** Forget the sessions seen so far (tests). */

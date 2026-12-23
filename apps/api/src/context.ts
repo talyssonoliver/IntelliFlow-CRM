@@ -745,12 +745,14 @@ async function isSessionStillAlive(userId: string, sessionId: string | null): Pr
  * ACTIVE tenant (home, a membership via `x-active-tenant`, or a pinned staff grant).
  * Returns `none` when the token is invalid or the Supabase user cannot be verified.
  *
- * `claimsLoginGrant`: the request opens a sign-in link, see `isLoginGrantClaim`.
+ * `recordsSignIn`: a session seen for the first time gets its sign-in record. Live connections
+ * leave that to the API: their service is a second process, which a new session reaches at the
+ * same moment, and it does not know what the auth router knows about the sign-in.
  */
 async function resolveUserFromToken(
   token: string,
   requestedTenantId: string | null,
-  claimsLoginGrant = false
+  recordsSignIn: boolean
 ): Promise<TokenResolution> {
   const { user: supabaseUser, error } = await verifyToken(token);
 
@@ -801,7 +803,7 @@ async function resolveUserFromToken(
   // claimed, including on instances that did not handle the claim.
   if (resolution.pinPending) return { kind: 'pending', user: session };
 
-  if (!claimsLoginGrant) {
+  if (recordsSignIn) {
     // Not awaited: the record never delays or refuses the request.
     void recordFirstRequestOfSession(apiPrisma, home, claims, { resolution, requestedTenantId });
   }
@@ -833,7 +835,7 @@ async function resolveWsUser(
   // The browser cannot set headers on a WebSocket upgrade, so the active tenant arrives in the
   // connection params. A denied (bad tenant, ended pinned session) or pending session gets no
   // WebSocket user, exactly like the HTTP path refuses it.
-  const resolved = await resolveUserFromToken(token, requestedTenantId);
+  const resolved = await resolveUserFromToken(token, requestedTenantId, false);
   return resolved.kind === 'ok' ? resolved.user : null;
 }
 
@@ -908,7 +910,7 @@ export const createContext = async (opts?: {
       const resolved = await resolveUserFromToken(
         token,
         readRequestedTenant(opts?.req),
-        isLoginGrantClaim(opts?.req)
+        !isLoginGrantClaim(opts?.req)
       );
       if (resolved.kind === 'ok') user = resolved.user;
       else if (resolved.kind === 'pending') pendingUser = resolved.user;

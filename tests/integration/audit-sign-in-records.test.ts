@@ -166,7 +166,7 @@ describeDb('sign-in records (real database)', () => {
     if (running) await new Promise<void>((resolve) => running.close(() => resolve()));
     if (!prisma) return;
     try {
-      await prisma.user.deleteMany({ where: { email: EMAIL } });
+      await prisma.user.deleteMany({ where: { email: { endsWith: EMAIL } } });
       await prisma.tenant.deleteMany({ where: { slug: { in: [TAG, `${TAG}-client`] } } });
     } finally {
       await prisma.$disconnect();
@@ -217,6 +217,44 @@ describeDb('sign-in records (real database)', () => {
     });
     expect(events).toMatchObject([
       { tenantId: clientTenantId, eventType: 'LOGIN_SUCCESS', actorIp: null },
+    ]);
+  });
+
+  it('shows a session first seen late to an admin, dated at its sign-in, once', async () => {
+    const threeDaysAgo = Math.floor(Date.now() / 1000) * 1000 - 3 * 24 * 60 * 60_000;
+    await parallelRequests(accessToken(randomUUID(), threeDaysAgo), clientTenantId);
+
+    const { entries, events } = await signInRows();
+    expect(entries).toHaveLength(1);
+    expect(events).toHaveLength(1);
+    const signedInAt = new Date(threeDaysAgo);
+    const details = {
+      recordedLate: true,
+      authenticatedAt: signedInAt.toISOString(),
+      workspaceSource: 'unknown',
+    };
+    expect(entries[0]).toMatchObject({
+      tenantId,
+      timestamp: signedInAt,
+      ipAddress: null,
+      userAgent: null,
+      metadata: details,
+    });
+    expect(events[0]).toMatchObject({ tenantId, createdAt: signedInAt, actorIp: null, details });
+
+    const admin = { ...authUser, id: randomUUID(), email: `admin-${EMAIL}` };
+    await prisma.user.create({
+      data: { id: admin.id, email: admin.email, tenantId, role: 'ADMIN' },
+    });
+    supabase.verifyToken.mockReset();
+    supabase.verifyToken.mockResolvedValue({ user: admin, error: null });
+    const input = encodeURIComponent(JSON.stringify({ action: 'LOGIN', actorId: userId }));
+    const answer = await fetch(`${baseUrl}/api/trpc/audit.search?input=${input}`, {
+      headers: { authorization: ['Bearer', accessToken(randomUUID())].join(' ') },
+    });
+    expect(answer.status).toBe(200);
+    expect((await answer.json()).result.data.logs).toMatchObject([
+      { id: entries[0].id, timestamp: signedInAt.toISOString(), metadata: details },
     ]);
   });
 

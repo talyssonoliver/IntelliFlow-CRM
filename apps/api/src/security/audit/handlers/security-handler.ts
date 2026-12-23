@@ -67,6 +67,7 @@ export async function logSecurityEventToDb(
     const event = await prisma.securityEvent?.create({
       data: {
         id: input.id,
+        createdAt: input.occurredAt,
         eventType: input.eventType,
         severity,
         tenantId: input.tenantId,

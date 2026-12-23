@@ -14,7 +14,7 @@ import {
   membershipError,
   reasonFromCause,
 } from '../../../security/membership';
-import { resetSeenSessions } from '../../../security/sign-in-records';
+import { recordFirstRequestOfSession, resetSeenSessions } from '../../../security/sign-in-records';
 
 const {
   mockLoginLimiter,
@@ -555,6 +555,52 @@ describe('authRouter', () => {
         TEST_UUIDS.tenant,
         expect.objectContaining({ workspaceSource: 'default' })
       );
+    });
+
+    it('keeps the second factor when a request follows the answer at once', async () => {
+      // The router is still finding the workspace when it answers.
+      prismaMock.tenantMembership.findMany.mockImplementation(
+        (() => new Promise((resolve) => setTimeout(() => resolve([]), 20))) as any
+      );
+      mockMfaService.verifyChallenge.mockResolvedValueOnce({
+        success: true,
+        userId: TEST_UUIDS.user,
+        pendingSession: session,
+      });
+
+      await callerFrom({}).verifyMfa({
+        challengeId: TEST_UUIDS.challenge,
+        code: '123456',
+        method: 'totp',
+      });
+      const home = TEST_UUIDS.tenant;
+      await recordFirstRequestOfSession(
+        prismaMock,
+        { userId: TEST_UUIDS.user, email: 'test@example.com' },
+        {
+          sessionId: SESSION_ID,
+          amr: [{ method: 'password', timestamp: Math.floor(Date.now() / 1000) }],
+        },
+        {
+          resolution: {
+            activeTenantId: home,
+            homeTenantId: home,
+            role: 'USER',
+            membershipRole: null,
+            pinned: false,
+            pinPending: false,
+            grantId: null,
+            actingOutsideHome: false,
+          },
+          requestedTenantId: null,
+        }
+      );
+
+      await vi.waitFor(() => expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(mockAuditLogger.logLoginSuccess.mock.calls).toEqual([
+        [home, expect.objectContaining({ mfaUsed: true })],
+      ]);
     });
 
     it('signs in but writes nothing in a home workspace that refuses the person', async () => {

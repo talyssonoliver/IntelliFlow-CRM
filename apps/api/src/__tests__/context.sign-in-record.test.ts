@@ -3,6 +3,7 @@
  * session is where the API records it. These tests drive that request through createContext, with
  * a database that refuses a primary key it already holds.
  */
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
     tenantMembership: { findMany: vi.fn() },
     partnerLoginGrant: { findFirst: vi.fn(), findMany: vi.fn() },
     auditLogEntry: { create: vi.fn() },
-    securityEvent: { create: vi.fn() },
+    securityEvent: { create: vi.fn(), findUnique: vi.fn() },
     $queryRaw: vi.fn(),
     $executeRaw: vi.fn(),
   },
@@ -33,7 +34,11 @@ vi.mock('../lib/supabase', () => ({
 import { createContext, createWSContext } from '../context';
 import { resetAuditLogger } from '../security/audit-logger';
 import { clearAllSessionCaches } from '../security/session-cache';
-import { NEW_SESSION_WINDOW_MS, resetSeenSessions } from '../security/sign-in-records';
+import {
+  NEW_SESSION_WINDOW_MS,
+  recordCompletedSignIn,
+  resetSeenSessions,
+} from '../security/sign-in-records';
 
 const HOME = 'tenant-home';
 const CLIENT = 'tenant-client';
@@ -78,10 +83,17 @@ const membership = (tenantId: string, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** A token of SESSION whose person authenticated `ageMs` ago. */
-function sessionToken({ ageMs = 1_000, method = 'oauth', issue = 0 } = {}) {
+/** A token of a session whose person authenticated `ageMs` ago. */
+function sessionToken({
+  ageMs = 1_000,
+  method = 'oauth',
+  issue = 0,
+  sessionId = SESSION,
+  timeKnown = true,
+} = {}) {
   const timestamp = Math.floor((Date.now() - ageMs) / 1000);
-  const payload = { sub: USER_ID, session_id: SESSION, amr: [{ method, timestamp }], issue };
+  const amr = timeKnown ? [{ method, timestamp }] : [];
+  const payload = { sub: USER_ID, session_id: sessionId, amr, issue };
   return ['h', Buffer.from(JSON.stringify(payload)).toString('base64url'), 's'].join('.');
 }
 
@@ -122,6 +134,10 @@ beforeEach(() => {
   mocks.prisma.partnerLoginGrant.findMany.mockResolvedValue([]);
   mocks.prisma.auditLogEntry.create.mockImplementation(insertInto(() => entries));
   mocks.prisma.securityEvent.create.mockImplementation(insertInto(() => events));
+  mocks.prisma.securityEvent.findUnique.mockImplementation(
+    async ({ where }: { where: { id: string } }) =>
+      events.find((row) => row.id === where.id) ?? null
+  );
   mocks.prisma.$queryRaw.mockResolvedValue([{ alive: 1 }]);
   mocks.verifyToken.mockResolvedValue({
     user: { id: USER_ID, email: dbUser.email, user_metadata: {}, email_confirmed_at: '2026-01-01' },
@@ -222,12 +238,17 @@ describe('createContext: workspace of a sign-in record', () => {
     expect(entries).toMatchObject([{ tenantId: CLIENT, metadata: { workspaceSource: 'chosen' } }]);
   });
 
-  it('records a session whose first contact is a live connection', async () => {
+  it('records the request that follows a live connection, not the connection', async () => {
     mocks.prisma.tenantMembership.findMany.mockResolvedValue([membership(CLIENT)]);
 
     await createWSContext(['Bearer', sessionToken()].join(' '), CLIENT);
     await settle();
+    expect(entries).toEqual([]);
 
+    // The live-connection service is another process.
+    forgetProcessMemory();
+    await open(sessionToken(), CLIENT);
+    await settle();
     expect(entries).toMatchObject([{ tenantId: CLIENT }]);
   });
 });
@@ -243,6 +264,8 @@ describe('createContext: one sign-in record per session', () => {
   });
 
   it('writes one of each when another process sees the session too', async () => {
+    // Neither process finds a record: both write, and the database refuses the second.
+    mocks.prisma.securityEvent.findUnique.mockResolvedValue(null);
     await open(sessionToken());
     forgetProcessMemory();
     await open(sessionToken());
@@ -275,13 +298,6 @@ describe('createContext: one sign-in record per session', () => {
     expect(events).toMatchObject([{ tenantId: HOME }]);
   });
 
-  it('does not take an older session for a new sign-in', async () => {
-    await open(sessionToken({ ageMs: NEW_SESSION_WINDOW_MS + 60_000 }));
-    await settle();
-
-    expect(mocks.prisma.auditLogEntry.create).not.toHaveBeenCalled();
-  });
-
   it('stores no address and no browser', async () => {
     await open(sessionToken());
     await settle();
@@ -290,6 +306,146 @@ describe('createContext: one sign-in record per session', () => {
     expect(entries).toHaveLength(1);
     expect(stored).not.toContain('192.0.2.10');
     expect(stored).not.toContain('TestBrowser');
+  });
+});
+
+describe('createContext: a session that is first seen late', () => {
+  const DAY = 24 * 60 * 60_000;
+
+  it('is dated at the sign-in and marked as late', async () => {
+    const signedInAt = Date.now() - 3 * DAY;
+    await open(sessionToken({ ageMs: 3 * DAY }));
+    await settle();
+
+    const details = { recordedLate: true, authenticatedAt: expect.stringMatching(/^\d{4}-/) };
+    expect(entries).toMatchObject([{ tenantId: HOME, metadata: details }]);
+    expect(events).toMatchObject([{ tenantId: HOME, details }]);
+    for (const stored of [entries[0].timestamp, events[0].createdAt]) {
+      expect(Math.abs((stored as Date).getTime() - signedInAt)).toBeLessThan(2_000);
+    }
+    // Kept as long as an entry written on the day of the sign-in.
+    const kept = (entries[0].retentionExpiresAt as Date).getTime() - signedInAt;
+    expect(Math.round(kept / DAY)).toBe(365 * 7);
+  });
+
+  it('is stored in the home workspace when the request acts in another one', async () => {
+    mocks.prisma.tenantMembership.findMany.mockResolvedValue([membership(CLIENT)]);
+    const ctx = await open(sessionToken({ ageMs: DAY }), CLIENT);
+    await settle();
+
+    expect(ctx.user?.tenantId).toBe(CLIENT);
+    expect(entries).toMatchObject([{ tenantId: HOME, metadata: { workspaceSource: 'unknown' } }]);
+    expect(events).toMatchObject([{ tenantId: HOME, details: { workspaceSource: 'unknown' } }]);
+  });
+
+  it('is not marked as late inside the window', async () => {
+    await open(sessionToken({ ageMs: NEW_SESSION_WINDOW_MS - 60_000 }));
+    await settle();
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0].metadata).not.toHaveProperty('recordedLate');
+    expect(entries[0].metadata).toHaveProperty('authenticatedAt');
+  });
+
+  it('says that the time is unknown when the token does not give it', async () => {
+    await open(sessionToken({ timeKnown: false }));
+    await settle();
+
+    expect(entries).toMatchObject([
+      { metadata: { authenticatedAt: 'unknown', mfaUsed: 'unknown', workspaceSource: 'unknown' } },
+    ]);
+    expect(entries[0].timestamp).toBeUndefined();
+  });
+
+  it('keeps the time of the sign-in when the token was refreshed', async () => {
+    await open(sessionToken({ ageMs: 3 * DAY, issue: 1 }));
+    await settle();
+    expect(entries).toHaveLength(1);
+    const [before] = entries;
+    forgetProcessMemory();
+    await open(sessionToken({ ageMs: 3 * DAY, issue: 2 }));
+    await settle();
+
+    expect(entries).toEqual([before]);
+  });
+
+  it('is written one at a time after a release, and read once after a restart', async () => {
+    const tokens = Array.from({ length: 40 }, () =>
+      sessionToken({ ageMs: DAY, sessionId: randomUUID() })
+    );
+    const openAll = () => Promise.all(tokens.map((token) => open(token)));
+    let writing = 0;
+    let mostAtOnce = 0;
+    const insert = insertInto(() => entries);
+    mocks.prisma.auditLogEntry.create.mockImplementation(async (args: { data: Row }) => {
+      writing += 1;
+      mostAtOnce = Math.max(mostAtOnce, writing);
+      await Promise.resolve();
+      writing -= 1;
+      return insert(args);
+    });
+
+    await openAll();
+    await vi.waitFor(() => expect(events).toHaveLength(40));
+    expect(entries).toHaveLength(40);
+    expect(mostAtOnce).toBe(1);
+
+    forgetProcessMemory();
+    mocks.prisma.auditLogEntry.create.mockClear();
+    mocks.prisma.securityEvent.findUnique.mockClear();
+    for (let round = 0; round < 3; round += 1) {
+      clearAllSessionCaches();
+      await openAll();
+      await settle();
+    }
+    expect(mocks.prisma.securityEvent.findUnique).toHaveBeenCalledTimes(40);
+    expect(mocks.prisma.auditLogEntry.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('createContext: a session that the auth router records', () => {
+  const user = { userId: USER_ID, email: dbUser.email, tenantId: HOME, role: 'USER' };
+  const routerRecord = () =>
+    recordCompletedSignIn(
+      mocks.prisma as never,
+      user,
+      {
+        sessionId: SESSION,
+        amr: [{ method: 'password', timestamp: Math.floor(Date.now() / 1000) }],
+      },
+      true
+    );
+
+  it('gets nothing more from a later request, after a restart', async () => {
+    await routerRecord();
+    forgetProcessMemory();
+    await open(sessionToken({ ageMs: NEW_SESSION_WINDOW_MS * 2, method: 'password' }));
+    await settle();
+
+    expect(mocks.prisma.auditLogEntry.create).toHaveBeenCalledTimes(1);
+    expect(entries).toMatchObject([{ metadata: { mfaUsed: true } }]);
+  });
+
+  it('is recorded by the next request when the router could not, without a guess', async () => {
+    mocks.prisma.auditLogEntry.create.mockRejectedValueOnce(new Error('write failed'));
+    await routerRecord();
+    expect(entries).toEqual([]);
+
+    await open(sessionToken({ method: 'password' }));
+    await settle();
+
+    expect(entries).toMatchObject([{ metadata: { mfaUsed: 'unknown' } }]);
+    expect(events).toHaveLength(1);
+  });
+
+  it('is left to the API by a live connection, which is served by another process', async () => {
+    const live = await createWSContext(['Bearer', sessionToken({ method: 'password' })].join(' '));
+    await settle();
+    expect(live.user?.userId).toBe(USER_ID);
+    expect(entries).toEqual([]);
+
+    await routerRecord();
+    expect(entries).toMatchObject([{ metadata: { mfaUsed: true } }]);
   });
 });
 
