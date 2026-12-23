@@ -1359,6 +1359,42 @@ async function reportSlotTaken(
       data: {
         title: `Call without a meeting, slot taken — ${displayName}`,
         description: `They booked a call for ${input.callDate} at ${input.callTime} UTC, but you already have a meeting then, so none was created. Contact them to agree a time.${notes}`,
+        // They are waiting for a time now, not on the day of the call.
+        dueDate: new Date(),
+      },
+    })
+  );
+}
+
+/**
+ * Tells the owner in the app that a booked call has no meeting, because the customer may believe
+ * it is confirmed. It has the id of the task, so a repeat adds no second one.
+ */
+async function alertOwner(
+  prisma: PrismaClient,
+  call: BookedCall,
+  noMeeting: InboundCallBookingOutput['noMeeting']
+): Promise<void> {
+  if (!noMeeting) return;
+  const { input, tenantId, ownerId, leadId, taskId, displayName } = call;
+  const why =
+    noMeeting === 'slot_taken' ? 'you already have a meeting then' : 'the booking reached us late';
+  await bestEffort('alert', { leadId, submissionId: input.submissionId }, () =>
+    prisma.notification.createMany({
+      skipDuplicates: true,
+      data: {
+        id: taskId,
+        tenantId,
+        recipientId: ownerId,
+        channel: 'IN_APP',
+        subject: `Booked call without a meeting — ${displayName}`,
+        body: `They booked a call for ${input.callDate} at ${input.callTime} UTC, but ${why}. Contact them to agree a time.`,
+        priority: 'HIGH',
+        status: 'PENDING',
+        category: 'ALERTS',
+        sourceType: 'task',
+        sourceId: taskId,
+        metadata: { notificationType: 'task_assigned', actionUrl: `/leads/${leadId}` },
       },
     })
   );
@@ -1399,7 +1435,7 @@ function bookingHistory(call: BookedCall, noMeeting: InboundCallBookingOutput['n
   };
 }
 
-/** The history entry of a booking: a failed write is logged and never fails the booking. */
+/** The history entry or alert of a booking: a failed write is logged and never fails it. */
 async function bestEffort(
   what: string,
   ids: { leadId: string; submissionId: string },
@@ -1691,6 +1727,7 @@ export const inboundRouter = createTRPCRouter({
         noMeeting = 'slot_taken';
         await reportSlotTaken(ctx.prismaWithTenant, booked, taskData.title);
       }
+      await alertOwner(ctx.prismaWithTenant, booked, noMeeting);
       const appointmentId = noMeeting ? null : bookedIds.meeting;
 
       // Step 7: Create LeadActivity

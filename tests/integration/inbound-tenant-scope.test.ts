@@ -198,7 +198,7 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
     const other = await bookAsTenantA({ ...late, submissionId: `${TAG}-late-2` });
 
     expect(row.tenant).toBe(tA);
-    expect(first.appointmentId).toBeNull();
+    expect(first).toMatchObject({ appointmentId: null, noMeeting: 'late' });
     expect(retry.taskId).toBe(first.taskId);
     expect(other.taskId).not.toBe(first.taskId);
     const asked = await prisma.task.findMany({
@@ -276,6 +276,13 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
       await prisma.appointment.count({ where: { externalCalendarId: `booking:${submissionId}` } })
     ).toBe(0);
     expect(await prisma.task.count({ where: { id: result.taskId, tenantId: tA } })).toBe(1);
+    expect(task.dueDate.getTime()).toBeLessThanOrEqual(Date.now());
+    // One alert for the owner, although it was sent twice.
+    const alerts = await prisma.notification.findMany({
+      where: { tenantId: tA, sourceId: result.taskId },
+      select: { recipientId: true },
+    });
+    expect(alerts).toEqual([{ recipientId: ownerA }]);
   });
 
   it("the call's client cannot read or change tenant B's rows without a filter of its own", async () => {

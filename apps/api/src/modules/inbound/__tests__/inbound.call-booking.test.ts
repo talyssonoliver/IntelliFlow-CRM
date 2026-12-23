@@ -459,6 +459,17 @@ describe('inboundRouter — logCallBooking', () => {
     expect(change.where).toMatchObject({ tenantId: TENANT_ID, id: BOOKED.callTask });
     expect(change.data.title).toBe('Call without a meeting, slot taken — Jane Doe');
     expect(change.data.description).toContain('2026-07-15 at 10:00 UTC');
+    // Due at once, not at the time of the call.
+    expect(change.data.dueDate).toEqual(new Date('2026-07-01T09:00:00Z'));
+    expect(prismaMock.notification.createMany.mock.calls[0]![0]).toMatchObject({
+      skipDuplicates: true,
+      data: {
+        id: BOOKED.callTask,
+        tenantId: TENANT_ID,
+        recipientId: SYSTEM_USER_ID,
+        subject: 'Booked call without a meeting — Jane Doe',
+      },
+    });
     const history = prismaMock.leadActivity.createMany.mock.calls[0]![0]!.data as {
       title: string;
       metadata: object;
@@ -502,8 +513,38 @@ describe('inboundRouter — logCallBooking', () => {
     const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
     const result = await caller.logCallBooking(BASE_BOOKING_INPUT);
 
-    expect(result).toMatchObject({ appointmentId: null, taskId: BOOKED.callTask });
+    expect(result).toMatchObject({
+      appointmentId: null,
+      noMeeting: 'late',
+      taskId: BOOKED.callTask,
+    });
     expect(prismaMock.appointment.createMany).not.toHaveBeenCalled();
+  });
+
+  it('answers a refused slot also when the alert to the owner cannot be saved', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: LEAD_ID } as never);
+    prismaMock.appointment.findFirst.mockResolvedValue(null);
+    prismaMock.appointment.createMany.mockResolvedValueOnce({ count: 0 });
+    prismaMock.notification.createMany.mockRejectedValueOnce(new Error('DB error'));
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.logCallBooking(BASE_BOOKING_INPUT);
+
+    expect(result).toMatchObject({ appointmentId: null, noMeeting: 'slot_taken' });
+    warned.mockRestore();
+  });
+
+  it('sends no alert for a call that has its meeting', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: LEAD_ID } as never);
+    prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.logCallBooking(BASE_BOOKING_INPUT);
+
+    expect(result.appointmentId).toBe(BOOKED.meeting);
+    expect(result).not.toHaveProperty('noMeeting');
+    expect(prismaMock.notification.createMany).not.toHaveBeenCalled();
   });
 
   // ── invalid callDate/callTime ──────────────────────────────────────────────
