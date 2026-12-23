@@ -34,7 +34,7 @@ import {
   resolvedSessionTtlMs,
   resolvedSessionKey,
 } from './security/session-cache';
-import { recordFirstRequestOfSession } from './security/sign-in-records';
+import { logUnwrittenRecord, recordFirstRequestOfSession } from './security/sign-in-records';
 
 /**
  * User session interface (will be replaced with actual auth implementation)
@@ -805,7 +805,10 @@ async function resolveUserFromToken(
 
   if (recordsSignIn) {
     // Not awaited: the record never delays or refuses the request.
-    void recordFirstRequestOfSession(apiPrisma, home, claims, { resolution, requestedTenantId });
+    recordFirstRequestOfSession(apiPrisma, home, claims, {
+      resolution,
+      requestedTenantId,
+    }).catch(logUnwrittenRecord);
   }
   resolvedSessionCache.set(home.userId, key, session, resolvedSessionTtlMs(!!session.pinned));
   return { kind: 'ok', user: session };

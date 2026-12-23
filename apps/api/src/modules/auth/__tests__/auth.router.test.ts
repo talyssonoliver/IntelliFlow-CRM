@@ -657,6 +657,34 @@ describe('authRouter', () => {
       );
     });
 
+    it.each([
+      ['a completed', mockAuditLogger.logLoginSuccess, false],
+      ['a refused', mockAuditLogger.logLoginFailure, true],
+    ])('answers %s sign-in when its record rejects', async (_name, writeRecord, refused) => {
+      writeRecord.mockRejectedValueOnce(new Error('write failed'));
+      // The record logs its own failure. When that fails too, its promise rejects.
+      consoleError.mockImplementationOnce(() => {
+        throw new TypeError('log failed');
+      });
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      try {
+        if (refused) mockSignIn.mockResolvedValueOnce({ user: null, session: null, error: null });
+        const answer = callerFrom({}).login(credentials);
+        if (refused) await expect(answer).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+        else await expect(answer).resolves.toMatchObject({ success: true });
+        await settle();
+        await settle();
+
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(consoleError).toHaveBeenLastCalledWith(
+          '[SignInRecords] Sign-in not recorded: TypeError'
+        );
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+    });
+
     it('answers the sign-in while the records are still being written', async () => {
       mockAuditLogger.logLoginSuccess.mockReturnValueOnce(new Promise(() => {}));
 

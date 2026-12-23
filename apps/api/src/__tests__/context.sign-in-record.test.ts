@@ -508,6 +508,33 @@ describe('createContext: a session that the auth router records', () => {
 });
 
 describe('createContext: a sign-in record that cannot be written', () => {
+  it('serves the request when the record rejects', async () => {
+    mocks.prisma.auditLogEntry.create.mockRejectedValueOnce(new Error('write failed'));
+    // The audit logger logs the failure first, then the record does. When the second log fails
+    // too, the promise of the record rejects.
+    consoleError
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(() => {
+        throw new TypeError('log failed');
+      });
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const ctx = await open(sessionToken());
+      await settle();
+
+      expect(ctx.user?.userId).toBe(USER_ID);
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(consoleError.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+        '[AUDIT] Failed to write audit log:',
+        '[SignInRecords] Sign-in not recorded: Error',
+        '[SignInRecords] Sign-in not recorded: TypeError',
+      ]);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it('serves the request, logs the failure and writes the missing record later', async () => {
     mocks.prisma.securityEvent.create.mockRejectedValueOnce(new Error('write failed'));
 

@@ -73,6 +73,11 @@ function describeRecordError(error: unknown): string {
   return typeof code === 'string' ? `${error.name} (${code})` : error.name;
 }
 
+/** Also ends the calls that nothing waits for, so that a rejected one is never left unhandled. */
+export function logUnwrittenRecord(error: unknown): void {
+  console.error(`[SignInRecords] Sign-in not recorded: ${describeRecordError(error)}`);
+}
+
 function rememberSession(sessionId: string): void {
   if (seenSessions.size >= MAX_REMEMBERED_SESSIONS) {
     const [oldest] = seenSessions;
@@ -98,7 +103,7 @@ async function attempt(sessionId: string | null, write: () => Promise<void>): Pr
     await write();
   } catch (error) {
     if (sessionId) seenSessions.delete(sessionId);
-    console.error(`[SignInRecords] Sign-in not recorded: ${describeRecordError(error)}`);
+    logUnwrittenRecord(error);
   }
 }
 

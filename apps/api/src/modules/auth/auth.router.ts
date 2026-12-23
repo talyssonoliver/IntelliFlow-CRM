@@ -66,7 +66,11 @@ import {
   ACTIVE_TENANT_HEADER,
 } from '../../security/membership';
 import { pickTrustedForwardedIp } from '../../security/client-ip';
-import { recordCompletedSignIn, recordFailedSignIn } from '../../security/sign-in-records';
+import {
+  logUnwrittenRecord,
+  recordCompletedSignIn,
+  recordFailedSignIn,
+} from '../../security/sign-in-records';
 import { getMfaService } from '../../services/mfa.service';
 import { getSessionService } from '../../services/session.service';
 import {
@@ -345,12 +349,12 @@ async function storeSignIn(
   });
 
   // Not awaited: it never throws, and a slow database must not hold up the sign-in.
-  void recordCompletedSignIn(
+  recordCompletedSignIn(
     ctx.prisma,
     appUser.session,
     decodeSessionClaims(details.accessToken),
     details.mfaUsed
-  );
+  ).catch(logUnwrittenRecord);
 }
 
 function buildAuthUserPayload(user: AuthenticatedAppUser) {
@@ -422,10 +426,10 @@ export const authRouter = createTRPCRouter({
         const attemptResult = loginLimiter.recordFailed(input.email, ipAddress);
 
         // Log failed login. Not awaited: see recordFailedSignIn.
-        void recordFailedSignIn(ctx.prisma, {
+        recordFailedSignIn(ctx.prisma, {
           email: input.email,
           reason: error?.message || 'Invalid credentials',
-        });
+        }).catch(logUnwrittenRecord);
 
         if (attemptResult.isLocked) {
           throw new TRPCError({
