@@ -190,10 +190,14 @@ describe('createContext: workspace of a sign-in record', () => {
     expect(entries).toEqual([]);
   });
 
-  it('waits for the request after a sign-in link is opened, which names the workspace', async () => {
+  it.each([
+    'user.claimLoginGrant',
+    'auth.getStatus,user.claimLoginGrant,user.me',
+    'user.claimLoginGrant%2Cuser.me',
+  ])('waits for the request after a sign-in link is opened with %s', async (calls) => {
     mocks.prisma.tenantMembership.findMany.mockResolvedValue([membership(CLIENT)]);
 
-    await open(sessionToken({ method: 'otp' }), undefined, 'user.claimLoginGrant');
+    await open(sessionToken({ method: 'otp' }), undefined, calls);
     await settle();
     expect(entries).toEqual([]);
 

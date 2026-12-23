@@ -66,11 +66,7 @@ import {
   ACTIVE_TENANT_HEADER,
 } from '../../security/membership';
 import { pickTrustedForwardedIp } from '../../security/client-ip';
-import {
-  describeRecordError,
-  recordCompletedSignIn,
-  recordFailedSignIn,
-} from '../../security/sign-in-records';
+import { recordCompletedSignIn, recordFailedSignIn } from '../../security/sign-in-records';
 import { getMfaService } from '../../services/mfa.service';
 import { getSessionService } from '../../services/session.service';
 import {
@@ -317,8 +313,9 @@ async function resolveAuthenticatedAppUser(
 }
 
 /**
- * Store the application session and the audit records of a completed sign-in. Neither may stop
- * the sign-in: the person already holds a valid session, so a failure is logged and it goes on.
+ * Store the application session of a completed sign-in and write its audit records. The answer
+ * does not wait for the records, and a failed record is only logged. A session that cannot be
+ * stored still refuses the sign-in: it could not be listed or revoked later.
  */
 async function storeSignIn(
   ctx: Pick<Context, 'prisma' | 'req'>,
@@ -336,22 +333,19 @@ async function storeSignIn(
     getHeaderFromContext(headers, 'x-real-ip');
   const userAgent = getHeaderFromContext(headers, 'user-agent');
 
-  try {
-    const sessionService = getSessionService(ctx.prisma);
-    await sessionService.createSession({
-      userId: appUser.session.userId,
-      tenantId: appUser.session.tenantId,
-      deviceInfo: sessionService.parseDeviceInfo(userAgent),
-      ipAddress,
-      userAgent,
-      refreshToken: details.refreshToken,
-      rememberMe: details.rememberMe,
-    });
-  } catch (error) {
-    console.error(`[Auth] Application session not stored: ${describeRecordError(error)}`);
-  }
+  const sessionService = getSessionService(ctx.prisma);
+  await sessionService.createSession({
+    userId: appUser.session.userId,
+    tenantId: appUser.session.tenantId,
+    deviceInfo: sessionService.parseDeviceInfo(userAgent),
+    ipAddress,
+    userAgent,
+    refreshToken: details.refreshToken,
+    rememberMe: details.rememberMe,
+  });
 
-  await recordCompletedSignIn(
+  // Not awaited: it never throws, and a slow database must not hold up the sign-in.
+  void recordCompletedSignIn(
     ctx.prisma,
     appUser.session,
     decodeSessionClaims(details.accessToken),

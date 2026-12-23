@@ -45,7 +45,7 @@ interface SignInRecord extends SignInUser {
 }
 
 /** Name and code only: a database message can repeat the values of the query. */
-export function describeRecordError(error: unknown): string {
+function describeRecordError(error: unknown): string {
   if (!(error instanceof Error)) return 'unknown error';
   const code = (error as { code?: unknown }).code;
   return typeof code === 'string' ? `${error.name} (${code})` : error.name;
@@ -56,7 +56,10 @@ function rememberSession(sessionId: string): void {
   seenSessions.add(sessionId);
 }
 
-/** A failed write forgets the session, so a later request of it tries again. */
+/**
+ * A failed write forgets the session, so it is tried again when the session is next resolved
+ * from the database, as long as it still counts as new.
+ */
 async function recordSignIn(prisma: PrismaClient, record: SignInRecord): Promise<void> {
   const { tenantId, sessionId, ...options } = record;
   if (sessionId) {

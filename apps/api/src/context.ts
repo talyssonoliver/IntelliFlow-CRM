@@ -685,12 +685,22 @@ function normalizeRequestedTenant(value: string | null | undefined): string | nu
   return raw && raw.length <= 64 ? raw : null;
 }
 
+function decodeCallNames(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /**
  * True for the call that opens a sign-in link. It names no workspace yet: the link does, and the
  * answer tells the browser which. The next request carries it, so the sign-in is recorded there.
+ * One request can hold several calls, with their names separated by commas.
  */
 function isLoginGrantClaim(req?: Request): boolean {
-  return Boolean(req?.url?.split('?', 1)[0].endsWith('/user.claimLoginGrant'));
+  const calls = req?.url?.split('?', 1)[0].split('/').pop() ?? '';
+  return decodeCallNames(calls).split(',').includes('user.claimLoginGrant');
 }
 
 let warnedMissingAuthSessions = false;

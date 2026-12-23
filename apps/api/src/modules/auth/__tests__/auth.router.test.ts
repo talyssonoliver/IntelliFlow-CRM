@@ -167,6 +167,9 @@ function fixtureValue(...parts: string[]): string {
   return parts.join('');
 }
 
+/** Lets the records finish that the sign-in does not wait for. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
 describe('authRouter', () => {
   // Create mock context using createTestContext from test/setup (returns BaseContext)
   const createMockContext = (options: { authenticated?: boolean } = {}) => {
@@ -319,6 +322,7 @@ describe('authRouter', () => {
       expect(result.session).toBeDefined();
       expect(mockLoginLimiter.checkAllowed).toHaveBeenCalled();
       expect(mockLoginLimiter.recordSuccess).toHaveBeenCalled();
+      await settle();
       expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalled();
       expect(mockSessionService.createSession).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -520,6 +524,7 @@ describe('authRouter', () => {
         'user-agent': 'TestBrowser/1.0',
       }).login(credentials);
 
+      await settle();
       expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledTimes(1);
       expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledWith(TEST_UUIDS.tenant, {
         userId: TEST_UUIDS.user,
@@ -544,6 +549,7 @@ describe('authRouter', () => {
       await callerFrom({ [ACTIVE_TENANT_HEADER]: client }).login(credentials);
       vi.unstubAllEnvs();
 
+      await settle();
       expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledTimes(1);
       expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledWith(
         TEST_UUIDS.tenant,
@@ -565,6 +571,7 @@ describe('authRouter', () => {
       const result = await callerFrom({}).login(credentials);
 
       expect(result.success).toBe(true);
+      await settle();
       expect(mockAuditLogger.logLoginSuccess).not.toHaveBeenCalled();
     });
 
@@ -584,6 +591,7 @@ describe('authRouter', () => {
     ])('records %s in the workspace of the user', async (_name, mfaUsed, signInWith) => {
       await signInWith(callerFrom({}));
 
+      await settle();
       expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledWith(
         TEST_UUIDS.tenant,
         expect.objectContaining({ userId: TEST_UUIDS.user, mfaUsed })
@@ -591,19 +599,35 @@ describe('authRouter', () => {
     });
 
     it('signs in and logs the failure when the records cannot be written', async () => {
-      mockSessionService.createSession.mockRejectedValueOnce(new Error('write failed'));
       mockAuditLogger.logLoginSuccess.mockRejectedValueOnce(new Error('write failed'));
 
       const result = await callerFrom({}).login(credentials);
+      await settle();
 
       expect(result.success).toBe(true);
       expect(result.session?.accessToken).toBe(accessToken);
       expect(consoleError).toHaveBeenCalledWith(
-        expect.stringContaining('[Auth] Application session not stored')
-      );
-      expect(consoleError).toHaveBeenCalledWith(
         expect.stringContaining('[SignInRecords] Sign-in not recorded')
       );
+    });
+
+    it('answers the sign-in while the records are still being written', async () => {
+      mockAuditLogger.logLoginSuccess.mockReturnValueOnce(new Promise(() => {}));
+
+      const result = await callerFrom({}).login(credentials);
+      await settle();
+
+      expect(result.success).toBe(true);
+      expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses the sign-in when the application session cannot be stored', async () => {
+      mockSessionService.createSession.mockRejectedValueOnce(new Error('write failed'));
+
+      await expect(callerFrom({}).login(credentials)).rejects.toThrow();
+      await settle();
+
+      expect(mockAuditLogger.logLoginSuccess).not.toHaveBeenCalled();
     });
 
     it('records a refused sign-in in the workspace of the account', async () => {
@@ -666,6 +690,7 @@ describe('authRouter', () => {
           tenantId: TEST_UUIDS.tenant,
         })
       );
+      await settle();
       expect(mockAuditLogger.logLoginSuccess).toHaveBeenCalled();
     });
 
