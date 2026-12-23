@@ -17,6 +17,7 @@ import {
   dealReleaseOpportunitySchema,
   dealReleaseRecordSchema,
   dealReleaseStartUnpaidSchema,
+  dealReleaseWithdrawStartUnpaidSchema,
 } from '@intelliflow/validators';
 import { createTRPCRouter, platformAdminTenantProcedure, tenantProcedure } from '../../trpc';
 
@@ -169,6 +170,66 @@ export const dealReleaseRouter = createTRPCRouter({
           userId,
           won: deal.stage === 'CLOSED_WON',
           note: `Owner start-unpaid approval ${approvalId}`,
+        });
+      });
+      return { approvalId };
+    }),
+
+  /**
+   * Take a start-unpaid approval back, while nothing has been released on it. The worker sets
+   * `releaseBasis` before it opens the portal, so of the two only the first one wins. The note on
+   * the deal keeps who approved and who withdrew.
+   */
+  withdrawStartUnpaid: platformAdminTenantProcedure
+    .input(dealReleaseWithdrawStartUnpaidSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { opportunityId, approvalId, reason } = input;
+      const { tenantId, userId } = ctx.user;
+      const deal = await requireDeal(ctx.prismaWithTenant, opportunityId, tenantId);
+      await ctx.prismaWithTenant.$transaction(async (tx) => {
+        const existing = await tx.dealRelease.findFirst({
+          where: { opportunityId, tenantId },
+          select: {
+            startUnpaidApprovalId: true,
+            startUnpaidApprovedById: true,
+            startUnpaidApprovedAt: true,
+          },
+        });
+        if (existing?.startUnpaidApprovalId !== approvalId) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'This deal does not have that start-unpaid approval',
+          });
+        }
+        const { count } = await tx.dealRelease.updateMany({
+          where: {
+            opportunityId,
+            tenantId,
+            startUnpaidApprovalId: approvalId,
+            releasedAt: null,
+            releaseBasis: null,
+          },
+          data: {
+            startUnpaidApprovalId: null,
+            startUnpaidApprovedById: null,
+            startUnpaidApprovedAt: null,
+            updatedById: userId,
+          },
+        });
+        if (count !== 1) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'The release on this approval has started, so it cannot be withdrawn',
+          });
+        }
+        const by = existing.startUnpaidApprovedById ?? 'unknown';
+        const at = existing.startUnpaidApprovedAt?.toISOString() ?? 'unknown';
+        await afterWrite(tx, {
+          opportunityId,
+          tenantId,
+          userId,
+          won: deal.stage === 'CLOSED_WON',
+          note: `Start-unpaid approval ${approvalId} withdrawn (approved by ${by} at ${at}). Reason: ${reason}`,
         });
       });
       return { approvalId };
