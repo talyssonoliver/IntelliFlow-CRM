@@ -99,8 +99,8 @@ export const createTRPCRouter = t.router;
  * publicProcedure.query(() => ({ status: 'ok' }))
  */
 // Public rate limit — anonymous PUBLIC tier (100/min per client IP). Distributed
-// via Redis when a managed rediss:// URL is configured, else in memory in production;
-// pass-through in dev/test so the suite is unaffected. Issue #316 (caveat 3a).
+// via Redis when a managed rediss:// URL is configured, else in memory in production, where
+// each API process counts on its own; pass-through in dev/test so the suite is unaffected. Issue #316 (caveat 3a).
 const _publicRateLimitFn = createDistributedRateLimitMiddleware(RATE_LIMIT_TIERS.PUBLIC, {
   fallback: 'pass-through',
 });

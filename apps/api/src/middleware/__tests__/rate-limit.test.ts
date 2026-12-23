@@ -1176,6 +1176,11 @@ describe('createDistributedRateLimitMiddleware() — issue #316 caveat 3a', () =
       await expect(mw({ ctx: from('192.0.2.2'), next })).resolves.toEqual({ ok: true });
       expect(captureMessage).toHaveBeenCalledTimes(1);
       expect(logged).toHaveBeenCalledTimes(1);
+
+      // A day later the store is still missing: say so again.
+      vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+      await mw({ ctx: from('192.0.2.3'), next });
+      expect(captureMessage).toHaveBeenCalledTimes(2);
       vi.doUnmock('../../tracing/sentry');
     }
   );

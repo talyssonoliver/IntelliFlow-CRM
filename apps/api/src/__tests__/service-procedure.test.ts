@@ -5,6 +5,7 @@ import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTRPCRouter, publicProcedure, serviceProcedure } from '../trpc';
 import { RATE_LIMIT_TIERS } from '../middleware/rate-limit';
+import { getRequestScope } from '../security/request-scope';
 import { createTestContext } from '../test/setup';
 
 const router = createTRPCRouter({
@@ -13,6 +14,8 @@ const router = createTRPCRouter({
       throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid bearer token' });
     }
   }).query(() => 'ok'),
+  serviceScope: serviceProcedure(() => undefined).query(() => getRequestScope()),
+  openScope: publicProcedure.query(() => getRequestScope()),
   open: publicProcedure.query(() => 'ok'),
 });
 
@@ -42,6 +45,12 @@ describe('request limits in production without a shared store', () => {
     for (let i = 0; i < RATE_LIMIT_TIERS.PUBLIC.limit * 3; i++) {
       await expect(caller.service()).resolves.toBe('ok');
     }
+  });
+
+  it('runs both kinds of call as system work, which passes the workspace itself', async () => {
+    const caller = callerFrom('192.0.2.14');
+    await expect(caller.serviceScope()).resolves.toMatchObject({ kind: 'system' });
+    await expect(caller.openScope()).resolves.toMatchObject({ kind: 'system' });
   });
 
   it('counts wrong secrets towards the public limit', async () => {
