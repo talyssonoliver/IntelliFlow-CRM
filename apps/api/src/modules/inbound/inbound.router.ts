@@ -1399,7 +1399,8 @@ export const inboundRouter = createTRPCRouter({
    *   - 400 BAD_REQUEST  — invalid callDate/callTime or domain validation failure
    *   - 500              — the appointment or its task could not be saved: send it again
    *   - 200              — lead upserted, appointment + task + activity attached
-   *                         (appointmentId null for a call that reached us late)
+   *                         (appointmentId null for a call that reached us late, or whose
+   *                         slot overlaps another meeting of the owner)
    *   - 200              — the same submissionId again returns the same ids
    *
    * Idempotency: the appointment, task and activity ids are derived from the booking, and a
@@ -1484,35 +1485,21 @@ export const inboundRouter = createTRPCRouter({
 
       // A booking re-sent after its time had passed is our delay: no meeting is put in the
       // past (nor marked as a no-show), the owner is asked to rebook. A booking that already
-      // has its meeting was on time, however late this send is.
-      const late = !existingAppointment && startTime.getTime() < Date.now();
+      // has its meeting or its call task was on time, however late this send is.
+      const past = !existingAppointment && startTime.getTime() < Date.now();
+      const late =
+        past &&
+        !(await ctx.prismaWithTenant.task.findFirst({
+          where: { tenantId, id: bookedIds.callTask },
+          select: { id: true },
+        }));
       const taskTitle = late
         ? `Rebook discovery call — ${displayName} (${input.callDate} ${input.callTime} UTC)`
         : `Discovery call — ${displayName}`;
-      const appointmentId = late ? null : bookedIds.meeting;
       const taskId = late ? rebookTaskId(tenantId, input.submissionId) : bookedIds.callTask;
 
-      // Step 5: Create Appointment. A failure here or in step 6 is thrown, so the booking is sent again.
-      if (appointmentId) {
-        await ctx.prismaWithTenant.appointment.createMany({
-          skipDuplicates: true,
-          data: {
-            id: appointmentId,
-            title: `Discovery call — ${displayName}`,
-            description: input.notes ?? null,
-            notes: input.notes ?? null,
-            startTime,
-            endTime,
-            appointmentType: 'CALL',
-            status: 'SCHEDULED',
-            tenantId,
-            organizerId: ownerId,
-            externalCalendarId: externalId,
-          },
-        });
-      }
-
-      // Step 6: Create reminder Task
+      // Step 5: Create reminder Task, first: it must be there even when the meeting cannot be saved.
+      // A failure here or in step 6 is thrown, so the booking is sent again.
       const notesSuffix = input.notes ? `\n\n${input.notes}` : '';
       const taskData = {
         id: taskId,
@@ -1528,6 +1515,42 @@ export const inboundRouter = createTRPCRouter({
         leadId,
       };
       await ctx.prismaWithTenant.task.createMany({ data: taskData, skipDuplicates: true });
+
+      // Step 6: Create Appointment. The slot can also be refused because the owner already has a
+      // meeting then. Sending it again would not help, so the call keeps its task and no meeting.
+      let appointmentId: string | null = null;
+      if (!past) {
+        const { count } = await ctx.prismaWithTenant.appointment.createMany({
+          skipDuplicates: true,
+          data: {
+            id: bookedIds.meeting,
+            title: `Discovery call — ${displayName}`,
+            description: input.notes ?? null,
+            notes: input.notes ?? null,
+            startTime,
+            endTime,
+            appointmentType: 'CALL',
+            status: 'SCHEDULED',
+            tenantId,
+            organizerId: ownerId,
+            externalCalendarId: externalId,
+          },
+        });
+        const stored =
+          count > 0 ||
+          existingAppointment ||
+          (await ctx.prismaWithTenant.appointment.findFirst({
+            where: { tenantId, id: bookedIds.meeting },
+            select: { id: true },
+          }));
+        if (stored) appointmentId = bookedIds.meeting;
+        else {
+          console.warn('[inbound.logCallBooking] no meeting: the slot overlaps another one', {
+            leadId,
+            submissionId: input.submissionId,
+          });
+        }
+      }
 
       // Step 7: Create LeadActivity
       await bestEffort('LeadActivity', { leadId, submissionId: input.submissionId }, () =>

@@ -241,6 +241,28 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
     }
   });
 
+  it('a booking over another meeting of the owner gets its task and no meeting', async () => {
+    await prisma.appointment.create({
+      data: {
+        title: `${TAG} other meeting`,
+        startTime: new Date('2030-01-04T08:45:00Z'),
+        endTime: new Date('2030-01-04T09:15:00Z'),
+        appointmentType: 'MEETING',
+        status: 'SCHEDULED',
+        tenantId: tA,
+        organizerId: ownerA,
+      },
+    });
+    const submissionId = `${TAG}-overlap`;
+    const result = await bookAsTenantA({ submissionId, callDate: '2030-01-04' });
+
+    expect(result.appointmentId).toBeNull();
+    expect(
+      await prisma.appointment.count({ where: { externalCalendarId: `booking:${submissionId}` } })
+    ).toBe(0);
+    expect(await prisma.task.count({ where: { id: result.taskId, tenantId: tA } })).toBe(1);
+  });
+
   it("the call's client cannot read or change tenant B's rows without a filter of its own", async () => {
     vi.stubEnv('VITEST', 'false');
     vi.stubEnv('NODE_ENV', 'development');
