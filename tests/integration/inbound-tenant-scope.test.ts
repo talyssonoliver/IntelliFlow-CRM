@@ -120,7 +120,7 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
   };
 
   /** Call the router bound to tenant A, with the real scoped client (not the VITEST bypass). */
-  async function bookAsTenantA() {
+  async function bookAsTenantA(over: { submissionId?: string; callDate?: string } = {}) {
     vi.stubEnv('VITEST', 'false');
     vi.stubEnv('NODE_ENV', 'development');
     vi.stubEnv('PORTAL_INTERNAL_SECRET', SECRET);
@@ -138,6 +138,7 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
         firstName: 'A',
         callDate: '2030-01-02',
         callTime: '09:00',
+        ...over,
       } as never);
     } finally {
       vi.unstubAllEnvs();
@@ -184,6 +185,29 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
       `SELECT current_setting('app.current_tenant_id', true) AS tenant`
     );
     expect(row.tenant).toBe(tA);
+  });
+
+  it('asks to rebook a late call once per booking, and keeps the tenant on a retry', async () => {
+    const late = { submissionId: `${TAG}-late-1`, callDate: '2020-01-02' };
+    const first = await bookAsTenantA(late);
+    const retry = await bookAsTenantA(late);
+    const [row] = await pinned.$queryRawUnsafe(
+      `SELECT current_setting('app.current_tenant_id', true) AS tenant`
+    );
+    // The same person and slot, booked separately.
+    const other = await bookAsTenantA({ ...late, submissionId: `${TAG}-late-2` });
+
+    expect(row.tenant).toBe(tA);
+    expect(first.appointmentId).toBeNull();
+    expect(retry.taskId).toBe(first.taskId);
+    expect(other.taskId).not.toBe(first.taskId);
+    const asked = await prisma.task.findMany({
+      where: { tenantId: tA, title: { startsWith: 'Rebook discovery call' } },
+      select: { id: true },
+    });
+    expect(asked.map((t: { id: string }) => t.id).sort()).toEqual(
+      [first.taskId, other.taskId].sort()
+    );
   });
 
   it("the call's client cannot read or change tenant B's rows without a filter of its own", async () => {

@@ -56,6 +56,7 @@ import {
   hasSourceTime,
   receivedAtOf,
   recordEnquiry,
+  rebookTaskId,
   startReplyTimer,
   stampLead,
 } from './enquiry-intake';
@@ -1486,29 +1487,12 @@ export const inboundRouter = createTRPCRouter({
       let taskId: string | null = null;
 
       // A booking re-sent after its time had passed is our delay: no meeting is put in the
-      // past (nor marked as a no-show), the owner is asked to rebook. The task's title
-      // carries the slot, so a retry finds it.
+      // past (nor marked as a no-show), the owner is asked to rebook. The task's id comes
+      // from the booking, so a retry finds its own task and another booking gets its own.
       const late = startTime.getTime() < Date.now();
       const taskTitle = late
         ? `Rebook discovery call — ${displayName} (${input.callDate} ${input.callTime})`
         : `Discovery call — ${displayName}`;
-      if (late) {
-        const asked = await ctx.prismaWithTenant.task.findFirst({
-          where: { tenantId, leadId, title: taskTitle },
-          select: { id: true },
-        });
-        if (asked) {
-          return {
-            leadId,
-            tenantId,
-            submissionId: input.submissionId,
-            leadCreated: false,
-            appointmentId: null,
-            taskId: asked.id,
-          };
-        }
-      }
-
       const ids = { leadId, submissionId: input.submissionId };
 
       // Step 5: Create Appointment
@@ -1534,24 +1518,40 @@ export const inboundRouter = createTRPCRouter({
 
       // Step 6: Create reminder Task
       const notesSuffix = input.notes ? `\n\n${input.notes}` : '';
-      const createTask = () =>
-        ctx.prismaWithTenant.task.create({
-          data: {
-            title: taskTitle,
-            description: late
-              ? `This call was booked for ${input.callDate} at ${input.callTime} UTC but reached us late. Contact them to rebook.${notesSuffix}`
-              : `Scheduled discovery call with ${displayName}${notesSuffix}`,
-            dueDate: late ? new Date() : startTime,
-            priority: 'HIGH',
-            status: 'PENDING',
-            tenantId,
-            ownerId,
-            leadId,
-          },
-          select: { id: true },
+      const taskData = {
+        title: taskTitle,
+        description: late
+          ? `This call was booked for ${input.callDate} at ${input.callTime} UTC but reached us late. Contact them to rebook.${notesSuffix}`
+          : `Scheduled discovery call with ${displayName}${notesSuffix}`,
+        dueDate: late ? new Date() : startTime,
+        priority: 'HIGH' as const,
+        status: 'PENDING' as const,
+        tenantId,
+        ownerId,
+        leadId,
+      };
+      if (late) {
+        // The task is the only trace of the call: a failure is thrown so the booking is re-sent.
+        taskId = rebookTaskId(tenantId, input.submissionId);
+        const { count } = await ctx.prismaWithTenant.task.createMany({
+          data: { id: taskId, ...taskData },
+          skipDuplicates: true,
         });
-      // For a late booking the task is the only trace of the call: fail so it is re-sent.
-      taskId = late ? (await createTask()).id : await bestEffortId('Task', ids, createTask);
+        if (count === 0) {
+          return {
+            leadId,
+            tenantId,
+            submissionId: input.submissionId,
+            leadCreated: false,
+            appointmentId: null,
+            taskId,
+          };
+        }
+      } else {
+        taskId = await bestEffortId('Task', ids, () =>
+          ctx.prismaWithTenant.task.create({ data: taskData, select: { id: true } })
+        );
+      }
 
       // Step 7: Create LeadActivity
       await bestEffortId('LeadActivity', ids, () =>
