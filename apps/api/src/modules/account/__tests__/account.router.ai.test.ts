@@ -79,6 +79,18 @@ describe('Account Router AI Procedures (IFC-312)', () => {
   });
 
   describe('generateInsight', () => {
+    beforeEach(() => {
+      prismaMock.account.findUnique.mockResolvedValue({ id: TEST_UUIDS.account1 } as any);
+    });
+
+    it('answers NOT_FOUND for an unknown account', async () => {
+      prismaMock.account.findUnique.mockResolvedValue(null);
+      await expect(
+        caller.generateInsight({ accountId: TEST_UUIDS.account1 })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(queueAddMock).not.toHaveBeenCalled();
+    });
+
     it('returns {enqueued: false} when toggle off', async () => {
       prismaMock.accountAutomationSetting.findUnique.mockResolvedValue({
         aiInsightGeneration: false,

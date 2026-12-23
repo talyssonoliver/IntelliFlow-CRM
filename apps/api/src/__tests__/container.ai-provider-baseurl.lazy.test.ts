@@ -7,6 +7,11 @@ const adapterState = vi.hoisted(() => ({
   litellm: null as null | { config: LazyConfig; scoreLead: () => Promise<string> },
 }));
 
+// These tests check the wiring; the scope itself has its own tests.
+vi.mock('../security/request-scope', () => ({
+  createRequestScopedPrisma: (client: unknown) => client,
+}));
+
 vi.mock('@intelliflow/db', () => ({
   prisma: {},
 }));

@@ -243,7 +243,7 @@ function isDevAuthFallbackEnabled(): boolean {
 /**
  * Build the shared services object from the container
  */
-function buildServicesFromContainer(): Services {
+export function buildServicesFromContainer(): Services {
   return {
     lead: container.leadService,
     dsar: container.dataSubjectRequestService,

@@ -656,6 +656,21 @@ describe('Account Router', () => {
   });
 
   describe('setParent', () => {
+    it('answers NOT_FOUND for an unknown account', async () => {
+      const ctx = createTestContext();
+      ctx.services!.account!.setParent = vi.fn().mockResolvedValue({
+        isSuccess: false,
+        isFailure: true,
+        error: { code: 'NOT_FOUND_ERROR', message: 'Account not found: x' },
+      });
+
+      await expect(
+        accountRouter
+          .createCaller(ctx)
+          .setParent({ accountId: TEST_UUIDS.account1, parentAccountId: TEST_UUIDS.account2 })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
     it('forwards the guaranteed-non-null tenant actor, not an unsafe ctx.user! (B-06)', async () => {
       // Exercises the real procedure: it must pass typedCtx.tenant.userId (typed
       // non-null by tenantProcedure) as the actor — the fix that replaced the

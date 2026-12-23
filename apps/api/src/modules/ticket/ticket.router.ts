@@ -28,6 +28,7 @@ import {
 import { type Context } from '../../context';
 import { enqueueOneShot } from '../../lib/queue-producer';
 import { assertTenantContext, type TenantAwareContext } from '../../security/tenant-context';
+import { assertTenantUsers } from '../../security/tenant-users';
 import { createNotification } from '../notifications/notifications.router';
 import {
   assertCanCreateTicketOrMerge,
@@ -288,10 +289,26 @@ function writeContactActivity(
 
 // ─── Extracted procedure handlers ───────────────────────────────────────────
 
+/** The people and records a new ticket names must be in the caller's workspace. */
+async function assertTicketRefsInTenant(
+  ctx: TenantAwareContext,
+  refs: Pick<CreateTicketInput, 'assigneeId' | 'contactId' | 'slaPolicyId'>
+): Promise<void> {
+  const db = ctx.prismaWithTenant;
+  await assertTenantUsers(db, ctx.tenant.tenantId, [refs.assigneeId]);
+  if (refs.contactId && !(await db.contact.findUnique({ where: { id: refs.contactId } }))) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Contact not found' });
+  }
+  if (refs.slaPolicyId && !(await db.sLAPolicy.findUnique({ where: { id: refs.slaPolicyId } }))) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'SLA policy not found' });
+  }
+}
+
 async function handleTicketCreate(ctx: Context, input: CreateTicketInput) {
   assertTenantContext(ctx);
   const ticketService = getTicketService(ctx);
   const tenantId = ctx.tenant.tenantId;
+  await assertTicketRefsInTenant(ctx, input);
 
   // PG-185: apply category-1 automation (data hygiene + default SLA)
   const automation = await loadTicketAutomation(ctx);
@@ -467,6 +484,22 @@ function queueSurveysForBulk(ctx: Context, tenantId: string, ids: string[]): voi
  * is updated but never surveyed again, as the single update does. Throws when the update fails.
  */
 type TicketService = ReturnType<typeof getTicketService>;
+
+/** A failed ticket call: NOT_FOUND when the ticket is not in this workspace, else `code`. */
+function ticketFailure(
+  error: unknown,
+  code: 'BAD_REQUEST' | 'PRECONDITION_FAILED',
+  fallback: string
+): TRPCError {
+  if (error instanceof TRPCError) return error;
+  const message = error instanceof Error ? error.message : fallback;
+  const missing =
+    (error as { code?: unknown } | null)?.code === 'P2025' ||
+    message.startsWith('Ticket not found');
+  return missing
+    ? new TRPCError({ code: 'NOT_FOUND', message: 'Ticket not found' })
+    : new TRPCError({ code, message });
+}
 type TicketStatusUpdate = NonNullable<Parameters<TicketService['update']>[1]['status']>;
 
 async function setStatusForBulk(
@@ -565,6 +598,7 @@ export const ticketRouter = createTRPCRouter({
     const ticketService = getTicketService(ctx);
 
     const { id, ...updateData } = input;
+    await assertTenantUsers(ctx.prismaWithTenant, ctx.tenant.tenantId, [updateData.assigneeId]);
 
     // PG-185: snapshot "before" + load automation so we can gate
     // notification emissions after the update lands.
@@ -666,10 +700,7 @@ export const ticketRouter = createTRPCRouter({
 
       return ticket;
     } catch (error) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: error instanceof Error ? error.message : 'Failed to update ticket',
-      });
+      throw ticketFailure(error, 'BAD_REQUEST', 'Failed to update ticket');
     }
   }),
 
@@ -695,10 +726,7 @@ export const ticketRouter = createTRPCRouter({
       await ticketService.delete(input.id);
       return { success: true };
     } catch (error) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: error instanceof Error ? error.message : 'Failed to delete ticket',
-      });
+      throw ticketFailure(error, 'BAD_REQUEST', 'Failed to delete ticket');
     }
   }),
 
@@ -712,10 +740,7 @@ export const ticketRouter = createTRPCRouter({
       await ticketService.archive(input.id);
       return { success: true };
     } catch (error) {
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: error instanceof Error ? error.message : 'Failed to archive ticket',
-      });
+      throw ticketFailure(error, 'PRECONDITION_FAILED', 'Failed to archive ticket');
     }
   }),
 
@@ -757,10 +782,7 @@ export const ticketRouter = createTRPCRouter({
 
       return { success: true };
     } catch (error) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: error instanceof Error ? error.message : 'Failed to add response',
-      });
+      throw ticketFailure(error, 'BAD_REQUEST', 'Failed to add response');
     }
   }),
 
@@ -781,6 +803,7 @@ export const ticketRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const ticketService = getTicketService(ctx);
       const { ticketIds, assigneeId } = input;
+      await assertTenantUsers(ctx.prismaWithTenant, ctx.tenant.tenantId, [assigneeId]);
 
       let successCount = 0;
       for (const ticketId of ticketIds) {
