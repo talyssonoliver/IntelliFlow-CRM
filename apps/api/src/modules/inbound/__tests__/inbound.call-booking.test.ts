@@ -66,7 +66,7 @@ describe('inboundRouter — logCallBooking', () => {
     vi.stubEnv('LEANGENCY_TENANT_ID', TENANT_ID);
     vi.stubEnv('LEANGENCY_SYSTEM_USER_ID', SYSTEM_USER_ID);
     // No event waiting unless a test says so, so the reply timer stays out of the way.
-    prismaMock.domainEvent.create.mockResolvedValue({} as never);
+    prismaMock.domainEvent.createMany.mockResolvedValue({ count: 1 });
     prismaMock.domainEvent.count.mockResolvedValue(0);
     // The calls below are still to come on this day.
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -81,12 +81,14 @@ describe('inboundRouter — logCallBooking', () => {
     const eventId = `inbox:${TENANT_ID}:website:${BASE_BOOKING_INPUT.submissionId}`;
     const events = new Map<string, string>();
     const taskIds = new Set<string>();
-    prismaMock.domainEvent.create.mockImplementation((async (args: {
+    prismaMock.domainEvent.createMany.mockImplementation((async (args: {
       data: { id: string; status: string };
+      skipDuplicates?: boolean;
     }) => {
-      if (events.has(args.data.id)) throw Object.assign(new Error('dup'), { code: 'P2002' });
+      expect(args.skipDuplicates).toBe(true);
+      if (events.has(args.data.id)) return { count: 0 };
       events.set(args.data.id, args.data.status);
-      return {};
+      return { count: 1 };
     }) as never);
     prismaMock.domainEvent.count.mockImplementation((async () =>
       events.get(eventId) === 'PROCESSING' ? 1 : 0) as never);
@@ -114,8 +116,10 @@ describe('inboundRouter — logCallBooking', () => {
 
     expect([...events]).toEqual([[eventId, 'PROCESSED']]);
     expect(taskIds.size).toBe(1);
-    const stored = prismaMock.domainEvent.create.mock.calls[0][0].data;
-    expect((stored.occurredAt as Date).toISOString()).toBe(bookedAt);
+    const stored = prismaMock.domainEvent.createMany.mock.calls[0]![0]!.data as {
+      occurredAt: Date;
+    };
+    expect(stored.occurredAt.toISOString()).toBe(bookedAt);
   });
 
   it('leaves the event waiting when the lead cannot be saved', async () => {
@@ -128,7 +132,7 @@ describe('inboundRouter — logCallBooking', () => {
     await expect(caller.logCallBooking(BASE_BOOKING_INPUT)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
-    expect(prismaMock.domainEvent.create).toHaveBeenCalledOnce();
+    expect(prismaMock.domainEvent.createMany).toHaveBeenCalledOnce();
     expect(prismaMock.domainEvent.updateMany).not.toHaveBeenCalled();
   });
 

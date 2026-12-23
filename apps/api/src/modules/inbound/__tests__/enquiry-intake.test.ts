@@ -22,12 +22,13 @@ const matching = (where: Row): Row[] =>
 
 const prisma = {
   domainEvent: {
-    create: vi.fn(async ({ data }: { data: Row }) => {
+    createMany: vi.fn(async ({ data, skipDuplicates }: { data: Row; skipDuplicates?: boolean }) => {
       if (events.some((e) => e.id === data.id)) {
+        if (skipDuplicates) return { count: 0 };
         throw Object.assign(new Error('unique'), { code: 'P2002' });
       }
       events.push({ ...data });
-      return data;
+      return { count: 1 };
     }),
     count: vi.fn(async ({ where }: { where: Row }) => matching(where).length),
     updateMany: vi.fn(async ({ where, data }: { where: Row; data: Record<string, unknown> }) => {
@@ -68,6 +69,8 @@ describe('website enquiry intake', () => {
   it('replaying the same submission leaves one event and one task due in 2 h', async () => {
     await process();
     await process();
+    // A refused insert would be logged, and would close the call's connection.
+    expect(console.error).not.toHaveBeenCalled();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       id: inboxEventId('t1', 'sub-1'),
@@ -136,7 +139,7 @@ describe('website enquiry intake', () => {
   });
 
   it('does not throw when the event cannot be stored', async () => {
-    const broken = { domainEvent: { create: vi.fn().mockRejectedValue(new Error('down')) } };
+    const broken = { domainEvent: { createMany: vi.fn().mockRejectedValue(new Error('down')) } };
     await expect(recordEnquiry(broken as never, enquiry)).resolves.toBeUndefined();
     expect(console.error).toHaveBeenCalled();
   });

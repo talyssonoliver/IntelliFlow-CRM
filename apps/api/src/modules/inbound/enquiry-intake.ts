@@ -96,12 +96,14 @@ const reason = (err: unknown): string => {
 
 /**
  * Store the enquiry before it is processed. A failure is logged, never thrown:
- * the lead must still be saved.
+ * the lead must still be saved. A retry skips the stored row instead of raising a duplicate:
+ * pg closes the connection of a refused query, and the call's RLS tenant goes with it.
  */
 export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Promise<void> {
   const { tenantId, submissionId, receivedAt, actor } = enquiry;
   try {
-    await prisma.domainEvent.create({
+    await prisma.domainEvent.createMany({
+      skipDuplicates: true,
       data: {
         id: inboxEventId(tenantId, submissionId),
         eventType: ENQUIRY_EVENT_TYPE,
@@ -124,7 +126,6 @@ export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Pro
       },
     });
   } catch (err) {
-    if (isDuplicate(err)) return;
     // Without the event nothing is marked as waiting, so no reply task either.
     console.error('[inbound.enquiry] inbox event not stored, LEAD WAITING WITHOUT A CLOCK:', {
       submissionId,
