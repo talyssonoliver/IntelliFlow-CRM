@@ -292,6 +292,11 @@ describe('inboundRouter — logCallBooking', () => {
     expect(task.title).toContain('Rebook discovery call');
     expect(task.description).toContain('booked for 2026-06-01 at 10:00 UTC but reached us late');
     expect(task.dueDate).toEqual(new Date());
+    expect(prismaMock.notification.createMany.mock.calls[0]![0]!.data).toMatchObject({
+      id: task.id,
+      sourceId: LEAD_ID,
+      body: expect.stringContaining('the booking reached us late'),
+    });
   });
 
   it('asks once per late booking: a retry finds its own task, another booking gets its own', async () => {
@@ -468,6 +473,8 @@ describe('inboundRouter — logCallBooking', () => {
         tenantId: TENANT_ID,
         recipientId: SYSTEM_USER_ID,
         subject: 'Booked call without a meeting — Jane Doe',
+        // Erasing a customer's data finds staff alerts by the lead.
+        sourceId: LEAD_ID,
       },
     });
     const history = prismaMock.leadActivity.createMany.mock.calls[0]![0]!.data as {

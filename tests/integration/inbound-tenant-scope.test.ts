@@ -279,7 +279,7 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
     expect(task.dueDate.getTime()).toBeLessThanOrEqual(Date.now());
     // One alert for the owner, although it was sent twice.
     const alerts = await prisma.notification.findMany({
-      where: { tenantId: tA, sourceId: result.taskId },
+      where: { tenantId: tA, sourceId: result.leadId, body: { contains: '2030-01-04' } },
       select: { recipientId: true },
     });
     expect(alerts).toEqual([{ recipientId: ownerA }]);

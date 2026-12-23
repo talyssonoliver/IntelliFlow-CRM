@@ -1368,7 +1368,8 @@ async function reportSlotTaken(
 
 /**
  * Tells the owner in the app that a booked call has no meeting, because the customer may believe
- * it is confirmed. It has the id of the task, so a repeat adds no second one.
+ * it is confirmed. It has the id of the task, so a repeat adds no second one, and it points at the
+ * lead, so an erasure of the customer's data finds it.
  */
 async function alertOwner(
   prisma: PrismaClient,
@@ -1392,8 +1393,8 @@ async function alertOwner(
         priority: 'HIGH',
         status: 'PENDING',
         category: 'ALERTS',
-        sourceType: 'task',
-        sourceId: taskId,
+        sourceType: 'lead',
+        sourceId: leadId,
         metadata: { notificationType: 'task_assigned', actionUrl: `/leads/${leadId}` },
       },
     })
