@@ -179,9 +179,14 @@ export interface InboundCallBookingOutput {
   readonly submissionId: string;
   /** True when the Lead was newly created; false when deduped by email. */
   readonly leadCreated: boolean;
-  /** ID of the created Appointment, or null if it failed (best-effort). */
+  /** ID of the meeting, or null when there is none (see noMeeting). */
   readonly appointmentId: string | null;
-  /** ID of the created reminder Task, or null if it failed (best-effort). */
+  /**
+   * Why there is no meeting: the owner already has one at that time, or the call's time had
+   * passed when this send arrived. The sender must not confirm the call as booked.
+   */
+  readonly noMeeting?: 'slot_taken' | 'late';
+  /** ID of the call (or rebook) task; null only for an older booking without one. */
   readonly taskId: string | null;
 }
 
@@ -1243,6 +1248,157 @@ function throwStepFailure(
   throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
 }
 
+/**
+ * Writes the call task or the meeting of a booking. A failure is logged here and sent back
+ * without its details, so that the booking is sent again.
+ */
+async function saveBooking<T>(
+  what: string,
+  submissionId: string,
+  write: () => Promise<T>
+): Promise<T> {
+  try {
+    return await write();
+  } catch (err) {
+    console.error(`[inbound.logCallBooking] ${what} not saved:`, {
+      submissionId,
+      error: err instanceof Error ? err.message : err,
+    });
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'The booking could not be saved. Send it again.',
+    });
+  }
+}
+
+/** One booked call as its meeting and history entry need it. */
+interface BookedCall {
+  readonly input: InboundCallBookingInput;
+  readonly displayName: string;
+  readonly tenantId: string;
+  readonly ownerId: string;
+  readonly leadId: string;
+  readonly taskId: string;
+  readonly meetingId: string;
+  readonly historyId: string;
+}
+
+/** Whether an earlier send of this booking was answered with "slot taken". */
+async function slotWasTaken(prisma: PrismaClient, call: BookedCall): Promise<boolean> {
+  const answered = await prisma.leadActivity.findFirst({
+    where: { tenantId: call.tenantId, id: call.historyId },
+    select: { metadata: true },
+  });
+  const metadata = answered?.metadata as { noMeeting?: string } | null | undefined;
+  return metadata?.noMeeting === 'slot_taken';
+}
+
+/** Saves the meeting once. False when the slot was refused: the owner already has a meeting then. */
+async function saveMeeting(
+  prisma: PrismaClient,
+  call: BookedCall,
+  slot: { startTime: Date; endTime: Date }
+): Promise<boolean> {
+  const { input, tenantId, meetingId } = call;
+  const { count } = await saveBooking('meeting', input.submissionId, () =>
+    prisma.appointment.createMany({
+      skipDuplicates: true,
+      data: {
+        id: meetingId,
+        title: `Discovery call — ${call.displayName}`,
+        description: input.notes ?? null,
+        notes: input.notes ?? null,
+        ...slot,
+        appointmentType: 'CALL',
+        status: 'SCHEDULED',
+        tenantId,
+        organizerId: call.ownerId,
+        externalCalendarId: `${BOOKING_EXTERNAL_ID_PREFIX}${input.submissionId}`,
+      },
+    })
+  );
+  if (count > 0) return true;
+  const stored = await prisma.appointment.findFirst({
+    where: { tenantId, id: meetingId },
+    select: { id: true },
+  });
+  return stored !== null;
+}
+
+/** The call task's words: the call itself, or a request to rebook when it reached us late. */
+function callTaskText(input: InboundCallBookingInput, displayName: string, late: boolean) {
+  const notes = input.notes ? `\n\n${input.notes}` : '';
+  if (late) {
+    return {
+      title: `Rebook discovery call — ${displayName} (${input.callDate} ${input.callTime} UTC)`,
+      description: `This call was booked for ${input.callDate} at ${input.callTime} UTC but reached us late. Contact them to rebook.${notes}`,
+    };
+  }
+  return {
+    title: `Discovery call — ${displayName}`,
+    description: `Scheduled discovery call with ${displayName}${notes}`,
+  };
+}
+
+/** Logs a refused slot and tells the owner in the call task that no meeting was created. */
+async function reportSlotTaken(
+  prisma: PrismaClient,
+  call: BookedCall,
+  taskTitle: string
+): Promise<void> {
+  const { input, tenantId, leadId, taskId, displayName } = call;
+  console.warn('[inbound.logCallBooking] no meeting: the slot overlaps another one', {
+    leadId,
+    submissionId: input.submissionId,
+  });
+  const notes = input.notes ? `\n\n${input.notes}` : '';
+  // Only the task as it was written before: one the owner has edited since stays as it is.
+  await saveBooking('call task', input.submissionId, () =>
+    prisma.task.updateMany({
+      where: { tenantId, id: taskId, title: taskTitle },
+      data: {
+        title: `Call without a meeting, slot taken — ${displayName}`,
+        description: `They booked a call for ${input.callDate} at ${input.callTime} UTC, but you already have a meeting then, so none was created. Contact them to agree a time.${notes}`,
+      },
+    })
+  );
+}
+
+/** The history entry of a booking, which says so when the slot was taken. */
+function bookingHistory(call: BookedCall, noMeeting: InboundCallBookingOutput['noMeeting']) {
+  const { input, displayName, meetingId } = call;
+  const durationMinutes = input.durationMinutes ?? 30;
+  const text =
+    noMeeting === 'slot_taken'
+      ? {
+          title: `Call requested, slot taken — ${displayName}`,
+          description: `Call requested for ${input.callDate} at ${input.callTime} UTC. No meeting was created: the owner already has one then.`,
+        }
+      : {
+          title: `Discovery call booked — ${displayName}`,
+          description: `Discovery call booked for ${input.callDate} at ${input.callTime} UTC (${durationMinutes} min)`,
+        };
+  return {
+    ...text,
+    id: call.historyId,
+    type: 'MEETING' as const,
+    timestamp: new Date(),
+    userName: 'System (portal)',
+    leadId: call.leadId,
+    tenantId: call.tenantId,
+    metadata: {
+      source: 'discovery-call-booking',
+      submissionId: input.submissionId,
+      callDate: input.callDate,
+      callTime: input.callTime,
+      durationMinutes,
+      ...(input.notes ? { notes: input.notes } : {}),
+      ...(noMeeting ? { noMeeting } : { appointmentId: meetingId }),
+      taskId: call.taskId,
+    },
+  };
+}
+
 /** The history entry of a booking: a failed write is logged and never fails the booking. */
 async function bestEffort(
   what: string,
@@ -1400,8 +1556,8 @@ export const inboundRouter = createTRPCRouter({
    *   - 500              — the appointment or its task could not be saved: send it again
    *   - 200              — lead upserted, appointment + task + activity attached
    *                         (appointmentId null for a call that reached us late, or whose
-   *                         slot overlaps another meeting of the owner)
-   *   - 200              — the same submissionId again returns the same ids
+   *                         slot overlaps another meeting of the owner; noMeeting says which)
+   *   - 200              — the same submissionId again returns the same ids and noMeeting
    *
    * Idempotency: the appointment, task and activity ids are derived from the booking, and a
    * row that is already there is skipped. So a second send, even at the same moment, adds
@@ -1493,20 +1649,13 @@ export const inboundRouter = createTRPCRouter({
           where: { tenantId, id: bookedIds.callTask },
           select: { id: true },
         }));
-      const taskTitle = late
-        ? `Rebook discovery call — ${displayName} (${input.callDate} ${input.callTime} UTC)`
-        : `Discovery call — ${displayName}`;
-      const taskId = late ? rebookTaskId(tenantId, input.submissionId) : bookedIds.callTask;
 
       // Step 5: Create reminder Task, first: it must be there even when the meeting cannot be saved.
       // A failure here or in step 6 is thrown, so the booking is sent again.
-      const notesSuffix = input.notes ? `\n\n${input.notes}` : '';
+      const taskId = late ? rebookTaskId(tenantId, input.submissionId) : bookedIds.callTask;
       const taskData = {
         id: taskId,
-        title: taskTitle,
-        description: late
-          ? `This call was booked for ${input.callDate} at ${input.callTime} UTC but reached us late. Contact them to rebook.${notesSuffix}`
-          : `Scheduled discovery call with ${displayName}${notesSuffix}`,
+        ...callTaskText(input, displayName, late),
         dueDate: late ? new Date() : startTime,
         priority: 'HIGH' as const,
         status: 'PENDING' as const,
@@ -1514,70 +1663,48 @@ export const inboundRouter = createTRPCRouter({
         ownerId,
         leadId,
       };
-      await ctx.prismaWithTenant.task.createMany({ data: taskData, skipDuplicates: true });
+      await saveBooking('call task', input.submissionId, () =>
+        ctx.prismaWithTenant.task.createMany({ data: taskData, skipDuplicates: true })
+      );
 
       // Step 6: Create Appointment. The slot can also be refused because the owner already has a
-      // meeting then. Sending it again would not help, so the call keeps its task and no meeting.
-      let appointmentId: string | null = null;
-      if (!past) {
-        const { count } = await ctx.prismaWithTenant.appointment.createMany({
-          skipDuplicates: true,
-          data: {
-            id: bookedIds.meeting,
-            title: `Discovery call — ${displayName}`,
-            description: input.notes ?? null,
-            notes: input.notes ?? null,
-            startTime,
-            endTime,
-            appointmentType: 'CALL',
-            status: 'SCHEDULED',
-            tenantId,
-            organizerId: ownerId,
-            externalCalendarId: externalId,
-          },
-        });
-        const stored =
-          count > 0 ||
-          existingAppointment ||
-          (await ctx.prismaWithTenant.appointment.findFirst({
-            where: { tenantId, id: bookedIds.meeting },
-            select: { id: true },
-          }));
-        if (stored) appointmentId = bookedIds.meeting;
-        else {
-          console.warn('[inbound.logCallBooking] no meeting: the slot overlaps another one', {
-            leadId,
-            submissionId: input.submissionId,
-          });
-        }
+      // meeting then. Sending it again would not help, so the call keeps its task and no meeting,
+      // and the task, the history and the answer say so.
+      const booked: BookedCall = {
+        input,
+        displayName,
+        tenantId,
+        ownerId,
+        leadId,
+        taskId,
+        meetingId: bookedIds.meeting,
+        historyId: bookedIds.history,
+      };
+      let noMeeting: InboundCallBookingOutput['noMeeting'];
+      // A repeat answers like the first send: a slot that was taken stays without a meeting, also
+      // when it has become free or has passed since, because they were told to agree a time.
+      if (!existingAppointment && (await slotWasTaken(ctx.prismaWithTenant, booked))) {
+        noMeeting = 'slot_taken';
+      } else if (past) {
+        noMeeting = 'late';
+      } else if (!(await saveMeeting(ctx.prismaWithTenant, booked, { startTime, endTime }))) {
+        noMeeting = 'slot_taken';
+        await reportSlotTaken(ctx.prismaWithTenant, booked, taskData.title);
       }
+      const appointmentId = noMeeting ? null : bookedIds.meeting;
 
       // Step 7: Create LeadActivity
-      await bestEffort('LeadActivity', { leadId, submissionId: input.submissionId }, () =>
+      const saveHistory = () =>
         ctx.prismaWithTenant.leadActivity.createMany({
+          data: bookingHistory(booked, noMeeting),
           skipDuplicates: true,
-          data: {
-            id: bookedIds.history,
-            type: 'MEETING',
-            title: `Discovery call booked — ${displayName}`,
-            description: `Discovery call booked for ${input.callDate} at ${input.callTime} UTC (${input.durationMinutes ?? 30} min)`,
-            timestamp: new Date(),
-            userName: 'System (portal)',
-            leadId,
-            tenantId,
-            metadata: {
-              source: 'discovery-call-booking',
-              submissionId: input.submissionId,
-              callDate: input.callDate,
-              callTime: input.callTime,
-              durationMinutes: input.durationMinutes ?? 30,
-              ...(input.notes ? { notes: input.notes } : {}),
-              ...(appointmentId ? { appointmentId } : {}),
-              taskId,
-            },
-          },
-        })
-      );
+        });
+      // A repeat reads a taken slot from this entry, so that one has to be saved.
+      if (noMeeting === 'slot_taken') {
+        await saveBooking('history', input.submissionId, saveHistory);
+      } else {
+        await bestEffort('LeadActivity', { leadId, submissionId: input.submissionId }, saveHistory);
+      }
 
       return {
         leadId,
@@ -1585,6 +1712,7 @@ export const inboundRouter = createTRPCRouter({
         submissionId: input.submissionId,
         leadCreated,
         appointmentId,
+        ...(noMeeting ? { noMeeting } : {}),
         taskId,
       };
     }),

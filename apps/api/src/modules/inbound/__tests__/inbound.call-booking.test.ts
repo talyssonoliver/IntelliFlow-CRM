@@ -425,9 +425,15 @@ describe('inboundRouter — logCallBooking', () => {
     prismaMock.lead.findFirst.mockResolvedValueOnce({ id: LEAD_ID } as never);
     prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
     prismaMock.appointment.createMany.mockRejectedValueOnce(new Error('DB error'));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
-    await expect(caller.logCallBooking(BASE_BOOKING_INPUT)).rejects.toThrow();
+    await expect(caller.logCallBooking(BASE_BOOKING_INPUT)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'The booking could not be saved. Send it again.',
+    });
+    expect(logged).toHaveBeenCalledOnce();
+    logged.mockRestore();
     // The owner still has the call on the list, whenever the next send comes.
     expect(prismaMock.task.createMany.mock.calls[0]![0]!.data).toMatchObject({
       id: BOOKED.callTask,
@@ -444,12 +450,48 @@ describe('inboundRouter — logCallBooking', () => {
     const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
     const result = await caller.logCallBooking(BASE_BOOKING_INPUT);
 
-    expect(result).toMatchObject({ appointmentId: null, taskId: BOOKED.callTask });
-    const history = prismaMock.leadActivity.createMany.mock.calls[0]![0]!.data;
-    expect((history as { metadata: object }).metadata).not.toHaveProperty('appointmentId');
+    expect(result).toMatchObject({
+      appointmentId: null,
+      noMeeting: 'slot_taken',
+      taskId: BOOKED.callTask,
+    });
+    const change = prismaMock.task.updateMany.mock.calls[0]![0]!;
+    expect(change.where).toMatchObject({ tenantId: TENANT_ID, id: BOOKED.callTask });
+    expect(change.data.title).toBe('Call without a meeting, slot taken — Jane Doe');
+    expect(change.data.description).toContain('2026-07-15 at 10:00 UTC');
+    const history = prismaMock.leadActivity.createMany.mock.calls[0]![0]!.data as {
+      title: string;
+      metadata: object;
+    };
+    expect(history.title).toBe('Call requested, slot taken — Jane Doe');
+    expect(history.metadata).toMatchObject({ noMeeting: 'slot_taken' });
+    expect(history.metadata).not.toHaveProperty('appointmentId');
     expect(warned).toHaveBeenCalledOnce();
     warned.mockRestore();
   });
+
+  it.each(['2026-07-01T09:00:00Z', '2026-07-16T09:00:00Z'])(
+    'repeats that the slot was taken, whatever has changed since (%s)',
+    async (now) => {
+      prismaMock.lead.findFirst.mockResolvedValueOnce({ id: LEAD_ID } as never);
+      prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
+      prismaMock.task.findFirst.mockResolvedValue({ id: BOOKED.callTask } as never);
+      prismaMock.leadActivity.findFirst.mockResolvedValueOnce({
+        metadata: { noMeeting: 'slot_taken' },
+      } as never);
+      vi.setSystemTime(new Date(now));
+
+      const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+      const result = await caller.logCallBooking(BASE_BOOKING_INPUT);
+
+      expect(result).toMatchObject({
+        appointmentId: null,
+        noMeeting: 'slot_taken',
+        taskId: BOOKED.callTask,
+      });
+      expect(prismaMock.appointment.createMany).not.toHaveBeenCalled();
+    }
+  );
 
   it('a send after the slot has passed does not ask to rebook a call that has its task', async () => {
     prismaMock.lead.findFirst.mockResolvedValueOnce({ id: LEAD_ID } as never);

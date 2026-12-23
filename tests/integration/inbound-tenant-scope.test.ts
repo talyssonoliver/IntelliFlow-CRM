@@ -242,7 +242,7 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
   });
 
   it('a booking over another meeting of the owner gets its task and no meeting', async () => {
-    await prisma.appointment.create({
+    const other = await prisma.appointment.create({
       data: {
         title: `${TAG} other meeting`,
         startTime: new Date('2030-01-04T08:45:00Z'),
@@ -255,8 +255,23 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
     });
     const submissionId = `${TAG}-overlap`;
     const result = await bookAsTenantA({ submissionId, callDate: '2030-01-04' });
+    // The slot is free again: the repeat must still say what the first answer said.
+    await prisma.appointment.delete({ where: { id: other.id } });
+    const again = await bookAsTenantA({ submissionId, callDate: '2030-01-04' });
 
-    expect(result.appointmentId).toBeNull();
+    expect(result).toMatchObject({ appointmentId: null, noMeeting: 'slot_taken' });
+    expect(again).toMatchObject({
+      appointmentId: null,
+      noMeeting: 'slot_taken',
+      taskId: result.taskId,
+    });
+    const task = await prisma.task.findUnique({ where: { id: result.taskId } });
+    expect(task.title).toMatch(/^Call without a meeting, slot taken/);
+    const history = (await prisma.leadActivity.findMany({ where: { tenantId: tA } })).filter(
+      (h: any) => h.metadata?.submissionId === submissionId
+    );
+    expect(history).toHaveLength(1);
+    expect(history[0].title).toMatch(/^Call requested, slot taken/);
     expect(
       await prisma.appointment.count({ where: { externalCalendarId: `booking:${submissionId}` } })
     ).toBe(0);
