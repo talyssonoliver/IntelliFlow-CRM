@@ -8,6 +8,7 @@
 
 import { TRPCError } from '@trpc/server';
 import type { Context } from '../context';
+import { captureMessage } from '../tracing/sentry';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,6 +46,8 @@ export const RATE_LIMIT_TIERS = {
   AUTHENTICATED: { limit: 1000, windowMs: 60000, name: 'authenticated' } as RateLimitTier,
   AI: { limit: 10, windowMs: 60000, name: 'ai' } as RateLimitTier,
   AUTH: { limit: 5, windowMs: 60000, name: 'auth' } as RateLimitTier,
+  /** Our own services, once their secret is checked: a daily sync sends a few hundred a minute. */
+  SERVICE: { limit: 1000, windowMs: 60000, name: 'service' } as RateLimitTier,
 };
 
 export const DDOS_CONFIG = {
@@ -524,9 +527,40 @@ export interface DistributedRateLimitOptions {
    * Behaviour when distributed Redis is NOT enabled (dev/test):
    * - 'in-memory' (default): apply the per-process tiered limiter — preserves the
    *   prior behaviour of protected/auth procedures.
-   * - 'pass-through': no limit — preserves publicProcedure having had no limiter.
+   * - 'pass-through': no limit in dev and test. In production it is the in-memory limiter:
+   *   a missing or unusable Redis must not switch the limit off.
    */
   fallback?: 'in-memory' | 'pass-through';
+}
+
+/** Longest a request waits for the shared store before it is counted in memory instead. */
+export const SHARED_STORE_TIMEOUT_MS = 1000;
+
+/** Rejects when the shared store is silent, so that it can slow a request but never hold it. */
+async function answerInTime<T>(answer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const silence = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('The shared rate-limit store did not answer in time')),
+      SHARED_STORE_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([answer, silence]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let sharedStoreAlertSent = false;
+
+/** Says once per process that production counts in memory instead of in the shared store. */
+function alertSharedStoreMissing(): void {
+  if (sharedStoreAlertSent) return;
+  sharedStoreAlertSent = true;
+  const message = '[rate-limit] shared store not in use: requests are counted per process';
+  console.error(message);
+  captureMessage(message, 'warning');
 }
 
 /**
@@ -541,8 +575,13 @@ export function createDistributedRateLimitMiddleware(
   const fallbackMode = options.fallback ?? 'in-memory';
   const inMemoryFallback = createTieredRateLimitMiddleware(tier);
 
-  const runFallback = ({ ctx, next }: MiddlewareOpts) =>
-    fallbackMode === 'pass-through' ? next() : inMemoryFallback({ ctx, next });
+  const runFallback = ({ ctx, next }: MiddlewareOpts) => {
+    const production = process.env.NODE_ENV === 'production';
+    if (production) alertSharedStoreMissing();
+    return fallbackMode === 'pass-through' && !production
+      ? next()
+      : inMemoryFallback({ ctx, next });
+  };
 
   return async ({ ctx, next }: MiddlewareOpts) => {
     if (!isDistributedRateLimitEnabled()) {
@@ -550,10 +589,12 @@ export function createDistributedRateLimitMiddleware(
     }
 
     try {
-      const { allowed, resetAt } = await getSharedRedisLimiter().checkLimitWithReset(
-        distributedKey(ctx, tier),
-        tier.limit,
-        tier.windowMs
+      const { allowed, resetAt } = await answerInTime(
+        getSharedRedisLimiter().checkLimitWithReset(
+          distributedKey(ctx, tier),
+          tier.limit,
+          tier.windowMs
+        )
       );
       if (!allowed) {
         const retryAfter = secondsUntil(resetAt);

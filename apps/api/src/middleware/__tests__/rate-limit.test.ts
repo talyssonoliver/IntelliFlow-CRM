@@ -1150,6 +1150,72 @@ describe('createDistributedRateLimitMiddleware() — issue #316 caveat 3a', () =
     expect(next).toHaveBeenCalledTimes(RATE_LIMIT_TIERS.PUBLIC.limit + 5);
   });
 
+  it.each(['', 'redis://store.example.invalid:6379'])(
+    'limits public calls in production without a usable shared store (%j) and alerts once',
+    async (url) => {
+      const captureMessage = vi.fn();
+      vi.doMock('../../tracing/sentry', () => ({ captureMessage }));
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      process.env = { ...process.env, NODE_ENV: 'production', REDIS_URL: url };
+      delete process.env.RATE_LIMIT_REDIS_URL;
+      const { createDistributedRateLimitMiddleware, RATE_LIMIT_TIERS } =
+        await import('../rate-limit.js');
+      const mw = createDistributedRateLimitMiddleware(RATE_LIMIT_TIERS.PUBLIC, {
+        fallback: 'pass-through',
+      });
+      const next = vi.fn(async () => ({ ok: true }));
+      const from = (ip: string) =>
+        createMockContext({ user: null, req: { headers: { 'x-real-ip': ip } } as never });
+
+      for (let i = 0; i < RATE_LIMIT_TIERS.PUBLIC.limit; i++) {
+        await mw({ ctx: from('192.0.2.1'), next });
+      }
+      await expect(mw({ ctx: from('192.0.2.1'), next })).rejects.toMatchObject({
+        code: 'TOO_MANY_REQUESTS',
+      });
+      await expect(mw({ ctx: from('192.0.2.2'), next })).resolves.toEqual({ ok: true });
+      expect(captureMessage).toHaveBeenCalledTimes(1);
+      expect(logged).toHaveBeenCalledTimes(1);
+      vi.doUnmock('../../tracing/sentry');
+    }
+  );
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('connection refused'))],
+    ['never answers', () => new Promise<never>(() => undefined)],
+  ])('lets people sign in, still limited, when the shared store %s', async (_name, answer) => {
+    vi.useFakeTimers();
+    try {
+      process.env.REDIS_URL = 'rediss://store.example.invalid:6379';
+      const {
+        createDistributedRateLimitMiddleware,
+        RATE_LIMIT_TIERS,
+        SHARED_STORE_TIMEOUT_MS,
+        __setSharedRedisLimiter,
+      } = await import('../rate-limit.js');
+      __setSharedRedisLimiter({ checkLimitWithReset: answer } as never);
+      const mw = createDistributedRateLimitMiddleware(RATE_LIMIT_TIERS.AUTH);
+      const ctx = createMockContext({
+        user: null,
+        req: { headers: { 'x-real-ip': '192.0.2.20' } } as never,
+      });
+      const next = vi.fn(async () => ({ ok: true }));
+      const signIn = async () => {
+        const outcome = mw({ ctx, next }).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(SHARED_STORE_TIMEOUT_MS);
+        return outcome;
+      };
+
+      for (let i = 0; i < RATE_LIMIT_TIERS.AUTH.limit; i++) {
+        expect(await signIn()).toEqual({ ok: true });
+      }
+      expect(await signIn()).toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+      __setSharedRedisLimiter(null);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('in-memory fallback enforces the tier when Redis is not enabled', async () => {
     delete process.env.REDIS_URL;
     delete process.env.RATE_LIMIT_REDIS_URL;

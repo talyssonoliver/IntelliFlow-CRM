@@ -99,8 +99,8 @@ export const createTRPCRouter = t.router;
  * publicProcedure.query(() => ({ status: 'ok' }))
  */
 // Public rate limit — anonymous PUBLIC tier (100/min per client IP). Distributed
-// via Redis when a managed rediss:// URL is configured (prod); pass-through in
-// dev/test so the suite is unaffected. Issue #316 (caveat 3a).
+// via Redis when a managed rediss:// URL is configured, else in memory in production;
+// pass-through in dev/test so the suite is unaffected. Issue #316 (caveat 3a).
 const _publicRateLimitFn = createDistributedRateLimitMiddleware(RATE_LIMIT_TIERS.PUBLIC, {
   fallback: 'pass-through',
 });
@@ -116,6 +116,33 @@ export const publicProcedure = t.procedure
   .use(tracingMiddleware)
   .use(publicRateLimitMiddleware)
   .use(systemScope('public procedure'));
+
+const _serviceRateLimitFn = createDistributedRateLimitMiddleware(RATE_LIMIT_TIERS.SERVICE, {
+  fallback: 'pass-through',
+});
+
+/**
+ * Procedure for our own services, which prove themselves with a shared secret instead of a
+ * session. `authorise` throws when the secret is wrong. A call that passes counts towards the
+ * service limit; one that fails counts towards the public limit, like any anonymous call.
+ */
+export const serviceProcedure = (authorise: (ctx: Context) => void) =>
+  t.procedure
+    .use(tracingMiddleware)
+    .use(async ({ ctx, next }) => {
+      try {
+        authorise(ctx);
+      } catch (error) {
+        return _publicRateLimitFn({
+          ctx,
+          next: () => {
+            throw error;
+          },
+        });
+      }
+      return _serviceRateLimitFn({ ctx, next });
+    })
+    .use(systemScope('service procedure'));
 
 /**
  * Middleware that binds correlationId / tenantId / userId into pino's
