@@ -61,6 +61,7 @@ import {
   stampLead,
 } from './enquiry-intake';
 import { normaliseActor } from './enquiry-actor';
+import { noteUnreadPhone, readEnquiryPhone } from './enquiry-phone';
 import { applyLastContact, isCoaReplyStage } from './pipeline-last-contact';
 import { enqueueLeadAiById } from '../lead/lead-scoring-enqueue';
 import { restrictionReader } from '../privacy/restriction-reader';
@@ -628,12 +629,13 @@ async function upsertLeadByEmail(
     return { leadId: existing.id, leadCreated: false, existingCompany: existing.company };
   }
 
+  const { phone, unread } = readEnquiryPhone(input.phone);
   const result = await leadService.createLead({
     email,
     firstName: input.firstName,
     lastName: input.lastName,
     company: input.company,
-    phone: input.phone,
+    phone,
     source: input.source ?? 'WEBSITE',
     location: input.location,
     website: input.website,
@@ -669,7 +671,9 @@ async function upsertLeadByEmail(
     throw new TRPCError({ code: 'BAD_REQUEST', message });
   }
 
-  return { leadId: result.value.id.value, leadCreated: true };
+  const leadId = result.value.id.value;
+  await noteUnreadPhone(ctx.prismaWithTenant, { leadId, tenantId: input.tenantId }, unread);
+  return { leadId, leadCreated: true };
 }
 
 /**
@@ -1329,12 +1333,13 @@ export const inboundRouter = createTRPCRouter({
 
       const tags = [PORTAL_TAG, submissionTag, ...(input.extraTags ?? [])];
 
+      const { phone, unread } = readEnquiryPhone(input.phone);
       const result = await leadService.createLead({
         email: input.email,
         firstName: input.firstName,
         lastName: input.lastName,
         company: input.company,
-        phone: input.phone,
+        phone,
         source: 'WEBSITE',
         location: input.location,
         website: input.website,
@@ -1369,6 +1374,11 @@ export const inboundRouter = createTRPCRouter({
       }
 
       await stampLead(ctx.prismaWithTenant, result.value.id.value, tenantId, enquiry);
+      await noteUnreadPhone(
+        ctx.prismaWithTenant,
+        { leadId: result.value.id.value, tenantId },
+        unread
+      );
       await startTimer(result.value.id.value);
 
       queueInboundLeadAi(

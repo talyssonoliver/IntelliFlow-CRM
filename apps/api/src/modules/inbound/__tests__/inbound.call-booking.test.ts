@@ -325,6 +325,30 @@ describe('inboundRouter — logCallBooking', () => {
     expect(prismaMock.leadActivity.create).not.toHaveBeenCalled();
   });
 
+  it('books the call when the phone cannot be read, and notes the phone on the lead', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    vi.mocked(mockServices.lead.createLead).mockResolvedValueOnce({
+      isFailure: false,
+      value: { id: { value: LEAD_ID } },
+    } as never);
+    prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
+    prismaMock.appointment.create.mockResolvedValueOnce({ id: APPOINTMENT_ID } as never);
+    prismaMock.task.create.mockResolvedValueOnce({ id: TASK_ID } as never);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.logCallBooking({ ...BASE_BOOKING_INPUT, phone: '7700900000' });
+
+    expect(result).toMatchObject({ leadId: LEAD_ID, appointmentId: APPOINTMENT_ID });
+    expect(vi.mocked(mockServices.lead.createLead).mock.calls[0][0].phone).toBeUndefined();
+    expect(prismaMock.leadActivity.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: 'Phone number to check',
+        tenantId: TENANT_ID,
+        description: expect.stringContaining('7700900000'),
+      }),
+    });
+  });
+
   // ── known email — dedupes lead, still attaches artifacts ──────────────────
 
   it('dedupes lead (leadCreated: false) but still creates appointment/task for known email', async () => {

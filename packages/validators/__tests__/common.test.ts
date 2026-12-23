@@ -199,10 +199,18 @@ describe('Common Validators', () => {
       expect(result.success).toBe(true);
     });
 
-    it('should reject phone starting with zero', () => {
-      const invalidPhone = '05551234567';
-      const result = phoneSchema.safeParse(invalidPhone);
+    it('should read a number starting with zero as a UK number', () => {
+      expect(phoneSchema.parse('020 7946 0000')?.value).toBe('+442079460000');
+      expect(phoneSchema.parse('07700 900000')?.value).toBe('+447700900000');
+    });
+
+    it('should refuse digits with no zero or country code and say what to add', () => {
+      const result = phoneSchema.safeParse('7700900000');
+
       expect(result.success).toBe(false);
+      expect(result.error?.issues[0].message).toContain(
+        'Start it with 0 for a UK number, or with the country code'
+      );
     });
 
     it('should be optional', () => {

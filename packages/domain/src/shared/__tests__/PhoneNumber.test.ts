@@ -20,19 +20,39 @@ describe('PhoneNumber', () => {
       expect(result.value.value).toBe('+14155552671');
     });
 
-    it('should normalize 10-digit US number to E.164', () => {
-      const result = PhoneNumber.create('4155552671');
-
-      expect(result.isSuccess).toBe(true);
-      expect(result.value.value).toBe('+14155552671');
+    it.each([
+      ['020 7946 0000', '+442079460000'],
+      ['(020) 7946 0000', '+442079460000'],
+      ['07700 900000', '+447700900000'],
+      ['07700-900-123', '+447700900123'],
+      ['0044 20 7946 0000', '+442079460000'],
+      ['+44 (0)20 7946 0000', '+442079460000'],
+      ['+44 7700 900000', '+447700900000'],
+      ['+353 1 234 5678', '+35312345678'],
+      ['1 (415) 555-2671', '+14155552671'],
+      ['+1 (415) 555-2671', '+14155552671'],
+    ])('reads %s as %s', (typed, expected) => {
+      expect(PhoneNumber.create(typed).value.value).toBe(expected);
     });
 
-    it('should normalize parenthesized US format', () => {
-      const result = PhoneNumber.create('(415) 555-2671');
+    it.each(['4155552671', '(415) 555-2671', '7700900000', '2079460000', '447700900000'])(
+      'refuses %s: neither a 0 nor a country code says which country it is in',
+      (typed) => {
+        const result = PhoneNumber.create(typed);
 
-      expect(result.isSuccess).toBe(true);
-      expect(result.value.value).toBe('+14155552671');
-    });
+        expect(result.isFailure).toBe(true);
+        expect(result.error.message).toBe(
+          `Invalid phone number: ${typed}. Start it with 0 for a UK number, or with the country code, such as +44.`
+        );
+      }
+    );
+
+    it.each(['+44 07700 900000', '+44 (7700 900000', '07700 900000 ext 2'])(
+      'refuses %s instead of saving a number nobody can call',
+      (typed) => {
+        expect(PhoneNumber.create(typed).isFailure).toBe(true);
+      }
+    );
 
     it('should normalize 11-digit number starting with 1 (US)', () => {
       const result = PhoneNumber.create('14155552671');
@@ -107,6 +127,29 @@ describe('PhoneNumber', () => {
       const result = PhoneNumber.create('+04155552671');
 
       expect(result.isFailure).toBe(true);
+    });
+  });
+
+  describe('fromStored()', () => {
+    it('reads a saved full number as it is', () => {
+      expect(PhoneNumber.fromStored('+442079460000').toValue()).toBe('+442079460000');
+    });
+
+    it.each(['4155552671', '+440000000000', '0', 'ask at the desk', '+44 7700 900000 ext 2'])(
+      "keeps %s, which today's rule refuses, exactly as saved",
+      (saved) => {
+        const phone = PhoneNumber.fromStored(saved);
+
+        expect(phone.toValue()).toBe(saved);
+        expect(phone.telLink).toBe(`tel:${saved}`);
+      }
+    );
+
+    it('shows a saved value without a country code as it is', () => {
+      expect(PhoneNumber.fromStored('4155552671').formatted).toBe('4155552671');
+      expect(PhoneNumber.fromStored('+44 7700 900000 ext 2').toString()).toBe(
+        '+44 7700 900000 ext 2'
+      );
     });
   });
 

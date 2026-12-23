@@ -129,6 +129,34 @@ describe('inboundRouter — portal /discover intake', () => {
     );
   });
 
+  it.each([
+    ['020 7946 0000', '020 7946 0000', 0],
+    ['7700900000', undefined, 1],
+  ])('keeps the enquiry when its phone is %s', async (sent, savedPhone, notes) => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    vi.mocked(mockServices.lead.createLead).mockResolvedValueOnce({
+      isFailure: false,
+      value: { id: { value: 'lead_phone_1' } },
+    } as never);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.createLead({ ...BASE_INPUT, phone: sent });
+
+    expect(result.created).toBe(true);
+    expect(vi.mocked(mockServices.lead.createLead).mock.calls[0][0].phone).toBe(savedPhone);
+    expect(prismaMock.leadActivity.create).toHaveBeenCalledTimes(notes);
+    if (notes > 0) {
+      expect(prismaMock.leadActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          type: 'NOTE',
+          leadId: 'lead_phone_1',
+          tenantId: TENANT_ID,
+          description: expect.stringContaining(sent),
+        }),
+      });
+    }
+  });
+
   it('is idempotent — second call with same submissionId returns existing lead', async () => {
     prismaMock.lead.findFirst.mockResolvedValueOnce({ id: 'lead_existing_1' } as never);
     vi.mocked(enqueueLeadAiById).mockClear();
