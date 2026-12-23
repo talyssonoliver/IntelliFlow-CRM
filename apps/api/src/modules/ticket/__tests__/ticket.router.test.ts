@@ -87,6 +87,7 @@ const mockPrisma: Record<string, any> = {
   },
   user: {
     findMany: vi.fn().mockResolvedValue([]),
+    count: vi.fn(async (args: any) => args.where.id.in.length),
   },
   ticket: {
     groupBy: vi.fn().mockResolvedValue([
@@ -105,6 +106,7 @@ const mockPrisma: Record<string, any> = {
   },
   sLAPolicy: {
     findFirst: vi.fn().mockResolvedValue(null),
+    findUnique: vi.fn(async (args: any) => ({ id: args.where.id })),
   },
   relatedTicket: {
     count: vi.fn().mockResolvedValue(0),
@@ -249,6 +251,15 @@ describe('ticketRouter', () => {
         ...validCreateInput,
         tenantId: TENANT_UUID,
       });
+    });
+
+    it('answers NOT_FOUND for an unknown SLA policy', async () => {
+      mockTicketService.create.mockClear();
+      mockPrisma.sLAPolicy.findUnique.mockResolvedValueOnce(null);
+      const caller = ticketRouterEntitled.createCaller(createMockContext() as any);
+
+      await expect(caller.create(validCreateInput)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(mockTicketService.create).not.toHaveBeenCalled();
     });
 
     it('should throw error when service fails', async () => {
@@ -544,6 +555,17 @@ describe('ticketRouter', () => {
   // ============================================
 
   describe('bulkAssign', () => {
+    it('answers NOT_FOUND for an unknown assignee', async () => {
+      mockTicketService.update.mockClear();
+      mockPrisma.user.count.mockResolvedValueOnce(0);
+      const caller = ticketRouterEntitled.createCaller(createMockContext() as any);
+
+      await expect(
+        caller.bulkAssign({ ticketIds: ['ticket_1'], assigneeId: 'user_456' })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(mockTicketService.update).not.toHaveBeenCalled();
+    });
+
     it('should bulk assign tickets', async () => {
       const mockContext = createMockContext();
       const caller = ticketRouterEntitled.createCaller(

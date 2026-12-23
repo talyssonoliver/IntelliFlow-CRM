@@ -193,7 +193,7 @@ export async function findSimilarLeads(
  */
 export async function findSimilarContacts(
   embedding: VectorEmbedding,
-  options: SimilaritySearchOptions = {}
+  options: SimilaritySearchOptions & { tenantId?: string } = {}
 ): Promise<
   VectorSearchResult<{ id: string; email: string; firstName: string; lastName: string }>[]
 > {
@@ -202,6 +202,7 @@ export async function findSimilarContacts(
     threshold = 0.7,
     limit = 10,
     dimensions = VECTOR_COLUMN_DIMENSIONS,
+    tenantId,
   } = options;
 
   if (!validateEmbedding(embedding, dimensions)) {
@@ -223,6 +224,7 @@ export async function findSimilarContacts(
       1 - (c.embedding ${Prisma.raw(operator)} ${embeddingStr}::vector) as similarity
     FROM contacts c
     WHERE c.embedding IS NOT NULL
+      ${tenantId ? Prisma.sql`AND c."tenantId" = ${tenantId}` : Prisma.empty}
       AND (c.embedding ${Prisma.raw(operator)} ${embeddingStr}::vector) < ${distanceThreshold}
     ORDER BY c.embedding ${Prisma.raw(operator)} ${embeddingStr}::vector
     LIMIT ${limit}

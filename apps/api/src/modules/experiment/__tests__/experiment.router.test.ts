@@ -13,7 +13,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { experimentRouter } from '../experiment.router';
-import { createTestContext } from '../../../test/setup';
+import { createTestContext, prismaMock } from '../../../test/setup';
 import { TRPCError } from '@trpc/server';
 
 // Mock the tenant context helper — keep the real module's other exports
@@ -247,6 +247,29 @@ describe('Experiment Router', () => {
   // ===========================================================================
 
   describe('assignVariant', () => {
+    beforeEach(() => {
+      prismaMock.lead.findUnique.mockResolvedValue({ id: CUID_LEAD } as never);
+    });
+
+    it('answers NOT_FOUND for an unknown lead', async () => {
+      prismaMock.lead.findUnique.mockResolvedValue(null);
+
+      await expect(
+        caller.assignVariant({ experimentId: CUID_1, leadId: CUID_LEAD })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Lead not found' });
+      expect(mockExperimentService.assignVariant).not.toHaveBeenCalled();
+    });
+
+    it('answers NOT_FOUND for an unknown experiment', async () => {
+      mockExperimentService.assignVariant.mockRejectedValue(
+        new Error(`Experiment ${CUID_1} not found`)
+      );
+
+      await expect(
+        caller.assignVariant({ experimentId: CUID_1, leadId: CUID_LEAD })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Experiment not found' });
+    });
+
     it('should assign a lead to an experiment variant', async () => {
       const mockResult = {
         id: CUID_2,
@@ -347,6 +370,16 @@ describe('Experiment Router', () => {
   // ===========================================================================
 
   describe('analyze', () => {
+    it('answers NOT_FOUND for an unknown experiment', async () => {
+      mockExperimentService.analyzeExperiment.mockRejectedValue(
+        new Error(`Experiment ${CUID_1} not found`)
+      );
+
+      await expect(caller.analyze({ experimentId: CUID_1 })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+    });
+
     it('should run statistical analysis on an experiment', async () => {
       const mockResult = {
         isSignificant: true,
