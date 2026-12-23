@@ -17,6 +17,7 @@
  * What a later request cannot know about the sign-in is stored as `unknown`.
  */
 
+import { TRPCError } from '@trpc/server';
 import type { PrismaClient } from '@intelliflow/db';
 import { getAuditLogger } from './audit-logger';
 import { signInRecordId } from './audit/utils';
@@ -29,6 +30,8 @@ import {
 
 /** A record written later than this after the person authenticated is marked as late. */
 export const NEW_SESSION_WINDOW_MS = 15 * 60_000;
+/** Longest a late record holds up the one after it. */
+export const LATE_RECORD_LIMIT_MS = 30_000;
 const MAX_REMEMBERED_SESSIONS = 10_000;
 
 /** Sessions this process has dealt with. Only saves work: the database keeps the entry single. */
@@ -40,7 +43,7 @@ let lateRecords: Promise<void> = Promise.resolve();
 /**
  * How the workspace of a sign-in was found: `chosen` when the request or the sign-in link named
  * it, `default` when nothing did and the home workspace was used, `unknown` when the record is
- * late: it is stored in the home workspace, but the person may have signed in to another.
+ * late: the workspace it is stored in may not be the one the person signed in to.
  */
 export type WorkspaceSource = 'chosen' | 'default' | 'unknown';
 
@@ -48,6 +51,9 @@ interface SignInUser {
   userId: string;
   email: string;
 }
+
+/** The person, with the home workspace and the role there. */
+type HomeUser = SignInUser & { tenantId: string; role: string };
 
 interface SignInRecord extends SignInUser {
   tenantId: string;
@@ -57,7 +63,7 @@ interface SignInRecord extends SignInUser {
   sessionId: string | null;
   /** When the person authenticated, for a record that a request of the session writes. */
   signedInAt?: Date | 'unknown';
-  recordedLate?: boolean;
+  recordedLate?: boolean | 'unknown';
 }
 
 /** Name and code only: a database message can repeat the values of the query. */
@@ -106,7 +112,7 @@ async function attempt(sessionId: string | null, write: () => Promise<void>): Pr
  */
 export async function recordCompletedSignIn(
   prisma: PrismaClient,
-  user: SignInUser & { tenantId: string; role: string },
+  user: HomeUser,
   claims: SessionClaims,
   mfaUsed: boolean
 ): Promise<void> {
@@ -179,15 +185,44 @@ function secondFactor(amr: AmrEntry[]): boolean | 'unknown' {
   return methods.length === 0 || methods.includes('password') ? 'unknown' : false;
 }
 
-function findWorkspace(
-  isNew: boolean,
-  resolution: ActiveTenantResolution,
+/**
+ * The workspace of a late record: the home one, or the one of the request when the home one no
+ * longer accepts the person. Throws when neither does.
+ */
+async function findLateWorkspace(
+  prisma: PrismaClient,
+  user: HomeUser,
+  claims: SessionClaims,
   requestedTenantId: string | null
-): Pick<SignInRecord, 'tenantId' | 'workspaceSource'> {
-  const { activeTenantId, homeTenantId, pinned } = resolution;
-  if (!isNew && !pinned) return { tenantId: homeTenantId, workspaceSource: 'unknown' };
-  const chosen = pinned || requestedTenantId !== null;
-  return { tenantId: activeTenantId, workspaceSource: chosen ? 'chosen' : 'default' };
+): Promise<Pick<SignInRecord, 'tenantId' | 'workspaceSource'>> {
+  const resolve = (requested: string | null) =>
+    resolveActiveTenant(prisma, {
+      userId: user.userId,
+      homeTenantId: user.tenantId,
+      homeRole: user.role,
+      claims,
+      requestedTenantId: requested,
+    });
+  const { activeTenantId, pinned } = await resolve(null).catch((error: unknown) => {
+    if (!(error instanceof TRPCError) || requestedTenantId === null) throw error;
+    return resolve(requestedTenantId);
+  });
+  return { tenantId: activeTenantId, workspaceSource: pinned ? 'chosen' : 'unknown' };
+}
+
+/** Rejects when a write takes too long, so that it can delay the next one but never hold it. */
+async function writeInTime(write: () => Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    const error = Object.assign(new Error('No answer in time'), { name: 'TimeoutError' });
+    timer = setTimeout(() => reject(error), LATE_RECORD_LIMIT_MS);
+    timer.unref();
+  });
+  try {
+    await Promise.race([write(), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -198,11 +233,12 @@ function findWorkspace(
  */
 export async function recordFirstRequestOfSession(
   prisma: PrismaClient,
-  user: SignInUser,
+  user: HomeUser,
   claims: SessionClaims,
   workspace: { resolution: ActiveTenantResolution; requestedTenantId: string | null }
 ): Promise<void> {
   const { sessionId, amr } = claims;
+  const { resolution, requestedTenantId } = workspace;
   if (!sessionId || seenSessions.has(sessionId)) return;
   rememberSession(sessionId);
 
@@ -217,14 +253,21 @@ export async function recordFirstRequestOfSession(
       select: { id: true },
     });
     if (stored) return;
+    const chosen = resolution.pinned || requestedTenantId !== null;
+    const place = isNew
+      ? ({
+          tenantId: resolution.activeTenantId,
+          workspaceSource: chosen ? 'chosen' : 'default',
+        } as const)
+      : await findLateWorkspace(prisma, user, claims, requestedTenantId);
     await writeRecord(prisma, {
       userId: user.userId,
       email: user.email,
-      ...findWorkspace(isNew, workspace.resolution, workspace.requestedTenantId),
+      ...place,
       mfaUsed: secondFactor(amr),
       sessionId,
       signedInAt,
-      recordedLate: timeKnown && !isNew,
+      recordedLate: timeKnown ? !isNew : 'unknown',
     });
   };
 
@@ -232,7 +275,7 @@ export async function recordFirstRequestOfSession(
     await attempt(sessionId, write);
     return;
   }
-  lateRecords = lateRecords.then(() => attempt(sessionId, write));
+  lateRecords = lateRecords.then(() => attempt(sessionId, () => writeInTime(write)));
   await lateRecords;
 }
 

@@ -35,6 +35,7 @@ import { createContext, createWSContext } from '../context';
 import { resetAuditLogger } from '../security/audit-logger';
 import { clearAllSessionCaches } from '../security/session-cache';
 import {
+  LATE_RECORD_LIMIT_MS,
   NEW_SESSION_WINDOW_MS,
   recordCompletedSignIn,
   resetSeenSessions,
@@ -338,6 +339,58 @@ describe('createContext: a session that is first seen late', () => {
     expect(events).toMatchObject([{ tenantId: HOME, details: { workspaceSource: 'unknown' } }]);
   });
 
+  const ended = { revokedAt: new Date(0) };
+
+  it('is stored in the workspace of the request when the home one has ended', async () => {
+    mocks.prisma.tenantMembership.findMany.mockResolvedValue([
+      membership(HOME, ended),
+      membership(CLIENT),
+    ]);
+    await open(sessionToken({ ageMs: DAY }), CLIENT);
+    await settle();
+
+    const details = { recordedLate: true, workspaceSource: 'unknown' };
+    expect(entries).toMatchObject([{ tenantId: CLIENT, metadata: details }]);
+    expect(events).toMatchObject([{ tenantId: CLIENT, details }]);
+  });
+
+  it('is stored nowhere when no workspace of the person is left, and that is logged', async () => {
+    // The request is accepted; the membership ends before the record is written.
+    mocks.prisma.tenantMembership.findMany
+      .mockResolvedValueOnce([membership(HOME, ended), membership(CLIENT)])
+      .mockResolvedValue([membership(HOME, ended), membership(CLIENT, ended)]);
+    const ctx = await open(sessionToken({ ageMs: DAY }), CLIENT);
+    await settle();
+
+    expect(ctx.user?.tenantId).toBe(CLIENT);
+    expect(entries).toEqual([]);
+    expect(events).toEqual([]);
+    expect(consoleError.mock.calls).toEqual([
+      ['[SignInRecords] Sign-in not recorded: TRPCError (FORBIDDEN)'],
+    ]);
+  });
+
+  it('does not wait for ever for the record before it', async () => {
+    let answer = () => {};
+    mocks.prisma.securityEvent.findUnique.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve(null)))
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await open(sessionToken({ ageMs: DAY }));
+      await open(sessionToken({ ageMs: DAY, sessionId: randomUUID() }));
+      await vi.advanceTimersByTimeAsync(LATE_RECORD_LIMIT_MS - 1);
+      expect(entries).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(entries).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      answer();
+      await settle();
+    }
+  });
+
   it('is not marked as late inside the window', async () => {
     await open(sessionToken({ ageMs: NEW_SESSION_WINDOW_MS - 60_000 }));
     await settle();
@@ -351,9 +404,14 @@ describe('createContext: a session that is first seen late', () => {
     await open(sessionToken({ timeKnown: false }));
     await settle();
 
-    expect(entries).toMatchObject([
-      { metadata: { authenticatedAt: 'unknown', mfaUsed: 'unknown', workspaceSource: 'unknown' } },
-    ]);
+    const details = {
+      authenticatedAt: 'unknown',
+      recordedLate: 'unknown',
+      mfaUsed: 'unknown',
+      workspaceSource: 'unknown',
+    };
+    expect(entries).toMatchObject([{ metadata: details }]);
+    expect(events).toMatchObject([{ details }]);
     expect(entries[0].timestamp).toBeUndefined();
   });
 

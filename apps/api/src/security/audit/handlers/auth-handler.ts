@@ -14,8 +14,8 @@ export interface AuthLogOptions {
   workspaceSource?: 'chosen' | 'default' | 'unknown';
   /** When the person authenticated, if the record is not written at that moment. */
   signedInAt?: Date | 'unknown';
-  /** The record was written long after the sign-in. */
-  recordedLate?: boolean;
+  /** The record was written long after the sign-in; unknown when the time of the sign-in is. */
+  recordedLate?: boolean | 'unknown';
 }
 
 function loginDetails(options: AuthLogOptions): Record<string, unknown> {

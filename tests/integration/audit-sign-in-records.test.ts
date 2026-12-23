@@ -258,6 +258,24 @@ describeDb('sign-in records (real database)', () => {
     ]);
   });
 
+  it('stores a late session in the workspace of the request when the home one ended', async () => {
+    const homeMembership = { userId, tenantId };
+    await prisma.tenantMembership.create({
+      data: { ...homeMembership, role: 'USER', source: 'PORTAL_MEMBER', revokedAt: new Date() },
+    });
+    try {
+      const yesterday = Date.now() - 24 * 60 * 60_000;
+      await parallelRequests(accessToken(randomUUID(), yesterday), clientTenantId);
+
+      const { entries, events } = await signInRows();
+      const details = { recordedLate: true, workspaceSource: 'unknown' };
+      expect(entries).toMatchObject([{ tenantId: clientTenantId, metadata: details }]);
+      expect(events).toMatchObject([{ tenantId: clientTenantId, details }]);
+    } finally {
+      await prisma.tenantMembership.deleteMany({ where: homeMembership });
+    }
+  });
+
   it('adds nothing when the person switches workspace later in the session', async () => {
     const token = accessToken(randomUUID());
     expect((await requestWith(token)).status).toBe(200);

@@ -576,7 +576,7 @@ describe('authRouter', () => {
       const home = TEST_UUIDS.tenant;
       await recordFirstRequestOfSession(
         prismaMock,
-        { userId: TEST_UUIDS.user, email: 'test@example.com' },
+        { userId: TEST_UUIDS.user, email: 'test@example.com', tenantId: home, role: 'USER' },
         {
           sessionId: SESSION_ID,
           amr: [{ method: 'password', timestamp: Math.floor(Date.now() / 1000) }],
