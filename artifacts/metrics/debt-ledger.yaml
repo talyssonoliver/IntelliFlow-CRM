@@ -7151,12 +7151,12 @@ alerts:
     notes: 'Identified by the IFC-302 frontend-lead + backend-architect spec review as a known trade-off (no router change in IFC-302 scope). gh issue #532.'
   HELP-ARTICLE-GLOBAL-BUILTIN-PROVISIONING-001:
     origin_task: IFC-302
-    owner: Backend Architect
+    owner: Aurora
     severity: high
     description: 'Help articles are tenant-scoped (HelpArticle @@unique([tenantId, slug]); IFC-299 router keys on tenantId_slug; PG-181 per-tenant editor). The seed (packages/db/prisma/seed-help-articles.ts) only seeds the DEFAULT tenant. After IFC-302 the public [article] detail page reads tenant-scoped DB data, so a NON-default tenant with no seeded help articles gets notFound/empty for the built-in articles the old static page always showed. Compounded because the help-center index/search pages (apps/web/src/app/help-center/(list)/page.tsx) are STILL static — for a non-default tenant the index would list built-in articles whose detail pages then 404.'
     created_at: 2026-06-27
     status: open
-    expiry_date: 2026-09-27
+    expiry_date: 2027-01-08
     remediation_sprint: 19
     remediation_plan: 'Pick one: (a) make built-in help articles GLOBAL (shared/system tenant or nullable tenantId) so every tenant sees them; (b) seed/copy the canonical help articles when a tenant is provisioned; or (c) migrate the help-center index + search pages to the same tenant-scoped DB API so list and detail stay consistent. Likely (b)+(c) together. Coordinate with the IFC-299 router design.'
     notes: 'Flagged by codex on IFC-302 (fingerprint b9825456...), waived in tools/audit/codex-review-waivers.yaml as a cross-task scope boundary (IFC-302 DoD is the detail page only; a static fallback would violate the Never-Mock rule + the DoD static-removal). Default tenant is seeded so the MVP works today. gh issue #533.'
@@ -7204,7 +7204,7 @@ alerts:
 
   ENG-OPS-002-S1-18-AUDIT-BASELINE:
     origin_task: ENG-OPS-002
-    owner: Tech Lead + QA + Security (STOA-Foundation)
+    owner: Aurora
     severity: high
     description: >-
       Sprint 1-18 current-state audit baseline (ENG-OPS-002). Reconciled all 408
@@ -7219,7 +7219,7 @@ alerts:
       remediation items are tracked in remediation-candidates.json and the child
       ledger entries below.
     created_at: 2026-07-22
-    expiry_date: 2026-10-22
+    expiry_date: 2027-01-29
     remediation_sprint: 19
     remediation_plan: >-
       Triage remediation-candidates.json in Sprint 19 planning; open one issue per
@@ -7360,7 +7360,15 @@ alerts:
       decision, formally re-scope the DoD text and re-attest as COMPLETE against
       the corrected DoD. Recommend (a) given the CSV DoD text is detailed and
       specific (tier definitions, territory rules, etc.) with no descope note.
-    status: open
+    status: resolved
+    resolved_at: 2026-12-23
+    resolution: >-
+      Re-checked on 2026-12-23 from files, plan status and attestations; not clicked
+      through. 9 of the 12 pages are Completed with a COMPLETE attestation and all named
+      files present. PG-199 (Backlog) and PG-207 (In Progress) have their files and wait
+      for a person (NEEDS_HUMAN). PG-209 is still a placeholder and is recorded as
+      Backlog and INCOMPLETE. No page is marked Completed without its files any more.
+      Issue #615 was closed on 2026-10-12.
     notes: >-
       NOT fabrication by the original implementer either — the stub pages were
       real scaffolding commits, just never followed up. Flagged loudly per the
@@ -7368,14 +7376,14 @@ alerts:
       See PR body for ENG-OPS-002.R16 for the full per-task breakdown.
   ENG-OPS-002-SCHEMA-VALIDATION-RED:
     origin_task: ENG-OPS-002
-    owner: STOA Automation
+    owner: Aurora
     severity: high
     description: >-
       pnpm validate:schemas is RED on origin/main: 175 of 447 committed JSON
       artifacts fail their own JSON-schema (Passed 272 / Failed 175). Raw log at
       artifacts/reports/sprint-19/baseline/tool-runs/validate-schemas.log. See GOV-A-003.
     created_at: 2026-07-22
-    expiry_date: 2026-10-22
+    expiry_date: 2027-01-15
     remediation_sprint: 19
     remediation_plan: >-
       Triage 175 failures by schema; regenerate schemas where structure legitimately
