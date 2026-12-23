@@ -37,7 +37,11 @@ describe('PhoneNumber', () => {
       ['+39 (0)6 1234 5678', '+390612345678'],
       ['0039 (0)6 1234 5678', '+390612345678'],
       ['+378 (0)549 123456', '+3780549123456'],
-      ['01632 96000', '+44163296000'],
+      // Shorter by a digit: only in some areas and on 0800 (Ofcom).
+      ['01204 00000', '+44120400000'],
+      ['016977 0000', '+44169770000'],
+      ['0800 000000', '+44800000000'],
+      ['0800 1111', '+448001111'],
     ])('reads %s as %s', (typed, expected) => {
       expect(PhoneNumber.create(typed).value.value).toBe(expected);
     });
@@ -67,21 +71,30 @@ describe('PhoneNumber', () => {
       expect(PhoneNumber.create(better).isSuccess).toBe(true);
     });
 
-    it.each(['0151 1234 5678', '(011) 91234-5678', '07700', '0'])(
-      'does not save %s as a UK number: it has the wrong length for one',
-      (typed) => {
-        const result = PhoneNumber.create(typed);
+    it.each([
+      '0151 1234 5678',
+      '(011) 91234-5678',
+      '07700',
+      '0',
+      '07700 90000',
+      '020 7946 000',
+      '01632 96000',
+      '016973 0000',
+      '06 12 34 56 78',
+      '0612 345 6789',
+      '0212 345 6789',
+    ])('does not save %s as a UK number: it has the wrong length for one', (typed) => {
+      const result = PhoneNumber.create(typed);
 
-        expect(result.isFailure).toBe(true);
-        expect(result.error.message).toBe(
-          `Invalid phone number: ${typed}. A UK number has 10 or 11 digits, counting the 0. For another country, start with its code, such as +49.`
-        );
-      }
-    );
+      expect(result.isFailure).toBe(true);
+      expect(result.error.message).toBe(
+        `Invalid phone number: ${typed}. A UK number has 11 digits counting the 0, or 10 in a few areas. For another country, start with its code, such as +49.`
+      );
+    });
 
     it('says how long a number after +44 is', () => {
-      expect(PhoneNumber.create('+44 7700 9000').error.message).toBe(
-        'Invalid phone number: +44 7700 9000. A UK number has 9 or 10 digits after +44.'
+      expect(PhoneNumber.create('+44 7700 90000').error.message).toBe(
+        'Invalid phone number: +44 7700 90000. A UK number has 10 digits after +44, or 9 in a few areas.'
       );
     });
 

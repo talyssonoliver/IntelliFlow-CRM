@@ -1,6 +1,7 @@
 import { ValueObject } from './ValueObject';
 import { Result, DomainError } from './Result';
-import { normalizeE164, TRUNK_ZERO_DROPPED_CODES } from './e164';
+import { normalizeE164, TRUNK_ZERO_DROPPED_CODES, type NormalizeE164Options } from './e164';
+import { couldBeUkNumber } from './uk-phone';
 
 const START_WITH_ZERO_OR_CODE =
   'Start it with 0 for a UK number, or with the country code, such as +44.';
@@ -28,44 +29,44 @@ const ZERO_LEFT_AFTER_CODE = new RegExp(
   `^((?:\\+|00) *(?:${TRUNK_ZERO_DROPPED_CODES.join('|')})[ ().-]*)0`
 );
 
-/** A UK number has 9 or 10 digits after +44. */
-const UK_NUMBER = /^\+44\d{9,10}$/;
-
 /** The same number, with the ways of typing that have only one meaning written the usual way. */
 function tidy(value: string): string {
   // A number copied from a web page, an email or a sheet can hold non-breaking spaces or tabs.
-  const typed = value
+  return value
     .replaceAll(/\s/g, ' ')
     .trim()
     .replace(CODE_IN_BRACKETS, '$1')
     .replace(KEPT_ZERO_IN_BRACKETS, (_match, code: string) => `${code}0`);
-  // "1 415 555 0100": a US or Canada number without the plus. Their area codes never start with 0 or 1.
+}
+
+/** "1 415 555 0100": a US or Canada number without the plus. Their area codes never start with 0 or 1. */
+function withNorthAmericanPlus(typed: string): string {
   const northAmerican = typed.startsWith('1') && /^1[2-9]\d{9}$/.test(typed.replaceAll(/\D/g, ''));
   return northAmerican ? `+${typed}` : typed;
 }
 
-/** E.164, or null. A 0 number of another country has the wrong length for the UK: never saved as +44. */
-function toE164(typed: string): string | null {
-  const normalized = normalizeE164(typed);
-  return normalized?.startsWith('+44') && !UK_NUMBER.test(normalized) ? null : normalized;
+/**
+ * A typed number with a 0 or a country code, in E.164, or null when it cannot be read. A 0 number of
+ * another country mostly has a length no UK number has: null, never saved as +44.
+ */
+export function readTypedPhone(typed: string, options?: NormalizeE164Options): string | null {
+  const normalized = normalizeE164(tidy(typed), options);
+  return normalized !== null && couldBeUkNumber(normalized) ? normalized : null;
 }
 
-/** What to change, for a number toE164 refused. */
+/** What to change, for a number readTypedPhone refused. */
 function adviceFor(typed: string): string {
   const withoutZero = typed.replace(ZERO_LEFT_AFTER_CODE, '$1');
-  if (withoutZero !== typed && toE164(withoutZero) !== null) {
+  if (withoutZero !== typed && readTypedPhone(withoutZero) !== null) {
     return `Leave out the 0 after the country code: ${withoutZero}.`;
   }
   const digits = typed.replaceAll(/[^\d+]/g, '').replace(/^00/, '+');
-  if (/[^\d ().+-]/.test(typed) || UK_NUMBER.test(digits.replace(/^0/, '+44'))) {
+  if (/[^\d ().+-]/.test(typed) || couldBeUkNumber(digits.replace(/^0/, '+44'))) {
     return START_WITH_ZERO_OR_CODE;
   }
-  if (digits.startsWith('0')) {
-    return 'A UK number has 10 or 11 digits, counting the 0. For another country, start with its code, such as +49.';
-  }
-  return digits.startsWith('+44')
-    ? 'A UK number has 9 or 10 digits after +44.'
-    : START_WITH_ZERO_OR_CODE;
+  return digits.startsWith('0')
+    ? 'A UK number has 11 digits counting the 0, or 10 in a few areas. For another country, start with its code, such as +49.'
+    : 'A UK number has 10 digits after +44, or 9 in a few areas.';
 }
 
 /**
@@ -105,8 +106,8 @@ export class PhoneNumber extends ValueObject<PhoneNumberProps> {
       return Result.fail(new InvalidPhoneNumberError('empty'));
     }
 
-    const typed = tidy(value);
-    const normalized = toE164(typed);
+    const typed = withNorthAmericanPlus(tidy(value));
+    const normalized = readTypedPhone(typed);
     if (normalized === null) {
       return Result.fail(new InvalidPhoneNumberError(value, adviceFor(typed)));
     }
