@@ -105,7 +105,7 @@
       "kind": "infra-gated",
       "maxSkipped": 15,
       "reviewBy": "2026-12-31",
-      "reason": "ADR-054: #1216 — all 15 tests call a running API server over HTTP and run only with TEST_API_AVAILABLE=true; no CI job or pre-ship step starts the API, so they skip everywhere. Until 2026-11-13 they returned early and reported PASSED with no assertion; it.skipIf makes that visible. Remove this entry when a job starts the API for them, or when they are rewritten against the in-process router."
+      "reason": "ADR-054: #1216 — all 15 tests call a running API server over HTTP and run only with TEST_API_AVAILABLE=true; only real-repo-checks-nightly.yml starts the API and runs them, so they skip in pull-request CI and pre-ship. Until 2026-11-13 they returned early and reported PASSED with no assertion; it.skipIf makes that visible. Remove this entry when pull-request CI starts the API for them, or when they are rewritten against the in-process router."
     }
   ]
 }

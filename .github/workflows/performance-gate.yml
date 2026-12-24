@@ -176,7 +176,7 @@ jobs:
 
       - name: Run performance test (smoke)
         id: perf-test
-        if: inputs.run_full_test != 'true'
+        if: inputs.run_full_test != true
         run: |
           k6 run --summary-export=artifacts/benchmarks/ci-perf.json \
             --env SUPABASE_URL=${{ env.SUPABASE_URL }} \
@@ -186,7 +186,7 @@ jobs:
 
       - name: Run performance test (full)
         id: perf-test-full
-        if: inputs.run_full_test == 'true'
+        if: inputs.run_full_test == true
         run: |
           k6 run --summary-export=artifacts/benchmarks/ci-perf-full.json \
             --env SUPABASE_URL=${{ env.SUPABASE_URL }} \
@@ -473,7 +473,7 @@ jobs:
     # ended cancelled (2026-12-02/03/04). A manual dispatch still runs regardless.
     if: |
       (github.event_name == 'schedule' && vars.K6_NIGHTLY_RUNNER == 'true') ||
-      (github.event_name == 'workflow_dispatch' && inputs.run_nightly_now == 'true')
+      (github.event_name == 'workflow_dispatch' && inputs.run_nightly_now == true)
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     env:
