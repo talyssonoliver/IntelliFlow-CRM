@@ -176,7 +176,7 @@ jobs:
 
       - name: Run performance test (smoke)
         id: perf-test
-        if: inputs.run_full_test != true
+        if: inputs.run_full_test != 'true'
         run: |
           k6 run --summary-export=artifacts/benchmarks/ci-perf.json \
             --env SUPABASE_URL=${{ env.SUPABASE_URL }} \
@@ -186,7 +186,7 @@ jobs:
 
       - name: Run performance test (full)
         id: perf-test-full
-        if: inputs.run_full_test == true
+        if: inputs.run_full_test == 'true'
         run: |
           k6 run --summary-export=artifacts/benchmarks/ci-perf-full.json \
             --env SUPABASE_URL=${{ env.SUPABASE_URL }} \
