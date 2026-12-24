@@ -466,8 +466,13 @@ jobs:
     # act on it. A human can also force an out-of-band run via
     # workflow_dispatch with run_nightly_now=true, independent of the other
     # two (GitHub-hosted, manual-only) jobs above.
+    #
+    # The nightly cron only runs once a self-hosted runner exists AND the repo variable
+    # K6_NIGHTLY_RUNNER is set to 'true' (Settings > Secrets and variables > Actions >
+    # Variables). Without a runner the job sat "queued" for up to 24 h every night, then
+    # ended cancelled (2026-12-02/03/04). A manual dispatch still runs regardless.
     if: |
-      github.event_name == 'schedule' ||
+      (github.event_name == 'schedule' && vars.K6_NIGHTLY_RUNNER == 'true') ||
       (github.event_name == 'workflow_dispatch' && inputs.run_nightly_now == 'true')
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
