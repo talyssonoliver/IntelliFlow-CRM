@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ScoreLeadUseCase, ScoreLeadInput } from '../ScoreLeadUseCase';
 import { InMemoryLeadRepository } from '../../../../../adapters/src/repositories/InMemoryLeadRepository';
 import { InMemoryEventBus } from '../../../../../adapters/src/external/InMemoryEventBus';
@@ -45,6 +45,23 @@ describe('ScoreLeadUseCase', () => {
       expect(output.confidence).toBeGreaterThan(0);
       expect(output.modelVersion).toBe('mock-v1.0');
       expect(output.reasoning).toBeDefined();
+    });
+
+    it('names the workspace and the lead, so the AI audit entry can be stored', async () => {
+      const lead = Lead.create({
+        email: 'workspace@example.invalid',
+        ownerId: 'owner-123',
+        tenantId: 'workspace-1',
+      }).value;
+      await repository.save(lead);
+      const scoreLead = vi.spyOn(aiService, 'scoreLead');
+
+      await useCase.execute({ leadId: lead.id.value });
+
+      expect(scoreLead).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'workspace@example.invalid' }),
+        { tenantId: 'workspace-1', leadId: lead.id.value }
+      );
     });
 
     it('should fail when lead ID is invalid', async () => {

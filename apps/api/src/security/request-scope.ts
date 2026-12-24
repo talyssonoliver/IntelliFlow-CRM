@@ -70,7 +70,14 @@ export function applyRequestScope(
   throw error;
 }
 
-/** A client that applies the current scope to every model operation. */
+/**
+ * A client that applies the current scope to every model operation.
+ *
+ * The scope of a query is the one in force when the query is awaited, not when it is built: a
+ * Prisma query is lazy and runs on its first `await` or `then`. So a callback given to
+ * `runInRequestScope` or `runAsSystem` must await its queries (an `async` callback does), not
+ * return an unawaited one.
+ */
 export function createRequestScopedPrisma(prisma: PrismaClient): PrismaClient {
   const scoped = prisma.$extends({
     name: 'request-scope',
