@@ -62,9 +62,9 @@ describe('calculatePasswordStrength', () => {
     expect(result.meetsMinimum).toBe(true);
   });
 
-  it('returns good for 12+ chars with mixed case and numbers', () => {
+  it('stops at fair for 12+ chars with mixed case and numbers but no special character', () => {
     const result = calculatePasswordStrength('PasswordPass1');
-    expect(result.strength).toBe('good');
+    expect(result.strength).toBe('fair');
     expect(result.score).toBe(4);
     expect(result.meetsMinimum).toBe(true);
   });
@@ -127,20 +127,30 @@ describe('validatePassword', () => {
     expect(result.errors[0]).toContain('at least 12 characters');
   });
 
-  it('fails for weak passwords', () => {
+  it('fails for weak passwords, naming what is missing', () => {
     const result = validatePassword('password');
     expect(result.valid).toBe(false);
-    expect(result.errors.some((e) => e.includes('too weak'))).toBe(true);
+    expect(result.errors).toContain('Password must contain at least one uppercase letter');
   });
 
-  it('passes for fair passwords (12+ chars mixed case)', () => {
+  // The API (strongPasswordSchema) refuses these, so the reset form must refuse them too.
+  it('fails for 12+ chars with mixed case only', () => {
     const result = validatePassword('PasswordPass');
-    expect(result.valid).toBe(true);
-    expect(result.errors).toHaveLength(0);
+    expect(result.valid).toBe(false);
+    expect(result.errors).toEqual([
+      'Password must contain at least one number',
+      'Password must contain at least one special character',
+    ]);
   });
 
-  it('passes for good passwords (12+ chars with number)', () => {
+  it('fails for 12+ chars with mixed case and a number but no special character', () => {
     const result = validatePassword('PasswordPass1');
+    expect(result.valid).toBe(false);
+    expect(result.errors).toEqual(['Password must contain at least one special character']);
+  });
+
+  it('passes for 12 chars with every rule met', () => {
+    const result = validatePassword(['Pass', 'w0rd', 'Pa', 's!'].join(''));
     expect(result.valid).toBe(true);
     expect(result.errors).toHaveLength(0);
   });
@@ -354,5 +364,26 @@ describe('Edge Cases', () => {
 
   it('treats spaces as special characters', () => {
     expect(checkRequirement('pass word', 'special')).toBe(true);
+  });
+});
+
+describe('strength and the API rule', () => {
+  it('never rates a password Good or Strong while a required rule is missing', () => {
+    // 16 characters with upper, lower and a number but no special character.
+    const noSpecial = 'X7' + 'q'.repeat(14);
+    const result = calculatePasswordStrength(noSpecial);
+    expect(result.strength).toBe('fair');
+  });
+
+  it('still rates a password that meets every rule by its length', () => {
+    expect(calculatePasswordStrength('X7#' + 'q'.repeat(13)).strength).toBe('strong');
+  });
+
+  it('refuses a password over the 72-character maximum with its own sentence', () => {
+    const long = 'X7#' + 'q'.repeat(70);
+    expect(validatePassword(long)).toEqual({
+      valid: false,
+      errors: ['Password must be 72 characters or fewer'],
+    });
   });
 });
