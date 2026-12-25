@@ -26,7 +26,6 @@ import {
   PLANNED_CHANGE_LOST_MESSAGE,
   PLANNED_CHANGE_STAYS_MESSAGE,
   PLAN_ALREADY_PLANNED_MESSAGE,
-  OTHER_CARD_AT_RENEWAL_MESSAGE,
   OTHER_CARD_TOO_EARLY_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CARD_NOT_BACK_MESSAGE,
@@ -38,6 +37,7 @@ import {
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
 } from '@intelliflow/validators';
+import { refuseBeforePlanned, refuseOtherCard } from './before-renewal';
 import {
   HELD_AFTER_FAILURE_MS,
   IN_FLIGHT_MS,
@@ -635,8 +635,6 @@ export interface OrderNow extends Order {
 
 /** How long a page's offer of another card is good after the refusal. */
 const REFUSED_FOR_MS = 60 * 60_000;
-/** A renewal charges the card that is on the plan, so the other one must not be there by then. */
-const RENEWS_SOON_MS = 24 * 60 * 60_000;
 
 /**
  * The plan's own card goes first. Another one may only after Stripe has said no to a card for this
@@ -655,11 +653,6 @@ async function refuseWithoutRefusal(db: Db, { tenantId, plan, target }: Order): 
   throw new TRPCError({ code: 'BAD_REQUEST', message: OTHER_CARD_TOO_EARLY_MESSAGE });
 }
 
-function refuseAtRenewal({ currentPeriodEnd }: PlanInStripe): void {
-  if (currentPeriodEnd.getTime() - Date.now() > RENEWS_SOON_MS) return;
-  throw new TRPCError({ code: 'BAD_REQUEST', message: OTHER_CARD_AT_RENEWAL_MESSAGE });
-}
-
 /** Clears what stands in the way of the charge. Whatever it touches is written down before that. */
 async function prepare(
   db: Db,
@@ -674,7 +667,8 @@ async function prepare(
   await order.checkPrice(plan);
   await keepHold();
   const { otherCard } = order;
-  if (otherCard) refuseAtRenewal(plan);
+  refuseBeforePlanned(plan);
+  if (otherCard) refuseOtherCard(plan);
   const cards = otherCard ? await cardsFor(stripe, plan, { ...order, otherCard }) : undefined;
   const planned = plan.plannedChange && targetOf(plan.plannedChange);
   const change = { ...wanted, cards, planned };

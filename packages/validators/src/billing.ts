@@ -302,10 +302,6 @@ export const PLAN_CHANGE_NOT_CLOSED_MESSAGE =
 export const OTHER_CARD_TOO_EARLY_MESSAGE =
   'The card on your plan is charged first, so nothing was charged now. You can pay with another card if that one is refused.';
 
-/** The renewal would be charged to whichever card is on the plan at that moment. */
-export const OTHER_CARD_AT_RENEWAL_MESSAGE =
-  'Your plan renews within a day, so another card cannot pay for this change now. Nothing was charged. Try again after the renewal.';
-
 /** A card typed for a plan change was sent to be kept. */
 export const CARD_FOR_ONE_PAYMENT_MESSAGE =
   'This card was given for one payment only and cannot be used for anything else.';

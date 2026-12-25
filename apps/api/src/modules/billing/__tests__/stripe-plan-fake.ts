@@ -15,6 +15,10 @@ interface Target {
 }
 type Form = Record<string, string>;
 
+/** How long a change waits for its payment, or until the paid period ends when that is sooner. */
+const PENDING_FOR_S = 23 * 3_600;
+const MONTH_S = 30 * 86_400;
+
 const PRICES: Record<string, { amount: number; interval: 'month' | 'year' }> = {
   price_starter: { amount: 2_900, interval: 'month' },
   price_starter_year: { amount: 28_900, interval: 'year' },
@@ -50,6 +54,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     status: 'active',
     cancelAtPeriodEnd: false,
     pending: null as Target | null,
+    /** Unix seconds: from then on the change that waits is given up and its invoice is void. */
+    pendingUntil: Infinity,
     invoice: { id: 'in_0', status: 'paid', payment: 'succeeded', amount: 0 } as Invoice,
     invoices: 0,
     schedule: null as { id: string; next: Target | null; card?: string } | null,
@@ -109,6 +115,18 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     const recurring = { interval: known.interval, interval_count: 1 };
     return { id, unit_amount: known.amount, currency: 'gbp', recurring };
   };
+  /** What Stripe does on its own as time goes by. */
+  function passTime() {
+    const now = Date.now() / 1_000;
+    if (state.pending && now >= state.pendingUntil) {
+      state.pending = null;
+      state.invoice = { ...state.invoice, status: 'void', payment: 'canceled' };
+    }
+    if (now < state.periodEnd) return;
+    state.periodEnd += MONTH_S;
+    if (state.schedule?.next) state.plan = state.schedule.next;
+    state.schedule = null;
+  }
   const secret = () => (state.invoice.payment === 'requires_action' ? 'approval' : null);
   const schedule = () => ({
     id: state.schedule!.id,
@@ -131,7 +149,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     items: {
       data: [{ id: 'si_1', quantity: state.plan.quantity, price: price(state.plan.price) }],
     },
-    pending_update: state.pending && { expires_at: state.periodEnd },
+    pending_update: state.pending && { expires_at: state.pendingUntil },
     latest_invoice: {
       id: state.invoice.id,
       status: state.invoice.status,
@@ -149,6 +167,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     price(target.price);
     const amount = amountFor(target);
     state.pending = target;
+    state.pendingUntil = Math.min(Date.now() / 1_000 + PENDING_FOR_S, state.periodEnd);
     const id = `in_${++state.invoices}`;
     state.invoice = { id, status: 'open', payment: 'requires_payment_method', amount };
     pay(state.planCard ?? state.defaultCard);
@@ -273,6 +292,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       const onPlan = path.startsWith('/subscriptions/') ? form.default_payment_method : undefined;
       const request = onPlan === undefined ? `${init.method} ${path}` : `CARD ${onPlan}`;
       await state.before(request);
+      passTime();
       if (init.method !== 'GET' && !path.endsWith('create_preview')) state.asked.push(request);
       if (state.loseRequest(request)) throw new Error('lost on the way');
       const { status, body } = answerOnce(init.headers['Idempotency-Key'], () =>

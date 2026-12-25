@@ -60,6 +60,7 @@ import {
   PortalPushEnqueueError,
 } from './subscription-sync';
 import { buildReceiptEmail } from './receipt-email';
+import { refuseBeforePlanned } from './before-renewal';
 import {
   buyPlan,
   releaseHeldAttempt,
@@ -1327,6 +1328,7 @@ export const billingRouter = createTRPCRouter({
       const stripe = await getStripeAdapter();
       const plan = changeableSubscription(await workspacePlans(ctx, stripe, user));
       const offer = await offerFor(stripe, plan, targetOfChange(plan, input), nowInSeconds());
+      if (offer.kind === 'now') refuseBeforePlanned(plan);
       const backup =
         offer.kind === 'now' && offer.amountToday > 0
           ? await ownBackupCard(stripe, plan, user.stripeCustomerId)

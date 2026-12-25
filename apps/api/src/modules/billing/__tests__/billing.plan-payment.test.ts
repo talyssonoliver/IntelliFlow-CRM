@@ -8,7 +8,6 @@ import {
   CHECKOUT_RUNNING_MESSAGE,
   CARD_FOR_ONE_PAYMENT_MESSAGE,
   ENDING_BLOCKS_PLAN_CHANGE_MESSAGE,
-  OTHER_CARD_AT_RENEWAL_MESSAGE,
   OTHER_CARD_TOO_EARLY_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
@@ -28,10 +27,11 @@ import {
 } from '@intelliflow/validators';
 import { StripeAdapter } from '@intelliflow/adapters';
 import { billingRouter, clearBillingCache, followOpenPlanChange } from '../billing.router';
-import { releaseHeldAttempt } from '../one-subscription';
+import { HELD_AFTER_FAILURE_MS, IN_FLIGHT_MS, releaseHeldAttempt } from '../one-subscription';
 import { lookAtOpenChanges } from '../open-changes-look';
 import { putBack } from '../plan-change';
 import { kindFor } from '../plan-offer';
+import { BEFORE_RENEWAL_MS } from '../before-renewal';
 import { captureException } from '../../../tracing/sentry';
 import { checkoutDb } from './checkout-db';
 import { fakeStripePlan, PRICE_ENV } from './stripe-plan-fake';
@@ -601,8 +601,13 @@ describe('the other card after the bank said no', () => {
   });
 
   it('cannot pay just before the renewal, which would be charged to it', async () => {
-    stripe.periodEnd = Math.floor(Date.now() / 1000) + 23 * 3_600;
-    expect(await change(toPro, OWN)).toBe(OTHER_CARD_AT_RENEWAL_MESSAGE);
+    stripe.periodEnd = Date.parse('2027-01-20T09:00:00Z') / 1_000;
+    vi.setSystemTime(new Date('2027-01-19T08:00:00Z'));
+    // The refusal of the plan's own card was a moment ago.
+    db.attempts[0]!.settledAt = new Date();
+    expect(await change(toPro, OWN)).toBe(
+      'Your plan renews on 20 January 2027, so another card cannot pay for this change now. Nothing was charged. Try again after that day.'
+    );
     expect(stripe.asked).toEqual([]);
   });
 
@@ -909,6 +914,72 @@ describe('a smaller plan', () => {
     await change(toStarter);
     await run(api().updatePaymentMethod({ paymentMethodId: 'pm_typed', setAsDefault: true }));
     expect(stripe.schedule).toMatchObject({ next: STARTER, card: 'pm_typed' });
+  });
+});
+
+describe('a bigger plan just before a planned smaller one starts', () => {
+  const PERIOD_END = Date.parse('2027-01-20T09:00:00Z');
+  const ONE_SEAT = { next: { price: 'price_starter', quantity: 1 } };
+  const TOO_LATE =
+    'The change you planned starts on 20 January 2027. You can change your plan again after that day, or press Keep my plan in Billing first and change it now.';
+  const before = (ms: number) => vi.setSystemTime(PERIOD_END - ms);
+  beforeEach(async () => {
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    stripe.periodEnd = PERIOD_END / 1_000;
+    await change({ quantity: 1 });
+    stripe.asked = [];
+  });
+
+  it('is refused, on the page and at the press, and the planned one stays', async () => {
+    before(BEFORE_RENEWAL_MS + 10 * MINUTE);
+    const confirmed = await confirm(toPro);
+    before(BEFORE_RENEWAL_MS);
+    expect(await run(confirmed())).toBe(TOO_LATE);
+    for (const bigger of [toPro, { quantity: 4 }]) {
+      await expect(api().previewPlanChange(bigger)).rejects.toThrow(TOO_LATE);
+    }
+    expect(stripe.asked).toEqual([]);
+    expect(stripe.schedule).toMatchObject(ONE_SEAT);
+  });
+
+  it('is made a minute earlier, and once the smaller one is taken back', async () => {
+    before(BEFORE_RENEWAL_MS + MINUTE);
+    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+  });
+
+  it('is made when the customer has kept their plan first', async () => {
+    before(60 * MINUTE);
+    await run(api().keepPlan());
+    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+  });
+
+  it('is made when nothing is planned, and another smaller plan may still take its place', async () => {
+    before(60 * MINUTE);
+    await api().previewPlanChange({ planId: 'starter', billingCycle: 'monthly', quantity: 1 });
+    stripe.schedule = null;
+    clearBillingCache();
+    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+  });
+
+  it('leaves time for the smaller one to come back, whatever goes wrong', () => {
+    const HOURLY_LOOK_MS = 60 * MINUTE;
+    expect(BEFORE_RENEWAL_MS).toBeGreaterThan(
+      HELD_AFTER_FAILURE_MS + IN_FLIGHT_MS + HOURLY_LOOK_MS
+    );
+  });
+
+  it('comes back in time when the bank was never answered, and starts at the period end', async () => {
+    before(BEFORE_RENEWAL_MS + MINUTE);
+    stripe.cards.pm_plan = 'asks the bank';
+    expect(await change(toPro)).toMatchObject({ status: 'needs_approval' });
+    expect(stripe.schedule).toBeNull();
+    // Stripe gives the payment up after 23 hours, and the hourly look finds that.
+    before(3 * 60 * MINUTE);
+    await look();
+    expect(stripe.schedule).toMatchObject(ONE_SEAT);
+    before(-MINUTE);
+    expect(await api().getSubscription()).toMatchObject({ planId: 'starter', quantity: 1 });
+    expect(stripe.paid).toEqual([]);
   });
 });
 
