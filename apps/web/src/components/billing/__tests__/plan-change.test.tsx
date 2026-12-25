@@ -12,7 +12,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ENDING_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
+  PLAN_CARD_NOT_BACK_MESSAGE,
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PRICE_CHANGED_MESSAGE,
 } from '@intelliflow/validators';
@@ -313,6 +315,16 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     expect(screen.getByRole('button', { name: /^confirm/i })).toBeDisabled();
   });
 
+  it('is on, and says so when the card that paid is still on the plan', async () => {
+    api.update.mockResolvedValue({ ...changed, cardNotBack: true });
+    await open();
+    await press(/confirm/i);
+    expect(await screen.findByText(/enterprise is your plan now/i)).toHaveTextContent(
+      PLAN_CARD_NOT_BACK_MESSAGE
+    );
+    expect(api.push).not.toHaveBeenCalled();
+  });
+
   it('can be paid with another card after a refusal', async () => {
     api.update.mockRejectedValueOnce(refusal(PLAN_CHANGE_CARD_REFUSED_MESSAGE));
     await open();
@@ -347,9 +359,11 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
 
     it('charges their own other card only when they press for it, at the amount shown', async () => {
       await bankSaysNo(true);
-      expect(screen.getByText(/pay the £60.32 for today with your other card/i)).toHaveTextContent(
-        'The card on your plan stays for renewals.'
-      );
+      const ways = screen.getByText(/pay the £60.32 for today with your other card/i);
+      expect(ways).toHaveTextContent('The card on your plan stays for renewals.');
+      // The window may only have been closed, so the same card can be tried again, too.
+      expect(ways).toHaveTextContent('To try the card on your plan again, confirm once more.');
+      expect(screen.getByRole('button', { name: /^confirm/i })).toBeEnabled();
       let answer = (_value: unknown) => {};
       api.update.mockReturnValue(new Promise((resolve) => (answer = resolve)));
       await user.dblClick(screen.getByRole('button', { name: otherCard }));
@@ -368,6 +382,17 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
       await press(otherCard);
       expect(await screen.findByRole('alert')).toHaveTextContent('did not go through');
       expect(screen.queryByRole('button', { name: otherCard })).not.toBeInTheDocument();
+      await press(/type another card/i);
+      expect(screen.getByRole('button', { name: /pay with this card/i })).toBeInTheDocument();
+    });
+
+    it('takes another card when the first one cannot be used', async () => {
+      await bankSaysNo(true);
+      api.update.mockRejectedValueOnce(refusal(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE));
+      await press(otherCard);
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+      expect(alert).not.toHaveTextContent('did not go through');
       await press(/type another card/i);
       expect(screen.getByRole('button', { name: /pay with this card/i })).toBeInTheDocument();
     });
@@ -523,6 +548,16 @@ describe('a payment that waits for the bank, on a page loaded later', () => {
     ]);
     if (done) expect(await screen.findByText(done)).toBeInTheDocument();
     else await waitFor(() => expect(api.push).toHaveBeenCalledWith('/billing'));
+  });
+
+  it('says on Billing when the card that paid is still on the plan', async () => {
+    api.waiting = waiting;
+    api.finish.mockResolvedValueOnce({ ...changed, cardNotBack: true });
+    render(<BillingPortal />);
+    await press(backToBank);
+    expect(await screen.findByText(/your new plan is on/i)).toHaveTextContent(
+      PLAN_CARD_NOT_BACK_MESSAGE
+    );
   });
 
   it('opens no window when the bank has answered in the meantime', async () => {

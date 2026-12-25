@@ -60,9 +60,9 @@ describe('the sender of a receipt', () => {
     [
       'an address of its own when there is no other',
       { BILLING_FROM_EMAIL: 'bills@example.invalid' },
-      { email: 'bills@example.invalid', name: 'IntelliFlow Billing' },
+      { email: 'bills@example.invalid', name: 'IntelliFlow CRM' },
     ],
-    ['nothing at all', {}, { email: 'crm@leangency.com', name: 'IntelliFlow Billing' }],
+    ['nothing at all', {}, { email: 'crm@leangency.com', name: 'IntelliFlow CRM' }],
   ])('is right with %s', async (_case, settings, from) => {
     for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);
     expect(await send()).toEqual({ success: true, messageId: 'm1' });

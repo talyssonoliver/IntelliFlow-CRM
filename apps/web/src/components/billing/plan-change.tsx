@@ -11,7 +11,9 @@ import { useState } from 'react';
 import { Elements } from '@stripe/react-stripe-js';
 import {
   ENDING_BLOCKS_PLAN_CHANGE_MESSAGE,
+  PLAN_CARD_NOT_BACK_MESSAGE,
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   type BillingCycle,
 } from '@intelliflow/validators';
@@ -30,6 +32,13 @@ export interface PlanChoice {
 
 /** What was changed to. The server may not know a plan of ours for it. */
 export type MadeChoice = Partial<PlanChoice>;
+
+/** How one step ended, as the server says. */
+interface StepEnd {
+  status: 'changed' | 'planned' | 'cancelled' | 'needs_approval';
+  /** The plan is on, and the other card that paid for it could not be taken off it yet. */
+  cardNotBack?: boolean;
+}
 
 type Phase = 'choosing' | 'charging' | 'bank';
 
@@ -59,14 +68,16 @@ async function askBank(clientSecret: string): Promise<void> {
 }
 
 const isRefusal = (message: string) =>
-  [PLAN_CHANGE_CARD_REFUSED_MESSAGE, PLAN_CHANGE_NOT_APPROVED_MESSAGE].some((refusal) =>
-    message.startsWith(refusal)
-  );
+  [
+    PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+    PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
+    PLAN_CHANGE_NOT_APPROVED_MESSAGE,
+  ].some((refusal) => message.startsWith(refusal));
 
 /** One change of plan, from its price to its end. Without a choice it asks for no price. */
 export function usePlanChange(
   choice: PlanChoice | null,
-  onDone: (status: 'changed' | 'planned', made: MadeChoice) => void
+  onDone: (status: 'changed' | 'planned', made: MadeChoice, notice: string | null) => void
 ) {
   const utils = trpc.useUtils();
   const isPlanManager = useIsPlanManager();
@@ -97,31 +108,30 @@ export function usePlanChange(
     return checkoutAnswer(finish.mutateAsync({ changeId, gaveUp: false }));
   }
 
-  async function change(offer: NonNullable<typeof preview.data>, card: Card) {
+  async function change(offer: NonNullable<typeof preview.data>, card: Card): Promise<StepEnd> {
     const { amount, currency, amountToday, prorationDate, replaces } = offer;
     const expected = { amount, currency, amountToday, prorationDate, replaces };
     const answer = await checkoutAnswer(update.mutateAsync({ ...choice, expected, ...card }));
-    if (answer.status !== 'needs_approval') return answer.status;
+    if (answer.status !== 'needs_approval') return answer;
     // The page knows from now on, also when the connection is lost at the bank.
     const { changeId } = answer;
     const opened = { changeId, isMine: true, startedBy: null, ...choice };
     utils.billing.getWaitingPlanChange.setData(undefined, opened);
-    return (await atBank(answer)).status;
+    return atBank(answer);
   }
 
   /** Runs one step to its end. A payment that still waits for the bank is no end, and no problem. */
-  async function run(
-    step: () => Promise<'changed' | 'planned' | 'cancelled' | 'needs_approval'>,
-    made: MadeChoice
-  ): Promise<string | null> {
+  async function run(step: () => Promise<StepEnd>, made: MadeChoice): Promise<string | null> {
     setPhase('charging');
     setError(null);
     setCancelled(false);
     try {
-      const status = await step();
+      const { status, cardNotBack } = await step();
       if (status !== 'needs_approval') utils.billing.getWaitingPlanChange.setData(undefined, null);
       if (status === 'cancelled') setCancelled(true);
-      if (status === 'changed' || status === 'planned') onDone(status, made);
+      if (status === 'changed' || status === 'planned') {
+        onDone(status, made, cardNotBack ? PLAN_CARD_NOT_BACK_MESSAGE : null);
+      }
       return null;
     } catch (problem) {
       const message = problem instanceof Error ? problem.message : 'The plan was not changed.';
@@ -153,7 +163,7 @@ export function usePlanChange(
     await run(
       async () => {
         const answer = await checkoutAnswer(finish.mutateAsync({ changeId, gaveUp }));
-        return answer.status === 'needs_approval' ? (await atBank(answer)).status : answer.status;
+        return answer.status === 'needs_approval' ? atBank(answer) : answer;
       },
       { planId, billingCycle }
     );
@@ -180,9 +190,9 @@ export function usePlanChange(
     endWaiting,
     /** A waiting payment has just been ended here. */
     cancelled,
-    /** Another card may help: the plan's was refused, or the bank did not approve it. */
+    /** Another card may help: one was refused, or its payment was not confirmed at the bank. */
     cardRefused: !!error && isRefusal(error),
-    /** The bank said no to the plan's card, or another card was tried already. */
+    /** The bank's step ended without a payment, or another card was tried already. */
     bankRefused,
     /** The customer's own other card was refused as well, so it is not offered again. */
     ownRefused,
@@ -258,7 +268,7 @@ export function PlanChangeTerms({
   );
 }
 
-/** The ways to pay with another card. After the bank's no, one press charges the customer's own. */
+/** The ways to pay after a refusal. After the bank's step, one press charges the customer's own. */
 function OtherCardButtons({
   change: { bankRefused, ownRefused, preview, confirm, phase },
   onType,
@@ -279,7 +289,8 @@ function OtherCardButtons({
         {hasBackupCard
           ? `You can pay the ${today} for today with your other card, the default one in your payment methods.`
           : `You can pay the ${today} for today with another card.`}{' '}
-        The card on your plan stays for renewals.
+        The card on your plan stays for renewals. To try the card on your plan again, confirm once
+        more.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -412,15 +423,19 @@ export function WaitingPlanChange({ change }: Readonly<{ change: PlanChangeInPro
 
 /** The same for a page where no plan is chosen: Billing, and the page that ends the plan. */
 export function PaymentAtBank() {
-  const [approved, setApproved] = useState(false);
-  const change = usePlanChange(null, () => setApproved(true));
+  const [approved, setApproved] = useState<string | null>(null);
+  const change = usePlanChange(null, (_status, _made, notice) =>
+    setApproved(
+      ['Your payment went through and your new plan is on.', notice].filter(Boolean).join(' ')
+    )
+  );
   return (
     <div className="space-y-3 empty:hidden">
       <WaitingPlanChange change={change} />
       <PlanChangeProblem change={change} />
       {approved && (
         <output className="block rounded-lg border border-green-300 p-3 text-sm text-green-800 dark:border-green-800 dark:text-green-200">
-          Your payment went through and your new plan is on.
+          {approved}
         </output>
       )}
     </div>
@@ -439,6 +454,49 @@ export function EndedPlanChange() {
   return (
     <output className="block rounded-lg border border-border p-4 text-sm">
       {ended.by} ended your payment for {name}. Your plan has not changed.
+    </output>
+  );
+}
+
+const PAY_BY = { monthly: 'by the month', annual: 'by the year' } as const;
+
+/** What the customer has after a change of the plan `before`, and what is still to be put right. */
+export function doneMessage(
+  status: 'changed' | 'planned',
+  made: MadeChoice,
+  { before, notice }: { before: string | null | undefined; notice: string | null }
+): string {
+  return [whatIsOn(status, made, before), notice].filter(Boolean).join(' ');
+}
+
+function whatIsOn(
+  status: 'changed' | 'planned',
+  { planId, billingCycle }: MadeChoice,
+  before: string | null | undefined
+): string {
+  const isOn = status === 'changed';
+  // The same plan: only its period has changed.
+  if (planId === before && billingCycle) {
+    const pay = `pay ${PAY_BY[billingCycle]}`;
+    return isOn ? `You ${pay} now.` : `You ${pay} from the end of the period you paid for.`;
+  }
+  const name = getPlanById(planId ?? '')?.name ?? 'The new plan';
+  return isOn
+    ? `${name} is your plan now.`
+    : `${name} starts at the end of the period you paid for.`;
+}
+
+/** The change is made. */
+export function PlanChangeDone({ children }: Readonly<{ children: string }>) {
+  return (
+    <output
+      ref={intoView}
+      className="flex items-center gap-2 rounded-lg bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-200"
+    >
+      <span className="material-symbols-outlined text-lg" aria-hidden="true">
+        check_circle
+      </span>
+      {children}
     </output>
   );
 }

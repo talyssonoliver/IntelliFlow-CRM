@@ -10,6 +10,11 @@
  * @module billing/receipt-email
  */
 
+/** The name and address that our other emails end with. */
+const PRODUCT = 'IntelliFlow CRM';
+const CONTACT = 'crm@leangency.com';
+const SUPPORT = `Questions? Write to ${CONTACT}. We reply by email within one working day, UK time.`;
+
 /** The receipt/invoice fields the email needs (a subset of the Stripe invoice). */
 export interface ReceiptInvoice {
   status: string;
@@ -47,7 +52,7 @@ function formatPaidDate(paidAt?: Date): string | undefined {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
-    timeZone: 'UTC',
+    timeZone: 'Europe/London',
   });
 }
 
@@ -75,7 +80,7 @@ function buildHtml(data: ReceiptEmailInput, paidDate?: string): string {
   <title>Receipt ${esc(data.receiptNumber)}</title>
 </head>
 <body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background-color:#0f172a;">
-  <span style="display:none!important;visibility:hidden;opacity:0;color:transparent;height:0;width:0;overflow:hidden;mso-hide:all;">Your IntelliFlow CRM receipt ${esc(data.receiptNumber)} — ${esc(data.amountFormatted)}</span>
+  <span style="display:none!important;visibility:hidden;opacity:0;color:transparent;height:0;width:0;overflow:hidden;mso-hide:all;">Your ${PRODUCT} receipt ${esc(data.receiptNumber)} — ${esc(data.amountFormatted)}</span>
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;padding:40px 20px;">
     <tr><td>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom:32px;"><tr><td style="text-align:center;">
@@ -84,7 +89,7 @@ function buildHtml(data: ReceiptEmailInput, paidDate?: string): string {
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#1e293b;border-radius:16px;padding:32px;">
         <tr><td>
           <h1 style="margin:0 0 8px 0;color:#ffffff;font-size:22px;font-weight:600;">Receipt ${esc(data.receiptNumber)}</h1>
-          <p style="margin:0 0 24px 0;color:#94a3b8;font-size:16px;line-height:1.6;">Thanks for your payment. Here's your receipt from IntelliFlow CRM.</p>
+          <p style="margin:0 0 24px 0;color:#94a3b8;font-size:16px;line-height:1.6;">Thanks for your payment. Here's your receipt from ${PRODUCT}.</p>
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #334155;border-bottom:1px solid #334155;">
             ${row('Receipt', data.receiptNumber)}
             ${row('Amount', data.amountFormatted)}
@@ -92,11 +97,12 @@ function buildHtml(data: ReceiptEmailInput, paidDate?: string): string {
             ${paidDate ? row('Paid', paidDate) : ''}
           </table>
           ${button}
+          <p style="margin:24px 0 0 0;color:#94a3b8;font-size:14px;line-height:1.6;">${SUPPORT}</p>
         </td></tr>
       </table>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:32px;"><tr><td style="text-align:center;color:#64748b;font-size:12px;">
-        <p style="margin:0;">&copy; 2026 IntelliFlow CRM. All rights reserved.</p>
-        <p style="margin:8px 0 0 0;">Billing &middot; crm@leangency.com</p>
+        <p style="margin:0;">&copy; 2026 ${PRODUCT}. All rights reserved.</p>
+        <p style="margin:8px 0 0 0;">Sent by ${PRODUCT} &middot; ${CONTACT}</p>
       </td></tr></table>
     </td></tr>
   </table>
@@ -118,13 +124,14 @@ export function buildReceiptEmail(
     hostedInvoiceUrl: invoice.hostedInvoiceUrl ?? undefined,
   };
   const paidDate = formatPaidDate(data.paidAt);
-  const subject = `Your Receipt ${data.receiptNumber} from IntelliFlow`;
+  const subject = `Your Receipt ${data.receiptNumber} from ${PRODUCT}`;
   const textBody = [
     `Receipt: ${data.receiptNumber}`,
     `Amount: ${data.amountFormatted}`,
     `Status: ${data.status}`,
     paidDate ? `Paid: ${paidDate}` : '',
     data.hostedInvoiceUrl ? `\nView receipt: ${data.hostedInvoiceUrl}` : '',
+    `\n${SUPPORT}`,
   ]
     .filter(Boolean)
     .join('\n');

@@ -55,7 +55,8 @@ import {
 } from '@/lib/billing/plan-changes';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
-  intoView,
+  doneMessage,
+  PlanChangeDone,
   PlanChangeProblem,
   PlanChangeTerms,
   PlannedChange,
@@ -689,25 +690,6 @@ function LoadingSkeleton() {
 // Main Component
 // ============================================
 
-const PAY_BY = { monthly: 'by the month', annual: 'by the year' } as const;
-
-/** What the customer has after a change. With a period, it is the only thing that changed. */
-function doneMessage(
-  status: 'changed' | 'planned',
-  planId: string | undefined,
-  switchedTo?: BillingInterval
-): string {
-  const isOn = status === 'changed';
-  if (switchedTo) {
-    const pay = `pay ${PAY_BY[switchedTo]}`;
-    return isOn ? `You ${pay} now.` : `You ${pay} from the end of the period you paid for.`;
-  }
-  const name = getPlanById(planId ?? '')?.name ?? 'The new plan';
-  return isOn
-    ? `${name} is your plan now.`
-    : `${name} starts at the end of the period you paid for.`;
-}
-
 export function SubscriptionManager({
   subscription: externalSubscription,
   onPlanChange,
@@ -752,8 +734,8 @@ export function SubscriptionManager({
     planInUse && isPlanManager && showChangePlanDialog && selectedPlanId
       ? { planId: selectedPlanId, billingCycle: interval }
       : null,
-    (status, { planId, billingCycle }) => {
-      setDone(doneMessage(status, planId, planId === currentPlanId ? billingCycle : undefined));
+    (status, made, notice) => {
+      setDone(doneMessage(status, made, { before: currentPlanId, notice }));
       setShowChangePlanDialog(false);
       setSelectedPlanId(null);
       onPlanChange?.();
@@ -821,17 +803,7 @@ export function SubscriptionManager({
     <div className="space-y-8">
       <WaitingPlanChange change={change} />
       {!isDialogOpen && change.error && <Problem message={change.error} />}
-      {done && (
-        <output
-          ref={intoView}
-          className="flex items-center gap-2 rounded-lg bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-200"
-        >
-          <span className="material-symbols-outlined text-lg" aria-hidden="true">
-            check_circle
-          </span>
-          {done}
-        </output>
-      )}
+      {done && <PlanChangeDone>{done}</PlanChangeDone>}
 
       {/* Current Plan */}
       {subscription ? (

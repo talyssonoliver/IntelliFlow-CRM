@@ -121,7 +121,8 @@ export interface PlanChangeStripe extends Pick<
 }
 
 export type ChangeOutcome =
-  | { status: 'changed'; plan: PlanInStripe }
+  /** `cardStays`: the other card that paid may still be on the plan. */
+  | { status: 'changed'; plan: PlanInStripe; cardStays?: boolean }
   | { status: 'planned'; plan: PlanInStripe }
   /** The customer's bank has to approve the payment: the browser asks for it with this secret. */
   | { status: 'needs_approval'; changeId: string; clientSecret: string }
@@ -132,7 +133,10 @@ export type ChangeOutcome =
 interface Refused extends Partial<CardsLeft> {
   status: 'refused';
   plannedLost: boolean;
-  /** Stripe has said no to a card. Otherwise it was taken back, or ran out of time. */
+  /**
+   * Stripe has no payment from a card it asked: refused, or the bank's window was closed. Otherwise the
+   * change was taken back, or ran out of time.
+   */
   byBank?: boolean;
 }
 type Ended =

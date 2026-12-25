@@ -278,9 +278,13 @@ export const PLAN_MANAGERS_ONLY_MESSAGE =
 export const PLAN_CHANGE_CARD_REFUSED_MESSAGE =
   'The payment for this change did not go through, so your plan has not changed. Check the card in Billing, or use another one, and try again.';
 
-/** The bank refused the payment for a change. */
+/** The other card could not be used, and no payment was tried with it. */
+export const PLAN_CHANGE_CARD_UNUSABLE_MESSAGE =
+  'This card cannot be used for your plan, so nothing was charged and your plan has not changed. Choose another card.';
+
+/** The bank's step ended without a payment: it said no, or the customer closed its window. */
 export const PLAN_CHANGE_NOT_APPROVED_MESSAGE =
-  'Your bank did not approve the payment, so nothing was charged and your plan has not changed.';
+  'The payment was not confirmed. Nothing was charged and your plan has not changed.';
 
 /** The customer took a payment back that waited for their bank, and something else went wrong. */
 export const PLAN_CHANGE_CANCELLED_MESSAGE =

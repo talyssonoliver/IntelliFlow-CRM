@@ -19,6 +19,7 @@ import {
   PLAN_CHANGED_MEANWHILE_MESSAGE,
   PLAN_CHANGE_AT_BANK_MESSAGE,
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_ENDED_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
@@ -330,7 +331,10 @@ describe('a payment the bank has to approve', () => {
   it('is over when the bank refused', async () => {
     await change(toPro);
     stripe.invoice.payment = 'requires_payment_method';
-    expect(await finish()).toBe(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+    // A closed window can look the same at Stripe, so nobody is told that the bank said no.
+    expect(await finish()).toBe(
+      'The payment was not confirmed. Nothing was charged and your plan has not changed.'
+    );
     expect(stripe.plan).toEqual(STARTER);
     expect(stripe.invoice.status).toBe('void');
     expect(await finish()).toBe(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
@@ -590,13 +594,16 @@ describe('the other card after the bank said no', () => {
   });
 
   it('charges nothing when there is no other card, or it cannot be used', async () => {
+    // No payment was tried, so nobody reads that one did not go through.
     stripe.defaultCard = 'pm_plan';
-    expect(await change(toPro, OWN)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(await change(toPro, OWN)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+    const unknown = { ...TYPED, paymentMethodId: 'pm_unknown' };
+    expect(await change(toPro, unknown)).not.toContain('did not go through');
     stripe.loseRequest = (request) => request === 'CARD pm_typed';
-    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
     expect(stripe.asked).not.toContain(CHARGE);
     expect(stripe.planCard).toBe('pm_plan');
-    expect(states()).toEqual(['FAILED', 'FAILED', 'FAILED']);
+    expect(states()).toEqual(['FAILED', 'FAILED', 'FAILED', 'FAILED']);
   });
 
   it('gives way to a card the customer chose for the plan meanwhile', async () => {
@@ -678,7 +685,7 @@ describe('the other card after the bank said no', () => {
 
   it('is put right by the next event when the plan is on and its card was not put back', async () => {
     stripe.loseRequest = (request) => request === 'CARD pm_plan';
-    expect(await change(toPro, OWN)).toMatchObject({ status: 'changed' });
+    expect(await change(toPro, OWN)).toMatchObject({ status: 'changed', cardNotBack: true });
     expect(alarms()).toContain(CARD_BACK);
     expect(states()).toEqual(['FAILED', 'ASKING']);
     stripe.loseRequest = () => false;
@@ -1329,7 +1336,7 @@ describe('a card typed for one payment', () => {
 
   it('is written down before Stripe saves it, so a lost answer leaves nothing behind', async () => {
     stripe.loseAnswerTo = (request) => request === ATTACH;
-    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
     expect(stripe.savedBy.pm_typed).toBeNull();
     expect(stripe.asked).not.toContain(CHARGE);
   });
@@ -1347,7 +1354,9 @@ describe('a card typed for one payment', () => {
     const paymentMethodId = 'pm_admin';
     db.stripeSubscription.findMany.mockResolvedValue([{ stripeCustomerId: 'cus_1' }] as never);
     const person = { userId: 'u2', stripeCustomerId: null };
-    expect(await change(toPro, { paymentMethodId, person })).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(await change(toPro, { paymentMethodId, person })).toBe(
+      PLAN_CHANGE_CARD_UNUSABLE_MESSAGE
+    );
     expect(stripe.asked).toEqual([]);
     expect(await change(toPro, { paymentMethodId })).toMatchObject({ status: 'changed' });
     expect(stripe.savedBy.pm_admin).toBe('cus_1');

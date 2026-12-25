@@ -13,7 +13,7 @@ import type { PrismaClient } from '@intelliflow/db';
 import {
   CARD_FOR_ONE_PAYMENT_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
-  PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
 } from '@intelliflow/validators';
 import { alarm, refuse, valueOf } from './one-subscription';
 import type { PlanChangeStripe, PlanInStripe } from './plan-change';
@@ -36,8 +36,9 @@ export const hasEnded = ({ status }: PlanInStripe): boolean => ENDED.has(status)
 /** The administrator's own card, when it is another one than the plan's, or undefined. */
 export type OwnCard = (plan: PlanInStripe) => Promise<string | undefined>;
 
+/** Before any payment is tried, so nobody reads that one did not go through. */
 const refuseCard = (): never => {
-  throw new TRPCError({ code: 'BAD_REQUEST', message: PLAN_CHANGE_CARD_REFUSED_MESSAGE });
+  throw new TRPCError({ code: 'BAD_REQUEST', message: PLAN_CHANGE_CARD_UNUSABLE_MESSAGE });
 };
 
 /**

@@ -43,6 +43,8 @@ import { PlanCard } from './plan-card';
 import { ErrorState, CardSkeleton } from './billing-shared';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
+  doneMessage,
+  PlanChangeDone,
   PlanChangeProblem,
   PlanChangeTerms,
   usePlanChange,
@@ -486,11 +488,17 @@ export function UpgradeFlow() {
     retry: 1,
   });
 
+  /** Set when the change is made and there is something to read before the customer leaves. */
+  const [done, setDone] = React.useState<string | null>(null);
   const canChange =
     isPlanManager && !!subscription && CHANGEABLE_SUBSCRIPTION_STATUSES.has(subscription.status);
   const change = usePlanChange(
     canChange && planId && getPlanById(planId) ? { planId, billingCycle: cycle } : null,
-    () => router.push('/billing')
+    (status, made, notice) => {
+      if (!notice) return router.push('/billing');
+      const before = getPlanOfSubscription(subscription)?.id;
+      setDone(doneMessage(status, made, { before, notice }));
+    }
   );
 
   if (isLoading || authLoading) {
@@ -506,6 +514,17 @@ export function UpgradeFlow() {
 
   if (error) {
     return <ErrorState message="Failed to load subscription data. Please try again later." />;
+  }
+
+  if (done) {
+    return (
+      <div className="max-w-2xl mx-auto space-y-4">
+        <PlanChangeDone>{done}</PlanChangeDone>
+        <Button variant="outline" asChild>
+          <Link href="/billing">Go to Billing</Link>
+        </Button>
+      </div>
+    );
   }
 
   // An ended subscription can't be changed, only replaced: treat it as none, so buying a plan

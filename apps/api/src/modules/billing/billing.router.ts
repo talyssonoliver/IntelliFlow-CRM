@@ -925,7 +925,8 @@ async function changeAnswer(
   if (outcome.status === 'changed' && isLive(plan)) {
     await switchPlanOn(ctx, tenantId, plan.priceId);
   }
-  return { status: outcome.status, subscription: shownPlan(plan) };
+  const cardNotBack = outcome.status === 'changed' && !!outcome.cardStays;
+  return { status: outcome.status, subscription: shownPlan(plan), cardNotBack };
 }
 
 /** The webhook brought news of a subscription: an open change of this workspace may be over. */
@@ -2104,7 +2105,7 @@ export const billingRouter = createTRPCRouter({
         });
 
         // The sender of all our emails: Resend rejects a domain that is not verified.
-        const { fromAddress, fromName = 'IntelliFlow Billing' } = senderIdentityFromEnv(
+        const { fromAddress, fromName = 'IntelliFlow CRM' } = senderIdentityFromEnv(
           process.env,
           process.env.BILLING_FROM_EMAIL
         );
