@@ -23,6 +23,13 @@ const TENANT = `ccn-tenant-${suffix}`;
 const HOST = `ccn-host-${suffix}`;
 const BOOKER = `booker-${suffix}@example.invalid`;
 
+/** A 45-minute slot some days ahead of today, so the booking is in the future whenever this runs. */
+function slotAhead(days: number): { startTime: Date; endTime: Date } {
+  const startTime = new Date(Date.now() + days * 24 * 60 * 60_000);
+  startTime.setUTCHours(15, 0, 0, 0);
+  return { startTime, endTime: new Date(startTime.getTime() + 45 * 60_000) };
+}
+
 /**
  * The repository, with every read of one appointment held until `parties` reads have
  * happened, so both cancels see the appointment still scheduled before either writes.
@@ -78,8 +85,7 @@ describeDb('two simultaneous cancels (real database)', () => {
     const row = await prisma.appointment.create({
       data: {
         title: 'Deep clean',
-        startTime: new Date('2027-04-01T15:00:00Z'),
-        endTime: new Date('2027-04-01T15:45:00Z'),
+        ...slotAhead(30),
         organizerId: HOST,
         tenantId: TENANT,
         bookedVia: 'PUBLIC_LINK',
@@ -123,8 +129,7 @@ describeDb('two simultaneous cancels (real database)', () => {
     const row = await prisma.appointment.create({
       data: {
         title: 'Window clean',
-        startTime: new Date('2027-04-02T15:00:00Z'),
-        endTime: new Date('2027-04-02T15:45:00Z'),
+        ...slotAhead(31),
         organizerId: HOST,
         tenantId: TENANT,
       },
