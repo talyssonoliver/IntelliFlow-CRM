@@ -290,9 +290,9 @@ export const PLAN_CHANGE_CANCELLED_MESSAGE =
 export const PLAN_CHANGE_ENDED_MESSAGE =
   'This payment was cancelled or ran out of time, so nothing was charged and your plan has not changed.';
 
-/** Another change, or another person, while a payment waits for the bank of the one who pays. */
+/** Another change, or another person, while a payment waits for the bank of whoever started it. */
 export const PLAN_CHANGE_AT_BANK_MESSAGE =
-  'A payment for a plan change is waiting for the bank, so nothing else was changed or charged. The person who started it can finish or cancel it in Billing.';
+  'A payment for a plan change is waiting for the bank, so nothing else was changed or charged. End that payment in Billing first.';
 
 /** The cards of the last change are not as they were yet: it is tried again before anything new. */
 export const PLAN_CHANGE_NOT_CLOSED_MESSAGE =

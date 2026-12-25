@@ -81,6 +81,7 @@ import {
   type PlanChangeStripe,
   type PlanInStripe,
 } from './plan-change';
+import { endedForPerson } from './plan-change-people';
 import type { Target } from './plan-change-request';
 import { endPlan, keepGoing } from './plan-ending';
 import { refuseCardInUse, refuseTypedCard, withoutTypedCards } from './plan-change-cards';
@@ -1412,8 +1413,8 @@ export const billingRouter = createTRPCRouter({
     }),
 
   /**
-   * The payment that waits for a bank, for every page the customer opens after it began. The person
-   * who pays goes on with it through finishPlanChange, or takes it back there.
+   * The payment that waits for a bank, for every page an administrator opens after it began. The
+   * person who started it goes on with it through finishPlanChange, and anyone may end it there.
    */
   getWaitingPlanChange: planManagerProcedure.query(async ({ ctx }) => {
     const { tenantId, userId } = ctx.user;
@@ -1422,10 +1423,18 @@ export const billingRouter = createTRPCRouter({
     if (!waiting) return null;
     return {
       changeId: waiting.changeId,
-      isMine: waiting.isMine,
+      isMine: waiting.startedBy === null,
+      startedBy: waiting.startedBy,
       planId: planIdOf(waiting.priceId),
       billingCycle: billingCycleForPriceId(waiting.priceId),
     };
+  }),
+
+  /** For the person whose payment another administrator ended: who it was. Null for everyone else. */
+  getEndedPlanChange: planManagerProcedure.query(async ({ ctx }) => {
+    const { tenantId, userId } = ctx.user;
+    const ended = await endedForPerson(ctx.prismaWithTenant, { tenantId, userId });
+    return ended && { by: ended.by, planId: planIdOf(ended.priceId) };
   }),
 
   /** Takes back what was planned for the end of the paid period. */

@@ -73,6 +73,7 @@ vi.mock('@/lib/trpc', () => ({
     }),
     billing: {
       getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getEndedPlanChange: { useQuery: () => ({ data: null }) },
       getUpcomingInvoice: {
         useQuery: () => ({ data: { amountDue: 7_900, currency: 'GBP' }, error: null }),
       },

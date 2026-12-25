@@ -30,6 +30,7 @@ const api = vi.hoisted(() => ({
   invalidate: vi.fn(async () => undefined),
   addCard: vi.fn(),
   waiting: null as unknown,
+  ended: null as unknown,
   isFetching: false,
   bill: vi.fn(),
   search: '',
@@ -71,11 +72,15 @@ vi.mock('@/lib/trpc', () => {
         },
       }),
       billing: {
-        getSubscription: { useQuery: () => answer(api.subscription) },
+        getSubscription: {
+          useQuery: () => ({ ...answer(api.subscription), refetch: api.invalidate }),
+        },
         getPaymentMethods: { useQuery: () => answer([]) },
         listInvoices: { useQuery: () => answer({ invoices: [], total: 0, hasMore: false }) },
         getBillingInformation: { useQuery: () => answer(null) },
         getWaitingPlanChange: { useQuery: () => answer(api.waiting) },
+        getEndedPlanChange: { useQuery: () => answer(api.ended) },
+        pauseSubscription: { useMutation: () => ({ ...idle, mutate: vi.fn() }) },
         getUpcomingInvoice: { useQuery: () => api.bill() },
         previewPlanChange: {
           useQuery: (choice: unknown, { enabled }: { enabled: boolean }) => {
@@ -99,6 +104,7 @@ vi.mock('@/lib/trpc', () => {
 });
 
 import { BillingPortal } from '../billing-portal';
+import { CancelFlow } from '../cancel-flow';
 import { PaymentMethods } from '../payment-methods';
 import { SubscriptionManager } from '../subscription-manager';
 import { UpgradeFlow } from '../upgrade-flow';
@@ -153,7 +159,7 @@ beforeEach(() => {
   api.finish.mockResolvedValue(changed);
   api.bill.mockReturnValue({ data: { amountDue: 7_900, currency: 'GBP' }, error: null });
   Object.assign(api, { offer: TODAY, previewError: null, keepError: null, asked: [], search: '' });
-  Object.assign(api, { waiting: null, isFetching: false });
+  Object.assign(api, { waiting: null, ended: null, isFetching: false });
   // Stripe's own price id, which no page can know: the server names the plan.
   api.subscription = {
     ...createMockSubscription({ priceId: 'price_1AbC', quantity: 1 }),
@@ -494,14 +500,16 @@ describe('a smaller plan', () => {
 
 describe('a payment that waits for the bank, on a page loaded later', () => {
   const waiting = {
-    ...{ changeId: 'att_7', isMine: true },
+    ...{ changeId: 'att_7', isMine: true, startedBy: null },
     ...{ planId: 'enterprise', billingCycle: 'monthly' },
   };
   const everyPage: Array<[string, () => ReactElement, RegExp | null]> = [
     ['the billing page', () => <BillingPortal />, /your new plan is on/i],
     ['the Subscriptions page', () => <SubscriptionManager />, /enterprise is your plan now/i],
     ['the plan list', () => <UpgradeFlow />, null],
+    ['the cancel page', () => <CancelFlow />, /your new plan is on/i],
   ];
+  const ofAna = { ...waiting, isMine: false, startedBy: 'Ana Souza' };
 
   it.each(everyPage)('can be finished on %s', async (_name, page, done) => {
     api.waiting = waiting;
@@ -525,16 +533,39 @@ describe('a payment that waits for the bank, on a page loaded later', () => {
     expect(await screen.findByText(/your new plan is on/i)).toBeInTheDocument();
   });
 
-  it.each(everyPage)('is only read about by a colleague on %s', (_name, page) => {
-    api.waiting = { ...waiting, isMine: false };
-    render(page());
-    expect(screen.getByText(/the person who started it can finish or cancel/i)).toBeVisible();
-    expect(screen.queryByRole('button', { name: backToBank })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /cancel this change/i })).not.toBeInTheDocument();
+  it.each(everyPage)(
+    'can be ended, and not finished, by a colleague on %s',
+    async (_name, page) => {
+      api.waiting = ofAna;
+      api.finish.mockResolvedValueOnce({ status: 'cancelled', subscription: {} });
+      render(page());
+      expect(
+        screen.getByText(/a payment for enterprise, started by ana souza, is waiting for the bank/i)
+      ).toBeVisible();
+      expect(screen.queryByRole('button', { name: backToBank })).not.toBeInTheDocument();
+      await press(/end this payment/i);
+      expect(api.finish).toHaveBeenCalledExactlyOnceWith({ changeId: 'att_7', gaveUp: true });
+      expect(await screen.findByText(/the change was cancelled/i)).toBeInTheDocument();
+    }
+  );
+
+  it('is said to be ended by a colleague, on the page that was open and on Billing', async () => {
+    const byLima = 'Ana Lima ended this payment. Your plan has not changed.';
+    api.waiting = waiting;
+    api.finish.mockRejectedValue(refusal(byLima));
+    const { unmount } = render(<SubscriptionManager />);
+    await press(backToBank);
+    expect(await screen.findByRole('alert')).toHaveTextContent(byLima);
+    unmount();
+    Object.assign(api, { waiting: null, ended: { by: 'Ana Lima', planId: 'enterprise' } });
+    render(<BillingPortal />);
+    expect(
+      screen.getByText('Ana Lima ended your payment for Enterprise. Your plan has not changed.')
+    ).toBeVisible();
   });
 
   it('keeps everyone from another change until it has ended', async () => {
-    api.waiting = { ...waiting, isMine: false };
+    api.waiting = ofAna;
     api.search = 'plan=enterprise&cycle=monthly';
     render(<UpgradeFlow />);
     expect(screen.getByRole('button', { name: /confirm/i })).toBeDisabled();

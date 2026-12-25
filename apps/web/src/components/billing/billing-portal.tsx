@@ -38,7 +38,7 @@ import {
   getPlanOfSubscription,
 } from '@/lib/billing/stripe-portal';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
-import { PlanChangeProblem, PlannedChange, usePlanChange, WaitingPlanChange } from './plan-change';
+import { EndedPlanChange, PaymentAtBank, PlannedChange } from './plan-change';
 import { PlanManagersNotice, useIsPlanManager } from './plan-managers';
 
 // ============================================
@@ -83,9 +83,6 @@ function SubscriptionOverviewCard() {
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
-  // No choice is made here. A payment that waits for the bank can be finished here, though.
-  const [approved, setApproved] = React.useState(false);
-  const change = usePlanChange(null, () => setApproved(true));
 
   if (isLoading || authLoading) return <CardSkeleton rows={2} />;
 
@@ -177,13 +174,8 @@ function SubscriptionOverviewCard() {
         </div>
 
         <div className="mt-6 space-y-3 empty:hidden">
-          <WaitingPlanChange change={change} />
-          <PlanChangeProblem change={change} />
-          {approved && (
-            <output className="block rounded-lg border border-green-300 p-3 text-sm text-green-800 dark:border-green-800 dark:text-green-200">
-              Your payment went through and your new plan is on.
-            </output>
-          )}
+          <PaymentAtBank />
+          <EndedPlanChange />
         </div>
 
         {subscription.plannedChange && (

@@ -345,6 +345,7 @@ describe('a payment the bank has to approve', () => {
     expect(waiting).toEqual({
       changeId,
       isMine: true,
+      startedBy: null,
       planId: 'professional',
       billingCycle: 'monthly',
     });
@@ -356,24 +357,88 @@ describe('a payment the bank has to approve', () => {
     expect(stripe.paid).toHaveLength(1);
   });
 
-  it('is cancelled only by the person who pays, and says that nothing was charged', async () => {
-    await change(toPro);
-    const changeId = db.attempts[0]!.id;
-    const colleague = api({ userId: 'u2', stripeCustomerId: null });
-    db.stripeSubscription.findMany.mockResolvedValue([{ stripeCustomerId: 'cus_1' }] as never);
-    expect(await colleague.getWaitingPlanChange()).toMatchObject({ changeId, isMine: false });
-    for (const gaveUp of [false, true]) {
-      expect(await run(colleague.finishPlanChange({ changeId, gaveUp }))).toBe(
-        PLAN_CHANGE_AT_BANK_MESSAGE
+  describe('and another administrator', () => {
+    const colleague = () => api({ userId: 'u2', stripeCustomerId: null });
+    const named = (name: string | null) => db.user.findFirst.mockResolvedValue({ name } as never);
+    const endIt = (gaveUp = true) =>
+      run(colleague().finishPlanChange({ changeId: db.attempts[0]!.id, gaveUp }));
+    beforeEach(async () => {
+      db.stripeSubscription.findMany.mockResolvedValue([{ stripeCustomerId: 'cus_1' }] as never);
+      await change(toPro);
+    });
+
+    it('reads who started it, and cannot go on with it', async () => {
+      named('Ana Souza');
+      expect(await colleague().getWaitingPlanChange()).toMatchObject({
+        isMine: false,
+        startedBy: 'Ana Souza',
+      });
+      expect(db.user.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: 'u1',
+            OR: [{ tenantId: 't1' }, { memberships: { some: { tenantId: 't1' } } }],
+          },
+        })
       );
-    }
-    expect(stripe.invoice.status).toBe('open');
+      expect(await endIt(false)).toBe(PLAN_CHANGE_AT_BANK_MESSAGE);
+      expect(stripe.invoice.status).toBe('open');
+      expect(states()).toEqual(['ASKING']);
+    });
+
+    it('may end it, and then cancel the plan', async () => {
+      expect(await endIt()).toMatchObject({ status: 'cancelled' });
+      expect(stripe.invoice.status).toBe('void');
+      expect(await run(colleague().cancelSubscription({ atPeriodEnd: true }))).toMatchObject({
+        cancelAtPeriodEnd: true,
+      });
+    });
+
+    it.each([
+      ['Ana Lima', 'Ana Lima'],
+      [null, 'Another administrator'],
+    ])('is named to the person who started it: %s', async (name, shown) => {
+      named(name);
+      await endIt();
+      expect(await finish()).toBe(`${shown} ended this payment. Your plan has not changed.`);
+      expect(await finish(true)).toBe(`${shown} ended this payment. Your plan has not changed.`);
+      expect(await api().getEndedPlanChange()).toEqual({ by: shown, planId: 'professional' });
+      // Only the person who started it, for a week, and not after the next change.
+      expect(await colleague().getEndedPlanChange()).toBeNull();
+      expect(await api({ tenantId: 't2' }).getEndedPlanChange()).toBeNull();
+      later(7 * 24 * 60 * MINUTE);
+      expect(await api().getEndedPlanChange()).toBeNull();
+    });
+
+    it('is forgotten with the next change', async () => {
+      await endIt();
+      expect(await api().getEndedPlanChange()).not.toBeNull();
+      stripe.cards.pm_plan = 'pays';
+      await change({ quantity: 3 });
+      expect(await api().getEndedPlanChange()).toBeNull();
+    });
+
+    it('reads that it is paid when the bank says yes at that moment', async () => {
+      stripe.before = (request) => {
+        if (request === VOID) stripe.approve();
+      };
+      expect(await endIt()).toMatchObject({ status: 'changed' });
+      expect(stripe.paid).toHaveLength(1);
+      expect(await finish()).toMatchObject({ status: 'changed' });
+      expect(await api().getEndedPlanChange()).toBeNull();
+    });
+  });
+
+  it('is cancelled by the person who pays, and says that nothing was charged', async () => {
+    await change(toPro);
+    expect(await api().getEndedPlanChange()).toBeNull();
     expect(await finish(true)).toMatchObject({
       status: 'cancelled',
       subscription: { planId: 'starter' },
     });
     expect(stripe.invoice.status).toBe('void');
     expect(await finish()).toBe(PLAN_CHANGE_ENDED_MESSAGE);
+    expect(await api().getEndedPlanChange()).toBeNull();
     // It was no refusal, so the plan's own card still goes first.
     expect(await change(toPro, { paymentMethodId: 'pm_typed' })).toBe(OTHER_CARD_TOO_EARLY_MESSAGE);
   });
@@ -1325,20 +1390,22 @@ describe('a plan that is not as the page showed it', () => {
 });
 
 describe('who may change a plan', () => {
-  it.each(['previewPlanChange', 'updateSubscription', 'finishPlanChange', 'keepPlan'] as const)(
-    '%s is for the owner and administrators',
-    async (name) => {
-      const member = api({ role: 'MANAGER' });
-      const calls = {
-        previewPlanChange: () => member.previewPlanChange(toPro),
-        updateSubscription: () => member.updateSubscription(toPro),
-        finishPlanChange: () => member.finishPlanChange({ changeId: 'any' }),
-        keepPlan: () => member.keepPlan(),
-      };
-      await expect(calls[name]()).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect(stripe.asked).toEqual([]);
-    }
-  );
+  it.each([
+    ...(['previewPlanChange', 'updateSubscription', 'finishPlanChange', 'keepPlan'] as const),
+    ...(['getWaitingPlanChange', 'getEndedPlanChange'] as const),
+  ])('%s is for the owner and administrators', async (name) => {
+    const member = api({ role: 'MANAGER' });
+    const calls = {
+      previewPlanChange: () => member.previewPlanChange(toPro),
+      updateSubscription: () => member.updateSubscription(toPro),
+      finishPlanChange: () => member.finishPlanChange({ changeId: 'any' }),
+      keepPlan: () => member.keepPlan(),
+      getWaitingPlanChange: () => member.getWaitingPlanChange(),
+      getEndedPlanChange: () => member.getEndedPlanChange(),
+    };
+    await expect(calls[name]()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(stripe.asked).toEqual([]);
+  });
 
   it("does not reach another workspace's plan", async () => {
     stripe.metadata = { tenantId: 't2' };

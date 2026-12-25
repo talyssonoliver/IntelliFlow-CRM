@@ -31,6 +31,7 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
     attempts,
     user: {
       findUnique: vi.fn(async () => null),
+      findFirst: vi.fn(async () => null),
       findMany: vi.fn(async () => []),
       updateMany: vi.fn(async () => ({ count: 1 })),
       ...user,

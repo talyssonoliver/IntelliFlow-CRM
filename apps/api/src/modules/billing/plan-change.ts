@@ -8,7 +8,7 @@
  * pay. After a refusal the customer may choose to pay with another card alone: see plan-change-cards.
  *
  * A payment that waits for the customer's bank stays open until Stripe says yes or no, until Stripe
- * gives it up, or until the person who pays takes it back. Nobody else's change ends it.
+ * gives it up, or until an administrator ends it. No other change ends it on its own.
  *
  * A change that costs less is planned for the end of the paid period.
  *
@@ -77,6 +77,7 @@ import {
   type KeepHold,
   type OwnCard,
 } from './plan-change-cards';
+import { endedByMessage, endedByOther, nameOf } from './plan-change-people';
 import { planChangeIn, requestOf, type PlanChange, type Target } from './plan-change-request';
 
 export interface PlanInStripe extends FoundSubscription {
@@ -469,9 +470,9 @@ interface Resumed {
   /** What the customer asks for now, when it may be the same change. */
   wanted?: PlanChange;
   backup?: OwnCard;
-  /** Who asks. Only the person who pays goes on with a payment that waits for their bank. */
+  /** Who asks. Only the person who started a payment goes on with it: the bank asks in their browser. */
   userId?: string;
-  /** That person takes the payment back. */
+  /** That person ends the payment, whoever started it. */
   gaveUp?: boolean;
 }
 
@@ -517,7 +518,8 @@ async function resume(
       if (userId !== row.userId || (wanted && !isWanted)) refuse(PLAN_CHANGE_AT_BANK_MESSAGE);
       return await waitForBank(db, held, plan);
     }
-    if (stand !== 'gone') return await takeBack(db, stripe, held, change);
+    const endedBy = stand === 'approval' && userId !== row.userId ? userId : undefined;
+    if (stand !== 'gone') return await takeBack(db, stripe, held, { ...change, endedBy });
     return await resumeUnseen(db, stripe, held, change, { row, backup, isWanted });
   } catch (error) {
     await leaveOpen(db, held);
@@ -886,7 +888,7 @@ async function closedAlready(
 /**
  * Goes on with a change that waits for the customer's bank: finishes it when Stripe has the bank's
  * answer, and otherwise gives the bank's question once more. A closed window or a lost connection is
- * no answer. Only `gaveUp`, from the person who pays, takes the payment back.
+ * no answer. Only `gaveUp` ends the payment, and any administrator may say so.
  */
 export async function finishPlanChange(
   db: Db,
@@ -898,9 +900,10 @@ export async function finishPlanChange(
     const row = await db.billingCheckoutAttempt.findFirst({ where: { id: changeId, tenantId } });
     const change = row && planChangeIn(row.request);
     if (!row || !change) throw new TRPCError({ code: 'NOT_FOUND', message: 'No such change.' });
+    const other = row.state === 'FAILED' && endedByOther(change, userId);
+    if (other) return refuse(endedByMessage(await nameOf(db, tenantId, other)));
     const closed = await closedAlready(stripe, row.state, change, gaveUp);
     if (closed) return closed;
-    if (gaveUp && row.userId !== userId) refuse(PLAN_CHANGE_AT_BANK_MESSAGE);
     if (row.workedOnUntil <= new Date()) {
       const work = () => resume(db, stripe, row, change, { userId, gaveUp });
       const ended = await mayHaveCharged(namesOf(heldFrom(row)), work);
@@ -912,18 +915,22 @@ export async function finishPlanChange(
   throw running();
 }
 
-/** The payment that waits for a bank in this workspace, for a page that was opened after it began. */
+/**
+ * The payment that waits for a bank in this workspace, for a page that was opened after it began.
+ * startedBy is null for the person who started it.
+ */
 export async function waitingChange(
   db: Db,
   stripe: PlanChangeStripe,
   { tenantId, userId }: { tenantId: string; userId: string }
-): Promise<(Target & { changeId: string; isMine: boolean }) | null> {
+): Promise<(Target & { changeId: string; startedBy: string | null }) | null> {
   const row = await openRow(db, tenantId);
   const change = row && planChangeIn(row.request);
   if (!row?.askedAt || !change || change.over) return null;
   const plan = valueOf(await stripe.getSubscription(change.subscriptionId));
   if (!plan || standOf(plan, change) !== 'approval') return null;
-  return { ...targetOf(change), changeId: row.id, isMine: row.userId === userId };
+  const startedBy = row.userId === userId ? null : await nameOf(db, tenantId, row.userId);
+  return { ...targetOf(change), changeId: row.id, startedBy };
 }
 
 /** Ends the open change of a plan that is gone, before another plan is bought. */

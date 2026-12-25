@@ -45,8 +45,14 @@ const mockPauseMutate = vi.fn();
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({
+      billing: { invalidate: async () => undefined, getWaitingPlanChange: { setData: vi.fn() } },
+    }),
     billing: {
       getSubscription: { useQuery: () => mockGetSubscription() },
+      getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      previewPlanChange: { useQuery: () => ({ data: undefined, error: null }) },
+      finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       cancelSubscription: {
         useMutation: (opts?: Record<string, unknown>) => ({
           mutate: (...args: unknown[]) => {

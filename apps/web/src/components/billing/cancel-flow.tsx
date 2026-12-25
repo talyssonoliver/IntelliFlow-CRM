@@ -36,6 +36,7 @@ import {
 } from '@/lib/billing/plan-changes';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
 import { PauseSubscriptionModal } from './pause-subscription-modal';
+import { PaymentAtBank } from './plan-change';
 import { PlanManagersNotice, useIsPlanManager } from './plan-managers';
 
 // ============================================
@@ -666,6 +667,9 @@ export function CancelFlow() {
       {/* Step Content */}
       <div className="p-4 sm:p-8">
         <div className="flex flex-col gap-8">
+          {/* It keeps the plan from being cancelled, so it comes before the steps. */}
+          <PaymentAtBank />
+
           {/* Step 1: Your Plan */}
           {currentStep === 'plan' && (
             <PlanStep

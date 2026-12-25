@@ -36,6 +36,8 @@ export interface PlanChange extends Target {
   over?: boolean;
   /** The customer ended the plan while nobody knew yet whether this change was paid. */
   endedMeanwhile?: boolean;
+  /** The user who ended it while it waited for the bank, when that was not who started it. */
+  endedBy?: string;
 }
 
 /** How the request of a plan change begins. */

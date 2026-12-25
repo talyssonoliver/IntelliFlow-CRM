@@ -4,7 +4,7 @@
  * Changing the plan, for the Subscriptions page and the Upgrade page (#1697): what it costs and
  * when it happens as the server works it out, the bank's own step, and another card when the plan's
  * is refused. The new plan is on only when the server says so, and a payment that waits for the bank
- * goes on waiting until the bank has answered or the person who pays takes it back.
+ * goes on waiting until the bank has answered or an administrator ends it.
  */
 
 import { useState } from 'react';
@@ -104,7 +104,7 @@ export function usePlanChange(
     if (answer.status !== 'needs_approval') return answer.status;
     // The page knows from now on, also when the connection is lost at the bank.
     const { changeId } = answer;
-    const opened = { changeId, isMine: true, ...choice };
+    const opened = { changeId, isMine: true, startedBy: null, ...choice };
     utils.billing.getWaitingPlanChange.setData(undefined, opened);
     return (await atBank(answer)).status;
   }
@@ -146,9 +146,9 @@ export function usePlanChange(
     if (isOwn && problem && isRefusal(problem)) setOwnRefused(true);
   }
 
-  /** Goes on with a payment that waits for the bank, or takes it back. */
+  /** Goes on with a payment that waits for the bank, or ends it. A colleague can only end it. */
   async function endWaiting(gaveUp: boolean) {
-    if (!waiting?.isMine || phase !== 'choosing') return;
+    if (!waiting || phase !== 'choosing' || (!waiting.isMine && !gaveUp)) return;
     const { changeId, planId, billingCycle } = waiting;
     await run(
       async () => {
@@ -178,7 +178,7 @@ export function usePlanChange(
     /** A payment that waits for the bank. Nothing else is changed until it has ended. */
     waiting,
     endWaiting,
-    /** The customer has just taken a waiting payment back. */
+    /** A waiting payment has just been ended here. */
     cancelled,
     /** Another card may help: the plan's was refused, or the bank did not approve it. */
     cardRefused: !!error && isRefusal(error),
@@ -366,8 +366,8 @@ export function BankStep({ change }: Readonly<{ change: PlanChangeInProgress }>)
 }
 
 /**
- * A payment that waits for the bank, on every page that shows the plan: the person who pays goes on
- * with it or takes it back, and a colleague hears of it. Also what came of taking it back.
+ * A payment that waits for the bank, on every page that shows the plan: the person who started it goes
+ * on with it or ends it, and a colleague reads whose it is and can end it. Also what came of that.
  */
 export function WaitingPlanChange({ change }: Readonly<{ change: PlanChangeInProgress }>) {
   const { waiting, cancelled, phase, endWaiting } = change;
@@ -393,20 +393,53 @@ export function WaitingPlanChange({ change }: Readonly<{ change: PlanChangeInPro
         <span>
           {waiting.isMine
             ? `The payment for your change to ${name} still waits for your bank. Nothing is charged and your plan stays as it is until your bank approves it.`
-            : `A payment for the change to ${name} waits for the bank. The person who started it can finish or cancel it. Until then the plan cannot be changed.`}
+            : `A payment for ${name}, started by ${waiting.startedBy}, is waiting for the bank. End it first to change or cancel the plan.`}
         </span>
       </p>
-      {waiting.isMine && (
-        <div className="flex flex-col gap-2 sm:flex-row">
+      <div className="flex flex-col gap-2 sm:flex-row">
+        {waiting.isMine && (
           <Button size="sm" disabled={isBusy} onClick={() => endWaiting(false)}>
             {isBusy ? 'Processing...' : "Go back to your bank's step"}
           </Button>
-          <Button variant="outline" size="sm" disabled={isBusy} onClick={() => endWaiting(true)}>
-            Cancel this change
-          </Button>
-        </div>
-      )}
+        )}
+        <Button variant="outline" size="sm" disabled={isBusy} onClick={() => endWaiting(true)}>
+          {waiting.isMine ? 'Cancel this change' : 'End this payment'}
+        </Button>
+      </div>
     </section>
+  );
+}
+
+/** The same for a page where no plan is chosen: Billing, and the page that ends the plan. */
+export function PaymentAtBank() {
+  const [approved, setApproved] = useState(false);
+  const change = usePlanChange(null, () => setApproved(true));
+  return (
+    <div className="space-y-3 empty:hidden">
+      <WaitingPlanChange change={change} />
+      <PlanChangeProblem change={change} />
+      {approved && (
+        <output className="block rounded-lg border border-green-300 p-3 text-sm text-green-800 dark:border-green-800 dark:text-green-200">
+          Your payment went through and your new plan is on.
+        </output>
+      )}
+    </div>
+  );
+}
+
+/** For the person whose waiting payment a colleague has ended, until the plan changes again. */
+export function EndedPlanChange() {
+  const isPlanManager = useIsPlanManager();
+  const { data: ended } = trpc.billing.getEndedPlanChange.useQuery(undefined, {
+    enabled: isPlanManager,
+    retry: 1,
+  });
+  if (!ended) return null;
+  const name = getPlanById(ended.planId ?? '')?.name ?? 'another plan';
+  return (
+    <output className="block rounded-lg border border-border p-4 text-sm">
+      {ended.by} ended your payment for {name}. Your plan has not changed.
+    </output>
   );
 }
 

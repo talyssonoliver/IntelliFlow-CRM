@@ -42,6 +42,7 @@ vi.mock('@/lib/trpc', () => {
       }),
       billing: {
         getWaitingPlanChange: query(() => null),
+        getEndedPlanChange: query(() => null),
         getUpcomingInvoice: query(() => null),
         previewPlanChange: query(() => ({
           ...{ kind: 'now', amount: 19_900, currency: 'GBP', amountToday: 750, credit: 0 },
