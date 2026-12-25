@@ -187,22 +187,71 @@ export function enquiryDetailsNote(details: Partial<VerifiedExtraction>): string
 }
 
 /**
+ * Endings that are two letters but say nothing about another country: the UK's own, the Channel
+ * Islands and the Isle of Man (all on +44), the EU, and country endings sold as general names.
+ */
+const NOT_A_COUNTRY_SIGN = new Set([
+  'uk',
+  'gb',
+  'gg',
+  'je',
+  'im',
+  'eu',
+  'io',
+  'co',
+  'ai',
+  'me',
+  'tv',
+  'cc',
+  'fm',
+]);
+
+/** True when the address ends in another country's two-letter domain: anna@firma.de, ze@loja.com.br. */
+export function senderIsAbroad(email: string): boolean {
+  const ending = /\.([a-z]+)\.?$/i.exec(email.trim())?.[1]?.toLowerCase() ?? '';
+  return ending.length === 2 && !NOT_A_COUNTRY_SIGN.has(ending);
+}
+
+/**
+ * The phone to save from an enquiry email, in E.164, or null.
+ *
+ * A number written with a national 0 (no + and no 00) is read as a UK number, and some foreign
+ * numbers look exactly like one: (011) 3456-7890, a Sao Paulo landline, reads as a Leeds number, and
+ * 01 20 45 67 89 (Paris) as a Bolton one. So such a number is saved only when the sender's address
+ * does not end in another country's domain. Numbers with + or 00 say their country and are read as
+ * written. Two limits, on purpose: a foreign sender with a .com (or other general) address can still
+ * be misread, and a UK customer writing from a foreign domain gets no phone on the lead; a person
+ * reads it from the details note, which keeps it in the sender's words.
+ */
+export function enquiryPhoneToSave(
+  phone: string | null | undefined,
+  senderEmail: string
+): string | null {
+  const read = PhoneNumber.create(phone);
+  if (read.isFailure) return null;
+  const digits = (phone ?? '').replaceAll(/[^\d+]/g, '');
+  const national = digits.startsWith('0') && !digits.startsWith('00');
+  return national && senderIsAbroad(senderEmail) ? null : read.value.value;
+}
+
+/**
  * Puts the read details on the lead, each only while the lead's own field is still empty (a person's
  * entry or an earlier mail is never overwritten): phone, location (address and postcode), need
  * (the work), budget. "When" is kept in the lead's details note, not in `timeline` (a banded value).
- * The phone is saved as the shared rule reads it. One the rule cannot read leaves the field empty:
- * the details note has it in the sender's words.
+ * The phone is saved as the shared rule reads it, and a national one only from a sender who is not
+ * plainly abroad (enquiryPhoneToSave). Otherwise the field stays empty: the details note has the
+ * number in the sender's words.
  */
 export async function fillLeadFromEnquiry(
   db: any,
   tenantId: string,
   leadId: string,
-  details: Partial<VerifiedExtraction>
+  details: Partial<VerifiedExtraction>,
+  senderEmail: string
 ): Promise<void> {
   const location = [details.address, details.postcode].filter(Boolean).join(', ') || null;
-  const phone = PhoneNumber.create(details.phone);
   const fields: Array<[string, string | null | undefined]> = [
-    ['phone', phone.isSuccess ? phone.value.value : null],
+    ['phone', enquiryPhoneToSave(details.phone, senderEmail)],
     ['location', location],
     ['need', details.work],
     ['budget', details.budget],
@@ -320,7 +369,7 @@ async function settleOne(
           OR ("triageOverrideClass" IS NULL AND "triageClass" = 'new_enquiry'))`;
     if (linkedRows === 0) return false;
     await logOnLead({ prisma: tx }, mailbox, message, leadId, record.id, 'inbox');
-    await fillLeadFromEnquiry(tx, tenantId, leadId, details);
+    await fillLeadFromEnquiry(tx, tenantId, leadId, details, record.fromEmail);
     if (note) {
       await tx.leadNote.create({
         data: { leadId, tenantId, author: 'System', content: note },

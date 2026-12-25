@@ -8,6 +8,7 @@ import {
   settleTriagedEnquiries,
   enquiryDetailsNote,
   fillLeadFromEnquiry,
+  senderIsAbroad,
   queueTriageDetached,
   STALE_PENDING_MS,
   triageJobId,
@@ -74,16 +75,24 @@ describe('enquiryDetailsNote', () => {
 });
 
 describe('fillLeadFromEnquiry', () => {
+  const SENDER = 'sam@example.invalid';
+
   it('writes each lead field only while it is empty, scoped to the tenant', async () => {
     const updateMany = vi.fn(async () => ({ count: 1 }));
-    await fillLeadFromEnquiry({ lead: { updateMany } }, TENANT, 'lead-1', {
-      phone: '07700 900123',
-      address: '14 Mill Lane',
-      postcode: 'SW1A 1AA',
-      work: 'rewire',
-      budget: '3,500',
-      when: 'March',
-    });
+    await fillLeadFromEnquiry(
+      { lead: { updateMany } },
+      TENANT,
+      'lead-1',
+      {
+        phone: '07700 900123',
+        address: '14 Mill Lane',
+        postcode: 'SW1A 1AA',
+        work: 'rewire',
+        budget: '3,500',
+        when: 'March',
+      },
+      SENDER
+    );
     const calls = updateMany.mock.calls as unknown as Array<[{ where: any; data: any }]>;
     expect(calls.map(([a]) => a.data)).toEqual([
       { phone: '+447700900123' },
@@ -102,7 +111,7 @@ describe('fillLeadFromEnquiry', () => {
     'leaves the phone empty when it says %s, and the note keeps those words',
     async (phone) => {
       const updateMany = vi.fn();
-      await fillLeadFromEnquiry({ lead: { updateMany } }, TENANT, 'lead-1', { phone });
+      await fillLeadFromEnquiry({ lead: { updateMany } }, TENANT, 'lead-1', { phone }, SENDER);
       expect(updateMany).not.toHaveBeenCalled();
       expect(enquiryDetailsNote({ phone })).toBe(`Read from the enquiry email:\nPhone: ${phone}`);
     }
@@ -110,8 +119,59 @@ describe('fillLeadFromEnquiry', () => {
 
   it('writes nothing for fields that were not read', async () => {
     const updateMany = vi.fn();
-    await fillLeadFromEnquiry({ lead: { updateMany } }, TENANT, 'lead-1', {});
+    await fillLeadFromEnquiry({ lead: { updateMany } }, TENANT, 'lead-1', {}, SENDER);
     expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  // The domain endings below matter, so the names are made up; the numbers are not checked against
+  // any real line. (011) 3456-7890 and 01 20 45 67 89 read as a Leeds and a Bolton number.
+  it.each([
+    ['(011) 3456-7890', 'ze@zz-made-up-loja.com.br'],
+    ['01 20 45 67 89', 'claire@zz-made-up-atelier.fr'],
+    ['07700 900123', 'anna@zz-made-up-buero.de'],
+  ])(
+    'leaves the phone empty when %s comes from %s, and the note keeps it',
+    async (phone, sender) => {
+      const updateMany = vi.fn();
+      await fillLeadFromEnquiry({ lead: { updateMany } }, TENANT, 'lead-1', { phone }, sender);
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(enquiryDetailsNote({ phone })).toBe(`Read from the enquiry email:\nPhone: ${phone}`);
+    }
+  );
+
+  it.each([
+    ['07700 900123', 'sam@zz-made-up-plumbing.co.uk', '+447700900123'],
+    ['020 7946 0000', 'sam@zz-made-up-plumbing.com', '+442079460000'],
+    ['020 7946 0000', 'sam@zz-made-up-plumbing.io', '+442079460000'],
+    ['020 7946 0000', 'Sam@ZZ-Made-Up-Plumbing.UK', '+442079460000'],
+    ['+44 7700 900123', 'anna@zz-made-up-buero.de', '+447700900123'],
+    ['0044 7700 900123', 'ze@zz-made-up-loja.com.br', '+447700900123'],
+    ['+49 30 1234 5678', 'anna@zz-made-up-buero.de', '+493012345678'],
+  ])('saves %s from %s as %s', async (phone, sender, saved) => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    await fillLeadFromEnquiry({ lead: { updateMany } }, TENANT, 'lead-1', { phone }, sender);
+    expect(updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: { id: 'lead-1', tenantId: TENANT, phone: null },
+      data: { phone: saved },
+    });
+  });
+});
+
+describe('senderIsAbroad', () => {
+  it.each([
+    ['anna@zz-made-up-buero.de', true],
+    ['ze@zz-made-up-loja.com.br', true],
+    ['claire@zz-made-up-atelier.fr.', true],
+    ['sam@zz-made-up-plumbing.co.uk', false],
+    ['sam@zz-made-up-plumbing.com', false],
+    ['sam@zz-made-up-plumbing.io', false],
+    ['sam@zz-made-up-plumbing.eu', false],
+    ['sam@zz-made-up-plumbing.gg', false],
+    ['sam@zz-made-up-plumbing.co', false],
+    ['sam@example.invalid', false],
+    ['not an address', false],
+  ])('%s: %s', (email, abroad) => {
+    expect(senderIsAbroad(email)).toBe(abroad);
   });
 });
 
@@ -250,6 +310,44 @@ describe('settleTriagedEnquiries', () => {
       { contactId: null, leadId: 'lead-1' },
       'rec-1'
     );
+  });
+
+  it('saves a 0-number as +44 on the lead and keeps it as typed in the note', async () => {
+    const { deps, prisma } = harness();
+    prisma.emailRecord.findMany.mockImplementation(async (args: any) =>
+      args.where.triageStatus === 'PENDING'
+        ? []
+        : [record({ triageExtracted: { work: 'kitchen rewire', phone: '(07700) 900-123' } })]
+    );
+    await settleTriagedEnquiries(deps);
+    const phone = prisma.lead.updateMany.mock.calls.find((c: any[]) => 'phone' in c[0].data);
+    expect(phone[0]).toEqual({
+      where: { id: 'lead-1', tenantId: TENANT, phone: null },
+      data: { phone: '+447700900123' },
+    });
+    // The lead also gets its "Email enquiry: <subject>" note; this is the details note.
+    expect(prisma.leadNote.create).toHaveBeenCalledWith({
+      data: {
+        leadId: 'lead-1',
+        tenantId: TENANT,
+        author: 'System',
+        content: 'Read from the enquiry email:\nWork: kitchen rewire\nPhone: (07700) 900-123',
+      },
+    });
+  });
+
+  it("reads the sender's address: a national number from a .de address stays in the note only", async () => {
+    const { deps, prisma } = harness();
+    prisma.emailRecord.findMany.mockImplementation(async (args: any) =>
+      args.where.triageStatus === 'PENDING'
+        ? []
+        : [record({ fromEmail: 'anna@zz-made-up-buero.de' })]
+    );
+    await settleTriagedEnquiries(deps);
+    expect(prisma.lead.updateMany.mock.calls.some((c: any[]) => 'phone' in c[0].data)).toBe(false);
+    expect(prisma.leadNote.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ content: expect.stringContaining('Phone: 07700 900123') }),
+    });
   });
 
   it('stamps the lead with the mail time and a likely-human class when the lead is new', async () => {
