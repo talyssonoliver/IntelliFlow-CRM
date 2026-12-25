@@ -27,6 +27,12 @@ export interface PlanChoice {
 
 type Phase = 'choosing' | 'charging' | 'bank';
 
+/** Another card for this payment. Charged alone when the bank refused the first one. */
+interface Card {
+  paymentMethodId?: string;
+  otherCardFirst?: boolean;
+}
+
 /** True when the customer's bank approved the payment. The server checks it again either way. */
 async function askBank(clientSecret: string): Promise<boolean> {
   try {
@@ -53,13 +59,12 @@ export function usePlanChange(
   const finish = trpc.billing.finishPlanChange.useMutation();
   const [phase, setPhase] = useState<Phase>('choosing');
   const [error, setError] = useState<string | null>(null);
+  const [bankRefused, setBankRefused] = useState(false);
 
-  async function change(offer: NonNullable<typeof preview.data>, paymentMethodId?: string) {
+  async function change(offer: NonNullable<typeof preview.data>, card: Card) {
     const { amount, currency, amountToday, prorationDate } = offer;
     const expected = { amount, currency, amountToday, prorationDate };
-    const answer = await checkoutAnswer(
-      update.mutateAsync({ ...choice, expected, paymentMethodId })
-    );
+    const answer = await checkoutAnswer(update.mutateAsync({ ...choice, expected, ...card }));
     if (answer.status !== 'needs_approval') return answer.status;
     setPhase('bank');
     const approved = await askBank(answer.clientSecret);
@@ -70,14 +75,17 @@ export function usePlanChange(
     return end.status;
   }
 
-  async function confirm(paymentMethodId?: string) {
+  async function confirm(card: Card = {}) {
     if (!preview.data || phase !== 'choosing') return;
     setPhase('charging');
     setError(null);
+    setBankRefused(!!card.otherCardFirst);
     try {
-      onDone(await change(preview.data, paymentMethodId));
+      onDone(await change(preview.data, card));
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'The plan was not changed.');
+      const message = problem instanceof Error ? problem.message : 'The plan was not changed.';
+      setError(message);
+      if (message.startsWith(PLAN_CHANGE_NOT_APPROVED_MESSAGE)) setBankRefused(true);
     } finally {
       setPhase('choosing');
       // Also after a failure: the price, the plan or a planned change may not be what the page shows.
@@ -96,6 +104,8 @@ export function usePlanChange(
     cardRefused: [PLAN_CHANGE_CARD_REFUSED_MESSAGE, PLAN_CHANGE_NOT_APPROVED_MESSAGE].some(
       (message) => error?.startsWith(message)
     ),
+    /** The bank said no to the plan's card, so another try starts with the other card. */
+    bankRefused,
   };
 }
 
@@ -145,12 +155,53 @@ export function PlanChangeTerms({
   );
 }
 
+/** The ways to pay with another card. After the bank's no, one press charges the customer's own. */
+function OtherCardButtons({
+  change: { bankRefused, preview, confirm, phase },
+  onType,
+}: Readonly<{ change: PlanChangeInProgress; onType: () => void }>) {
+  const { hasBackupCard = false, amountToday = 0, currency = '' } = preview.data ?? {};
+  if (!bankRefused) {
+    return (
+      <Button variant="outline" size="sm" onClick={onType}>
+        Pay with another card
+      </Button>
+    );
+  }
+  const today = formatCurrency(amountToday, currency);
+  return (
+    <div className="space-y-3 text-sm text-muted-foreground">
+      <p>
+        {hasBackupCard
+          ? `You can pay the ${today} for today with your other card, the default one in your payment methods.`
+          : `You can pay the ${today} for today with another card.`}{' '}
+        The card on your plan stays for renewals.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          disabled={phase !== 'choosing'}
+          onClick={hasBackupCard ? () => confirm({ otherCardFirst: true }) : onType}
+        >
+          Pay with my other card
+        </Button>
+        {hasBackupCard && (
+          <Button variant="outline" size="sm" onClick={onType}>
+            Type another card
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Says why the change was not made, and offers another card when that may help. */
 export function PlanChangeProblem({ change }: Readonly<{ change: PlanChangeInProgress }>) {
   const [typing, setTyping] = useState(false);
   const [adding, setAdding] = useState(false);
   if (!change.error) return null;
-  const canPay = change.ready && (change.preview.data?.amountToday ?? 0) > 0;
+  const { amountToday = 0, currency = '' } = change.preview.data ?? {};
+  const canPay = change.ready && amountToday > 0;
   const stripe = change.cardRefused && canPay ? getStripePromise() : null;
   return (
     <div className="space-y-3">
@@ -160,15 +211,12 @@ export function PlanChangeProblem({ change }: Readonly<{ change: PlanChangeInPro
       >
         {change.error}
       </p>
-      {stripe && !typing && (
-        <Button variant="outline" size="sm" onClick={() => setTyping(true)}>
-          Pay with another card
-        </Button>
-      )}
+      {stripe && !typing && <OtherCardButtons change={change} onType={() => setTyping(true)} />}
       {stripe && typing && (
         <div className="rounded-lg border border-border px-4">
           <p className="pt-4 text-sm text-muted-foreground">
-            This card pays today&apos;s amount only. The card on your plan stays for renewals.
+            This card pays today&apos;s amount only: {formatCurrency(amountToday, currency)}. The
+            card on your plan stays for renewals.
           </p>
           <Elements stripe={stripe}>
             <AddCardForm
@@ -178,7 +226,10 @@ export function PlanChangeProblem({ change }: Readonly<{ change: PlanChangeInPro
               setIsAdding={setAdding}
               onClose={() => setTyping(false)}
               onSuccess={async (paymentMethodId) => {
-                await change.confirm(paymentMethodId);
+                await change.confirm({
+                  paymentMethodId,
+                  ...(change.bankRefused && { otherCardFirst: true }),
+                });
                 setAdding(false);
               }}
             />
@@ -189,11 +240,20 @@ export function PlanChangeProblem({ change }: Readonly<{ change: PlanChangeInPro
   );
 }
 
+/** Brings a message into view: the customer chose the plan further down the page. */
+export const intoView = (element: HTMLElement | null) => {
+  // Not every browser environment has it (jsdom).
+  element?.scrollIntoView?.({ block: 'center' });
+};
+
 /** Shown in the page while the bank has its own window open over it. */
 export function BankStep({ change }: Readonly<{ change: PlanChangeInProgress }>) {
   if (change.phase !== 'bank') return null;
   return (
-    <output className="flex items-center gap-2 rounded-lg border border-border p-4 text-sm">
+    <output
+      ref={intoView}
+      className="flex items-center gap-2 rounded-lg border border-border p-4 text-sm"
+    >
       <span className="material-symbols-outlined animate-spin" aria-hidden="true">
         progress_activity
       </span>

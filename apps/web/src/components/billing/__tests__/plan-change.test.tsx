@@ -102,6 +102,7 @@ const refusal = (message: string) => Object.assign(new Error(message), { data: {
 const changed = { status: 'changed', subscription: {} };
 const needsBank = { status: 'needs_approval', changeId: 'att_1', clientSecret: 'pi_1_secret' };
 
+const shown = vi.fn();
 const user = userEvent.setup();
 const press = (name: RegExp) => user.click(screen.getByRole('button', { name }));
 
@@ -127,6 +128,7 @@ const pages: Array<[string, () => Promise<void>, () => void]> = [
 
 beforeEach(() => {
   vi.resetAllMocks();
+  Element.prototype.scrollIntoView = shown;
   api.invalidate.mockResolvedValue(undefined);
   api.createPaymentMethod.mockResolvedValue({ paymentMethod: { id: 'pm_typed' } });
   api.confirmCardPayment.mockResolvedValue({ paymentIntent: { status: 'succeeded' } });
@@ -177,6 +179,8 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     await press(/confirm/i);
     expect(api.confirmCardPayment).toHaveBeenCalledWith('pi_1_secret');
     expect(screen.getByText(/your bank asks you to approve/i)).toBeInTheDocument();
+    // The customer chose a plan far down the page, and sees the step all the same.
+    expect(shown).toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(api.finish).not.toHaveBeenCalled();
     await act(async () => approve({ paymentIntent: { status: 'succeeded' } }));
@@ -213,6 +217,82 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
       })
     );
     await waitFor(expectDone);
+  });
+
+  describe('after the bank said no', () => {
+    const otherCard = /pay with my other card/i;
+    /** Up to the page's answer to a customer whose bank refused. */
+    async function bankSaysNo(hasBackupCard: boolean) {
+      api.offer = { ...TODAY, hasBackupCard };
+      api.update.mockResolvedValueOnce(needsBank);
+      api.confirmCardPayment.mockResolvedValue({ error: { message: 'no' } });
+      api.finish.mockRejectedValue(refusal(PLAN_CHANGE_NOT_APPROVED_MESSAGE));
+      await open();
+      await press(/confirm/i);
+      expect(await screen.findByRole('alert')).toHaveTextContent(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+      expect(api.update).toHaveBeenCalledOnce();
+    }
+
+    it('charges their own other card only when they press for it, at the amount shown', async () => {
+      await bankSaysNo(true);
+      expect(screen.getByText(/pay the £60.32 for today with your other card/i)).toHaveTextContent(
+        'The card on your plan stays for renewals.'
+      );
+      let answer = (_value: unknown) => {};
+      api.update.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      await user.dblClick(screen.getByRole('button', { name: otherCard }));
+      expect(api.update).toHaveBeenCalledTimes(2);
+      expect(api.update).toHaveBeenLastCalledWith({
+        ...{ ...TO_ENTERPRISE, expected: SHOWN },
+        otherCardFirst: true,
+      });
+      await act(async () => answer(changed));
+      expectDone();
+    });
+
+    it.each([true, false])('takes a card they type (has another one: %s)', async (hasOther) => {
+      await bankSaysNo(hasOther);
+      await press(hasOther ? /type another card/i : otherCard);
+      await press(/pay with this card/i);
+      await waitFor(() =>
+        expect(api.update).toHaveBeenLastCalledWith({
+          ...{ ...TO_ENTERPRISE, expected: SHOWN },
+          ...{ paymentMethodId: 'pm_typed', otherCardFirst: true },
+        })
+      );
+      await waitFor(expectDone);
+    });
+
+    it('stays with the other card when that one is refused, until Confirm is pressed', async () => {
+      await bankSaysNo(false);
+      api.update.mockRejectedValueOnce(refusal(PLAN_CHANGE_CARD_REFUSED_MESSAGE));
+      await press(otherCard);
+      await press(/pay with this card/i);
+      await waitFor(() =>
+        expect(screen.getAllByRole('alert')[0]).toHaveTextContent('did not go through')
+      );
+      expect(screen.getByRole('button', { name: /pay with this card/i })).toBeInTheDocument();
+      await press(/^confirm/i);
+      expect(api.update).toHaveBeenLastCalledWith({ ...TO_ENTERPRISE, expected: SHOWN });
+    });
+
+    it.each([
+      ['an unclear answer', refusal(PAYMENT_UNCONFIRMED_MESSAGE)],
+      ['a lost one', new TypeError('Failed to fetch')],
+    ])('is not offered after %s', async (_case, unclear) => {
+      api.offer = { ...TODAY, hasBackupCard: true };
+      api.update.mockResolvedValue(needsBank);
+      let decide = (_answer: object) => {};
+      api.confirmCardPayment.mockReturnValue(new Promise((resolve) => (decide = resolve)));
+      api.finish.mockRejectedValue(unclear);
+      await open();
+      await press(/confirm/i);
+      // The bank's question is still open.
+      expect(screen.queryByRole('button', { name: otherCard })).not.toBeInTheDocument();
+      await act(async () => decide({ error: { message: 'no' } }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(PAYMENT_UNCONFIRMED_MESSAGE);
+      expect(screen.queryByRole('button', { name: otherCard })).not.toBeInTheDocument();
+    });
   });
 
   it('offers no other card when the card was not the problem', async () => {
@@ -260,6 +340,24 @@ describe('a smaller plan', () => {
     expect(
       screen.getByText('Starter starts at the end of the period you paid for.')
     ).toBeInTheDocument();
+  });
+
+  it('is not called a gain: its limits are what is left', async () => {
+    api.offer = LATER;
+    render(<SubscriptionManager />);
+    await press(/downgrade to starter/i);
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText('What Starter includes')).toBeInTheDocument();
+    expect(dialog.getByText('Up to 5 users')).toBeInTheDocument();
+    expect(dialog.queryByText(/gain/i)).not.toBeInTheDocument();
+  });
+
+  it('is not marked as new on the Upgrade page', () => {
+    api.offer = LATER;
+    api.search = 'plan=starter&cycle=monthly';
+    render(<UpgradeFlow />);
+    expect(screen.queryByText('New')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Included').length).toBeGreaterThan(0);
   });
 
   it.each([

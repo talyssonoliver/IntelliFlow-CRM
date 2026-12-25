@@ -56,6 +56,7 @@ import {
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
   BankStep,
+  intoView,
   PlanChangeProblem,
   PlanChangeTerms,
   PlannedChange,
@@ -470,7 +471,9 @@ function ChangePlanDialog({
           {gainedFeatures.length > 0 && (
             <div>
               <h4 className="mb-2 text-sm font-medium text-green-700 dark:text-green-400">
-                Features You'll Gain
+                {comparison.direction === 'downgrade'
+                  ? `What ${targetPlan.name} includes`
+                  : "Features You'll Gain"}
               </h4>
               <ul className="space-y-1">
                 {gainedFeatures.map((f) => (
@@ -508,7 +511,7 @@ function ChangePlanDialog({
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="gap-2 sm:gap-0">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading}>
             Cancel
           </Button>
@@ -818,7 +821,10 @@ export function SubscriptionManager({
     <div className="space-y-8">
       <BankStep change={change} />
       {done && (
-        <output className="flex items-center gap-2 rounded-lg bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-200">
+        <output
+          ref={intoView}
+          className="flex items-center gap-2 rounded-lg bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-200"
+        >
           <span className="material-symbols-outlined text-lg" aria-hidden="true">
             check_circle
           </span>

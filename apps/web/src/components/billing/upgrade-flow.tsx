@@ -31,6 +31,7 @@ import {
   canChangeToPlan,
   getFeatureChangeBadge,
   formatPriceDifference,
+  type PlanComparison,
 } from '@/lib/billing/plan-changes';
 import {
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
@@ -360,7 +361,7 @@ function ConfirmView({
               {comparison.featureChanges
                 .filter((f) => f.change !== 'unchanged')
                 .map((feature) => {
-                  const badge = getFeatureChangeBadge(feature.change);
+                  const badge = badgeOf(comparison.direction, feature.change);
                   return (
                     <li key={feature.name} className="flex items-center justify-between text-sm">
                       <span>{feature.name}</span>
@@ -448,6 +449,15 @@ function PlanChangeBlockedNotice({ paused }: Readonly<{ paused: boolean }>) {
       </CardContent>
     </Card>
   );
+}
+
+/** A smaller plan's own limits are what is left, not something new. */
+function badgeOf(
+  direction: PlanComparison['direction'],
+  change: PlanComparison['featureChanges'][number]['change']
+) {
+  const isLeft = direction === 'downgrade' && change === 'gained';
+  return getFeatureChangeBadge(isLeft ? 'unchanged' : change);
 }
 
 /** Why this person cannot change this plan now, or null when they can. */
