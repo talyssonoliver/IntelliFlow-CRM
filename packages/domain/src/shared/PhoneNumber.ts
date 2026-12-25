@@ -47,7 +47,9 @@ function withNorthAmericanPlus(typed: string): string {
 
 /**
  * A typed number with a 0 or a country code, in E.164, or null when it cannot be read. A 0 number of
- * another country mostly has a length no UK number has: null, never saved as +44.
+ * another country mostly has a length or a start no UK number has: null, never saved as +44. Some
+ * look exactly like a UK number ((011) 3456-7890 in Sao Paulo is a Leeds number here); only the
+ * caller can tell those apart, for example by where the number came from.
  */
 export function readTypedPhone(typed: string, options?: NormalizeE164Options): string | null {
   const normalized = normalizeE164(tidy(typed), options);

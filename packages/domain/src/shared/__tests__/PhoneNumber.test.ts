@@ -115,6 +115,71 @@ describe('PhoneNumber', () => {
       );
     });
 
+    it.each([
+      ['0170 1234567', 'a German mobile'],
+      ['030 12345678', 'a Berlin number'],
+      ['0171 2345678', 'a German mobile'],
+      ['0301 234 5678', 'a Berlin number'],
+      ['+44 170 123 4567', 'a German mobile given the UK code'],
+    ])('does not save %s (%s): no UK area or prefix starts like that', (typed) => {
+      const result = PhoneNumber.create(typed);
+
+      expect(result.isFailure).toBe(true);
+      // What the web form shows: it says what to check and how to write another country's number.
+      expect(result.error.message).toBe(
+        `Invalid phone number: ${typed}. No UK number starts with these digits. Check them. For another country, start with its code, such as +49.`
+      );
+    });
+
+    it.each([
+      ['0113 496 0000', '+441134960000'],
+      ['0121 496 0000', '+441214960000'],
+      ['0131 496 0000', '+441314960000'],
+      ['0141 496 0000', '+441414960000'],
+      ['0151 496 0000', '+441514960000'],
+      ['0161 496 0000', '+441614960000'],
+      ['0191 498 0000', '+441914980000'],
+      ['028 9649 6000', '+442896496000'],
+      ['029 2018 0000', '+442920180000'],
+      ['0306 999 0000', '+443069990000'],
+      ['01700 000000', '+441700000000'],
+      ['01481 000000', '+441481000000'],
+      ['01534 000000', '+441534000000'],
+      ['01624 000000', '+441624000000'],
+      ['0300 000 0000', '+443000000000'],
+      ['0333 000 0000', '+443330000000'],
+      ['0345 000 0000', '+443450000000'],
+      ['0370 000 0000', '+443700000000'],
+    ])('still reads the UK number %s as %s', (typed, expected) => {
+      expect(PhoneNumber.create(typed).value.value).toBe(expected);
+    });
+
+    it.each([
+      ['(011) 3456-7890', '+441134567890'],
+      ['01 20 45 67 89', '+44120456789'],
+    ])(
+      'still reads %s as the UK number %s: it looks exactly like one, so mail triage looks at the sender',
+      (typed, expected) => {
+        expect(PhoneNumber.create(typed).value.value).toBe(expected);
+      }
+    );
+
+    it('reads an 01, 02 or 03 number only when its first four digits are in Ofcom or libphonenumber', () => {
+      const starts = Array.from({ length: 3000 }, (_, i) => String(1000 + i));
+      const read = starts.filter((s) => PhoneNumber.create(`0${s}000000`).isSuccess);
+
+      // 682 starts of 01, 250 of 02 and 109 of 03, out of the 1,900 the old rule took.
+      expect(read.filter((s) => s.startsWith('1'))).toHaveLength(682);
+      expect(read.filter((s) => s.startsWith('2'))).toHaveLength(250);
+      expect(read.filter((s) => s.startsWith('3'))).toHaveLength(109);
+      expect(read).toEqual(
+        expect.arrayContaining(['1132', '1204', '1481', '2079', '2040', '3000'])
+      );
+      for (const refused of ['1100', '1701', '1710', '1632', '2020', '2350', '3012', '3732']) {
+        expect(read).not.toContain(refused);
+      }
+    });
+
     it("reads only the 07, 08 and 09 numbers that Ofcom's plan or libphonenumber has", () => {
       const starts = Array.from({ length: 300 }, (_, i) => String(700 + i));
       const tens = (start: string): string[] => starts.filter((s) => s.startsWith(start));
