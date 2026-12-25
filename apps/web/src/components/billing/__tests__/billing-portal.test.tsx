@@ -68,7 +68,17 @@ const mockGetBillingInformation = vi.fn<() => MockQueryReturn<typeof mockBilling
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({
+      billing: { invalidate: async () => undefined, getWaitingPlanChange: { setData: vi.fn() } },
+    }),
     billing: {
+      getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUpcomingInvoice: {
+        useQuery: () => ({ data: { amountDue: 7_900, currency: 'GBP' }, error: null }),
+      },
+      previewPlanChange: { useQuery: () => ({ data: undefined, isFetching: false, error: null }) },
+      updateSubscription: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getSubscription: { useQuery: () => mockGetSubscription() },
       getPaymentMethods: { useQuery: () => mockGetPaymentMethods() },
       listInvoices: { useQuery: () => mockListInvoices() },

@@ -43,7 +43,7 @@ import {
   type PlanChangeDirection,
   comparePlans,
   getPlanChangeDirectionDisplay,
-  formatPriceDifference,
+  getPlanOption,
   canChangeToPlan,
   getCancellationInfo,
   formatCancellationMessage,
@@ -55,12 +55,12 @@ import {
 } from '@/lib/billing/plan-changes';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
-  BankStep,
   intoView,
   PlanChangeProblem,
   PlanChangeTerms,
   PlannedChange,
   usePlanChange,
+  WaitingPlanChange,
   type PlanChangeInProgress,
 } from './plan-change';
 
@@ -71,7 +71,6 @@ import {
 // Subscription type that matches tRPC response (dates as strings from serialization)
 interface Subscription {
   id: string;
-  customerId: string;
   status:
     | 'incomplete'
     | 'incomplete_expired'
@@ -84,7 +83,7 @@ interface Subscription {
   priceId: string;
   planId?: string;
   billingCycle?: BillingInterval;
-  plannedChange?: { planId?: string; at: string };
+  plannedChange?: { planId?: string; billingCycle?: BillingInterval; at: string };
   quantity: number;
   currency: string;
   currentPeriodStart: string;
@@ -125,6 +124,7 @@ function CurrentPlanCard({
   canManage,
   onCancelClick,
   onReactivate,
+  isReactivating,
   problem,
 }: Readonly<{
   subscription: Subscription;
@@ -132,6 +132,7 @@ function CurrentPlanCard({
   canManage: boolean;
   onCancelClick: () => void;
   onReactivate: () => void;
+  isReactivating: boolean;
   /** Why the plan could not be resumed. */
   problem?: string;
 }>) {
@@ -202,10 +203,11 @@ function CurrentPlanCard({
                 variant="outline"
                 size="sm"
                 onClick={onReactivate}
+                disabled={isReactivating}
                 className="mt-3 border-green-300 text-green-700 hover:bg-green-50 dark:border-green-700 dark:text-green-400 dark:hover:bg-green-900/20"
               >
-                <span className="material-symbols-outlined mr-2 text-lg">refresh</span> Reactivate
-                Subscription
+                <span className="material-symbols-outlined mr-2 text-lg">refresh</span>{' '}
+                {isReactivating ? 'Processing...' : 'Reactivate Subscription'}
               </Button>
             )}
           </div>
@@ -244,6 +246,7 @@ function PlanCard({
   isSelected,
   onSelect,
   disabled,
+  action,
 }: Readonly<{
   plan: Plan;
   interval: BillingInterval;
@@ -252,6 +255,8 @@ function PlanCard({
   isSelected: boolean;
   onSelect: () => void;
   disabled?: boolean;
+  /** What the button does, when it is not a move to another plan. */
+  action?: string;
 }>) {
   const priceInfo = getPlanPriceForInterval(plan, interval);
   const directionDisplay = getPlanChangeDirectionDisplay(changeDirection);
@@ -340,7 +345,7 @@ function PlanCard({
               <span className="material-symbols-outlined mr-2 text-lg">
                 {directionDisplay.icon}
               </span>{' '}
-              {directionDisplay.label} to {plan.name}
+              {action ?? `${directionDisplay.label} to ${plan.name}`}
             </Button>
           </div>
         )}
@@ -412,7 +417,9 @@ function ChangePlanDialog({
   if (!comparison) return null;
 
   const directionDisplay = getPlanChangeDirectionDisplay(comparison.direction);
-  const priceDiff = formatPriceDifference(comparison.priceDifference, targetPlan.currency);
+  // The same plan with the other period: there is nothing to compare.
+  const isSwitch = targetPlan.id === currentPlanId;
+  const period = interval === 'annual' ? 'yearly' : 'monthly';
 
   const isLoading = !!change && change.phase !== 'choosing';
 
@@ -420,11 +427,7 @@ function ChangePlanDialog({
   const lostFeatures = comparison.featureChanges.filter((f) => f.change === 'lost');
 
   return (
-    // Closed while the bank's window is open: a modal dialog would keep the customer from using it.
-    <Dialog
-      open={open && change?.phase !== 'bank'}
-      onOpenChange={(next) => !isLoading && onOpenChange(next)}
-    >
+    <Dialog open={open} onOpenChange={(next) => !isLoading && onOpenChange(next)}>
       <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -435,38 +438,30 @@ function ChangePlanDialog({
             >
               {directionDisplay.icon}
             </span>{' '}
-            {directionDisplay.label} to {targetPlan.name}
+            {isSwitch
+              ? `Switch to ${period} billing`
+              : `${directionDisplay.label} to ${targetPlan.name}`}
           </DialogTitle>
-          <DialogDescription>{directionDisplay.description}</DialogDescription>
+          <DialogDescription>
+            {isSwitch
+              ? `You keep ${targetPlan.name}. Only the period you pay for changes.`
+              : directionDisplay.description}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-4">
-          <div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800">
-            <div className="flex items-center justify-between">
-              <span className="text-sm text-slate-600 dark:text-slate-400">
-                {currentPlanId ? 'Price Change' : 'Price'}
-              </span>
-              {(() => {
-                let priceColorClass: string;
-                if (priceDiff.isIncrease) {
-                  priceColorClass = 'text-amber-600';
-                } else if (priceDiff.isDecrease) {
-                  priceColorClass = 'text-green-600';
-                } else {
-                  priceColorClass = '';
-                }
-                return (
-                  <span className={`font-semibold ${priceColorClass}`}>
-                    {currentPlanId
-                      ? priceDiff.formatted
-                      : getPlanPriceForInterval(targetPlan, interval).formatted}
-                  </span>
-                );
-              })()}
+          {change ? (
+            <PlanChangeTerms change={change} billingCycle={interval} />
+          ) : (
+            <div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-slate-600 dark:text-slate-400">Price</span>
+                <span className="font-semibold">
+                  {getPlanPriceForInterval(targetPlan, interval).formatted}
+                </span>
+              </div>
             </div>
-          </div>
-
-          {change && <PlanChangeTerms change={change} billingCycle={interval} />}
+          )}
 
           {gainedFeatures.length > 0 && (
             <div>
@@ -532,7 +527,7 @@ function ChangePlanDialog({
                 Processing...
               </>
             ) : (
-              <>Confirm {directionDisplay.label}</>
+              <>Confirm {isSwitch ? 'Switch' : directionDisplay.label}</>
             )}
           </Button>
         </DialogFooter>
@@ -587,20 +582,6 @@ function CancelDialog({
               you'll lose access to premium features.
             </p>
           </div>
-
-          {cancellationInfo.retentionOffer && (
-            <div className="rounded-lg border-2 border-green-200 bg-green-50 p-4 dark:border-green-800 dark:bg-green-900/20">
-              <div className="flex items-start gap-3">
-                <span className="material-symbols-outlined text-green-600">local_offer</span>
-                <div>
-                  <h4 className="font-medium text-green-800 dark:text-green-200">Stay with us!</h4>
-                  <p className="text-sm text-green-700 dark:text-green-300">
-                    {cancellationInfo.retentionOffer.description}
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
 
           <div className="text-sm text-slate-600 dark:text-slate-400">
             <p className="mb-2">You'll lose access to:</p>
@@ -708,6 +689,25 @@ function LoadingSkeleton() {
 // Main Component
 // ============================================
 
+const PAY_BY = { monthly: 'by the month', annual: 'by the year' } as const;
+
+/** What the customer has after a change. With a period, it is the only thing that changed. */
+function doneMessage(
+  status: 'changed' | 'planned',
+  planId: string | undefined,
+  switchedTo?: BillingInterval
+): string {
+  const isOn = status === 'changed';
+  if (switchedTo) {
+    const pay = `pay ${PAY_BY[switchedTo]}`;
+    return isOn ? `You ${pay} now.` : `You ${pay} from the end of the period you paid for.`;
+  }
+  const name = getPlanById(planId ?? '')?.name ?? 'The new plan';
+  return isOn
+    ? `${name} is your plan now.`
+    : `${name} starts at the end of the period you paid for.`;
+}
+
 export function SubscriptionManager({
   subscription: externalSubscription,
   onPlanChange,
@@ -740,19 +740,20 @@ export function SubscriptionManager({
   // The period the workspace pays for now, until the customer chooses one.
   const interval = (chosenInterval ?? (planInUse && subscription?.billingCycle)) || 'monthly';
 
+  // A plan that has ended can be bought again, so it is not the current one.
+  const currentPlanId = useMemo(
+    () => (planInUse ? (getPlanOfSubscription(subscription)?.id ?? null) : null),
+    [subscription, planInUse]
+  );
+
   // Mutations
   const utils = trpc.useUtils();
   const change = usePlanChange(
     planInUse && isPlanManager && showChangePlanDialog && selectedPlanId
       ? { planId: selectedPlanId, billingCycle: interval }
       : null,
-    (status) => {
-      const name = getPlanById(selectedPlanId ?? '')?.name ?? 'The new plan';
-      setDone(
-        status === 'changed'
-          ? `${name} is your plan now.`
-          : `${name} starts at the end of the period you paid for.`
-      );
+    (status, { planId, billingCycle }) => {
+      setDone(doneMessage(status, planId, planId === currentPlanId ? billingCycle : undefined));
       setShowChangePlanDialog(false);
       setSelectedPlanId(null);
       onPlanChange?.();
@@ -773,11 +774,10 @@ export function SubscriptionManager({
     },
   });
 
-  // Derived state. A plan that has ended can be bought again, so it is not the current one.
-  const currentPlanId = useMemo(
-    () => (planInUse ? (getPlanOfSubscription(subscription)?.id ?? null) : null),
-    [subscription, planInUse]
-  );
+  // Closed while the payment is at the bank: a modal dialog would keep the customer from its window.
+  // Also once they have taken the change back.
+  const isDialogOpen =
+    showChangePlanDialog && change.phase !== 'bank' && !change.waiting && !change.cancelled;
 
   const plansWithState = useMemo(() => getPlansWithSelectionState(currentPlanId), [currentPlanId]);
 
@@ -788,7 +788,7 @@ export function SubscriptionManager({
 
   // Handlers
   const handleSelectPlan = (planId: string) => {
-    change.clearError();
+    change.clear();
     setDone(null);
     setSelectedPlanId(planId);
     setShowChangePlanDialog(true);
@@ -819,7 +819,8 @@ export function SubscriptionManager({
 
   return (
     <div className="space-y-8">
-      <BankStep change={change} />
+      <WaitingPlanChange change={change} />
+      {!isDialogOpen && change.error && <Problem message={change.error} />}
       {done && (
         <output
           ref={intoView}
@@ -839,6 +840,7 @@ export function SubscriptionManager({
           canManage={isPlanManager}
           onCancelClick={() => setShowCancelDialog(true)}
           onReactivate={() => resume.mutate({ cancelAtPeriodEnd: false })}
+          isReactivating={resume.isPending}
           problem={resume.error?.message}
         />
       ) : (
@@ -870,16 +872,22 @@ export function SubscriptionManager({
                 subscription?.quantity ?? 1
               );
 
+              const option = getPlanOption(plan.id, interval, {
+                planId: currentPlanId,
+                billingCycle: subscription?.billingCycle,
+              });
+
               return (
                 <PlanCard
                   key={plan.id}
                   plan={plan}
                   interval={interval}
-                  isCurrent={plan.isCurrent}
-                  changeDirection={plan.changeDirection}
+                  isCurrent={option.isCurrent}
+                  changeDirection={option.direction}
+                  action={option.isSwitch ? option.label : undefined}
                   isSelected={selectedPlanId === plan.id}
                   onSelect={() => handleSelectPlan(plan.id)}
-                  disabled={!validation.allowed}
+                  disabled={!(validation.allowed || option.isSwitch) || !!change.waiting}
                 />
               );
             })}
@@ -889,8 +897,11 @@ export function SubscriptionManager({
 
       {/* Change Plan Dialog */}
       <ChangePlanDialog
-        open={showChangePlanDialog}
-        onOpenChange={setShowChangePlanDialog}
+        open={isDialogOpen}
+        onOpenChange={(open) => {
+          setShowChangePlanDialog(open);
+          change.clear();
+        }}
         currentPlanId={currentPlanId}
         targetPlan={selectedPlan ?? null}
         interval={interval}

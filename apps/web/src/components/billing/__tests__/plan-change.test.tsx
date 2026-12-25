@@ -10,6 +10,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ENDING_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
@@ -28,6 +29,9 @@ const api = vi.hoisted(() => ({
   keepError: null as { message: string } | null,
   invalidate: vi.fn(async () => undefined),
   addCard: vi.fn(),
+  waiting: null as unknown,
+  isFetching: false,
+  bill: vi.fn(),
   search: '',
   push: vi.fn(),
   confirmCardPayment: vi.fn(),
@@ -58,18 +62,27 @@ vi.mock('@/lib/trpc', () => {
   return {
     trpc: {
       useUtils: () => ({
-        billing: { invalidate: api.invalidate, getPaymentMethods: { invalidate: api.invalidate } },
+        billing: {
+          invalidate: api.invalidate,
+          getPaymentMethods: { invalidate: api.invalidate },
+          getWaitingPlanChange: {
+            setData: (_input: unknown, data: unknown) => (api.waiting = data),
+          },
+        },
       }),
       billing: {
         getSubscription: { useQuery: () => answer(api.subscription) },
         getPaymentMethods: { useQuery: () => answer([]) },
         listInvoices: { useQuery: () => answer({ invoices: [], total: 0, hasMore: false }) },
         getBillingInformation: { useQuery: () => answer(null) },
+        getWaitingPlanChange: { useQuery: () => answer(api.waiting) },
+        getUpcomingInvoice: { useQuery: () => api.bill() },
         previewPlanChange: {
           useQuery: (choice: unknown, { enabled }: { enabled: boolean }) => {
             if (enabled) api.asked.push(choice);
             const data = enabled && !api.previewError ? api.offer : undefined;
-            return { ...answer(data), error: enabled ? api.previewError : null };
+            const error = enabled ? api.previewError : null;
+            return { ...answer(data), isFetching: api.isFetching, error };
           },
         },
         updateSubscription: {
@@ -91,7 +104,10 @@ import { SubscriptionManager } from '../subscription-manager';
 import { UpgradeFlow } from '../upgrade-flow';
 
 /** What the server charges for the change, and what the page sends back with Confirm. */
-const SHOWN = { amount: 19_900, currency: 'GBP', amountToday: 6_032, prorationDate: 1_798_200_000 };
+const SHOWN = {
+  ...{ amount: 19_900, currency: 'GBP', amountToday: 6_032 },
+  ...{ prorationDate: 1_798_200_000, replaces: null },
+};
 const TODAY = {
   ...SHOWN,
   ...{ kind: 'now', credit: 0, at: null, replacesPlanned: false, hasBackupCard: false },
@@ -102,6 +118,7 @@ const refusal = (message: string) => Object.assign(new Error(message), { data: {
 const changed = { status: 'changed', subscription: {} };
 const needsBank = { status: 'needs_approval', changeId: 'att_1', clientSecret: 'pi_1_secret' };
 
+const backToBank = /go back to your bank's step/i;
 const shown = vi.fn();
 const user = userEvent.setup();
 const press = (name: RegExp) => user.click(screen.getByRole('button', { name }));
@@ -134,7 +151,9 @@ beforeEach(() => {
   api.confirmCardPayment.mockResolvedValue({ paymentIntent: { status: 'succeeded' } });
   api.update.mockResolvedValue(changed);
   api.finish.mockResolvedValue(changed);
+  api.bill.mockReturnValue({ data: { amountDue: 7_900, currency: 'GBP' }, error: null });
   Object.assign(api, { offer: TODAY, previewError: null, keepError: null, asked: [], search: '' });
+  Object.assign(api, { waiting: null, isFetching: false });
   // Stripe's own price id, which no page can know: the server names the plan.
   api.subscription = {
     ...createMockSubscription({ priceId: 'price_1AbC', quantity: 1 }),
@@ -158,6 +177,7 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     api.previewError = { message: 'Stripe did not answer' };
     await open();
     expect(screen.getByRole('alert')).toHaveTextContent('Stripe did not answer');
+    expect(screen.getByText('No amount can be shown right now.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /confirm/i })).toBeDisabled();
   });
 
@@ -188,18 +208,103 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     expectDone();
   });
 
-  it.each([
-    ['the bank refuses', async () => ({ error: { message: 'no' } })],
-    ['its window breaks', () => Promise.reject(new Error('no window'))],
-  ])('is taken back when %s, and says so', async (_case, bank) => {
+  it('is off when Stripe says that the bank refused', async () => {
     api.update.mockResolvedValue(needsBank);
-    api.confirmCardPayment.mockImplementation(bank);
+    api.confirmCardPayment.mockResolvedValue({ error: { message: 'no' } });
     api.finish.mockRejectedValue(refusal(PLAN_CHANGE_NOT_APPROVED_MESSAGE));
     await open();
     await press(/confirm/i);
-    expect(api.finish).toHaveBeenCalledExactlyOnceWith({ changeId: 'att_1', gaveUp: true });
+    // The page never says that the customer gave up: Stripe knows what the bank answered.
+    expect(api.finish).toHaveBeenCalledExactlyOnceWith({ changeId: 'att_1', gaveUp: false });
     expect(await screen.findByRole('alert')).toHaveTextContent(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+    expect(screen.queryByRole('button', { name: backToBank })).not.toBeInTheDocument();
     expect(api.push).not.toHaveBeenCalled();
+  });
+
+  describe('when the bank has not answered', () => {
+    /** The window is gone, and Stripe says that the payment still waits. */
+    async function leaveTheBank(window: () => Promise<unknown>) {
+      api.update.mockResolvedValue(needsBank);
+      api.confirmCardPayment.mockImplementationOnce(window);
+      api.finish.mockResolvedValueOnce(needsBank);
+      await open();
+      await press(/confirm/i);
+      expect(await screen.findByText(/still waits for your bank/i)).toBeInTheDocument();
+    }
+
+    it.each([
+      ['its window was closed', async () => ({ error: { message: 'closed' } })],
+      ['its window breaks', () => Promise.reject(new Error('no window'))],
+    ])('the payment stays open: %s', async (_case, window) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await leaveTheBank(window);
+      expect(api.finish).toHaveBeenCalledExactlyOnceWith({ changeId: 'att_1', gaveUp: false });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(api.push).not.toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it('goes back to the same step, and is on once the bank approves', async () => {
+      await leaveTheBank(async () => ({ error: { message: 'closed' } }));
+      api.finish.mockResolvedValueOnce(needsBank);
+      await press(backToBank);
+      await waitFor(expectDone);
+      expect(api.confirmCardPayment.mock.calls).toEqual([['pi_1_secret'], ['pi_1_secret']]);
+      expect(api.finish.mock.calls).toEqual(
+        Array.from({ length: 3 }, () => [{ changeId: 'att_1', gaveUp: false }])
+      );
+      expect(api.update).toHaveBeenCalledOnce();
+    });
+
+    it('is cancelled only by the press that says so', async () => {
+      await leaveTheBank(async () => ({ error: { message: 'closed' } }));
+      api.finish.mockResolvedValueOnce({ status: 'cancelled', subscription: {} });
+      await user.dblClick(screen.getByRole('button', { name: /cancel this change/i }));
+      expect(api.finish).toHaveBeenCalledTimes(2);
+      expect(api.finish).toHaveBeenLastCalledWith({ changeId: 'att_1', gaveUp: true });
+      expect(await screen.findByText(/the change was cancelled/i)).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: backToBank })).not.toBeInTheDocument();
+      expect(api.push).not.toHaveBeenCalled();
+    });
+
+    it('still waits when the connection was lost on the way back', async () => {
+      api.update.mockResolvedValue(needsBank);
+      api.finish.mockRejectedValue(new TypeError('Failed to fetch'));
+      await open();
+      await press(/confirm/i);
+      expect(await screen.findByRole('alert')).toHaveTextContent(PAYMENT_UNCONFIRMED_MESSAGE);
+      expect(screen.getByRole('button', { name: backToBank })).toBeEnabled();
+    });
+  });
+
+  it('says that a plan set to end has to be resumed first', async () => {
+    api.offer = { ...TODAY, isEnding: true };
+    await open();
+    expect(screen.getByRole('note')).toHaveTextContent(ENDING_BLOCKS_PLAN_CHANGE_MESSAGE);
+    expect(screen.queryByText('To pay today')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /confirm/i })).toBeDisabled();
+  });
+
+  it('says that a trial goes on, and when the first bill comes', async () => {
+    api.offer = { ...TODAY, amountToday: 0, trialEnd: '2027-01-08' };
+    await open();
+    expect(screen.getByText(/your trial goes on until 8 Jan 2027/i)).toHaveTextContent(
+      'you pay £199.00 a month from then on.'
+    );
+  });
+
+  it('offers nothing to press while the price is asked for again', async () => {
+    api.update.mockRejectedValueOnce(refusal(PLAN_CHANGE_CARD_REFUSED_MESSAGE));
+    api.invalidate.mockImplementation(async () => {
+      api.isFetching = true;
+    });
+    await open();
+    await press(/confirm/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent('did not go through');
+    expect(screen.queryByRole('button', { name: /another card/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^confirm/i })).toBeDisabled();
   });
 
   it('can be paid with another card after a refusal', async () => {
@@ -213,7 +318,8 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     await waitFor(() =>
       expect(api.update).toHaveBeenLastCalledWith({
         ...{ ...TO_ENTERPRISE, expected: SHOWN },
-        paymentMethodId: 'pm_typed',
+        // The card they typed is the one that is charged, and no other.
+        ...{ paymentMethodId: 'pm_typed', otherCardFirst: true },
       })
     );
     await waitFor(expectDone);
@@ -248,6 +354,16 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
       });
       await act(async () => answer(changed));
       expectDone();
+    });
+
+    it('does not offer their other card again once that one is refused too', async () => {
+      await bankSaysNo(true);
+      api.update.mockRejectedValueOnce(refusal(PLAN_CHANGE_CARD_REFUSED_MESSAGE));
+      await press(otherCard);
+      expect(await screen.findByRole('alert')).toHaveTextContent('did not go through');
+      expect(screen.queryByRole('button', { name: otherCard })).not.toBeInTheDocument();
+      await press(/type another card/i);
+      expect(screen.getByRole('button', { name: /pay with this card/i })).toBeInTheDocument();
     });
 
     it.each([true, false])('takes a card they type (has another one: %s)', async (hasOther) => {
@@ -325,7 +441,7 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
 
 describe('a smaller plan', () => {
   const LATER = { ...TODAY, kind: 'later', amount: 2_900, amountToday: 0, at: '2027-01-31' };
-  const planned = { planId: 'starter', quantity: 1, at: '2027-01-31' };
+  const planned = { planId: 'starter', billingCycle: 'monthly', quantity: 1, at: '2027-01-31' };
 
   it('costs nothing today and starts when the paid period ends', async () => {
     api.offer = LATER;
@@ -367,16 +483,61 @@ describe('a smaller plan', () => {
     api.subscription = { ...(api.subscription as object), plannedChange: planned };
     api.keepError = { message: 'It could not be removed.' };
     render(page());
-    expect(screen.getByText(/your plan changes to Starter on 31 Jan 2027/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/your plan changes to Starter, paid by the month, on 31 Jan 2027/i)
+    ).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('It could not be removed.');
     await press(/keep my plan/i);
     expect(api.keep).toHaveBeenCalledOnce();
   });
+});
 
-  it('is the price of the next bill on the billing page', () => {
-    api.subscription = { ...(api.subscription as object), plannedChange: planned };
+describe('a payment that waits for the bank, on a page loaded later', () => {
+  const waiting = {
+    ...{ changeId: 'att_7', isMine: true },
+    ...{ planId: 'enterprise', billingCycle: 'monthly' },
+  };
+  const everyPage: Array<[string, () => ReactElement, RegExp | null]> = [
+    ['the billing page', () => <BillingPortal />, /your new plan is on/i],
+    ['the Subscriptions page', () => <SubscriptionManager />, /enterprise is your plan now/i],
+    ['the plan list', () => <UpgradeFlow />, null],
+  ];
+
+  it.each(everyPage)('can be finished on %s', async (_name, page, done) => {
+    api.waiting = waiting;
+    api.finish.mockResolvedValueOnce({ ...needsBank, changeId: 'att_7' });
+    render(page());
+    await press(backToBank);
+    expect(api.confirmCardPayment).toHaveBeenCalledExactlyOnceWith('pi_1_secret');
+    expect(api.finish.mock.calls).toEqual([
+      [{ changeId: 'att_7', gaveUp: false }],
+      [{ changeId: 'att_7', gaveUp: false }],
+    ]);
+    if (done) expect(await screen.findByText(done)).toBeInTheDocument();
+    else await waitFor(() => expect(api.push).toHaveBeenCalledWith('/billing'));
+  });
+
+  it('opens no window when the bank has answered in the meantime', async () => {
+    api.waiting = waiting;
     render(<BillingPortal />);
-    expect(screen.getByText(/amount due/i)).toHaveTextContent('£29.00');
+    await press(backToBank);
+    expect(api.confirmCardPayment).not.toHaveBeenCalled();
+    expect(await screen.findByText(/your new plan is on/i)).toBeInTheDocument();
+  });
+
+  it.each(everyPage)('is only read about by a colleague on %s', (_name, page) => {
+    api.waiting = { ...waiting, isMine: false };
+    render(page());
+    expect(screen.getByText(/the person who started it can finish or cancel/i)).toBeVisible();
+    expect(screen.queryByRole('button', { name: backToBank })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /cancel this change/i })).not.toBeInTheDocument();
+  });
+
+  it('keeps everyone from another change until it has ended', async () => {
+    api.waiting = { ...waiting, isMine: false };
+    api.search = 'plan=enterprise&cycle=monthly';
+    render(<UpgradeFlow />);
+    expect(screen.getByRole('button', { name: /confirm/i })).toBeDisabled();
   });
 });
 
@@ -384,13 +545,31 @@ describe('the plan in use', () => {
   it('is named by the server, on every page', () => {
     render(<BillingPortal />);
     expect(screen.getByText('Professional')).toBeInTheDocument();
-    expect(screen.getByText(/amount due/i)).toHaveTextContent('£79.00');
   });
 
-  it('shows what a year costs when it is paid by the year', () => {
-    api.subscription = { ...(api.subscription as object), billingCycle: 'annual' };
+  // Never worked out from the price list: seats, discounts and a planned change count too.
+  it.each([
+    ['as Stripe works it out', { data: { amountDue: 6_320, currency: 'GBP' } }, '£63.20'],
+    ['when there is none', { data: null }, '--'],
+    ['while it is asked for', {}, 'working it out'],
+    ['when it cannot be read', { error: { message: 'x' } }, 'we could not read it'],
+  ])('has a next bill, %s', (_case, bill, text) => {
+    api.bill.mockReturnValue({ data: undefined, error: null, ...bill });
     render(<BillingPortal />);
-    expect(screen.getByText(/amount due/i)).toHaveTextContent('£780.00');
+    expect(screen.getByText(/amount due/i)).toHaveTextContent(text);
+    if (!text.startsWith('£')) expect(screen.getByText(/amount due/i)).not.toHaveTextContent('£');
+  });
+
+  it('can be paid by the year instead of the month', async () => {
+    render(<SubscriptionManager />);
+    expect(screen.queryByRole('button', { name: /switch to/i })).not.toBeInTheDocument();
+    await press(/annual/i);
+    await press(/switch to yearly/i);
+    expect(api.asked).toContainEqual({ planId: 'professional', billingCycle: 'annual' });
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(/you keep professional/i)).toBeInTheDocument();
+    await press(/confirm switch/i);
+    expect(screen.getByText('You pay by the year now.')).toBeInTheDocument();
   });
 
   it('keeps its period until the customer chooses another', async () => {

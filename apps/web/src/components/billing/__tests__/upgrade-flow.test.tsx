@@ -33,8 +33,11 @@ const mockPush = vi.fn();
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ billing: { invalidate: async () => undefined } }),
+    useUtils: () => ({
+      billing: { invalidate: async () => undefined, getWaitingPlanChange: { setData: vi.fn() } },
+    }),
     billing: {
+      getWaitingPlanChange: { useQuery: () => ({ data: null }) },
       previewPlanChange: {
         useQuery: () => ({ data: offer, isFetching: false, error: mockUpdateError }),
       },
@@ -199,9 +202,9 @@ describe('UpgradeFlow', () => {
     expect(screen.getByText('Downgrade')).toBeInTheDocument();
   });
 
-  it('shows price difference for target plan', () => {
+  it('shows no amount that it worked out itself', () => {
     render(<UpgradeFlow />);
-    expect(screen.getByText(/price difference/i)).toBeInTheDocument();
+    expect(screen.queryByText(/price difference/i)).not.toBeInTheDocument();
   });
 
   it('has Cancel link back to /billing/plans', () => {

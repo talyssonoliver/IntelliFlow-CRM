@@ -37,8 +37,12 @@ vi.mock('@/lib/trpc', () => {
   };
   return {
     trpc: {
-      useUtils: () => ({ billing: { invalidate: vi.fn() } }),
+      useUtils: () => ({
+        billing: { invalidate: vi.fn(), getWaitingPlanChange: { setData: vi.fn() } },
+      }),
       billing: {
+        getWaitingPlanChange: query(() => null),
+        getUpcomingInvoice: query(() => null),
         previewPlanChange: query(() => ({
           ...{ kind: 'now', amount: 19_900, currency: 'GBP', amountToday: 750, credit: 0 },
           prorationDate: 1,

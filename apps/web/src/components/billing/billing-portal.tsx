@@ -35,12 +35,10 @@ import {
   getSubscriptionStatusDisplay,
   getInvoiceStatusDisplay,
   getCardBrandDisplay,
-  getPlanById,
   getPlanOfSubscription,
 } from '@/lib/billing/stripe-portal';
-import { getPlanPriceForInterval } from '@/lib/billing/plan-changes';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
-import { PlannedChange } from './plan-change';
+import { PlanChangeProblem, PlannedChange, usePlanChange, WaitingPlanChange } from './plan-change';
 import { PlanManagersNotice, useIsPlanManager } from './plan-managers';
 
 // ============================================
@@ -55,6 +53,24 @@ interface BillingPortalProps {
 // Sub-Components
 // ============================================
 
+/** The next bill as Stripe works it out: seats, discounts and what is planned for that day. */
+function NextBill() {
+  const { data: bill, error } = trpc.billing.getUpcomingInvoice.useQuery(
+    {},
+    { staleTime: 5 * 60 * 1000, retry: 1 }
+  );
+  let amount = 'working it out…';
+  if (error) amount = 'we could not read it. Try again in a moment.';
+  else if (bill) amount = formatCurrency(bill.amountDue, bill.currency);
+  else if (bill === null) amount = '--';
+  return (
+    <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+      {'Amount due: '}
+      {amount}
+    </p>
+  );
+}
+
 function SubscriptionOverviewCard() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const isPlanManager = useIsPlanManager();
@@ -67,6 +83,9 @@ function SubscriptionOverviewCard() {
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
+  // No choice is made here. A payment that waits for the bank can be finished here, though.
+  const [approved, setApproved] = React.useState(false);
+  const change = usePlanChange(null, () => setApproved(true));
 
   if (isLoading || authLoading) return <CardSkeleton rows={2} />;
 
@@ -110,10 +129,7 @@ function SubscriptionOverviewCard() {
 
   const status = getSubscriptionStatusDisplay(subscription.status);
   const plan = getPlanOfSubscription(subscription);
-  // The next bill is for the plan that is on by then.
-  const next = getPlanById(subscription.plannedChange?.planId ?? '') ?? plan;
-  const nextQuantity = subscription.plannedChange?.quantity ?? subscription.quantity;
-  const nextPrice = next && getPlanPriceForInterval(next, subscription.billingCycle ?? 'monthly');
+
   const planName = plan?.name ?? 'Current Plan';
 
   return (
@@ -156,13 +172,18 @@ function SubscriptionOverviewCard() {
             <p className="text-lg font-semibold text-slate-900 dark:text-white">
               {formatBillingDate(subscription.currentPeriodEnd)}
             </p>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Amount due:{' '}
-              {next && nextPrice
-                ? formatCurrency(nextPrice.amount * nextQuantity, next.currency)
-                : '--'}
-            </p>
+            <NextBill />
           </div>
+        </div>
+
+        <div className="mt-6 space-y-3 empty:hidden">
+          <WaitingPlanChange change={change} />
+          <PlanChangeProblem change={change} />
+          {approved && (
+            <output className="block rounded-lg border border-green-300 p-3 text-sm text-green-800 dark:border-green-800 dark:text-green-200">
+              Your payment went through and your new plan is on.
+            </output>
+          )}
         </div>
 
         {subscription.plannedChange && (
@@ -189,7 +210,7 @@ function SubscriptionOverviewCard() {
           </div>
         )}
       </CardContent>
-      <CardFooter className="flex gap-3 pt-0">
+      <CardFooter className="flex flex-wrap gap-3 pt-0">
         {isPlanManager ? (
           <>
             <Button asChild>

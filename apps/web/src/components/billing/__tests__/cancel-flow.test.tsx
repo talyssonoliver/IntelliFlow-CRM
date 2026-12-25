@@ -36,6 +36,10 @@ const mockGetSubscription = vi.fn<
 
 const mockCancelMutate = vi.fn();
 const mockCancelIsSuccess = { value: false };
+const problem: { cancel: Error | null; reactivate: Error | null } = {
+  cancel: null,
+  reactivate: null,
+};
 const mockReactivateMutate = vi.fn();
 const mockPauseMutate = vi.fn();
 
@@ -52,7 +56,7 @@ vi.mock('@/lib/trpc', () => ({
           },
           isPending: false,
           isSuccess: mockCancelIsSuccess.value,
-          error: null,
+          error: problem.cancel,
         }),
       },
       updateSubscription: {
@@ -64,7 +68,7 @@ vi.mock('@/lib/trpc', () => ({
           },
           isPending: false,
           isSuccess: false,
-          error: null,
+          error: problem.reactivate,
         }),
       },
       pauseSubscription: {
@@ -110,6 +114,7 @@ describe('CancelFlow', () => {
     vi.clearAllMocks();
     mockRefetch.mockResolvedValue(undefined);
     mockCancelIsSuccess.value = false;
+    Object.assign(problem, { cancel: null, reactivate: null });
     mockGetSubscription.mockReturnValue({
       data: mockSubscription,
       isLoading: false,
@@ -179,29 +184,34 @@ describe('CancelFlow', () => {
     expect(screen.getByText('Professional')).toBeInTheDocument();
   });
 
-  it('step 1: shows retention offer when >14 days remaining', () => {
+  it('step 1: promises no discount that nothing gives', () => {
     render(<CancelFlow />);
-    expect(screen.getByText(/20% off/i)).toBeInTheDocument();
+    expect(screen.queryByText(/% off/i)).not.toBeInTheDocument();
   });
 
-  it('step 1: no retention offer when <=14 days', () => {
-    const nearEndDate = new Date();
-    nearEndDate.setUTCDate(nearEndDate.getUTCDate() + 10);
+  it('says why the plan was not cancelled', () => {
+    problem.cancel = new Error('A payment is waiting for the bank.');
+    render(<CancelFlow />);
+    expect(screen.getByRole('alert')).toHaveTextContent('A payment is waiting for the bank.');
+  });
+
+  it('says why the plan was not resumed', () => {
+    problem.reactivate = new Error('Stripe did not answer.');
     mockGetSubscription.mockReturnValue({
-      data: createMockSubscription({ currentPeriodEnd: nearEndDate }),
+      data: createMockSubscription({ cancelAtPeriodEnd: true }),
       isLoading: false,
       error: null,
       refetch: mockRefetch,
     });
     render(<CancelFlow />);
-    expect(screen.queryByText(/20% off/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Stripe did not answer.');
   });
 
   it('step 1: shows dynamic feature loss cards for plan', () => {
     render(<CancelFlow />);
     expect(screen.getByText("What you'll lose access to:")).toBeInTheDocument();
     expect(screen.getByText('Up to 25 users')).toBeInTheDocument();
-    expect(screen.getByText('Priority email support')).toBeInTheDocument();
+    expect(screen.getByText('Email support')).toBeInTheDocument();
     // Planned, so nobody can lose it.
     expect(screen.queryByText(/workflow automation/i)).not.toBeInTheDocument();
   });

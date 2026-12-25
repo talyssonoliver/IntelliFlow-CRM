@@ -17,8 +17,7 @@ import { useAuth } from '@/lib/auth/AuthContext';
 import { PLANS, getPlanOfSubscription, getAnnualSavingsPercent } from '@/lib/billing/stripe-portal';
 import {
   getPlanPriceForInterval,
-  getPlanChangeDirection,
-  getPlanChangeDirectionDisplay,
+  getPlanOption,
   canChangeToPlan,
 } from '@/lib/billing/plan-changes';
 import pricingData from '@/data/pricing-data.json';
@@ -99,9 +98,10 @@ export function PlanComparison() {
       {/* Plan cards grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {PLANS.map((plan) => {
-          const isCurrent = plan.id === currentPlanId;
-          const direction = getPlanChangeDirection(currentPlanId, plan.id);
-          const directionDisplay = getPlanChangeDirectionDisplay(direction);
+          const option = getPlanOption(plan.id, interval, {
+            planId: currentPlanId,
+            billingCycle: subscription?.billingCycle,
+          });
           const priceInfo = getPlanPriceForInterval(plan, interval);
           const savings = getAnnualSavingsPercent(plan);
           const changeCheck = canChangeToPlan(currentPlanId, plan.id, subscription?.quantity ?? 0);
@@ -121,11 +121,11 @@ export function PlanComparison() {
               savingsPercent={interval === 'annual' ? savings : undefined}
               features={plan.features}
               isPopular={plan.popular}
-              isCurrent={isCurrent}
-              direction={direction}
-              directionLabel={directionDisplay.label}
-              directionIcon={directionDisplay.icon}
-              changeAllowed={changeCheck.allowed && !locked}
+              isCurrent={option.isCurrent}
+              direction={option.direction}
+              directionLabel={option.label}
+              directionIcon={option.icon}
+              changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked}
               changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
               compact

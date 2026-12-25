@@ -3,12 +3,14 @@
 /**
  * Changing the plan, for the Subscriptions page and the Upgrade page (#1697): what it costs and
  * when it happens as the server works it out, the bank's own step, and another card when the plan's
- * is refused. The new plan is on only when the server says so.
+ * is refused. The new plan is on only when the server says so, and a payment that waits for the bank
+ * goes on waiting until the bank has answered or the person who pays takes it back.
  */
 
 import { useState } from 'react';
 import { Elements } from '@stripe/react-stripe-js';
 import {
+  ENDING_BLOCKS_PLAN_CHANGE_MESSAGE,
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   type BillingCycle,
@@ -19,37 +21,61 @@ import { checkoutAnswer } from '@/lib/billing/checkout-answer';
 import { getStripePromise } from '@/lib/billing/stripe-client';
 import { formatBillingDate, formatCurrency, getPlanById } from '@/lib/billing/stripe-portal';
 import { AddCardForm } from './payment-methods';
+import { useIsPlanManager } from './plan-managers';
 
 export interface PlanChoice {
   planId: string;
   billingCycle: BillingCycle;
 }
 
+/** What was changed to. The server may not know a plan of ours for it. */
+export type MadeChoice = Partial<PlanChoice>;
+
 type Phase = 'choosing' | 'charging' | 'bank';
 
-/** Another card for this payment. Charged alone when the bank refused the first one. */
+/** Another card for this payment, after one was refused. It alone is charged. */
 interface Card {
   paymentMethodId?: string;
   otherCardFirst?: boolean;
 }
 
-/** True when the customer's bank approved the payment. The server checks it again either way. */
-async function askBank(clientSecret: string): Promise<boolean> {
+/** The bank's question, as the server gives it. */
+interface BankQuestion {
+  changeId: string;
+  clientSecret: string;
+}
+
+/**
+ * Opens the bank's window and waits until it is closed. What came of it is asked of the server, which
+ * reads it from Stripe: a closed window, a script that failed or a lost connection is no answer.
+ */
+async function askBank(clientSecret: string): Promise<void> {
   try {
     const stripe = await getStripePromise();
-    const answer = await stripe?.confirmCardPayment(clientSecret);
-    return !!answer && !answer.error;
-  } catch {
-    return false;
+    await stripe?.confirmCardPayment(clientSecret);
+  } catch (error) {
+    console.error('[Billing] The window of the bank could not be used', error);
   }
 }
 
-/** One change of plan, from its price to its end. Without a choice it asks the server nothing. */
+const isRefusal = (message: string) =>
+  [PLAN_CHANGE_CARD_REFUSED_MESSAGE, PLAN_CHANGE_NOT_APPROVED_MESSAGE].some((refusal) =>
+    message.startsWith(refusal)
+  );
+
+/** One change of plan, from its price to its end. Without a choice it asks for no price. */
 export function usePlanChange(
   choice: PlanChoice | null,
-  onDone: (status: 'changed' | 'planned') => void
+  onDone: (status: 'changed' | 'planned', made: MadeChoice) => void
 ) {
   const utils = trpc.useUtils();
+  const isPlanManager = useIsPlanManager();
+  // Also for a page that was opened, or loaded again, after the payment began.
+  const { data: waiting = null } = trpc.billing.getWaitingPlanChange.useQuery(undefined, {
+    enabled: isPlanManager,
+    staleTime: 0,
+    retry: 1,
+  });
   const preview = trpc.billing.previewPlanChange.useQuery(
     choice ?? { planId: 'none', billingCycle: 'monthly' },
     // An amount for today is good for this visit only.
@@ -59,33 +85,50 @@ export function usePlanChange(
   const finish = trpc.billing.finishPlanChange.useMutation();
   const [phase, setPhase] = useState<Phase>('choosing');
   const [error, setError] = useState<string | null>(null);
+  const [cancelled, setCancelled] = useState(false);
   const [bankRefused, setBankRefused] = useState(false);
+  const [ownRefused, setOwnRefused] = useState(false);
 
-  async function change(offer: NonNullable<typeof preview.data>, card: Card) {
-    const { amount, currency, amountToday, prorationDate } = offer;
-    const expected = { amount, currency, amountToday, prorationDate };
-    const answer = await checkoutAnswer(update.mutateAsync({ ...choice, expected, ...card }));
-    if (answer.status !== 'needs_approval') return answer.status;
+  /** The bank's step, and what Stripe says after it. The payment may still be waiting then. */
+  async function atBank({ changeId, clientSecret }: BankQuestion) {
     setPhase('bank');
-    const approved = await askBank(answer.clientSecret);
+    await askBank(clientSecret);
     setPhase('charging');
-    const { changeId } = answer;
-    const end = await checkoutAnswer(finish.mutateAsync({ changeId, gaveUp: !approved }));
-    if (end.status === 'needs_approval') throw new Error(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
-    return end.status;
+    return checkoutAnswer(finish.mutateAsync({ changeId, gaveUp: false }));
   }
 
-  async function confirm(card: Card = {}) {
-    if (!preview.data || phase !== 'choosing') return;
+  async function change(offer: NonNullable<typeof preview.data>, card: Card) {
+    const { amount, currency, amountToday, prorationDate, replaces } = offer;
+    const expected = { amount, currency, amountToday, prorationDate, replaces };
+    const answer = await checkoutAnswer(update.mutateAsync({ ...choice, expected, ...card }));
+    if (answer.status !== 'needs_approval') return answer.status;
+    // The page knows from now on, also when the connection is lost at the bank.
+    const { changeId } = answer;
+    const opened = { changeId, isMine: true, ...choice };
+    utils.billing.getWaitingPlanChange.setData(undefined, opened);
+    return (await atBank(answer)).status;
+  }
+
+  /** Runs one step to its end. A payment that still waits for the bank is no end, and no problem. */
+  async function run(
+    step: () => Promise<'changed' | 'planned' | 'cancelled' | 'needs_approval'>,
+    made: MadeChoice
+  ): Promise<string | null> {
     setPhase('charging');
     setError(null);
-    setBankRefused(!!card.otherCardFirst);
+    setCancelled(false);
     try {
-      onDone(await change(preview.data, card));
+      const status = await step();
+      if (status !== 'needs_approval') utils.billing.getWaitingPlanChange.setData(undefined, null);
+      if (status === 'cancelled') setCancelled(true);
+      if (status === 'changed' || status === 'planned') onDone(status, made);
+      return null;
     } catch (problem) {
       const message = problem instanceof Error ? problem.message : 'The plan was not changed.';
       setError(message);
+      if (isRefusal(message)) utils.billing.getWaitingPlanChange.setData(undefined, null);
       if (message.startsWith(PLAN_CHANGE_NOT_APPROVED_MESSAGE)) setBankRefused(true);
+      return message;
     } finally {
       setPhase('choosing');
       // Also after a failure: the price, the plan or a planned change may not be what the page shows.
@@ -93,19 +136,56 @@ export function usePlanChange(
     }
   }
 
+  async function confirm(card: Card = {}) {
+    const offer = preview.data;
+    if (!offer || waiting || phase !== 'choosing') return;
+    setBankRefused(!!card.otherCardFirst);
+    const isOwn = !!card.otherCardFirst && !card.paymentMethodId;
+    if (!card.otherCardFirst) setOwnRefused(false);
+    const problem = await run(() => change(offer, card), choice ?? {});
+    if (isOwn && problem && isRefusal(problem)) setOwnRefused(true);
+  }
+
+  /** Goes on with a payment that waits for the bank, or takes it back. */
+  async function endWaiting(gaveUp: boolean) {
+    if (!waiting?.isMine || phase !== 'choosing') return;
+    const { changeId, planId, billingCycle } = waiting;
+    await run(
+      async () => {
+        const answer = await checkoutAnswer(finish.mutateAsync({ changeId, gaveUp }));
+        return answer.status === 'needs_approval' ? (await atBank(answer)).status : answer.status;
+      },
+      { planId, billingCycle }
+    );
+  }
+
   return {
     preview,
     confirm,
     phase,
     error: error ?? preview.error?.message ?? null,
-    clearError: () => setError(null),
-    ready: !!preview.data && preview.data.kind !== 'none' && !preview.isFetching,
+    /** For a new choice: what came of the last one is read. */
+    clear: () => {
+      setError(null);
+      setCancelled(false);
+    },
+    ready:
+      !!preview.data &&
+      preview.data.kind !== 'none' &&
+      !preview.data.isEnding &&
+      !preview.isFetching &&
+      !waiting,
+    /** A payment that waits for the bank. Nothing else is changed until it has ended. */
+    waiting,
+    endWaiting,
+    /** The customer has just taken a waiting payment back. */
+    cancelled,
     /** Another card may help: the plan's was refused, or the bank did not approve it. */
-    cardRefused: [PLAN_CHANGE_CARD_REFUSED_MESSAGE, PLAN_CHANGE_NOT_APPROVED_MESSAGE].some(
-      (message) => error?.startsWith(message)
-    ),
-    /** The bank said no to the plan's card, so another try starts with the other card. */
+    cardRefused: !!error && isRefusal(error),
+    /** The bank said no to the plan's card, or another card was tried already. */
     bankRefused,
+    /** The customer's own other card was refused as well, so it is not offered again. */
+    ownRefused,
   };
 }
 
@@ -113,18 +193,45 @@ export type PlanChangeInProgress = ReturnType<typeof usePlanChange>;
 
 const PERIOD = { monthly: 'month', annual: 'year' } as const;
 
+/** When the new plan starts, and what it costs from then on. */
+function ChangeStart({
+  offer: { kind, at, trialEnd },
+  price,
+}: Readonly<{
+  offer: { kind: string; at: Date | string | null; trialEnd?: Date | string | null };
+  price: string;
+}>) {
+  if (kind === 'later' && at) {
+    return `Your current plan stays until ${formatBillingDate(at)}. After that you pay ${price}.`;
+  }
+  if (trialEnd) {
+    const end = formatBillingDate(trialEnd);
+    return `The new plan is on at once. Your trial goes on until ${end}, and you pay ${price} from then on.`;
+  }
+  return `The new plan is on as soon as this is paid. After that you pay ${price}.`;
+}
+
 /** What the customer agrees to with Confirm: what is charged now, what comes later, on which card. */
 export function PlanChangeTerms({
   change: { preview },
   billingCycle,
 }: Readonly<{ change: PlanChangeInProgress; billingCycle: BillingCycle }>) {
   const offer = preview.data;
-  if (preview.error) return null;
+  if (preview.error) {
+    return <p className="text-sm text-muted-foreground">No amount can be shown right now.</p>;
+  }
   if (!offer) {
     return <output className="block text-sm text-muted-foreground">Working out the price…</output>;
   }
   if (offer.kind === 'none') {
     return <p className="text-sm text-muted-foreground">Your workspace has this plan already.</p>;
+  }
+  if (offer.isEnding) {
+    return (
+      <p role="note" className="text-sm text-muted-foreground">
+        {ENDING_BLOCKS_PLAN_CHANGE_MESSAGE}
+      </p>
+    );
   }
   const money = (amount: number) => formatCurrency(amount, offer.currency);
   const price = `${money(offer.amount)} a ${PERIOD[billingCycle]}`;
@@ -134,13 +241,9 @@ export function PlanChangeTerms({
         <span>To pay today</span>
         <span>{money(offer.amountToday)}</span>
       </p>
-      {offer.kind === 'later' && offer.at ? (
-        <p>
-          Your current plan stays until {formatBillingDate(offer.at)}. After that you pay {price}.
-        </p>
-      ) : (
-        <p>The new plan is on as soon as this is paid. After that you pay {price}.</p>
-      )}
+      <p>
+        <ChangeStart offer={offer} price={price} />
+      </p>
       {offer.credit > 0 && (
         <p>{money(offer.credit)} is left from your current plan and pays for your next bills.</p>
       )}
@@ -157,10 +260,11 @@ export function PlanChangeTerms({
 
 /** The ways to pay with another card. After the bank's no, one press charges the customer's own. */
 function OtherCardButtons({
-  change: { bankRefused, preview, confirm, phase },
+  change: { bankRefused, ownRefused, preview, confirm, phase },
   onType,
 }: Readonly<{ change: PlanChangeInProgress; onType: () => void }>) {
-  const { hasBackupCard = false, amountToday = 0, currency = '' } = preview.data ?? {};
+  const { amountToday = 0, currency = '' } = preview.data ?? {};
+  const hasBackupCard = !!preview.data?.hasBackupCard && !ownRefused;
   if (!bankRefused) {
     return (
       <Button variant="outline" size="sm" onClick={onType}>
@@ -183,7 +287,7 @@ function OtherCardButtons({
           disabled={phase !== 'choosing'}
           onClick={hasBackupCard ? () => confirm({ otherCardFirst: true }) : onType}
         >
-          Pay with my other card
+          {ownRefused ? 'Type another card' : 'Pay with my other card'}
         </Button>
         {hasBackupCard && (
           <Button variant="outline" size="sm" onClick={onType}>
@@ -226,10 +330,7 @@ export function PlanChangeProblem({ change }: Readonly<{ change: PlanChangeInPro
               setIsAdding={setAdding}
               onClose={() => setTyping(false)}
               onSuccess={async (paymentMethodId) => {
-                await change.confirm({
-                  paymentMethodId,
-                  ...(change.bankRefused && { otherCardFirst: true }),
-                });
+                await change.confirm({ paymentMethodId, otherCardFirst: true });
                 setAdding(false);
               }}
             />
@@ -254,7 +355,7 @@ export function BankStep({ change }: Readonly<{ change: PlanChangeInProgress }>)
       ref={intoView}
       className="flex items-center gap-2 rounded-lg border border-border p-4 text-sm"
     >
-      <span className="material-symbols-outlined animate-spin" aria-hidden="true">
+      <span className="material-symbols-outlined shrink-0 animate-spin" aria-hidden="true">
         progress_activity
       </span>
       <span>
@@ -264,12 +365,59 @@ export function BankStep({ change }: Readonly<{ change: PlanChangeInProgress }>)
   );
 }
 
+/**
+ * A payment that waits for the bank, on every page that shows the plan: the person who pays goes on
+ * with it or takes it back, and a colleague hears of it. Also what came of taking it back.
+ */
+export function WaitingPlanChange({ change }: Readonly<{ change: PlanChangeInProgress }>) {
+  const { waiting, cancelled, phase, endWaiting } = change;
+  if (phase === 'bank') return <BankStep change={change} />;
+  if (!waiting) {
+    return cancelled ? (
+      <output className="block rounded-lg border border-border p-4 text-sm">
+        The change was cancelled. Nothing was charged, and your plan has not changed.
+      </output>
+    ) : null;
+  }
+  const name = getPlanById(waiting.planId ?? '')?.name ?? 'another plan';
+  const isBusy = phase !== 'choosing';
+  return (
+    <section
+      aria-label="Payment waiting for the bank"
+      className="space-y-3 rounded-lg bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200"
+    >
+      <p className="flex items-start gap-2">
+        <span className="material-symbols-outlined shrink-0 text-lg" aria-hidden="true">
+          account_balance
+        </span>
+        <span>
+          {waiting.isMine
+            ? `The payment for your change to ${name} still waits for your bank. Nothing is charged and your plan stays as it is until your bank approves it.`
+            : `A payment for the change to ${name} waits for the bank. The person who started it can finish or cancel it. Until then the plan cannot be changed.`}
+        </span>
+      </p>
+      {waiting.isMine && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Button size="sm" disabled={isBusy} onClick={() => endWaiting(false)}>
+            {isBusy ? 'Processing...' : "Go back to your bank's step"}
+          </Button>
+          <Button variant="outline" size="sm" disabled={isBusy} onClick={() => endWaiting(true)}>
+            Cancel this change
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const PAID_BY = { monthly: ', paid by the month,', annual: ', paid by the year,' } as const;
+
 /** The smaller plan that starts at the end of the paid period, and the way back from it. */
 export function PlannedChange({
   planned,
   canManage,
 }: Readonly<{
-  planned?: { planId?: string; at: Date | string } | null;
+  planned?: { planId?: string; billingCycle?: BillingCycle; at: Date | string } | null;
   canManage: boolean;
 }>) {
   const utils = trpc.useUtils();
@@ -281,8 +429,9 @@ export function PlannedChange({
   return (
     <div className="space-y-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
       <p>
-        Your plan changes to {name} on {formatBillingDate(planned.at)}. Until then you keep the plan
-        you paid for.
+        Your plan changes to {name}
+        {planned.billingCycle && PAID_BY[planned.billingCycle]} on {formatBillingDate(planned.at)}.
+        Until then you keep the plan you paid for.
       </p>
       {keep.error && <p role="alert">{keep.error.message}</p>}
       {canManage && (

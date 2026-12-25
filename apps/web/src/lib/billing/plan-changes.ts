@@ -84,6 +84,37 @@ export function getPlanChangeDirection(
 }
 
 /**
+ * How a plan card stands to the plan in use. A plan is the current one only with the period it is
+ * paid for: the same plan with the other period is a change like any other.
+ */
+export function getPlanOption(
+  planId: string,
+  interval: 'monthly' | 'annual',
+  current: { planId: string | null; billingCycle?: 'monthly' | 'annual' }
+): {
+  isCurrent: boolean;
+  isSwitch: boolean;
+  direction: PlanChangeDirection;
+  label: string;
+  icon: string;
+} {
+  const isSamePlan = planId === current.planId;
+  if (isSamePlan && current.billingCycle && current.billingCycle !== interval) {
+    const isYearly = interval === 'annual';
+    return {
+      isCurrent: false,
+      isSwitch: true,
+      direction: isYearly ? 'upgrade' : 'downgrade',
+      label: isYearly ? 'Switch to yearly' : 'Switch to monthly',
+      icon: 'sync',
+    };
+  }
+  const direction = getPlanChangeDirection(current.planId, planId);
+  const { label, icon } = getPlanChangeDirectionDisplay(direction);
+  return { isCurrent: isSamePlan, isSwitch: false, direction, label, icon };
+}
+
+/**
  * Compare two plans and return detailed comparison
  */
 export function comparePlans(fromPlanId: string | null, toPlanId: string): PlanComparison | null {
@@ -368,10 +399,6 @@ export interface CancellationInfo {
   canReactivate: boolean;
   daysRemaining: number;
   refundEligible: boolean;
-  retentionOffer?: {
-    discountPercent: number;
-    description: string;
-  };
 }
 
 /**
@@ -384,21 +411,11 @@ export function getCancellationInfo(periodEnd: Date, subscriptionStatus: string)
   // Refund eligible if more than 25 days remaining (within first 5 days)
   const refundEligible = daysRemaining > 25;
 
-  // Retention offer for professional plan users
-  const retentionOffer =
-    daysRemaining > 14
-      ? {
-          discountPercent: 20,
-          description: 'Stay with us and get 20% off your next 3 months',
-        }
-      : undefined;
-
   return {
     effectiveDate: periodEnd,
     canReactivate,
     daysRemaining,
     refundEligible,
-    retentionOffer,
   };
 }
 

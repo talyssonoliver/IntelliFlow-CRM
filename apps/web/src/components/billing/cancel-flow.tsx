@@ -30,7 +30,6 @@ import {
   type PlanFeature,
 } from '@/lib/billing/stripe-portal';
 import {
-  getCancellationInfo,
   formatCancellationMessage,
   CANCELLATION_REASONS,
   CANCELLATION_REASON_LABELS,
@@ -83,7 +82,6 @@ const FEATURE_LOSS_DESCRIPTIONS: Record<string, string> = {
   'Unlimited AI predictions':
     'All AI predictions including deal outcomes, lead conversion, and revenue forecasting will stop immediately.',
   'Email support': 'You will lose access to customer support channels.',
-  'Priority email support': 'You will lose priority when you email support.',
   'Custom integrations':
     'Custom API integrations and third-party connections will be disconnected.',
 };
@@ -119,7 +117,7 @@ function StepIndicator({ steps, currentStepIndex, onStepClick }: Readonly<StepIn
   };
 
   return (
-    <div className="px-8 pt-8 pb-6 border-b border-slate-200 dark:border-slate-700">
+    <div className="px-4 pt-8 pb-6 border-b sm:px-8 border-slate-200 dark:border-slate-700">
       <div className="relative flex items-center justify-between w-full max-w-2xl mx-auto">
         <div className="absolute left-0 top-5 w-full h-0.5 bg-slate-100 dark:bg-slate-700 -z-10" />
         {steps.map((step, idx) => {
@@ -168,16 +166,10 @@ function StepIndicator({ steps, currentStepIndex, onStepClick }: Readonly<StepIn
 interface PlanStepProps {
   planName: string;
   periodEnd: string;
-  retentionOffer: { discountPercent: number } | null | undefined;
   includedFeatures: PlanFeature[];
 }
 
-function PlanStep({
-  planName,
-  periodEnd,
-  retentionOffer,
-  includedFeatures,
-}: Readonly<PlanStepProps>) {
+function PlanStep({ planName, periodEnd, includedFeatures }: Readonly<PlanStepProps>) {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-4">
@@ -194,23 +186,6 @@ function PlanStep({
           </p>
         </div>
       </div>
-
-      {retentionOffer && (
-        <div className="flex items-start gap-4 p-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20">
-          <span
-            className="material-symbols-outlined text-2xl text-blue-600 dark:text-blue-400"
-            aria-hidden="true"
-          >
-            local_offer
-          </span>
-          <div>
-            <p className="font-semibold text-blue-800 dark:text-blue-300">Before you go!</p>
-            <p className="text-sm text-blue-700 dark:text-blue-400 mt-1">
-              Stay and get {retentionOffer.discountPercent}% off your next 3 months.
-            </p>
-          </div>
-        </div>
-      )}
 
       {includedFeatures.length > 0 && (
         <div className="flex flex-col gap-4">
@@ -382,7 +357,7 @@ function CancelActionBar({
   handleConfirmCancelClick,
 }: Readonly<CancelActionBarProps>) {
   return (
-    <div className="flex items-center justify-between pt-6 border-t border-slate-200 dark:border-slate-700 mt-2">
+    <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between pt-6 border-t border-slate-200 dark:border-slate-700 mt-2">
       {/* Left button */}
       <button
         type="button"
@@ -405,12 +380,12 @@ function CancelActionBar({
       {/* Right buttons */}
       {currentStep === 'confirm' ? (
         /* Step 3: 2 right buttons (Confirm + Keep) */
-        <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <button
             type="button"
             onClick={handleConfirmCancelClick}
             disabled={cancelMutation.isPending}
-            className="flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/10 hover:bg-red-100 dark:hover:bg-red-900/20 border border-red-100 dark:border-red-900/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex items-center justify-center gap-2 whitespace-nowrap px-6 py-2.5 rounded-lg text-sm font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/10 hover:bg-red-100 dark:hover:bg-red-900/20 border border-red-100 dark:border-red-900/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             aria-label="Confirm Cancellation"
           >
             {cancelMutation.isPending ? (
@@ -439,7 +414,7 @@ function CancelActionBar({
           </button>
           <Link
             href="/billing"
-            className="flex items-center gap-2 bg-[#2a78f6] hover:bg-[#1f63d4] text-white font-bold py-2.5 px-6 rounded-lg shadow-sm shadow-[#2a78f6]/30 transition-all active:scale-95"
+            className="flex items-center justify-center gap-2 whitespace-nowrap bg-[#2a78f6] hover:bg-[#1f63d4] text-white font-bold py-2.5 px-6 rounded-lg shadow-sm shadow-[#2a78f6]/30 transition-all active:scale-95"
             aria-label="Keep My Plan"
           >
             Keep My Plan
@@ -451,7 +426,7 @@ function CancelActionBar({
           type="button"
           onClick={handleNextStep}
           disabled={currentStep === 'reason' && !reason}
-          className="flex items-center gap-2 bg-[#2a78f6] hover:bg-[#1f63d4] text-white font-bold py-2.5 px-6 rounded-lg shadow-sm shadow-[#2a78f6]/30 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="flex items-center justify-center gap-2 whitespace-nowrap bg-[#2a78f6] hover:bg-[#1f63d4] text-white font-bold py-2.5 px-6 rounded-lg shadow-sm shadow-[#2a78f6]/30 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <span>{currentStep === 'plan' ? 'Continue Cancellation' : 'Next Step'}</span>
           <svg className="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="currentColor">
@@ -460,6 +435,18 @@ function CancelActionBar({
         </button>
       )}
     </div>
+  );
+}
+
+/** Why the plan was not cancelled, or not resumed. */
+function Problem({ message }: Readonly<{ message: string }>) {
+  return (
+    <p
+      role="alert"
+      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+    >
+      {message}
+    </p>
   );
 }
 
@@ -540,9 +527,9 @@ export function CancelFlow() {
     return (
       <div className="max-w-3xl">
         <Card className="border border-slate-200 dark:border-slate-800">
-          <CardContent className="p-8">
+          <CardContent className="p-4 sm:p-8">
             <EmptyState icon="" entity="subscriptions" />
-            <div className="flex items-center justify-center gap-3 mt-4">
+            <div className="flex flex-wrap items-center justify-center gap-3 mt-4">
               <Button asChild variant="outline" size="sm">
                 <Link href="/billing">Back to Billing</Link>
               </Button>
@@ -584,6 +571,7 @@ export function CancelFlow() {
             Your subscription will end on {formatBillingDate(subscription.currentPeriodEnd)}. You
             can reactivate to keep your plan active.
           </p>
+          {reactivateMutation.error && <Problem message={reactivateMutation.error.message} />}
         </CardContent>
         <CardFooter>
           <Button
@@ -604,10 +592,6 @@ export function CancelFlow() {
   const plan = getPlanOfSubscription(subscription);
   const planName = plan?.name ?? 'Current Plan';
   const includedFeatures = plan?.features.filter((f) => f.included) ?? [];
-  const cancellationInfo = getCancellationInfo(
-    new Date(subscription.currentPeriodEnd),
-    subscription.status
-  );
 
   // Paused success state
   if (paused) {
@@ -680,14 +664,13 @@ export function CancelFlow() {
       />
 
       {/* Step Content */}
-      <div className="p-8">
+      <div className="p-4 sm:p-8">
         <div className="flex flex-col gap-8">
           {/* Step 1: Your Plan */}
           {currentStep === 'plan' && (
             <PlanStep
               planName={planName}
               periodEnd={subscription.currentPeriodEnd}
-              retentionOffer={cancellationInfo.retentionOffer}
               includedFeatures={includedFeatures}
             />
           )}
@@ -715,6 +698,7 @@ export function CancelFlow() {
           {/* ======================= */}
           {/* Action Buttons Footer   */}
           {/* ======================= */}
+          {cancelMutation.error && <Problem message={cancelMutation.error.message} />}
           <CancelActionBar
             currentStepIndex={currentStepIndex}
             currentStep={currentStep}

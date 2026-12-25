@@ -79,8 +79,11 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ billing: { invalidate: async () => undefined } }),
+    useUtils: () => ({
+      billing: { invalidate: async () => undefined, getWaitingPlanChange: { setData: vi.fn() } },
+    }),
     billing: {
+      getWaitingPlanChange: { useQuery: () => ({ data: null }) },
       previewPlanChange: {
         useQuery: () => ({ data: mockOffer, isFetching: false, error: null }),
       },
@@ -218,11 +221,10 @@ vi.mock('@/lib/billing/plan-changes', () => ({
     icon: direction === 'upgrade' ? 'upgrade' : 'downgrade',
     description: direction === 'upgrade' ? 'Upgrade your plan' : 'Downgrade your plan',
   }),
-  formatPriceDifference: (diff: number, _currency: string) => ({
-    formatted:
-      diff > 0 ? `+£${(diff / 100).toFixed(0)}/mo` : `-£${(Math.abs(diff) / 100).toFixed(0)}/mo`,
-    isIncrease: diff > 0,
-    isDecrease: diff < 0,
+  getPlanOption: (id: string, _interval: string, { planId }: { planId: string | null }) => ({
+    isCurrent: id === planId,
+    isSwitch: false,
+    direction: planId && id === 'starter' ? 'downgrade' : 'upgrade',
   }),
   canChangeToPlan: (_currentId: string | null, _targetId: string, _quantity: number) => ({
     allowed: mockCanChangeAllowed.value,
@@ -230,7 +232,8 @@ vi.mock('@/lib/billing/plan-changes', () => ({
   }),
   getCancellationInfo: (periodEnd: Date, _status: string) => ({
     effectiveDate: periodEnd.toISOString(),
-    retentionOffer: { description: 'Get 50% off for 3 months' },
+    // Even if something still brought one, the dialog must not show an offer that nothing gives.
+    retentionOffer: { discountPercent: 20, description: 'Stay and get 20% off' },
   }),
   formatCancellationMessage: (_date: Date, _active: boolean) =>
     'Your subscription will end on the next billing date.',
@@ -462,15 +465,15 @@ describe('SubscriptionManager', () => {
       expect(screen.getByText(/are you sure/i)).toBeInTheDocument();
     });
 
-    it('shows retention offer in cancel dialog', async () => {
+    it('promises no discount that nothing gives', async () => {
       const user = userEvent.setup();
 
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
       await user.click(screen.getByRole('button', { name: /cancel subscription/i }));
 
-      expect(screen.getByText('Stay with us!')).toBeInTheDocument();
-      expect(screen.getByText(/50% off/i)).toBeInTheDocument();
+      expect(screen.queryByText('Stay with us!')).not.toBeInTheDocument();
+      expect(screen.queryByText(/% off/i)).not.toBeInTheDocument();
     });
 
     it('shows features that will be lost', async () => {
@@ -524,7 +527,7 @@ describe('SubscriptionManager', () => {
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
       // There should be no plan change confirmation dialog rendered
-      expect(screen.queryByText('Price Change')).not.toBeInTheDocument();
+      expect(screen.queryByText('To pay today')).not.toBeInTheDocument();
     });
   });
 
@@ -550,8 +553,8 @@ describe('SubscriptionManager', () => {
       const enterpriseBtn = screen.getByRole('button', { name: /upgrade to enterprise/i });
       await user.click(enterpriseBtn);
 
-      // Dialog should show price change info
-      expect(screen.getByText('Price Change')).toBeInTheDocument();
+      // Dialog should show what is paid
+      expect(screen.getByText('To pay today')).toBeInTheDocument();
     });
 
     it('T2: confirm plan change sends the plan and period for the server to price (#1239)', async () => {
@@ -660,12 +663,12 @@ describe('SubscriptionManager', () => {
       await user.click(enterpriseBtn);
 
       // Dialog should be open
-      expect(screen.getByText('Price Change')).toBeInTheDocument();
+      expect(screen.getByText('To pay today')).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: /confirm upgrade/i }));
 
       expect(mockOnPlanChange).toHaveBeenCalled();
-      expect(screen.queryByText('Price Change')).not.toBeInTheDocument();
+      expect(screen.queryByText('To pay today')).not.toBeInTheDocument();
     });
 
     it('T5: cancelSubscription.onSuccess closes dialog and calls onPlanChange', async () => {

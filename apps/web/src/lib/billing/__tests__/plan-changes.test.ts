@@ -81,6 +81,7 @@ import {
   getDaysRemainingInPeriod,
   formatProrationPreview,
   getPlanChangeDirectionDisplay,
+  getPlanOption,
   getFeatureChangeBadge,
   formatPriceDifference,
   canChangeToPlan,
@@ -305,6 +306,25 @@ describe('formatProrationPreview', () => {
 // getPlanChangeDirectionDisplay
 // ============================================
 
+describe('getPlanOption', () => {
+  const monthly = { planId: 'professional', billingCycle: 'monthly' } as const;
+
+  it.each([
+    ['professional', 'monthly', monthly, 'Current Plan', true],
+    ['professional', 'annual', monthly, 'Switch to yearly', false],
+    ['professional', 'monthly', { ...monthly, billingCycle: 'annual' }, 'Switch to monthly', false],
+    // A period nobody knows is no reason to offer a switch.
+    ['professional', 'annual', { planId: 'professional' }, 'Current Plan', true],
+    ['enterprise', 'annual', monthly, 'Upgrade', false],
+    ['starter', 'annual', monthly, 'Downgrade', false],
+    ['starter', 'monthly', { planId: null }, 'Upgrade', false],
+  ] as const)('%s, %s, for %j: %s', (id, interval, current, label, isCurrent) => {
+    const option = getPlanOption(id, interval, current);
+    expect(option).toMatchObject({ label, isCurrent });
+    expect(option.isSwitch).toBe(label.startsWith('Switch'));
+  });
+});
+
 describe('getPlanChangeDirectionDisplay', () => {
   it('returns upgrade display', () => {
     const result = getPlanChangeDirectionDisplay('upgrade');
@@ -477,21 +497,6 @@ describe('getCancellationInfo', () => {
     expect(result.refundEligible).toBe(false);
   });
 
-  it('offers retention discount when more than 14 days remaining', () => {
-    const periodEnd = new Date();
-    periodEnd.setDate(periodEnd.getDate() + 20);
-    const result = getCancellationInfo(periodEnd, 'active');
-    expect(result.retentionOffer).toBeDefined();
-    expect(result.retentionOffer!.discountPercent).toBe(20);
-  });
-
-  it('does not offer retention when 14 or fewer days remaining', () => {
-    const periodEnd = new Date();
-    periodEnd.setDate(periodEnd.getDate() + 10);
-    const result = getCancellationInfo(periodEnd, 'active');
-    expect(result.retentionOffer).toBeUndefined();
-  });
-
   it('cannot reactivate when status is canceled', () => {
     const periodEnd = new Date();
     periodEnd.setDate(periodEnd.getDate() + 20);
@@ -585,7 +590,7 @@ describe('getBillingIntervals', () => {
     expect(intervals[0].label).toBe('Monthly');
     expect(intervals[1].label).toBe('Annual');
     expect(intervals[0].description).toBeTruthy();
-    expect(intervals[1].description).toContain('20%');
+    expect(intervals[1].description).toBe('Save 17% with annual billing');
   });
 });
 

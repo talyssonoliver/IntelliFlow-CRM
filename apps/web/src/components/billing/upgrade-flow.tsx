@@ -25,12 +25,11 @@ import {
 } from '@/lib/billing/stripe-portal';
 import {
   comparePlans,
-  getPlanChangeDirection,
   getPlanChangeDirectionDisplay,
+  getPlanOption,
   getPlanPriceForInterval,
   canChangeToPlan,
   getFeatureChangeBadge,
-  formatPriceDifference,
   type PlanComparison,
 } from '@/lib/billing/plan-changes';
 import {
@@ -44,10 +43,10 @@ import { PlanCard } from './plan-card';
 import { ErrorState, CardSkeleton } from './billing-shared';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
-  BankStep,
   PlanChangeProblem,
   PlanChangeTerms,
   usePlanChange,
+  WaitingPlanChange,
   type PlanChangeInProgress,
 } from './plan-change';
 
@@ -65,18 +64,14 @@ function directionBannerClass(variant: string): string {
   return 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700';
 }
 
-function priceDiffClass(isIncrease: boolean, isDecrease: boolean): string {
-  if (isIncrease) return 'font-medium text-amber-600';
-  if (isDecrease) return 'font-medium text-green-600';
-  return 'font-medium';
-}
-
 // =============================================
 // Mode 1: Plan selection view
 // =============================================
 
 interface PlanSelectionViewProps {
   currentPlanId: string | null;
+  /** The period the workspace pays for now. */
+  currentCycle?: 'monthly' | 'annual';
   subscriptionQuantity: number;
   /** The workspace has a plan, and this person may not change it. */
   locked: boolean;
@@ -84,6 +79,7 @@ interface PlanSelectionViewProps {
 
 function PlanSelectionView({
   currentPlanId,
+  currentCycle,
   subscriptionQuantity,
   locked,
 }: Readonly<PlanSelectionViewProps>) {
@@ -129,9 +125,10 @@ function PlanSelectionView({
       {/* Full plan cards (non-compact — with features) */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {PLANS.map((plan) => {
-          const isCurrent = plan.id === currentPlanId;
-          const direction = getPlanChangeDirection(currentPlanId, plan.id);
-          const directionDisplay = getPlanChangeDirectionDisplay(direction);
+          const option = getPlanOption(plan.id, interval, {
+            planId: currentPlanId,
+            billingCycle: currentCycle,
+          });
           const priceInfo = getPlanPriceForInterval(plan, interval);
           const savings = getAnnualSavingsPercent(plan);
           const changeCheck = canChangeToPlan(currentPlanId, plan.id, subscriptionQuantity);
@@ -151,11 +148,11 @@ function PlanSelectionView({
               savingsPercent={interval === 'annual' ? savings : undefined}
               features={plan.features}
               isPopular={plan.popular}
-              isCurrent={isCurrent}
-              direction={direction}
-              directionLabel={directionDisplay.label}
-              directionIcon={directionDisplay.icon}
-              changeAllowed={changeCheck.allowed && !locked}
+              isCurrent={option.isCurrent}
+              direction={option.direction}
+              directionLabel={option.label}
+              directionIcon={option.icon}
+              changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked}
               changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
             />
@@ -229,9 +226,6 @@ function ConfirmView({
       ? comparePlans(currentPlanId, targetPlan.id)
       : null;
 
-  const priceDiff = comparison
-    ? formatPriceDifference(comparison.priceDifference, currentPlan?.currency ?? 'GBP')
-    : null;
   const dirDisplay = comparison ? getPlanChangeDirectionDisplay(comparison.direction) : null;
 
   let confirmLabel: string;
@@ -331,20 +325,6 @@ function ConfirmView({
             <CardTitle className="text-base font-semibold">What you pay</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="flex justify-between text-sm">
-              <span className="text-slate-600 dark:text-slate-400">
-                New plan ({targetPlan.name})
-              </span>
-              <span className="font-medium">{price.formatted}</span>
-            </div>
-            {priceDiff && cycle === 'monthly' && currentCycle === 'monthly' && (
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-600 dark:text-slate-400">Price difference</span>
-                <span className={priceDiffClass(priceDiff.isIncrease, priceDiff.isDecrease)}>
-                  {priceDiff.formatted}
-                </span>
-              </div>
-            )}
             <PlanChangeTerms change={change} billingCycle={cycle} />
           </CardContent>
         </Card>
@@ -391,16 +371,16 @@ function ConfirmView({
         </p>
       )}
 
-      {change && <BankStep change={change} />}
+      {change && <WaitingPlanChange change={change} />}
       {change && <PlanChangeProblem change={change} />}
 
       {/* Confirm buttons */}
-      <div className="flex gap-3">
-        <Button variant="outline" className="flex-1" asChild>
+      <div className="flex flex-col gap-3 sm:flex-row">
+        <Button variant="outline" className="w-full sm:flex-1" asChild>
           <Link href="/billing/plans">Cancel</Link>
         </Button>
         <Button
-          className="flex-1"
+          className="w-full sm:flex-1"
           onClick={onConfirm}
           disabled={isPending || (!!change && !change.ready)}
           aria-label="Confirm plan change"
@@ -434,11 +414,11 @@ function PlanChangeBlockedNotice({ paused }: Readonly<{ paused: boolean }>) {
             ? 'A paused subscription has to be resumed before its plan can change.'
             : "Your last payment didn't go through. Once your payment method is updated and the payment is made, you can change your plan here."}
         </p>
-        <div className="flex gap-3">
-          <Button variant="outline" className="flex-1" asChild>
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <Button variant="outline" className="w-full sm:flex-1" asChild>
             <Link href="/billing/plans">Back to plans</Link>
           </Button>
-          <Button className="flex-1" asChild>
+          <Button className="w-full sm:flex-1" asChild>
             {paused ? (
               <Link href="/contact">Contact us</Link>
             ) : (
@@ -541,11 +521,16 @@ export function UpgradeFlow() {
   // MODE 1: No ?plan= param → full plan selection
   if (!planId || !targetPlan) {
     return (
-      <PlanSelectionView
-        currentPlanId={currentPlanId}
-        subscriptionQuantity={liveSubscription?.quantity ?? 0}
-        locked={locked}
-      />
+      <div className="space-y-8">
+        <WaitingPlanChange change={change} />
+        <PlanChangeProblem change={change} />
+        <PlanSelectionView
+          currentPlanId={currentPlanId}
+          currentCycle={liveSubscription?.billingCycle}
+          subscriptionQuantity={liveSubscription?.quantity ?? 0}
+          locked={locked}
+        />
+      </div>
     );
   }
 
