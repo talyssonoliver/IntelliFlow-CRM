@@ -43,10 +43,11 @@ customer who writes to us first may be held without an alert.
    in Stripe once more by itself:
    - `released: true`: the workspace can buy again. Without a
      `stripeSubscriptionId`, or with `status` `incomplete` or
-     `incomplete_expired`, tell the customer that nothing was paid; the next
-     checkout closes what is left. With `status` `canceled` the customer may
-     have paid before it ended: check its payments in Stripe, and refund if
-     needed, before you say anything.
+     `incomplete_expired`, tell the customer that we found no payment so far,
+     not that nothing was paid: Stripe may still finish the old request, and
+     then the late-payment alert comes. The next checkout closes what is left.
+     With `status` `canceled` the customer may have paid before it ended: check
+     its payments in Stripe, and refund if needed, before you say anything.
    - `released: false` with `planSwitchedOn: true`: the payment had gone through
      and the workspace has its plan. In Stripe, check that the subscription's
      latest event was delivered, and resend it if not: the billing table is

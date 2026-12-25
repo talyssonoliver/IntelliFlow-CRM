@@ -614,6 +614,41 @@ describeDb('one subscription per workspace (real database)', () => {
       }
     });
 
+    it('is not released when the payment had gone through: the workspace gets its plan', async () => {
+      const ago = { askedAgo: 60 * MINUTE, failedAgo: 60 * MINUTE };
+      const { stripe, id } = await crashed(fakeStripe(), { ...ago, reached: true });
+      const email = `operator_${TAG}@example.invalid`;
+      vi.stubEnv('PLATFORM_ADMIN_EMAILS', email);
+      // The tenant-scoped client steps aside under Vitest; this test needs the real one.
+      vi.stubEnv('VITEST', 'false');
+      vi.stubEnv('NODE_ENV', 'production');
+      const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const syncModulesToPlan = vi.fn(async () => []);
+      const operator = billingRouter.createCaller({
+        user: { userId: 'u', email, role: 'ADMIN', tenantId: 'operators', emailVerified: true },
+        prisma,
+        container: { get: () => ({ syncModulesToPlan }) },
+      } as never);
+      try {
+        await expect(
+          operator.releaseHeldCheckout({ tenantId, attemptId: id })
+        ).resolves.toMatchObject({
+          released: false,
+          stripeSubscriptionId: 'sub_1',
+          status: 'active',
+          planSwitchedOn: true,
+        });
+      } finally {
+        log.mockRestore();
+      }
+      expect(syncModulesToPlan).toHaveBeenCalledExactlyOnceWith(tenantId, 'PROFESSIONAL');
+      expect(await attempts()).toMatchObject([
+        { id, state: 'SETTLED', stripeSubscriptionId: 'sub_1' },
+      ]);
+      await expect(checkout(colleague, 'starter')).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(stripe.subs).toHaveLength(1);
+    });
+
     it('holds a workspace whose payment nobody saw the end of, and tells us once', async () => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const ago = { askedAgo: 60 * MINUTE, failedAgo: 60 * MINUTE };
