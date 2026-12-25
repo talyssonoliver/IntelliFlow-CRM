@@ -19,7 +19,7 @@
  *   4. A mail still PENDING after STALE_PENDING_MS (the enqueue failed, or the worker was down) is
  *      queued again.
  */
-import { prefilterMail, type VerifiedExtraction } from '@intelliflow/domain';
+import { PhoneNumber, prefilterMail, type VerifiedExtraction } from '@intelliflow/domain';
 import { createEnquiryLead, type CreateLead, type EnquiryMailbox } from './mail-sync-enquiry';
 import { logOnLead } from './mail-sync-links';
 import { normaliseActor } from '../inbound/enquiry-actor';
@@ -190,6 +190,8 @@ export function enquiryDetailsNote(details: Partial<VerifiedExtraction>): string
  * Puts the read details on the lead, each only while the lead's own field is still empty (a person's
  * entry or an earlier mail is never overwritten): phone, location (address and postcode), need
  * (the work), budget. "When" is kept in the lead's details note, not in `timeline` (a banded value).
+ * The phone is saved as the shared rule reads it. One the rule cannot read leaves the field empty:
+ * the details note has it in the sender's words.
  */
 export async function fillLeadFromEnquiry(
   db: any,
@@ -198,8 +200,9 @@ export async function fillLeadFromEnquiry(
   details: Partial<VerifiedExtraction>
 ): Promise<void> {
   const location = [details.address, details.postcode].filter(Boolean).join(', ') || null;
+  const phone = PhoneNumber.create(details.phone);
   const fields: Array<[string, string | null | undefined]> = [
-    ['phone', details.phone],
+    ['phone', phone.isSuccess ? phone.value.value : null],
     ['location', location],
     ['need', details.work],
     ['budget', details.budget],

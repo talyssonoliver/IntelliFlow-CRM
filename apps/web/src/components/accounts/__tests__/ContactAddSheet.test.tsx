@@ -176,6 +176,11 @@ describe('ContactAddSheet', () => {
     expect(mutateFn).not.toHaveBeenCalled();
   });
 
+  it('shows a UK number as the phone example', () => {
+    render(<ContactAddSheet {...defaultProps} />);
+    expect(screen.getByLabelText(/Phone/)).toHaveAttribute('placeholder', 'e.g. 07700 900000');
+  });
+
   it('checks the phone with the shared rule before sending', async () => {
     const user = userEvent.setup();
     render(<ContactAddSheet {...defaultProps} />);

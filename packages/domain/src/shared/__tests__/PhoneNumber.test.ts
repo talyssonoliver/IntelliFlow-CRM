@@ -43,6 +43,8 @@ describe('PhoneNumber', () => {
       ['0800 000000', '+44800000000'],
       ['0800 1111', '+448001111'],
       ['0845 46 47', '+448454647'],
+      ['0808 157 0000', '+448081570000'],
+      ['0909 879 0000', '+449098790000'],
     ])('reads %s as %s', (typed, expected) => {
       expect(PhoneNumber.create(typed).value.value).toBe(expected);
     });
@@ -82,8 +84,6 @@ describe('PhoneNumber', () => {
       '01632 96000',
       '016973 0000',
       '06 12 34 56 78',
-      '0612 345 6789',
-      '0212 345 6789',
     ])('does not save %s as a UK number: it has the wrong length for one', (typed) => {
       const result = PhoneNumber.create(typed);
 
@@ -91,6 +91,37 @@ describe('PhoneNumber', () => {
       expect(result.error.message).toBe(
         `Invalid phone number: ${typed}. A UK number has 11 digits counting the 0, or 10 in a few areas. For another country, start with its code, such as +49.`
       );
+    });
+
+    it.each([
+      '0612 345 6789',
+      '0212 345 6789',
+      '09876543210',
+      '0970 123 4567',
+      '0890 123 4567',
+      '0820 123 4567',
+      '+44 9876 543210',
+    ])('does not save %s: it is long enough, but no UK number starts like that', (typed) => {
+      const result = PhoneNumber.create(typed);
+
+      expect(result.isFailure).toBe(true);
+      expect(result.error.message).toBe(
+        `Invalid phone number: ${typed}. No UK number starts with these digits. Check them. For another country, start with its code, such as +49.`
+      );
+    });
+
+    it("reads only the 07, 08 and 09 numbers in Ofcom's numbering plan", () => {
+      const starts = Array.from({ length: 300 }, (_, i) => String(700 + i));
+      const tens = (start: string): string[] => starts.filter((s) => s.startsWith(start));
+
+      expect(starts.filter((s) => PhoneNumber.create(`0${s}0000000`).isSuccess)).toEqual([
+        ...tens('7'),
+        ...tens('80'),
+        ...['843', '844', '845', '870', '871', '872', '873'],
+        ...tens('90'),
+        ...tens('91'),
+        ...tens('98'),
+      ]);
     });
 
     it.each([
@@ -220,6 +251,13 @@ describe('PhoneNumber', () => {
   describe('fromStored()', () => {
     it('reads a saved full number as it is', () => {
       expect(PhoneNumber.fromStored('+442079460000').toValue()).toBe('+442079460000');
+    });
+
+    it.each([
+      ['07700 900000', '+447700900000'],
+      ['1 415 555 2671', '+14155552671'],
+    ])('reads %s, saved before the rule, as %s', (saved, read) => {
+      expect(PhoneNumber.fromStored(saved).toValue()).toBe(read);
     });
 
     it.each(['4155552671', '+440000000000', '0', 'ask at the desk', '+44 7700 900000 ext 2'])(

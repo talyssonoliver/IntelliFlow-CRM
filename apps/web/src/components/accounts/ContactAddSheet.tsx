@@ -179,7 +179,7 @@ export function ContactAddSheet({
               onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
               aria-invalid={!!errors.phone}
               aria-describedby={errors.phone ? 'contact-phone-error' : undefined}
-              placeholder="+1 (555) 000-0000"
+              placeholder="e.g. 07700 900000"
             />
             {errors.phone && (
               <p id="contact-phone-error" className="text-sm text-destructive mt-1">

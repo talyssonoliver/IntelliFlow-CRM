@@ -405,6 +405,13 @@ describe('LeadForm', () => {
   });
 });
 
+describe('LeadForm phone example', () => {
+  it('shows a UK number', () => {
+    renderCreateForm();
+    expect(screen.getByLabelText(/Phone/)).toHaveAttribute('placeholder', 'e.g. 07700 900000');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // validateLeadFormValues
 // ---------------------------------------------------------------------------

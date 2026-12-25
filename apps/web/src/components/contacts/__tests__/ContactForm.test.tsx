@@ -302,6 +302,16 @@ describe('ContactForm', () => {
       });
     });
 
+    it('shows a UK number as the phone example', () => {
+      render(
+        <ContactForm mode="create" onSubmit={handlers.onSubmit} onCancel={handlers.onCancel} />
+      );
+      expect(screen.getByLabelText(/Phone Number/i)).toHaveAttribute(
+        'placeholder',
+        'e.g. 07700 900000'
+      );
+    });
+
     it('accepts a phone with dots and refuses one without a 0 or a country code', async () => {
       render(
         <ContactForm mode="create" onSubmit={handlers.onSubmit} onCancel={handlers.onCancel} />

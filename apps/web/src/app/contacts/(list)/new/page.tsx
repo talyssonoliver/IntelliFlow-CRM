@@ -517,7 +517,7 @@ export default function CreateNewContactPage() {
                           id="phone"
                           value={formData.phone}
                           onChange={(e) => updateField('phone', e.target.value)}
-                          placeholder="+1 (555) 000-0000"
+                          placeholder="e.g. 07700 900000"
                           className={`w-full rounded-lg border bg-slate-50 dark:bg-slate-800/50 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-[#2a78f6]/20 focus:border-[#2a78f6] placeholder-slate-400 transition-shadow ${
                             errors.phone
                               ? 'border-red-500'

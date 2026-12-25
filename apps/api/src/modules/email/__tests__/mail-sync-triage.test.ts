@@ -86,7 +86,7 @@ describe('fillLeadFromEnquiry', () => {
     });
     const calls = updateMany.mock.calls as unknown as Array<[{ where: any; data: any }]>;
     expect(calls.map(([a]) => a.data)).toEqual([
-      { phone: '07700 900123' },
+      { phone: '+447700900123' },
       { location: '14 Mill Lane, SW1A 1AA' },
       { need: 'rewire' },
       { budget: '3,500' },
@@ -97,6 +97,16 @@ describe('fillLeadFromEnquiry', () => {
       expect(a.where[column]).toBeNull();
     }
   });
+
+  it.each(['7700 900123', '09876543210', '07700 900123 or 020 7946 0000'])(
+    'leaves the phone empty when it says %s, and the note keeps those words',
+    async (phone) => {
+      const updateMany = vi.fn();
+      await fillLeadFromEnquiry({ lead: { updateMany } }, TENANT, 'lead-1', { phone });
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(enquiryDetailsNote({ phone })).toBe(`Read from the enquiry email:\nPhone: ${phone}`);
+    }
+  );
 
   it('writes nothing for fields that were not read', async () => {
     const updateMany = vi.fn();
@@ -221,7 +231,7 @@ describe('settleTriagedEnquiries', () => {
     const phone = prisma.lead.updateMany.mock.calls.find((c: any[]) => 'phone' in c[0].data);
     expect(phone[0]).toEqual({
       where: { id: 'lead-1', tenantId: TENANT, phone: null },
-      data: { phone: '07700 900123' },
+      data: { phone: '+447700900123' },
     });
     expect(prisma.leadNote.create).toHaveBeenCalledWith({
       data: expect.objectContaining({

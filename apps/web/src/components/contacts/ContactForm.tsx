@@ -333,7 +333,7 @@ export function ContactForm({
                     id="phone"
                     value={formData.phone}
                     onChange={(e) => updateField('phone', e.target.value)}
-                    placeholder="+1 (555) 000-0000"
+                    placeholder="e.g. 07700 900000"
                     aria-invalid={!!errors.phone}
                     aria-describedby={errors.phone ? 'phone-error' : undefined}
                     className={fieldClassName(errors.phone)}

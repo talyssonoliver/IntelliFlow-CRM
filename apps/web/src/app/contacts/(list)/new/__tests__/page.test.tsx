@@ -244,6 +244,14 @@ describe('CreateNewContactPage - Step Validation (T-03)', () => {
     expect(screen.getByRole('heading', { name: 'Contact Information' })).toBeInTheDocument();
   });
 
+  it('shows a UK number as the phone example', () => {
+    render(<CreateNewContactPage />);
+    expect(screen.getByLabelText(/Phone Number/i)).toHaveAttribute(
+      'placeholder',
+      'e.g. 07700 900000'
+    );
+  });
+
   it('checks the phone with the shared rule before the next step', () => {
     render(<CreateNewContactPage />);
     fillPersonalStep();

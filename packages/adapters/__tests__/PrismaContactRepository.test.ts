@@ -152,35 +152,39 @@ describe('PrismaContactRepository', () => {
 
   describe('findById()', () => {
     // Saving writes every field back, so a phone dropped on reading would be erased.
-    it.each(['4155552671', '+440000000000', '0'])(
-      'opens a record whose saved phone is %s and saves it back unchanged',
-      async (saved) => {
-        mockPrisma.contact.findUnique.mockResolvedValue({
-          id: testContactId.value,
-          email: 'john.doe@example.com',
-          firstName: 'John',
-          lastName: 'Doe',
-          title: null,
-          department: null,
-          accountId: null,
-          leadId: null,
-          phone: saved,
-          ownerId: 'owner-123',
-          tenantId: 'tenant-123',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        });
-        mockPrisma.contact.upsert.mockResolvedValue({});
+    // One the rule can read is written back in E.164.
+    it.each([
+      ['4155552671', '4155552671'],
+      ['+440000000000', '+440000000000'],
+      ['0', '0'],
+      ['07700 900000', '+447700900000'],
+      ['1 415 555 2671', '+14155552671'],
+    ])('opens a record whose saved phone is %s and saves it back as %s', async (saved, written) => {
+      mockPrisma.contact.findUnique.mockResolvedValue({
+        id: testContactId.value,
+        email: 'john.doe@example.com',
+        firstName: 'John',
+        lastName: 'Doe',
+        title: null,
+        department: null,
+        accountId: null,
+        leadId: null,
+        phone: saved,
+        ownerId: 'owner-123',
+        tenantId: 'tenant-123',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      mockPrisma.contact.upsert.mockResolvedValue({});
 
-        const found = await repository.findById(testContactId);
-        expect(found?.phone?.toValue()).toBe(saved);
-        if (found) await repository.save(found);
+      const found = await repository.findById(testContactId);
+      expect(found?.phone?.toValue()).toBe(written);
+      if (found) await repository.save(found);
 
-        expect(mockPrisma.contact.upsert).toHaveBeenCalledWith(
-          expect.objectContaining({ update: expect.objectContaining({ phone: saved }) })
-        );
-      }
-    );
+      expect(mockPrisma.contact.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ update: expect.objectContaining({ phone: written }) })
+      );
+    });
 
     it('should return contact when found', async () => {
       const mockRecord = {

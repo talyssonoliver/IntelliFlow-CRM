@@ -286,7 +286,7 @@ const BASIC_FIELDS: TextFieldConfig[] = [
     label: 'Phone',
     type: 'tel',
     autoComplete: 'tel',
-    placeholder: '+1 (555) 000-0000',
+    placeholder: 'e.g. 07700 900000',
     icon: 'phone',
   },
   {

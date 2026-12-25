@@ -65,6 +65,9 @@ function adviceFor(typed: string): string {
   if (readTypedPhone(digits) !== null) {
     return `Write it without brackets or other signs: ${digits}.`;
   }
+  if (/^(?:0|\+44)\d{10}$/.test(digits)) {
+    return 'No UK number starts with these digits. Check them. For another country, start with its code, such as +49.';
+  }
   if (digits.startsWith('0')) {
     return 'A UK number has 11 digits counting the 0, or 10 in a few areas. For another country, start with its code, such as +49.';
   }
@@ -123,8 +126,9 @@ export class PhoneNumber extends ValueObject<PhoneNumberProps> {
   }
 
   /**
-   * Read a number that is already saved. It never fails: a value `create` refuses today is kept
-   * exactly as saved, so the record opens, and saving it again does not erase or change the number.
+   * Read a number that is already saved. It never fails, so the record always opens. A value
+   * `create` can read comes back in E.164, and saving the record writes it that way: 07700 900000
+   * becomes +447700900000. A value it refuses today stays exactly as saved, also after saving.
    */
   static fromStored(value: string): PhoneNumber {
     const read = PhoneNumber.create(value);

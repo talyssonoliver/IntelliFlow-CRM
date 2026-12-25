@@ -366,36 +366,40 @@ describe('PrismaLeadRepository', () => {
 
   describe('findById()', () => {
     // Saving writes every field back, so a phone dropped on reading would be erased.
-    it.each(['4155552671', '+440000000000', '0'])(
-      'opens a record whose saved phone is %s and saves it back unchanged',
-      async (saved) => {
-        mockPrisma.lead.findUnique.mockResolvedValue({
-          id: testLeadId.value,
-          email: 'test@example.com',
-          firstName: 'John',
-          lastName: 'Doe',
-          company: null,
-          title: null,
-          source: 'WEBSITE',
-          status: 'NEW',
-          score: 0,
-          phone: saved,
-          ownerId: 'owner-123',
-          tenantId: 'tenant-123',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        });
-        mockPrisma.lead.upsert.mockResolvedValue({});
+    // One the rule can read is written back in E.164.
+    it.each([
+      ['4155552671', '4155552671'],
+      ['+440000000000', '+440000000000'],
+      ['0', '0'],
+      ['07700 900000', '+447700900000'],
+      ['1 415 555 2671', '+14155552671'],
+    ])('opens a record whose saved phone is %s and saves it back as %s', async (saved, written) => {
+      mockPrisma.lead.findUnique.mockResolvedValue({
+        id: testLeadId.value,
+        email: 'test@example.com',
+        firstName: 'John',
+        lastName: 'Doe',
+        company: null,
+        title: null,
+        source: 'WEBSITE',
+        status: 'NEW',
+        score: 0,
+        phone: saved,
+        ownerId: 'owner-123',
+        tenantId: 'tenant-123',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      mockPrisma.lead.upsert.mockResolvedValue({});
 
-        const found = await repository.findById(testLeadId);
-        expect(found?.phone?.toValue()).toBe(saved);
-        if (found) await repository.save(found);
+      const found = await repository.findById(testLeadId);
+      expect(found?.phone?.toValue()).toBe(written);
+      if (found) await repository.save(found);
 
-        expect(mockPrisma.lead.upsert).toHaveBeenCalledWith(
-          expect.objectContaining({ update: expect.objectContaining({ phone: saved }) })
-        );
-      }
-    );
+      expect(mockPrisma.lead.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ update: expect.objectContaining({ phone: written }) })
+      );
+    });
 
     it('should return lead when found', async () => {
       const mockRecord = {
