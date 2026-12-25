@@ -170,9 +170,9 @@
         {
           "name": "AI Explainability",
           "starter": false,
-          "professional": true,
-          "enterprise": true,
-          "custom": true
+          "professional": "Planned",
+          "enterprise": "Planned",
+          "custom": "Planned"
         },
         {
           "name": "Churn & Next Best Action",

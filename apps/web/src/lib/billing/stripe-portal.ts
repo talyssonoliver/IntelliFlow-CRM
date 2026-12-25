@@ -297,7 +297,7 @@ const STRIPE_PLAN_OVERLAY: Record<string, StripePlanOverlay> = {
       { name: 'Unlimited AI predictions', included: true },
       { name: 'Priority email support', included: true },
       { name: 'Workflow automation (planned)', included: false },
-      { name: 'Custom integrations', included: true },
+      { name: 'Custom integrations', included: false },
       { name: 'Dedicated account manager', included: false },
     ],
   },
@@ -337,6 +337,17 @@ export function getPlanById(planId: string): Plan | undefined {
  */
 export function getPlanByPriceId(priceId: string): Plan | undefined {
   return PLANS.find((plan) => plan.priceId === priceId);
+}
+
+/**
+ * The plan of a subscription. The server names it: the price ids above are placeholders, and
+ * Stripe's own differ per account (#1697).
+ */
+export function getPlanOfSubscription(
+  subscription: { planId?: string | null; priceId: string } | null | undefined
+): Plan | undefined {
+  if (!subscription) return undefined;
+  return getPlanById(subscription.planId ?? '') ?? getPlanByPriceId(subscription.priceId);
 }
 
 /**

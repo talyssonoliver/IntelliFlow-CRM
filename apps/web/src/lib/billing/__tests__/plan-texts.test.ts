@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import pricingData from '@/data/pricing-data.json';
+import helpArticles from '@/data/help-articles.json';
+import { FEATURES_TOUR_CONFIG } from '@/lib/public/tour-config';
 import { PLANS } from '../stripe-portal';
 
 /** What the plan cards in Billing say must be what the pricing page says (#1697). */
@@ -31,6 +33,31 @@ describe('the plan cards agree with the pricing data', () => {
 
   it.each(PLANS.map(({ id }) => id))('%s: promises no named account contact', (id) => {
     expect(named(id, /account manager/i).filter((feature) => feature.included)).toEqual([]);
+  });
+
+  it('sells no custom integrations with a plan: they are by arrangement', () => {
+    const tiers = pricingData.tiers.filter(({ features }) =>
+      features.some((feature) => /custom integrations/i.test(feature))
+    );
+    expect(tiers.map(({ id }) => id)).toEqual(['custom']);
+    const sold = PLANS.flatMap(({ id }) => named(id, /custom integrations/i));
+    expect(sold.filter(({ included }) => included)).toEqual([]);
+  });
+
+  it('calls what the plans call planned, planned everywhere', () => {
+    const explained = compared.find(({ name }) => name === 'AI Explainability');
+    expect(explained).toMatchObject({ professional: 'Planned', enterprise: 'Planned' });
+    expect(JSON.stringify(FEATURES_TOUR_CONFIG)).toMatch(/workflow automation \(planned\)/i);
+  });
+
+  it('gives the help pages the same storage and services', () => {
+    const help = JSON.stringify(helpArticles);
+    const [professional, enterprise] = ['Professional', 'Enterprise'].map(
+      (name) => new RegExp(`"${name} — [^"]+`).exec(help)?.[0] ?? ''
+    );
+    expect(professional).toMatch(/ 5GB storage.*API access \(planned\)/);
+    expect(enterprise).toMatch(/priority email support/);
+    expect(enterprise).not.toMatch(/dedicated|custom integrations/);
   });
 
   it('gives Professional the 10,000 AI predictions of the pricing data', () => {

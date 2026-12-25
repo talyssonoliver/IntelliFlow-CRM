@@ -158,11 +158,13 @@ describe('stripe-integration (b11 coverage)', () => {
       };
       mockUpdateSubscriptionMutate.mockResolvedValue(mockResult);
 
-      const result = await updateSubscriptionQuantity(10);
+      const shown = { amount: 100, currency: 'GBP', amountToday: 50, prorationDate: 1 };
+      const result = await updateSubscriptionQuantity(10, shown);
 
       expect(result).toEqual(mockResult);
       expect(mockUpdateSubscriptionMutate).toHaveBeenCalledWith({
         quantity: 10,
+        expected: shown,
       });
     });
   });

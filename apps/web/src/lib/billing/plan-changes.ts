@@ -7,6 +7,7 @@
  * @implements PG-030 (Subscriptions)
  */
 
+import pricingData from '@/data/pricing-data.json';
 import { type Plan, PLANS, getPlanById, formatCurrency, formatBillingDate } from './stripe-portal';
 
 // ============================================
@@ -453,7 +454,7 @@ export function getBillingIntervals(): Array<{
     {
       id: 'annual',
       label: 'Annual',
-      description: 'Save up to 20% with annual billing',
+      description: `Save ${pricingData.metadata.annualDiscountPercent}% with annual billing`,
     },
   ];
 }
