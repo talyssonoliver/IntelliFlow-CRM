@@ -8,6 +8,8 @@
 
 import { TRPCError } from '@trpc/server';
 import type { Context } from '../context';
+import { ipv6Prefix64 } from '../security/client-ip';
+import { captureMessage } from '../tracing/sentry';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,6 +47,8 @@ export const RATE_LIMIT_TIERS = {
   AUTHENTICATED: { limit: 1000, windowMs: 60000, name: 'authenticated' } as RateLimitTier,
   AI: { limit: 10, windowMs: 60000, name: 'ai' } as RateLimitTier,
   AUTH: { limit: 5, windowMs: 60000, name: 'auth' } as RateLimitTier,
+  /** Our own services, once their secret is checked: a daily sync sends a few hundred a minute. */
+  SERVICE: { limit: 1000, windowMs: 60000, name: 'service' } as RateLimitTier,
 };
 
 export const DDOS_CONFIG = {
@@ -110,11 +114,13 @@ export function getRateLimitClientId(req: RequestWithHeaders | undefined): strin
 /**
  * Who a request is counted against. A signed-in call is counted per tenant AND user, whatever
  * the network path: many users behind one proxy, or one user on several devices, never share
- * or split a bucket by address. Only an anonymous call falls back to the client address.
+ * or split a bucket by address. Only an anonymous call falls back to the client address; an IPv6
+ * address counts as its /64, because one connection owns all addresses inside it.
  */
 export function rateLimitSubject(ctx: Context): string {
   if (ctx.user?.userId) return `user:${ctx.user.tenantId ?? '-'}:${ctx.user.userId}`;
-  return `ip:${getRateLimitClientId(ctx.req)}`;
+  const address = getRateLimitClientId(ctx.req);
+  return `ip:${address.includes(':') ? ipv6Prefix64(address) : address}`;
 }
 
 function getKey(ctx: Context): string {
@@ -141,17 +147,25 @@ function getRetryAfterSeconds(windowStart: number, windowMs: number): number {
 /** Most windows one in-memory limiter keeps; anonymous callers are keyed per address. */
 export const MAX_TRACKED_KEYS = 10_000;
 
-/** Key of the shared window new callers are counted in once the store is full of live windows. */
-export const OVERFLOW_KEY = 'overflow';
+/** How many shared windows new callers are spread over once the store is full of live windows. */
+export const OVERFLOW_WINDOWS = 1_000;
+
+/** The shared window a caller is counted in while the store is full: always the same one. */
+export function overflowKeyFor(key: string): string {
+  let hash = 0;
+  for (const char of key) hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 4_294_967_291;
+  return `overflow:${hash % OVERFLOW_WINDOWS}`;
+}
 
 /**
  * The windows of one in-memory limiter, kept bounded. A key used to be removed only when the same
  * caller came back, so with one key per anonymous address the store grew with every address ever
  * seen. Now, once per window (and whenever the store is full), expired windows are dropped. A
  * window that has NOT expired is never dropped, so a caller who is limited stays limited. If the
- * store is still full of live windows, a new caller is counted in one shared overflow window
- * instead of getting a window of its own: a flood of new addresses is limited together, and
- * nobody's existing count is lost.
+ * store is still full of live windows, a new caller is counted in one of a fixed number of shared
+ * overflow windows instead of getting a window of its own: a flood of new addresses is limited,
+ * using up one shared window does not refuse every other new caller, and nobody's existing count
+ * is lost.
  */
 export function createWindowStore(windowMs: number) {
   const store = new Map<string, WindowState>();
@@ -173,7 +187,8 @@ export function createWindowStore(windowMs: number) {
       if (existing) return existing;
       // A caller counted in the overflow window stays in it until it ends, even if room has
       // opened up since: starting a window of its own would hand it a fresh quota early.
-      const overflow = live(OVERFLOW_KEY, now);
+      const overflowKey = overflowKeyFor(key);
+      const overflow = live(overflowKey, now);
       if (overflow) return overflow;
 
       if (now - lastSweep >= windowMs || store.size >= MAX_TRACKED_KEYS) {
@@ -182,9 +197,7 @@ export function createWindowStore(windowMs: number) {
           if (now - state.windowStart >= windowMs) store.delete(k);
         }
       }
-      const slot = store.size >= MAX_TRACKED_KEYS ? OVERFLOW_KEY : key;
-      const shared = live(slot, now);
-      if (shared) return shared;
+      const slot = store.size >= MAX_TRACKED_KEYS ? overflowKey : key;
       const fresh: WindowState = { count: 0, windowStart: now };
       store.set(slot, fresh);
       return fresh;
@@ -524,9 +537,45 @@ export interface DistributedRateLimitOptions {
    * Behaviour when distributed Redis is NOT enabled (dev/test):
    * - 'in-memory' (default): apply the per-process tiered limiter — preserves the
    *   prior behaviour of protected/auth procedures.
-   * - 'pass-through': no limit — preserves publicProcedure having had no limiter.
+   * - 'pass-through': no limit in dev and test. In production it is the in-memory limiter:
+   *   a missing or unusable Redis must not switch the limit off. Each API process then counts
+   *   on its own, so the real limit is the tier's limit times the number of processes.
    */
   fallback?: 'in-memory' | 'pass-through';
+}
+
+/** Longest a request waits for the shared store before it is counted in memory instead. */
+export const SHARED_STORE_TIMEOUT_MS = 1000;
+
+/** Rejects when the shared store is silent, so that it can slow a request but never hold it. */
+async function answerInTime<T>(answer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const silence = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('The shared rate-limit store did not answer in time')),
+      SHARED_STORE_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([answer, silence]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const ALERT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+let sharedStoreAlertAt = Number.NEGATIVE_INFINITY;
+
+/**
+ * Says at most once a day per process that production counts in memory instead of in the shared
+ * store, so that a short failure at the start does not hide a real one later.
+ */
+function alertSharedStoreMissing(): void {
+  if (Date.now() - sharedStoreAlertAt < ALERT_INTERVAL_MS) return;
+  sharedStoreAlertAt = Date.now();
+  const message = '[rate-limit] shared store not in use: requests are counted per process';
+  console.error(message);
+  captureMessage(message, 'warning');
 }
 
 /**
@@ -541,8 +590,13 @@ export function createDistributedRateLimitMiddleware(
   const fallbackMode = options.fallback ?? 'in-memory';
   const inMemoryFallback = createTieredRateLimitMiddleware(tier);
 
-  const runFallback = ({ ctx, next }: MiddlewareOpts) =>
-    fallbackMode === 'pass-through' ? next() : inMemoryFallback({ ctx, next });
+  const runFallback = ({ ctx, next }: MiddlewareOpts) => {
+    const production = process.env.NODE_ENV === 'production';
+    if (production) alertSharedStoreMissing();
+    return fallbackMode === 'pass-through' && !production
+      ? next()
+      : inMemoryFallback({ ctx, next });
+  };
 
   return async ({ ctx, next }: MiddlewareOpts) => {
     if (!isDistributedRateLimitEnabled()) {
@@ -550,10 +604,12 @@ export function createDistributedRateLimitMiddleware(
     }
 
     try {
-      const { allowed, resetAt } = await getSharedRedisLimiter().checkLimitWithReset(
-        distributedKey(ctx, tier),
-        tier.limit,
-        tier.windowMs
+      const { allowed, resetAt } = await answerInTime(
+        getSharedRedisLimiter().checkLimitWithReset(
+          distributedKey(ctx, tier),
+          tier.limit,
+          tier.windowMs
+        )
       );
       if (!allowed) {
         const retryAfter = secondsUntil(resetAt);

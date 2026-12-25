@@ -39,7 +39,9 @@ describe('API Integration Tests', () => {
     });
 
     it.skipIf(!apiAvailable)('should include version information', async () => {
-      const response = await fetch(`${apiClient.baseURL}/api/health`);
+      // `/api/health` answers status only; the version is part of the detailed answer.
+      const response = await fetch(`${apiClient.baseURL}/api/health/detailed`);
+      expect(response.status).toBe(200);
       const data = await response.json();
 
       expect(data).toHaveProperty('version');
@@ -47,7 +49,9 @@ describe('API Integration Tests', () => {
     });
 
     it.skipIf(!apiAvailable)('should return uptime information', async () => {
-      const response = await fetch(`${apiClient.baseURL}/api/health`);
+      // Uptime is part of the liveness answer.
+      const response = await fetch(`${apiClient.baseURL}/api/health/live`);
+      expect(response.status).toBe(200);
       const data = await response.json();
 
       expect(data).toHaveProperty('uptime');

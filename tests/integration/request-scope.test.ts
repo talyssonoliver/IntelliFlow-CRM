@@ -45,14 +45,14 @@ describeDb('services act for the workspace of the request (real database)', () =
   let a: Workspace;
   let b: Workspace;
 
-  const callerFor = (ws: Workspace) =>
+  const callerFor = (ws: Workspace | null) =>
     appRouter.createCaller({
       prisma: apiPrisma,
       container,
       services,
       security: container.security,
       adapters: container.adapters,
-      user: {
+      user: ws && {
         userId: ws.userId,
         email: `${ws.userId}@example.invalid`,
         role: 'ADMIN',
@@ -469,6 +469,16 @@ describeDb('services act for the workspace of the request (real database)', () =
     const lead = await prisma.lead.findUnique({ where: { id: a.leadId } });
     expect(lead.status).toBe('CONVERTED');
     expect(await rowsOf(b)).toEqual(before);
+  });
+
+  it('lets a public call reach the services as system work', async () => {
+    // An unmarked call would answer INTERNAL_SERVER_ERROR instead of "invalid link".
+    await expect(
+      callerFor(null).privacy.verify({
+        requestId: '00000000-0000-4000-8000-000000000009',
+        token: 'A'.repeat(43),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('refuses a service call that nobody marked, and allows marked system work', async () => {

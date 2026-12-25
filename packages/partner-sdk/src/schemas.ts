@@ -309,7 +309,9 @@ export const inboundLogCallBookingOutputSchema = z.object({
   tenantId: z.string(),
   submissionId: z.string(),
   leadCreated: z.boolean(),
+  /** Null when no meeting was made: `noMeeting` says why, and nothing may be confirmed. */
   appointmentId: z.string().nullable(),
+  noMeeting: z.enum(['slot_taken', 'late']).optional(),
   taskId: z.string().nullable(),
 });
 
