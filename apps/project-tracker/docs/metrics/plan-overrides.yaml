@@ -4306,3 +4306,7 @@ IFC-341:
     - 'The existing inbound route gives the same results as before'
     - 'A form sent at 390px on a test website is in Aurora within 60 seconds'
   notes: 'Approved by the owner on 24/12/2026. Starts after the first run of IFC-340.'
+
+IFC-051:
+  tier: C
+  notes: 'Pilot criteria and a shortlist need no investment decision, so the IFC-049 dependency was removed on 25/12/2026. Root row on purpose. Needs the owner and outside people to say yes.'
