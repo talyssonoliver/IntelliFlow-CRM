@@ -25,11 +25,17 @@ interface Plan {
   priceId: string;
   itemId: string;
   quantity: number;
+  billingCycle: 'monthly';
   currentPeriodEnd: Date;
+  billingCycleAnchor: Date;
+  latestInvoice: { id: string; status: string };
   cancelAtPeriodEnd?: boolean;
+  pauseCollection?: object;
   metadata: Record<string, string>;
 }
 
+/** Far away, so that no renewal is near. */
+const PERIOD_END = new Date('2099-01-20T09:00:00Z');
 const plan = (
   id: string,
   customerId: string,
@@ -42,7 +48,10 @@ const plan = (
   priceId: 'price_starter_monthly',
   itemId: `si_${id}`,
   quantity: 3,
-  currentPeriodEnd: new Date(0),
+  billingCycle: 'monthly',
+  currentPeriodEnd: PERIOD_END,
+  billingCycleAnchor: PERIOD_END,
+  latestInvoice: { id: `in_${id}`, status: 'paid' },
   metadata: { tenantId },
   ...over,
 });
@@ -111,6 +120,7 @@ function caller(
 }
 
 type Caller = ReturnType<typeof caller>;
+const oneMonth = { durationMonths: 1, until: new Date('2099-02-20T09:00:00Z') } as const;
 const ACTIONS: [string, (as: Caller) => Promise<unknown>][] = [
   [
     'change the plan',
@@ -118,7 +128,7 @@ const ACTIONS: [string, (as: Caller) => Promise<unknown>][] = [
   ],
   ['resume the plan', (as) => as.updateSubscription({ cancelAtPeriodEnd: false })],
   ['cancel the plan', (as) => as.cancelSubscription({ atPeriodEnd: true })],
-  ['pause the plan', (as) => as.pauseSubscription({ durationMonths: 1 })],
+  ['pause the plan', (as) => as.pauseSubscription(oneMonth)],
 ];
 const changes = () => [
   ...stripe.updateSubscription.mock.calls,
@@ -154,7 +164,14 @@ beforeEach(() => {
     if (ending) ending.cancelAtPeriodEnd = true;
     return ok(ending);
   });
-  stripe.pauseSubscription.mockImplementation(changed);
+  stripe.pauseSubscription.mockImplementation(
+    async (id: string, resumesAt: Date, { metadata }: { metadata: Record<string, string> }) => {
+      const paused = inStripe.find((one) => one.id === id);
+      if (paused) Object.assign(paused, { metadata: { ...paused.metadata, ...metadata } });
+      if (paused) paused.pauseCollection = { resumesAt };
+      return ok(paused);
+    }
+  );
   stripe.attachPaymentMethod.mockResolvedValue(ok({}));
   stripe.updateCustomer.mockResolvedValue(ok({}));
 });
@@ -225,12 +242,13 @@ describe('which plan it is', () => {
     'lets an admin %s that a colleague bought, whether or not they pay for one themselves',
     async (_name, act) => {
       payers = [{ stripeCustomerId: 'cus_colleague' }];
-      inStripe = [
-        plan('sub_elsewhere', 'cus_1', 'tenant_2'),
-        plan('sub_theirs', 'cus_colleague', 'tenant_1'),
-      ];
-      await act(caller());
-      await act(caller({ stripeCustomerId: undefined }));
+      for (const stripeCustomerId of ['cus_1', undefined]) {
+        inStripe = [
+          plan('sub_elsewhere', 'cus_1', 'tenant_2'),
+          plan('sub_theirs', 'cus_colleague', 'tenant_1'),
+        ];
+        await act(caller({ stripeCustomerId }));
+      }
       expect(changes().map(([id]) => id)).toEqual(['sub_theirs', 'sub_theirs']);
     }
   );
@@ -239,7 +257,8 @@ describe('which plan it is', () => {
     payers = [{ stripeCustomerId: 'cus_colleague' }];
     inStripe = [plan('sub_theirs', 'cus_colleague', 'tenant_1')];
     await caller().cancelSubscription({ atPeriodEnd: true });
-    await caller().pauseSubscription({ durationMonths: 1 });
+    inStripe = [plan('sub_theirs', 'cus_colleague', 'tenant_1')];
+    await caller().pauseSubscription(oneMonth);
     expect(publish.mock.calls.map(([event]) => event.customerId)).toEqual([
       'cus_colleague',
       'cus_colleague',

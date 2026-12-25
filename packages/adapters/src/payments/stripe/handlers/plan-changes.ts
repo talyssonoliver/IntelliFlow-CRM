@@ -166,6 +166,44 @@ export function chargePlanChange(
   });
 }
 
+/** What a new period that starts now costs. Stripe refuses to say it while the bills are paused. */
+export function previewNewPeriod(
+  config: StripeConfig,
+  subscriptionId: string
+): Promise<Result<PreviewedInvoice, DomainError>> {
+  const body = new URLSearchParams({
+    subscription: subscriptionId,
+    'subscription_details[billing_cycle_anchor]': 'now',
+    'subscription_details[proration_behavior]': 'none',
+  });
+  return reaching(() => previewInvoice(config, body));
+}
+
+/**
+ * Starts a full new period today and charges it. The billing day moves with it, once it is paid: until
+ * then Stripe keeps the subscription as it was, without the given names on it.
+ */
+export function startNewPeriod(
+  config: StripeConfig,
+  subscriptionId: string,
+  metadata: Record<string, string>,
+  idempotencyKey: string
+): Promise<Result<StripeSubscription, DomainError>> {
+  return reaching(async () => {
+    const body = new URLSearchParams({
+      billing_cycle_anchor: 'now',
+      proration_behavior: 'none',
+      payment_behavior: 'pending_if_incomplete',
+      'expand[0]': 'latest_invoice.payment_intent',
+    });
+    for (const [name, value] of Object.entries(metadata)) body.append(`metadata[${name}]`, value);
+    const path = `/subscriptions/${subscriptionId}`;
+    const response = await makeRequest(config, 'POST', path, body, idempotencyKey);
+    if (response.isFailure) return Result.fail(response.error);
+    return Result.ok(mapToSubscription(response.value));
+  });
+}
+
 /** Pays an open invoice with another card than the plan's own. The card must be the customer's. */
 export function payInvoiceWithCard(
   config: StripeConfig,

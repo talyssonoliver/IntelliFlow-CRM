@@ -1,11 +1,12 @@
 import { vi } from 'vitest';
+import { addMonths } from '../pause-dates';
 
 /** What a card does when it is charged. */
 export type CardAnswer = 'pays' | 'refused' | 'asks the bank' | 'takes its time';
 
 interface Invoice {
   id: string;
-  status: 'open' | 'paid' | 'void';
+  status: 'draft' | 'open' | 'paid' | 'void';
   payment: string;
   amount: number;
 }
@@ -14,10 +15,18 @@ interface Target {
   quantity: number;
 }
 type Form = Record<string, string>;
+/** A change that waits for its payment, or a new month of the same plan. */
+interface Pending extends Target {
+  newMonth?: boolean;
+  metadata?: Record<string, string>;
+}
 
 /** How long a change waits for its payment, or until the paid period ends when that is sooner. */
 const PENDING_FOR_S = 23 * 3_600;
-const MONTH_S = 30 * 86_400;
+/** A renewal's bill is a draft this long. Whether a pause is on is read when that is over. */
+const DRAFT_FOR_S = 3_600;
+/** Stripe repeats its answer to a key for about a day, and then does the work again. */
+const KEY_FOR_MS = 24 * 3_600_000;
 
 const PRICES: Record<string, { amount: number; interval: 'month' | 'year' }> = {
   price_starter: { amount: 2_900, interval: 'month' },
@@ -46,7 +55,8 @@ class Refused extends Error {
 /**
  * One customer (cus_1) with one plan at a Stripe that behaves as its documentation says: a change
  * waits for its payment as a pending update, and is refused while a schedule is attached. Only the
- * network is replaced, so the real adapter runs.
+ * network is replaced, so the real adapter runs. What a pause does was read at Stripe's test mode on
+ * 25 December 2026.
  */
 export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity: 2 }) {
   const state = {
@@ -55,14 +65,24 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     cancelAtPeriodEnd: false,
     /** Off: Stripe sends the plan without an item we can read. */
     hasItem: true,
-    pending: null as Target | null,
+    pending: null as Pending | null,
     /** Unix seconds: from then on the change that waits is given up and its invoice is void. */
     pendingUntil: Infinity,
     invoice: { id: 'in_0', status: 'paid', payment: 'succeeded', amount: 0 } as Invoice,
     invoices: 0,
     schedule: null as { id: string; next: Target | null; card?: string } | null,
     schedules: 0,
+    periodStart: 1_897_580_800,
     periodEnd: 1_900_000_000,
+    /** The first day of the plan, from which its months are counted. Null: the period's end. */
+    anchor: null as number | null,
+    trialEnd: null as number | null,
+    /** Unix seconds: renewal bills are skipped until then. Infinity: until someone ends it. */
+    pausedUntil: null as number | null,
+    /** When the renewal's bill stops being a draft. */
+    draftUntil: Infinity,
+    /** Renewal bills that Stripe made void. */
+    skipped: 0,
     /** What the subscription's discount takes off every bill, in per cent. */
     discount: 0,
     planCard: 'pm_plan' as string | null,
@@ -85,14 +105,37 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     /** The bank approved the payment the customer was asked for. */
     approve: () => finishPayment('bank'),
   };
-  const answers = new Map<string, { status: number; body: unknown }>();
+  const answers = new Map<string, { status: number; body: unknown; at: number }>();
 
   function finishPayment(card: string) {
     if (state.invoice.status !== 'open') throw new Refused(400, 'Invoice is not open');
     state.invoice = { ...state.invoice, status: 'paid', payment: 'succeeded' };
     state.paid.push(`${card} ${state.invoice.id} ${state.invoice.amount}`);
-    if (state.pending) state.plan = state.pending;
+    const { pending } = state;
+    if (!pending) return;
     state.pending = null;
+    state.plan = { price: pending.price, quantity: pending.quantity };
+    label(pending.metadata ?? {});
+    if (!pending.newMonth) return;
+    state.anchor = nowS();
+    state.periodStart = state.anchor;
+    state.periodEnd = monthsAfter(state.anchor, 1);
+  }
+  const nowS = () => Math.floor(Date.now() / 1_000);
+  const monthsAfter = (from: number, months: number) =>
+    addMonths(new Date(from * 1_000), months).getTime() / 1_000;
+  /** The next day that is whole months after the plan's first one. */
+  function nextPeriodEnd() {
+    const anchor = state.anchor ?? state.periodEnd;
+    const step = state.prices[state.plan.price]?.interval === 'year' ? 12 : 1;
+    let months = step;
+    while (monthsAfter(anchor, months) <= state.periodEnd) months += step;
+    return monthsAfter(anchor, months);
+  }
+  /** An empty value takes the name away. */
+  function label(metadata: Record<string, string>) {
+    const all = Object.entries({ ...state.metadata, ...metadata });
+    state.metadata = Object.fromEntries(all.filter(([, value]) => value !== ''));
   }
   const UNPAID = {
     refused: 'requires_payment_method',
@@ -117,17 +160,52 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     const recurring = { interval: known.interval, interval_count: 1 };
     return { id, unit_amount: known.amount, currency: 'gbp', recurring };
   };
-  /** What Stripe does on its own as time goes by. */
-  function passTime() {
-    const now = Date.now() / 1_000;
-    if (state.pending && now >= state.pendingUntil) {
-      state.pending = null;
-      state.invoice = { ...state.invoice, status: 'void', payment: 'canceled' };
+  const voidBill = () => {
+    state.invoice = { ...state.invoice, status: 'void', payment: 'canceled' };
+  };
+  /** The paid period is over: the next one starts, and its bill is a draft for an hour. */
+  function renew() {
+    if (state.cancelAtPeriodEnd) {
+      state.status = 'canceled';
+      state.periodEnd = Infinity;
+      return;
     }
-    if (now < state.periodEnd) return;
-    state.periodEnd += MONTH_S;
     if (state.schedule?.next) state.plan = state.schedule.next;
     state.schedule = null;
+    state.anchor ??= state.periodEnd;
+    const id = `in_${++state.invoices}`;
+    state.invoice = { id, status: 'draft', payment: 'requires_payment_method', amount: 0 };
+    state.invoice.amount = periodOf(state.plan);
+    state.draftUntil = state.periodEnd + DRAFT_FOR_S;
+    state.periodStart = state.periodEnd;
+    state.periodEnd = nextPeriodEnd();
+  }
+  function finishDraft() {
+    state.draftUntil = Infinity;
+    if (state.pausedUntil !== null) {
+      state.skipped++;
+      return voidBill();
+    }
+    state.invoice.status = 'open';
+    pay(state.planCard ?? state.defaultCard);
+    if (state.invoice.payment === 'requires_payment_method') state.status = 'past_due';
+  }
+  /** What Stripe does on its own as time goes by, in the order it happens. */
+  function passTime() {
+    for (;;) {
+      const due = [
+        { at: state.pending ? state.pendingUntil : Infinity, happens: giveUp },
+        { at: state.pausedUntil ?? Infinity, happens: () => void (state.pausedUntil = null) },
+        { at: state.draftUntil, happens: finishDraft },
+        { at: state.periodEnd, happens: renew },
+      ].sort((a, b) => a.at - b.at)[0]!;
+      if (due.at > Date.now() / 1_000) return;
+      due.happens();
+    }
+  }
+  function giveUp() {
+    state.pending = null;
+    voidBill();
   }
   const secret = () => (state.invoice.payment === 'requires_action' ? 'approval' : null);
   const schedule = () => ({
@@ -145,7 +223,14 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     customer: 'cus_1',
     status: state.status,
     cancel_at_period_end: state.cancelAtPeriodEnd,
+    current_period_start: state.periodStart,
     current_period_end: state.periodEnd,
+    billing_cycle_anchor: state.anchor ?? state.periodEnd,
+    trial_end: state.trialEnd,
+    pause_collection: state.pausedUntil !== null && {
+      behavior: 'void',
+      resumes_at: Number.isFinite(state.pausedUntil) ? state.pausedUntil : null,
+    },
     default_payment_method: state.planCard,
     metadata: state.metadata,
     items: {
@@ -161,11 +246,43 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     latest_invoice: {
       id: state.invoice.id,
       status: state.invoice.status,
-      payment_intent: { status: state.invoice.payment, client_secret: secret() },
+      payment_intent:
+        state.invoice.status === 'draft'
+          ? null
+          : { status: state.invoice.payment, client_secret: secret() },
     },
     schedule: state.schedule && schedule(),
   });
 
+  const PAUSED = 'You cannot create a new invoice for a paused subscription';
+  const metadataIn = (form: Form) =>
+    Object.fromEntries(
+      Object.entries(form).flatMap(([field, value]) => {
+        const name = /^metadata\[(.+)\]$/.exec(field)?.[1];
+        return name ? [[name, value]] : [];
+      })
+    );
+  /** Makes the bill of a change and charges it. The change waits for that, for 23 hours at most. */
+  function waitForPayment(change: Pending, amount: number) {
+    if (state.pending) voidBill();
+    state.pending = change;
+    state.pendingUntil = Math.min(Date.now() / 1_000 + PENDING_FOR_S, state.periodEnd);
+    const id = `in_${++state.invoices}`;
+    state.invoice = { id, status: 'open', payment: 'requires_payment_method', amount };
+    pay(state.planCard ?? state.defaultCard);
+    return subscription();
+  }
+  function startNewMonth(form: Form) {
+    if ('pause_collection' in form) {
+      throw new Refused(400, `pause_collection is not supported with pending_if_incomplete`);
+    }
+    if (state.pausedUntil !== null) throw new Refused(400, PAUSED);
+    if (form.payment_behavior !== 'pending_if_incomplete' || form.proration_behavior !== 'none') {
+      throw new Error('A new month must wait for its payment and give nothing back');
+    }
+    const change = { ...state.plan, newMonth: true, metadata: metadataIn(form) };
+    return waitForPayment(change, periodOf(state.plan));
+  }
   function changePlan(form: Form) {
     if (state.schedule) throw new Refused(400, 'The subscription is managed by a schedule');
     const target = {
@@ -173,16 +290,16 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       quantity: Number(form['items[0][quantity]']),
     };
     price(target.price);
-    const amount = amountFor(target);
-    state.pending = target;
-    state.pendingUntil = Math.min(Date.now() / 1_000 + PENDING_FOR_S, state.periodEnd);
-    const id = `in_${++state.invoices}`;
-    state.invoice = { id, status: 'open', payment: 'requires_payment_method', amount };
-    pay(state.planCard ?? state.defaultCard);
-    return subscription();
+    return waitForPayment(target, amountFor(target));
   }
   function updateSubscription(form: Form) {
     if (form['items[0][price]']) return changePlan(form);
+    if (form.billing_cycle_anchor === 'now') return startNewMonth(form);
+    if (form['pause_collection[behavior]']) {
+      state.pausedUntil = Number(form['pause_collection[resumes_at]'] ?? Infinity);
+    }
+    if (form.pause_collection === '') state.pausedUntil = null;
+    label(metadataIn(form));
     if ('default_payment_method' in form) state.planCard = form.default_payment_method || null;
     if (form.cancel_at_period_end) {
       if (state.schedule) throw new Refused(400, 'The subscription is managed by a schedule');
@@ -193,7 +310,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   function invoiceAction(action: string, form: Form) {
     if (action === 'void') {
       if (state.invoice.status !== 'open') throw new Refused(400, 'Only an open invoice is voided');
-      state.invoice = { ...state.invoice, status: 'void', payment: 'canceled' };
+      voidBill();
       state.pending = null;
       return { id: state.invoice.id };
     }
@@ -229,6 +346,11 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     return { amount_due: total, total, currency: 'gbp' };
   }
   function preview(form: Form) {
+    if (form['subscription_details[billing_cycle_anchor]'] === 'now') {
+      if (state.pausedUntil !== null) throw new Refused(400, PAUSED);
+      const month = periodOf(state.plan);
+      return { amount_due: month, total: month, currency: 'gbp' };
+    }
     if (!form['subscription_details[items][0][price]']) return nextBill(form);
     const at = (field: string) => form[`subscription_details[items][0][${field}]`]!;
     price(at('price'));
@@ -275,18 +397,30 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   }
   /** Stripe does the work once per key, and repeats its answer. */
   function answerOnce(key: string | undefined, work: () => unknown) {
+    const at = Date.now();
     const known = key ? answers.get(key) : undefined;
-    if (known) return known;
-    let given: { status: number; body: unknown };
+    if (known && at - known.at < KEY_FOR_MS) return known;
+    let given: { status: number; body: unknown; at: number };
     try {
-      given = { status: 200, body: structuredClone(work()) };
+      given = { status: 200, body: structuredClone(work()), at };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       const { status, message, code } = error;
-      given = { status, body: { error: { message, code } } };
+      given = { status, body: { error: { message, code } }, at };
     }
     if (key) answers.set(key, given);
     return given;
+  }
+
+  /** What a request is called in `asked`: those on the plan by what they are for. */
+  function nameOf(method: string, path: string, form: Form): string {
+    if (!path.startsWith('/subscriptions/')) return `${method} ${path}`;
+    if (form.default_payment_method !== undefined) return `CARD ${form.default_payment_method}`;
+    if (form.billing_cycle_anchor) return 'NEW MONTH';
+    if (form['pause_collection[behavior]']) return 'PAUSE';
+    if (form.pause_collection === '')
+      return form.cancel_at_period_end ? 'END WITH PAUSE' : 'UNPAUSE';
+    return `${method} ${path}`;
   }
 
   vi.stubGlobal(
@@ -297,8 +431,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     ) => {
       const path = new URL(input).pathname.replace('/v1', '');
       const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
-      const onPlan = path.startsWith('/subscriptions/') ? form.default_payment_method : undefined;
-      const request = onPlan === undefined ? `${init.method} ${path}` : `CARD ${onPlan}`;
+      const request = nameOf(init.method, path, form);
       await state.before(request);
       passTime();
       if (init.method !== 'GET' && !path.endsWith('create_preview')) state.asked.push(request);

@@ -42,6 +42,8 @@ import {
   updateSubscription as updateSubscriptionHandler,
   cancelSubscription as cancelSubscriptionHandler,
   pauseSubscription as pauseSubscriptionHandler,
+  endPause as endPauseHandler,
+  type PauseOptions,
   getSubscription as getSubscriptionHandler,
   listSubscriptions as listSubscriptionsHandler,
   findActivePromotionCode as findActivePromotionCodeHandler,
@@ -50,6 +52,8 @@ import {
   previewPlanChange as previewPlanChangeHandler,
   previewNextPeriod as previewNextPeriodHandler,
   previewNextBill as previewNextBillHandler,
+  previewNewPeriod as previewNewPeriodHandler,
+  startNewPeriod as startNewPeriodHandler,
   chargePlanChange as chargePlanChangeHandler,
   payInvoiceWithCard as payInvoiceWithCardHandler,
   schedulePlanChange as schedulePlanChangeHandler,
@@ -136,7 +140,12 @@ export interface PaymentServicePort {
   ): Promise<Result<StripeSubscription, DomainError>>;
   pauseSubscription(
     subscriptionId: string,
-    resumesAt: Date
+    resumesAt: Date,
+    options?: PauseOptions
+  ): Promise<Result<StripeSubscription, DomainError>>;
+  endPause(
+    subscriptionId: string,
+    options?: PauseOptions & { cancelAtPeriodEnd?: true }
   ): Promise<Result<StripeSubscription, DomainError>>;
   getSubscription(subscriptionId: string): Promise<Result<StripeSubscription | null, DomainError>>;
   /** #1220: the active promotion code with this exact code, or null. */
@@ -284,6 +293,14 @@ export class StripeAdapter implements PaymentServicePort {
     return previewNextBillHandler(this.config, plan);
   }
 
+  previewNewPeriod(subscriptionId: string) {
+    return previewNewPeriodHandler(this.config, subscriptionId);
+  }
+
+  startNewPeriod(subscriptionId: string, metadata: Record<string, string>, idempotencyKey: string) {
+    return startNewPeriodHandler(this.config, subscriptionId, metadata, idempotencyKey);
+  }
+
   chargePlanChange(subscriptionId: string, change: ChargedPlanChange, idempotencyKey: string) {
     return chargePlanChangeHandler(this.config, subscriptionId, change, idempotencyKey);
   }
@@ -312,8 +329,12 @@ export class StripeAdapter implements PaymentServicePort {
     return cancelSubscriptionHandler(this.config, subscriptionId, atPeriodEnd);
   }
 
-  pauseSubscription(subscriptionId: string, resumesAt: Date) {
-    return pauseSubscriptionHandler(this.config, subscriptionId, resumesAt);
+  pauseSubscription(subscriptionId: string, resumesAt: Date, options?: PauseOptions) {
+    return pauseSubscriptionHandler(this.config, subscriptionId, resumesAt, options);
+  }
+
+  endPause(subscriptionId: string, options?: PauseOptions & { cancelAtPeriodEnd?: true }) {
+    return endPauseHandler(this.config, subscriptionId, options);
   }
 
   getSubscription(subscriptionId: string) {

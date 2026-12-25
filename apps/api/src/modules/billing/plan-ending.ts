@@ -29,7 +29,9 @@ import {
   type PlanOrder,
 } from './plan-change';
 import { hasEnded } from './plan-change-cards';
+import { NO_PAUSE_MARKS, pauseOf } from './pause-dates';
 import { planChangeIn, requestOf } from './plan-change-request';
+import { askAboutPause, removalOf } from './plan-pause';
 
 const TRY_LATER_MESSAGE =
   'We do not know yet whether the payment for your last change went through. Try to cancel again in a few minutes.';
@@ -83,6 +85,8 @@ async function isUnclear(
 ): Promise<boolean> {
   if (!row?.askedAt || row.workedOnUntil > new Date()) return false;
   const change = planChangeIn(row.request);
+  // Setting a pause charges nothing: it is clear in a few minutes.
+  if (change?.pause && change.pause.kind !== 'resume') return false;
   return !change || standOf(await readPlan(stripe, plan.id), change) !== 'approval';
 }
 
@@ -108,8 +112,28 @@ async function endBesidePayment(
     if (count === 0) return refuse(TRY_LATER_MESSAGE);
   }
   const now = await readPlan(stripe, plan.id);
-  const free = { plan: now, attemptId: `${id}-end`, keepHold: async () => {} };
+  const nothing = async () => {};
+  const free = { plan: now, attemptId: `${id}-end`, keepHold: nothing, noteAsked: nothing };
   return endAfterPlanned(stripe, ending, free);
+}
+
+/**
+ * Sets the plan to end together with a pause that was to begin then: one request, so that there is
+ * no moment in which the next bill would be taken. That pause does not count as used.
+ */
+function endWithPause(
+  db: Db,
+  stripe: PlanChangeStripe,
+  order: PlanOrder,
+  isDone: Ending['isDone']
+): Promise<PlanInStripe> {
+  const options = { metadata: NO_PAUSE_MARKS, cancelAtPeriodEnd: true } as const;
+  const work = (free: Free) =>
+    askAboutPause(stripe, free, {
+      send: (idempotencyKey) => stripe.endPause(free.plan.id, { ...options, idempotencyKey }),
+      isDone,
+    });
+  return underLock(db, stripe, order, { work, isDone, pause: removalOf(order.plan) });
 }
 
 /** Ends the plan, at the end of the paid period or at once. */
@@ -124,6 +148,9 @@ export async function endPlan(
   const ending = { ask, isDone };
   const plannedBefore = plan.plannedChange && targetOf(plan.plannedChange);
   const work = (free: Free) => endAfterPlanned(stripe, ending, free);
+  if (atPeriodEnd && pauseOf(plan)?.state === 'planned') {
+    return endWithPause(db, stripe, order, isDone);
+  }
   try {
     return await underLock(db, stripe, order, { work, isDone, plannedBefore });
   } catch (error) {

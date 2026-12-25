@@ -350,6 +350,7 @@ describe('a payment the bank has to approve', () => {
       changeId,
       isMine: true,
       startedBy: null,
+      resumes: false,
       planId: 'professional',
       billingCycle: 'monthly',
     });
@@ -1245,7 +1246,10 @@ describe('every amount', () => {
     });
     expect(await change(toPro)).toMatchObject({ status: 'changed' });
     expect(stripe.paid).toEqual(['pm_plan in_1 4000']);
-    expect(await api().getUpcomingInvoice({})).toEqual({ amountDue: 12_640, currency: 'GBP' });
+    expect(await api().getUpcomingInvoice({})).toMatchObject({
+      amountDue: 12_640,
+      currency: 'GBP',
+    });
   });
 
   it('is left out, and says so, when Stripe does not give it', async () => {

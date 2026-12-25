@@ -17,7 +17,35 @@ export interface CardsOfChange {
   typed?: boolean;
 }
 
+/**
+ * Ending a pause while it runs, by paying a full new month. `id` is the name the plan gets with that
+ * payment. The dates are in Unix seconds, and everything else is what the pause is put back with, and
+ * how its own bill is told from others.
+ */
+export interface ResumeWork {
+  kind: 'resume';
+  id: string;
+  /** The pause it ends. */
+  of: string;
+  from: number;
+  until: number;
+  amount: number;
+  currency: string;
+  /** When Stripe makes the next bill, should the payment not go through. */
+  renewsAt: number;
+  /** The newest bill before this one. */
+  billBefore: string;
+}
+
+/** Work on a pause of the plan. `id` is the row's own. */
+export type PauseWork =
+  | ResumeWork
+  | { kind: 'set'; id: string; from: number; until: number }
+  | { kind: 'remove'; id: string; of: string };
+
 export interface PlanChange extends Target {
+  /** Work on a pause of the plan. First, so that its rows can be found. */
+  pause?: PauseWork;
   subscriptionId: string;
   itemId: string;
   /** Unix seconds: the amount shown and the amount charged are both counted from this moment. */
@@ -43,7 +71,21 @@ export interface PlanChange extends Target {
 /** How the request of a plan change begins. */
 export const PLAN_CHANGE_MARK = '{"planChange":';
 
-export const requestOf = (planChange: PlanChange): string => JSON.stringify({ planChange });
+/** How it begins when it is about a pause. */
+export const PAUSE_MARK = '{"planChange":{"pause":{';
+
+export const requestOf = ({ pause, ...change }: PlanChange): string =>
+  JSON.stringify({ planChange: { ...(pause && { pause }), ...change } });
+
+/** Whether the plan at Stripe shows what the work on a pause was for. */
+export function isPauseDone(
+  { metadata }: { metadata?: Record<string, string> },
+  pause: PauseWork
+): boolean {
+  if (pause.kind === 'resume') return metadata?.resumeId === pause.id;
+  if (pause.kind === 'set') return metadata?.pauseId === pause.id;
+  return metadata?.pauseId !== pause.of;
+}
 
 /** The change an attempt was made for, or undefined when it is a checkout. */
 export function planChangeIn(request: string): PlanChange | undefined {

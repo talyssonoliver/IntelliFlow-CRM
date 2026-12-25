@@ -135,6 +135,12 @@ export function billingCycleOf(price: Record<string, unknown> | undefined) {
   return interval === 'year' ? ('annual' as const) : undefined;
 }
 
+function pauseCollectionOf(pause: unknown): StripeSubscription['pauseCollection'] {
+  if (typeof pause !== 'object' || pause === null) return undefined;
+  const { resumes_at: until } = pause as { resumes_at?: number | null };
+  return until ? { resumesAt: new Date(until * 1000) } : {};
+}
+
 interface SchedulePhase {
   start_date?: number;
   items?: { price?: string | { id?: string }; quantity?: number }[];
@@ -177,6 +183,10 @@ export function mapToSubscription(data: Record<string, unknown>): StripeSubscrip
     defaultPaymentMethodId:
       typeof data.default_payment_method === 'string' ? data.default_payment_method : undefined,
     billingCycle: billingCycleOf(price),
+    billingCycleAnchor: data.billing_cycle_anchor
+      ? new Date(Number(data.billing_cycle_anchor) * 1000)
+      : undefined,
+    pauseCollection: pauseCollectionOf(data.pause_collection),
     hasPendingUpdate: data.pending_update ? true : undefined,
     scheduleId: scheduleIdOf(data.schedule),
     plannedChange: plannedChangeOf(data.schedule),
@@ -266,6 +276,7 @@ export function mapToInvoice(data: Record<string, unknown>): StripeInvoice {
     customerId: (data.customer as string | null | undefined) ?? '',
     subscriptionId: data.subscription ? (data.subscription as string) : undefined,
     status: ((data.status as string | null | undefined) ?? 'draft') as StripeInvoice['status'],
+    billingReason: typeof data.billing_reason === 'string' ? data.billing_reason : undefined,
     amountDue: Number(data.amount_due ?? 0),
     amountPaid: Number(data.amount_paid ?? 0),
     amountRemaining: Number(data.amount_remaining ?? 0),

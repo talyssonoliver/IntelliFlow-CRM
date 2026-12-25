@@ -133,25 +133,56 @@ export async function cancelSubscription(
   }
 }
 
-export async function pauseSubscription(
+export interface PauseOptions {
+  /** Names on the subscription. An empty value takes one off. */
+  metadata?: Partial<Record<string, string>>;
+  idempotencyKey?: string;
+}
+
+async function changePause(
   config: StripeConfig,
   subscriptionId: string,
-  resumesAt: Date
+  body: URLSearchParams,
+  { metadata = {}, idempotencyKey }: PauseOptions
 ): Promise<Result<StripeSubscription, DomainError>> {
   try {
-    const body = new URLSearchParams();
-    body.append('pause_collection[behavior]', 'void');
-    body.append('pause_collection[resumes_at]', Math.floor(resumesAt.getTime() / 1000).toString());
-
-    const response = await makeRequest(config, 'POST', `/subscriptions/${subscriptionId}`, body);
+    for (const [name, value = ''] of Object.entries(metadata)) {
+      body.append(`metadata[${name}]`, value);
+    }
+    const path = `/subscriptions/${subscriptionId}`;
+    const response = await makeRequest(config, 'POST', path, body, idempotencyKey);
     if (response.isFailure) return Result.fail(response.error);
-
     return Result.ok(mapToSubscription(response.value));
   } catch (error) {
     return Result.fail(
       new StripeConnectionError(error instanceof Error ? error.message : 'Unknown error')
     );
   }
+}
+
+/** Every bill Stripe makes until then is void: no card is charged, and nothing is owed later. */
+export function pauseSubscription(
+  config: StripeConfig,
+  subscriptionId: string,
+  resumesAt: Date,
+  options: PauseOptions = {}
+): Promise<Result<StripeSubscription, DomainError>> {
+  const body = new URLSearchParams({
+    'pause_collection[behavior]': 'void',
+    'pause_collection[resumes_at]': Math.floor(resumesAt.getTime() / 1000).toString(),
+  });
+  return changePause(config, subscriptionId, body, options);
+}
+
+/** Bills are taken again. With `cancelAtPeriodEnd` the subscription ends before the next one. */
+export function endPause(
+  config: StripeConfig,
+  subscriptionId: string,
+  { cancelAtPeriodEnd, ...options }: PauseOptions & { cancelAtPeriodEnd?: true } = {}
+): Promise<Result<StripeSubscription, DomainError>> {
+  const body = new URLSearchParams({ pause_collection: '' });
+  if (cancelAtPeriodEnd) body.append('cancel_at_period_end', 'true');
+  return changePause(config, subscriptionId, body, options);
 }
 
 export async function getSubscription(

@@ -278,6 +278,10 @@ export const PLAN_MANAGERS_ONLY_MESSAGE =
 export const PLAN_CHANGE_CARD_REFUSED_MESSAGE =
   'The payment for this change did not go through, so your plan has not changed. Check the card in Billing, or use another one, and try again.';
 
+/** The charge for a new month did not go through, so the pause it was to end goes on. */
+export const RESUME_CARD_REFUSED_MESSAGE =
+  'The payment was refused. Your plan is still paused and nothing was charged.';
+
 /** The other card could not be used, and no payment was tried with it. */
 export const PLAN_CHANGE_CARD_UNUSABLE_MESSAGE =
   'This card cannot be used for your plan, so nothing was charged and your plan has not changed. Choose another card.';
@@ -376,9 +380,16 @@ export type PauseDuration = (typeof PAUSE_DURATIONS)[number];
 
 export const pauseSubscriptionInputSchema = z.object({
   durationMonths: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  /** The day of the first bill after the pause, as the page showed it. */
+  until: z.coerce.date(),
 });
 
 export type PauseSubscriptionInput = z.infer<typeof pauseSubscriptionInputSchema>;
+
+/** Ending a pause while it runs: the amount for the new month, as the page showed it. */
+export const resumePlanInputSchema = z.object({
+  expected: z.object({ amount: z.number().int().min(0), currency: z.string().length(3) }),
+});
 
 /**
  * Get upcoming invoice preview (proration)

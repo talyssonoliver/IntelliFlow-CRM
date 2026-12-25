@@ -27,7 +27,7 @@ import {
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
-import { planChangeIn, type PlanChange } from './plan-change-request';
+import { isPauseDone, planChangeIn, type PlanChange } from './plan-change-request';
 
 export type Db = Pick<PrismaClient, 'user' | 'stripeSubscription' | 'billingCheckoutAttempt'>;
 
@@ -693,6 +693,7 @@ async function madeBy(stripe: CheckoutStripe, held: Held): Promise<FoundSubscrip
   const wanted = planChangeIn(held.request);
   if (!wanted) return lookFor(stripe, held);
   const plan = valueOf(await stripe.getSubscription(wanted.subscriptionId));
+  if (plan && wanted.pause) return isPauseDone(plan, wanted.pause) ? plan : undefined;
   const changed = plan?.priceId === wanted.priceId && plan.quantity === wanted.quantity;
   return changed ? plan : undefined;
 }
@@ -744,10 +745,10 @@ export async function releaseHeldAttempt(
 export async function open(
   db: Db,
   buyer: { userId: string; tenantId: string; customerId: string },
-  formFor: FormFor
+  formFor: FormFor,
+  id: string = randomUUID()
 ): Promise<Held> {
   const { userId, tenantId, customerId } = buyer;
-  const id = randomUUID();
   const request = await formFor(id);
   const held: Held = {
     ...{ id, tenantId, customerId, request, until: from(HOLD_MS) },

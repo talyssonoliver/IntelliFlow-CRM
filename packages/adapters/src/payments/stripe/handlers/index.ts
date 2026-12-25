@@ -28,6 +28,8 @@ export {
   updateSubscription,
   cancelSubscription,
   pauseSubscription,
+  endPause,
+  type PauseOptions,
   getSubscription,
   listSubscriptions,
 } from './subscriptions';
@@ -52,6 +54,8 @@ export {
   previewPlanChange,
   previewNextPeriod,
   previewNextBill,
+  previewNewPeriod,
+  startNewPeriod,
   chargePlanChange,
   payInvoiceWithCard,
   schedulePlanChange,

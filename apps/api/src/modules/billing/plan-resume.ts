@@ -1,0 +1,140 @@
+/**
+ * Ending a pause while it runs (#1697): the customer pays a full month today, their billing day moves
+ * to today, and the plan is on again once that is paid.
+ *
+ * Stripe makes no bill for a paused plan, so the pause goes off first and the payment follows. Between
+ * the two nothing may be charged that nobody agreed to. So:
+ *
+ * - The row is written before anything is sent. One attempt keeps its id through every reload, second
+ *   tab, second administrator and restart; the id is the key at Stripe and the name the plan gets with
+ *   the payment. Its plan and bills are read before anything is sent again.
+ * - Without a payment the pause is put back, by the one who asked or by the next look.
+ * - It does not begin shortly before a bill that the pause skips: the payment may wait at the bank for
+ *   nearly a day, and by then the pause has to be on again.
+ */
+
+import { randomUUID } from 'node:crypto';
+import {
+  PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
+  PLAN_CHANGED_MEANWHILE_MESSAGE,
+  PLAN_CHANGE_AT_BANK_MESSAGE,
+  PRICE_CHANGED_MESSAGE,
+} from '@intelliflow/validators';
+import { BEFORE_RENEWAL_MS, dayOf } from './before-renewal';
+import { hold, mayHaveCharged, namesOf, refuse, valueOf, type Db } from './one-subscription';
+import { pauseOf, secondsOf } from './pause-dates';
+import { cannot } from './pause-refusals';
+import { turnPauseOff } from './pause-switch';
+import {
+  changeOf,
+  charge,
+  clearTheWay,
+  conclude,
+  endRefused,
+  lock,
+  planToChange,
+  readPlan,
+  refusal,
+  refusedMessageOf,
+  targetOf,
+  whenFree,
+  type ChangeOutcome,
+  type PlanChangeStripe,
+  type PlanInStripe,
+  type PlanOrder,
+} from './plan-change';
+import type { PlanChange, ResumeWork } from './plan-change-request';
+
+export const RESUME_ENDING_MESSAGE = 'Your plan is set to end. Keep it first, then resume it.';
+export const RESUME_CLOSING_MESSAGE =
+  "We are still closing this month's bill. Try again in about an hour.";
+
+export interface MonthShown {
+  amount: number;
+  currency: string;
+}
+
+/** Why the pause cannot be ended now, or null. */
+export function whyNoResume(plan: PlanInStripe, now = new Date()): string | null {
+  const pause = pauseOf(plan, now);
+  if (pause?.state !== 'running') return PLAN_CHANGED_MEANWHILE_MESSAGE;
+  // Nobody here knows when a pause that was made at Stripe by hand is to end.
+  if (!pause.until) return PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE;
+  if (plan.cancelAtPeriodEnd) return RESUME_ENDING_MESSAGE;
+  const { currentPeriodEnd: next } = plan;
+  if (next.getTime() - now.getTime() < BEFORE_RENEWAL_MS) {
+    return next >= pause.until
+      ? `Your plan starts again on ${dayOf(pause.until)} by itself.`
+      : `Your next month starts on ${dayOf(next)}. You can resume after that day.`;
+  }
+  if (plan.hasPendingUpdate) return PLAN_CHANGE_AT_BANK_MESSAGE;
+  return plan.latestInvoice?.status === 'void' ? null : RESUME_CLOSING_MESSAGE;
+}
+
+function refuseResume(plan: PlanInStripe): void {
+  const why = whyNoResume(plan);
+  if (why) cannot(why);
+}
+
+function workOf(
+  { metadata = {}, currentPeriodEnd, latestInvoice }: PlanInStripe,
+  id: string,
+  { amount, currency }: MonthShown
+): ResumeWork {
+  return {
+    ...{ kind: 'resume', id, of: metadata.pauseId, amount, currency },
+    ...{ from: Number(metadata.pauseFrom), until: Number(metadata.pauseUntil) },
+    renewsAt: secondsOf(currentPeriodEnd),
+    billBefore: latestInvoice?.id ?? '',
+  };
+}
+
+/** Pays the new month the customer confirmed, at that amount or not at all. */
+export async function resumePlan(
+  db: Db,
+  stripe: PlanChangeStripe,
+  order: PlanOrder,
+  expected: MonthShown
+): Promise<ChangeOutcome> {
+  if (!pauseOf(order.plan)) refuse(PLAN_CHANGED_MEANWHILE_MESSAGE);
+  const id = randomUUID();
+  const changeFrom = (plan: PlanInStripe): PlanChange & { pause: ResumeWork } => ({
+    ...changeOf(plan, targetOf(plan), secondsOf(new Date())),
+    pause: workOf(plan, id, expected),
+  });
+  const { earlier, started } = await whenFree(db, order, async () => {
+    const wanted = changeFrom(order.plan);
+    const ended = await clearTheWay(db, stripe, order, { wanted });
+    if (ended) return { earlier: ended };
+    // An attempt that was open until now has left a bill of its own.
+    const plan = await readPlan(stripe, order.plan.id);
+    refuseResume(plan);
+    const change = changeFrom(plan);
+    return { started: { plan, change, held: await lock(db, order, change, id) } };
+  });
+  if (earlier) return earlier;
+
+  const { plan, change, held } = started;
+  const keepHold = () => hold(db, held);
+  try {
+    const now = await planToChange(db, stripe, held, plan);
+    refuseResume(now);
+    if (now.latestInvoice?.id !== change.pause.billBefore) refuse(PLAN_CHANGED_MEANWHILE_MESSAGE);
+    await keepHold();
+    await turnPauseOff(stripe, plan.id, keepHold);
+    await keepHold();
+    const month = valueOf(await stripe.previewNewPeriod(plan.id));
+    const isShown = month.amountDue === expected.amount && month.currency === expected.currency;
+    if (!isShown) refuse(PRICE_CHANGED_MESSAGE);
+  } catch (error) {
+    // Stripe was not asked to charge anything yet.
+    const ended = await endRefused(db, stripe, held, change);
+    if (!ended.pauseLeft) throw error;
+    return refusal(ended, error instanceof Error ? error.message : '');
+  }
+  const ended = await mayHaveCharged(namesOf(held), async () => {
+    await charge(db, stripe, held, change);
+    return conclude(db, stripe, held, change);
+  });
+  return ended.status === 'refused' ? refusal(ended, refusedMessageOf(change)) : ended;
+}

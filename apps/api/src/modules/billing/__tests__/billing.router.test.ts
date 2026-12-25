@@ -221,7 +221,7 @@ describe('billingRouter', () => {
         metadata: _labels,
         ...shown
       } = mockSubscription;
-      expect(result).toEqual(shown);
+      expect(result).toEqual({ ...shown, pause: null });
     });
 
     it('returns null when no subscriptions exist', async () => {
@@ -1311,7 +1311,11 @@ describe('billingRouter', () => {
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
       );
 
-      expect(await caller.getUpcomingInvoice({})).toEqual({ amountDue: 7900, currency: 'GBP' });
+      expect(await caller.getUpcomingInvoice({})).toEqual({
+        amountDue: 7900,
+        currency: 'GBP',
+        at: mockSubscription.currentPeriodEnd,
+      });
     });
 
     it.each([

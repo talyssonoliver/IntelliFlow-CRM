@@ -113,6 +113,10 @@ export interface StripeSubscription {
   defaultPaymentMethodId?: string;
   /** How often the plan is billed; undefined for a period no plan of ours has. */
   billingCycle?: 'monthly' | 'annual';
+  /** The day its billing periods are counted from. */
+  billingCycleAnchor?: Date;
+  /** Its bills are skipped: until then, or until someone ends the pause. */
+  pauseCollection?: { resumesAt?: Date };
   /** A change waits for its payment: until it is paid, the plan is the old one. */
   hasPendingUpdate?: boolean;
   /** What changes the plan later, when something does. */
@@ -147,6 +151,8 @@ export interface StripeInvoice {
   customerId: string;
   subscriptionId?: string;
   status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void';
+  /** Why Stripe made it, such as `subscription_cycle` for a renewal. */
+  billingReason?: string;
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;

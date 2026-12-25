@@ -39,11 +39,12 @@ import {
   shownPriceSchema,
   cancelSubscriptionInputSchema,
   pauseSubscriptionInputSchema,
+  resumePlanInputSchema,
   getUpcomingInvoiceInputSchema,
   updateBillingInformationInputSchema,
   PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_ISSUE_SUBSCRIPTION_STATUSES,
-  PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
+  PAUSE_DURATIONS,
   PLAN_MANAGERS_ONLY_MESSAGE,
   promotionCodeSchema,
   CARD_NOT_CHARGED_MESSAGE,
@@ -76,6 +77,7 @@ import {
   followPlanChange,
   keepPlan,
   putBack,
+  readPlan,
   waitingChange,
   type ChangeOutcome,
   type PlanChangeStripe,
@@ -84,6 +86,11 @@ import {
 import { endedForPerson } from './plan-change-people';
 import type { Target } from './plan-change-request';
 import { endPlan, keepGoing } from './plan-ending';
+import { pauseChoices, pausePlan, removePause, whyNoPause } from './plan-pause';
+import { addMonths, pauseOf } from './pause-dates';
+import { refusePaused, whyNeverPaused } from './pause-refusals';
+import { resumePlan, whyNoResume } from './plan-resume';
+import { isWorkspacePaused, type WorkspacePause } from './workspace-paused';
 import { refuseCardInUse, refuseTypedCard, withoutTypedCards } from './plan-change-cards';
 import {
   kindFor,
@@ -263,6 +270,8 @@ export interface StripeInvoice {
   customerId: string;
   subscriptionId?: string;
   status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void';
+  /** Why it was made. A renewal that is void was skipped by a pause. */
+  billingReason?: string;
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;
@@ -348,6 +357,10 @@ interface IStripeAdapter
       | 'schedulePlanChange'
       | 'releaseSchedule'
       | 'getPaymentMethod'
+      | 'pauseSubscription'
+      | 'endPause'
+      | 'previewNewPeriod'
+      | 'startNewPeriod'
     >,
     OfferStripe {
   createCustomer(
@@ -392,10 +405,6 @@ interface IStripeAdapter
   cancelSubscription(
     subscriptionId: string,
     atPeriodEnd?: boolean
-  ): Promise<StripeResult<StripeSubscription>>;
-  pauseSubscription(
-    subscriptionId: string,
-    resumesAt: Date
   ): Promise<StripeResult<StripeSubscription>>;
   /** #1220: the active promotion code with this exact code, or null. */
   findActivePromotionCode(
@@ -512,12 +521,8 @@ async function switchPlanOn(
 function changeableSubscription(subscriptions: StripeSubscription[]): StripeSubscription {
   const live = subscriptions.find(isLive);
   if (live) return live;
-  if (subscriptions.some((sub) => sub.status === 'paused')) {
-    throw new TRPCError({
-      code: 'PRECONDITION_FAILED',
-      message: PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
-    });
-  }
+  // Stripe's own status, of a trial that ended without a card.
+  for (const plan of subscriptions) refusePaused(plan);
   const needsPayment = subscriptions.some((sub) =>
     (PAYMENT_ISSUE_SUBSCRIPTION_STATUSES as readonly string[]).includes(sub.status)
   );
@@ -867,6 +872,8 @@ function shownPlan(plan: StripeSubscription) {
       planId: planIdOf(plannedChange.priceId),
       billingCycle: billingCycleForPriceId(plannedChange.priceId),
     },
+    /** Every page goes by this one: Stripe's status stays `active` during a pause. */
+    pause: pauseOf(plan),
   };
 }
 
@@ -950,6 +957,25 @@ function plansNeedCard(
   return plans.some((plan) => plan.defaultPaymentMethodId === cardId);
 }
 
+/**
+ * Whether a workspace is paused now. This is the function to ask before something is closed to a
+ * paused workspace. It throws when Stripe cannot be read.
+ */
+export async function workspacePauseNow(
+  db: import('@intelliflow/db').PrismaClient,
+  tenantId: string
+): Promise<WorkspacePause> {
+  return isWorkspacePaused(db, await getStripeAdapter(), tenantId);
+}
+
+/** What the plan's next bill comes to, or null when there is none. */
+async function nextBill(stripe: IStripeAdapter, plan: { id: string; scheduleId?: string }) {
+  const bill = await stripe.previewNextBill(plan);
+  if (!bill.isFailure) return bill.value;
+  console.error('[Billing] The next bill could not be read', { error: bill.error.message });
+  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: PRICE_UNREADABLE_MESSAGE });
+}
+
 /** The plan in use, to cancel or pause it. */
 function livePlan(plans: StripeSubscription[]): StripeSubscription {
   const live = plans.find(isLive);
@@ -983,7 +1009,9 @@ export const billingRouter = createTRPCRouter({
         ctx.prisma,
         tenantId,
         payers,
-        (customerId) => callStripeAPI(() => stripe.listSubscriptions(customerId)),
+        // With the last bill: it says whether the first one after a pause is taken yet.
+        (customerId) =>
+          callStripeAPI(() => stripe.listSubscriptions(customerId, { withPayment: true })),
         (error) => mapErrorToTRPCError(error)
       );
       const plan = planToShow(plans, ctx.user.stripeCustomerId);
@@ -1321,6 +1349,7 @@ export const billingRouter = createTRPCRouter({
       const { user } = ctx;
       const stripe = await getStripeAdapter();
       const plan = changeableSubscription(await workspacePlans(ctx, stripe, user));
+      refusePaused(plan);
       const offer = await offerFor(stripe, plan, targetOfChange(plan, input), nowInSeconds());
       if (offer.kind === 'now') refuseBeforePlanned(plan);
       const backup =
@@ -1418,6 +1447,8 @@ export const billingRouter = createTRPCRouter({
       changeId: waiting.changeId,
       isMine: waiting.startedBy === null,
       startedBy: waiting.startedBy,
+      /** It pays the month that ends a pause, and not another plan. */
+      resumes: waiting.resumes,
       planId: planIdOf(waiting.priceId),
       billingCycle: billingCycleForPriceId(waiting.priceId),
     };
@@ -1478,54 +1509,89 @@ export const billingRouter = createTRPCRouter({
       return shownPlan(canceled);
     }),
 
-  /**
-   * Pause subscription for a specified duration
-   *
-   * Uses Stripe's pause_collection to temporarily suspend billing.
-   * CRM data and AI training progress are preserved during pause.
-   */
+  /** How the plan can be paused, with the days and the amount, or why it cannot be now. */
+  previewPause: planManagerProcedure.query(async ({ ctx }) => {
+    const stripe = await getStripeAdapter();
+    const { id } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+    // With its last bill, which the list does not have.
+    const plan = await readPlan(stripe, id);
+    const reason = await whyNoPause(ctx.prismaWithTenant, ctx.user.tenantId, plan);
+    if (reason) {
+      const nothing = { choices: [], amountDue: null, currency: null };
+      return { isOffered: !whyNeverPaused(plan), reason, ...nothing };
+    }
+    const bill = await nextBill(stripe, plan);
+    return {
+      isOffered: true,
+      reason: null,
+      choices: pauseChoices(plan, PAUSE_DURATIONS),
+      amountDue: bill?.amountDue ?? null,
+      currency: bill?.currency ?? null,
+    };
+  }),
+
+  /** Skips the next one, two or three monthly bills. The paid period is used to its end first. */
   pauseSubscription: planManagerProcedure
     .input(pauseSubscriptionInputSchema)
     .mutation(async ({ ctx, input }) => {
-      const user = ctx.user;
+      const { userId, tenantId } = ctx.user;
       const stripe = await getStripeAdapter();
-      const activeSubscription = livePlan(await workspacePlans(ctx, stripe, user));
+      const { id, customerId } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+      const { durationMonths: months, until } = input;
+      const order = { userId, tenantId, plan: await readPlan(stripe, id) };
+      const paused = await pausePlan(ctx.prismaWithTenant, stripe, order, {
+        months,
+        until,
+      }).finally(() => invalidateBillingCache(customerId));
 
-      // Calculate resume date
-      const resumesAt = new Date();
-      resumesAt.setMonth(resumesAt.getMonth() + input.durationMonths);
-
-      const result = await stripe.pauseSubscription(activeSubscription.id, resumesAt);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
-      }
-
-      // Emit domain event
-      const pauseEvent = new SubscriptionPausedEvent(
-        activeSubscription.id,
-        activeSubscription.customerId,
-        input.durationMonths,
-        resumesAt,
-        user.tenantId
-      );
+      const event = new SubscriptionPausedEvent(id, customerId, months, until, tenantId);
       const eventBus = ctx.container?.adapters?.eventBus;
-      if (eventBus) await eventBus.publish(pauseEvent);
-
-      invalidateBillingCache(activeSubscription.customerId);
-      return {
-        ...shownPlan(result.value),
-        pauseDurationMonths: input.durationMonths,
-        resumesAt,
-      };
+      if (eventBus) await eventBus.publish(event);
+      return shownPlan(paused as StripeSubscription);
     }),
 
+  /** What it costs to end the pause today, and what changes, or why it cannot be ended now. */
+  previewResume: planManagerProcedure.query(async ({ ctx }) => {
+    const stripe = await getStripeAdapter();
+    const { id } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+    const plan = await readPlan(stripe, id);
+    const reason = whyNoResume(plan);
+    if (reason) return { reason, month: null };
+    // Stripe does not work a new month out while the plan is paused. The next bill is a full month
+    // with the same discounts, and the payment is refused when it would come to anything else.
+    const bill = await nextBill(stripe, plan);
+    if (!bill) return { reason: PRICE_UNREADABLE_MESSAGE, month: null };
+    const { amountDue: amount, currency } = bill;
+    return { reason: null, month: { amount, currency, nextBillAt: addMonths(new Date(), 1) } };
+  }),
+
+  /** Ends the pause while it runs: a full month is paid today, and the plan is on once it is. */
+  resumePlan: planManagerProcedure.input(resumePlanInputSchema).mutation(async ({ ctx, input }) => {
+    const { userId, tenantId } = ctx.user;
+    const stripe = await getStripeAdapter();
+    const { id, customerId } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+    const order = { userId, tenantId, plan: await readPlan(stripe, id) };
+    const outcome = await resumePlan(ctx.prismaWithTenant, stripe, order, input.expected).finally(
+      () => invalidateBillingCache(customerId)
+    );
+    return changeAnswer(ctx, tenantId, outcome);
+  }),
+
+  /** Takes a pause off before it begins: nothing is charged, and the next bill comes as usual. */
+  removePause: planManagerProcedure.mutation(async ({ ctx }) => {
+    const { userId, tenantId } = ctx.user;
+    const stripe = await getStripeAdapter();
+    const plan = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+    const order = { userId, tenantId, plan };
+    const kept = await removePause(ctx.prismaWithTenant, stripe, order).finally(() =>
+      invalidateBillingCache(plan.customerId)
+    );
+    return shownPlan(kept as StripeSubscription);
+  }),
   /**
    * What the workspace's next bill comes to, whoever pays it: Stripe's own preview, with the seats,
-   * the discounts and what is planned for that day. Null when there is no next bill.
+   * the discounts and what is planned for that day, and its day: after a pause, not one it skips.
+   * Null when there is no next bill, or when nobody can say its day.
    */
   getUpcomingInvoice: tenantProcedure
     .input(getUpcomingInvoiceInputSchema)
@@ -1534,12 +1600,11 @@ export const billingRouter = createTRPCRouter({
       const stripe = await getStripeAdapter();
       const plan = (await workspacePlans(ctx, stripe, ctx.user)).find(isLive);
       if (!plan || plan.cancelAtPeriodEnd) return null;
-      const bill = await stripe.previewNextBill(plan);
-      if (bill.isFailure) {
-        console.error('[Billing] The next bill could not be read', { error: bill.error.message });
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: PRICE_UNREADABLE_MESSAGE });
-      }
-      return bill.value && { amountDue: bill.value.amountDue, currency: bill.value.currency };
+      const pause = pauseOf(plan);
+      const at = pause && pause.state !== 'ended' ? pause.until : plan.currentPeriodEnd;
+      if (!at) return null;
+      const bill = await nextBill(stripe, plan);
+      return bill && { amountDue: bill.amountDue, currency: bill.currency, at };
     }),
 
   /**
@@ -2004,7 +2069,7 @@ export const billingRouter = createTRPCRouter({
         async (change, wasMade, keepHold) => {
           const { attemptId } = input;
           const left = await putBack(stripe, change, { attemptId, keepHold, wasMade });
-          return !left.cardStays && !left.typedStays;
+          return !left.cardStays && !left.typedStays && !left.pauseLeft;
         }
       );
       invalidateBillingCache(stripeCustomerId);
