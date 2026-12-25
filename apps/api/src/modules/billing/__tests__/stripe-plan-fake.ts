@@ -53,6 +53,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     plan: { ...plan },
     status: 'active',
     cancelAtPeriodEnd: false,
+    /** Off: Stripe sends the plan without an item we can read. */
+    hasItem: true,
     pending: null as Target | null,
     /** Unix seconds: from then on the change that waits is given up and its invoice is void. */
     pendingUntil: Infinity,
@@ -147,7 +149,13 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     default_payment_method: state.planCard,
     metadata: state.metadata,
     items: {
-      data: [{ id: 'si_1', quantity: state.plan.quantity, price: price(state.plan.price) }],
+      data: [
+        {
+          id: state.hasItem ? 'si_1' : undefined,
+          quantity: state.plan.quantity,
+          price: price(state.plan.price),
+        },
+      ],
     },
     pending_update: state.pending && { expires_at: state.pendingUntil },
     latest_invoice: {

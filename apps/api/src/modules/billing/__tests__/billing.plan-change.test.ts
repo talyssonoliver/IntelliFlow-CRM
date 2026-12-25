@@ -195,7 +195,12 @@ describe('updateSubscription — plan change (#1239)', () => {
   });
 
   it('can still cancel at period end without an item id', async () => {
-    stripe.listSubscriptions.mockResolvedValue(ok([sub('active', null)]));
+    const plan = { ...sub('active', null), cancelAtPeriodEnd: false };
+    stripe.listSubscriptions.mockResolvedValue(ok([plan]));
+    stripe.updateSubscription.mockImplementation(async () => {
+      plan.cancelAtPeriodEnd = true;
+      return ok(plan);
+    });
 
     await caller().updateSubscription({ cancelAtPeriodEnd: true });
 

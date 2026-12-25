@@ -69,7 +69,6 @@ import {
   type CheckoutStripe,
 } from './one-subscription';
 import {
-  cancelChangingPlan,
   changePlanLater,
   changePlanNow,
   endChangeOfGonePlan,
@@ -83,6 +82,7 @@ import {
   type PlanInStripe,
 } from './plan-change';
 import type { Target } from './plan-change-request';
+import { endPlan, keepGoing } from './plan-ending';
 import { refuseCardInUse, refuseTypedCard, withoutTypedCards } from './plan-change-cards';
 import {
   kindFor,
@@ -1361,13 +1361,18 @@ export const billingRouter = createTRPCRouter({
 
       if (!input.planId && !input.priceId && !input.quantity) {
         const { cancelAtPeriodEnd } = input;
-        const result = await stripe.updateSubscription(plan.id, { cancelAtPeriodEnd });
+        const { userId, tenantId } = user;
+        const order = { userId, tenantId, plan };
+        const ask = ({ id }: PlanInStripe) => stripe.updateSubscription(id, { cancelAtPeriodEnd });
+        const work = cancelAtPeriodEnd
+          ? endPlan(prismaWithTenant, stripe, order, { ask, atPeriodEnd: true })
+          : keepGoing(prismaWithTenant, stripe, order, ask);
         // Also after a failure: without a clear answer the change may have gone through.
-        invalidateBillingCache(plan.customerId);
-        if (result.isFailure) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: result.error.message });
-        }
-        return { status: 'changed' as const, subscription: shownPlan(result.value) };
+        const changed = await work.finally(() => invalidateBillingCache(plan.customerId));
+        return {
+          status: 'changed' as const,
+          subscription: shownPlan(changed as StripeSubscription),
+        };
       }
 
       const target = targetOfChange(plan, input);
@@ -1444,20 +1449,16 @@ export const billingRouter = createTRPCRouter({
       const stripe = await getStripeAdapter();
       const activeSubscription = livePlan(await workspacePlans(ctx, stripe, user));
 
-      const cancel = async ({ id }: { id: string }) => {
-        const result = await stripe.cancelSubscription(id, input.atPeriodEnd);
-        if (result.isFailure) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: result.error.message });
-        }
-        return result.value;
-      };
+      const { atPeriodEnd } = input;
       const { userId, tenantId } = user;
       const order = { userId, tenantId, plan: activeSubscription };
-      // Stripe does not end a plan at the period's end while another change is planned for it.
-      const isChanging = activeSubscription.scheduleId || activeSubscription.hasPendingUpdate;
-      const canceled = isChanging
-        ? await cancelChangingPlan(ctx.prismaWithTenant, stripe, order, cancel)
-        : await cancel(activeSubscription);
+      const ask = ({ id }: PlanInStripe) => stripe.cancelSubscription(id, atPeriodEnd);
+      const canceled = (await endPlan(ctx.prismaWithTenant, stripe, order, {
+        ask,
+        atPeriodEnd,
+      }).finally(() =>
+        invalidateBillingCache(activeSubscription.customerId)
+      )) as StripeSubscription;
 
       // Emit domain event
       const cancelEvent = new SubscriptionCanceledEvent(

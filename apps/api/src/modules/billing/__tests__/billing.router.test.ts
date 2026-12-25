@@ -396,21 +396,17 @@ describe('billingRouter', () => {
     });
 
     it('cancels subscription at period end', async () => {
-      const canceledSubscription = {
-        ...mockSubscription,
-        cancelAtPeriodEnd: true,
-      };
+      const plan = { ...mockSubscription };
 
       mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
         isSuccess: true,
         isFailure: false,
-        value: [mockSubscription],
+        value: [plan],
       });
 
-      mockStripeAdapterMethods.cancelSubscription.mockResolvedValue({
-        isSuccess: true,
-        isFailure: false,
-        value: canceledSubscription,
+      mockStripeAdapterMethods.cancelSubscription.mockImplementation(async () => {
+        plan.cancelAtPeriodEnd = true;
+        return { isSuccess: true, isFailure: false, value: plan };
       });
 
       const mockContext = {

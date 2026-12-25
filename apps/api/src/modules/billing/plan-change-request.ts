@@ -34,6 +34,8 @@ export interface PlanChange extends Target {
   refusedBefore?: boolean;
   /** Stripe has nothing open for it any more. Only the cards are still to be put back. */
   over?: boolean;
+  /** The customer ended the plan while nobody knew yet whether this change was paid. */
+  endedMeanwhile?: boolean;
 }
 
 /** How the request of a plan change begins. */

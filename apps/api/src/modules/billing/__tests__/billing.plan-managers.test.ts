@@ -26,6 +26,7 @@ interface Plan {
   itemId: string;
   quantity: number;
   currentPeriodEnd: Date;
+  cancelAtPeriodEnd?: boolean;
   metadata: Record<string, string>;
 }
 
@@ -148,7 +149,11 @@ beforeEach(() => {
   );
   const changed = async (id: string) => ok(inStripe.find((one) => one.id === id));
   stripe.updateSubscription.mockImplementation(changed);
-  stripe.cancelSubscription.mockImplementation(changed);
+  stripe.cancelSubscription.mockImplementation(async (id: string) => {
+    const ending = inStripe.find((one) => one.id === id);
+    if (ending) ending.cancelAtPeriodEnd = true;
+    return ok(ending);
+  });
   stripe.pauseSubscription.mockImplementation(changed);
   stripe.attachPaymentMethod.mockResolvedValue(ok({}));
   stripe.updateCustomer.mockResolvedValue(ok({}));

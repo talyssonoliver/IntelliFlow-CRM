@@ -1,0 +1,146 @@
+/**
+ * Setting a plan to end, and taking that back (#1697). Nothing is charged, but it takes the same lock
+ * as a plan change, so that the two never cross. Stripe is read afterwards: that says whether it is
+ * done.
+ */
+
+import { TRPCError } from '@trpc/server';
+import {
+  IN_FLIGHT_MS,
+  failureOf,
+  isWithin,
+  refuse,
+  type Answer,
+  type Db,
+  type OpenAttempt,
+} from './one-subscription';
+import {
+  openRow,
+  readPlan,
+  refusal,
+  removePlanned,
+  restorePlanned,
+  standOf,
+  targetOf,
+  underLock,
+  type Free,
+  type PlanChangeStripe,
+  type PlanInStripe,
+  type PlanOrder,
+} from './plan-change';
+import { hasEnded } from './plan-change-cards';
+import { planChangeIn, requestOf } from './plan-change-request';
+
+const TRY_LATER_MESSAGE =
+  'We do not know yet whether the payment for your last change went through. Try to cancel again in a few minutes.';
+
+/** The one request to Stripe, and how its result looks there. */
+interface Ending {
+  ask: (plan: PlanInStripe) => Promise<Answer<unknown>>;
+  isDone: (plan: PlanInStripe) => boolean;
+}
+
+/** Asks, and believes what Stripe shows afterwards: an answer can be lost on its way. */
+async function askAndRead(
+  stripe: PlanChangeStripe,
+  plan: PlanInStripe,
+  { ask, isDone }: Ending
+): Promise<PlanInStripe> {
+  const answer = await ask(plan);
+  const after = await readPlan(stripe, plan.id);
+  if (isDone(after)) return after;
+  throw new TRPCError({ code: 'BAD_REQUEST', message: failureOf(answer).message });
+}
+
+/**
+ * Stripe does not end a plan at the period's end while another change is planned for it, so that goes
+ * first. Should the ending fail, it is put back.
+ */
+async function endAfterPlanned(
+  stripe: PlanChangeStripe,
+  ending: Ending,
+  { plan, ...held }: Free
+): Promise<PlanInStripe> {
+  const planned = plan.plannedChange && targetOf(plan.plannedChange);
+  try {
+    const free = await removePlanned(stripe, plan);
+    await held.keepHold();
+    return await askAndRead(stripe, free, ending);
+  } catch (error) {
+    const { id: subscriptionId, itemId = '' } = plan;
+    const before = { subscriptionId, itemId, ...targetOf(plan), prorationDate: 0, planned };
+    if (await restorePlanned(stripe, before, held)) throw error;
+    const message = error instanceof Error ? error.message : '';
+    return refusal({ status: 'refused', plannedLost: true }, message);
+  }
+}
+
+/** A payment whose end nobody knows, and not one that waits for a bank: the customer can end that. */
+async function isUnclear(
+  stripe: PlanChangeStripe,
+  row: OpenAttempt | null,
+  plan: PlanInStripe
+): Promise<boolean> {
+  if (!row?.askedAt || row.workedOnUntil > new Date()) return false;
+  const change = planChangeIn(row.request);
+  return !change || standOf(await readPlan(stripe, plan.id), change) !== 'approval';
+}
+
+/**
+ * A payment without a known end holds the workspace for up to a day, and the next bill may come
+ * first. So the plan is set to end all the same once no request can be on its way any more. The row
+ * stays open: nothing else is charged, and should the payment show up, we are told.
+ */
+async function endBesidePayment(
+  db: Db,
+  stripe: PlanChangeStripe,
+  ending: Ending,
+  { row, plan }: { row: OpenAttempt; plan: PlanInStripe }
+): Promise<PlanInStripe> {
+  if (isWithin(IN_FLIGHT_MS, row.askedAt)) return refuse(TRY_LATER_MESSAGE);
+  const { id, tenantId, workedOnUntil } = row;
+  const change = planChangeIn(row.request);
+  if (change) {
+    const { count } = await db.billingCheckoutAttempt.updateMany({
+      where: { id, tenantId, state: 'ASKING', workedOnUntil },
+      data: { request: requestOf({ ...change, endedMeanwhile: true }) },
+    });
+    if (count === 0) return refuse(TRY_LATER_MESSAGE);
+  }
+  const now = await readPlan(stripe, plan.id);
+  const free = { plan: now, attemptId: `${id}-end`, keepHold: async () => {} };
+  return endAfterPlanned(stripe, ending, free);
+}
+
+/** Ends the plan, at the end of the paid period or at once. */
+export async function endPlan(
+  db: Db,
+  stripe: PlanChangeStripe,
+  order: PlanOrder,
+  { ask, atPeriodEnd }: { ask: Ending['ask']; atPeriodEnd: boolean }
+): Promise<PlanInStripe> {
+  const { plan, tenantId } = order;
+  const isDone = (now: PlanInStripe) => hasEnded(now) || (atPeriodEnd && now.cancelAtPeriodEnd);
+  const ending = { ask, isDone };
+  const plannedBefore = plan.plannedChange && targetOf(plan.plannedChange);
+  const work = (free: Free) => endAfterPlanned(stripe, ending, free);
+  try {
+    return await underLock(db, stripe, order, { work, isDone, plannedBefore });
+  } catch (error) {
+    const row = await openRow(db, tenantId);
+    if (!row || !(await isUnclear(stripe, row, plan))) throw error;
+    return endBesidePayment(db, stripe, ending, { row, plan });
+  }
+}
+
+/** The customer keeps a plan that was set to end. */
+export function keepGoing(
+  db: Db,
+  stripe: PlanChangeStripe,
+  order: PlanOrder,
+  ask: Ending['ask']
+): Promise<PlanInStripe> {
+  const isDone = ({ cancelAtPeriodEnd }: PlanInStripe) => !cancelAtPeriodEnd;
+  const work = ({ plan }: Free) => askAndRead(stripe, plan, { ask, isDone });
+  return underLock(db, stripe, order, { work, isDone });
+}
