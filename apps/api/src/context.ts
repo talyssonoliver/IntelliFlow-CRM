@@ -589,10 +589,9 @@ async function provisionNewUserWith(
 
     await syncSupabaseUserRole(newUser.id, meta, newUser.role);
 
+    // Ids and role only: the person's email and name stay out of the logs.
     console.log('[Auth] Auto-provisioned new user:', {
       id: newUser.id,
-      email: newUser.email,
-      name: newUser.name,
       role: newUser.role,
       tenantId: newUser.tenantId,
     });

@@ -85,6 +85,19 @@ describe('notifyOperatorOfNewWorkspace', () => {
     expect(JSON.stringify(info.mock.calls)).not.toContain('brightclean');
   });
 
+  it('says the setting is missing once per process, not once per workspace', async () => {
+    vi.resetModules();
+    const fresh = await import('../new-workspace-notice.js');
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const deps = { env: {}, sender: { sendEmail: vi.fn() } };
+    for (const tenantId of ['tenant-1', 'tenant-2', 'tenant-3']) {
+      await expect(fresh.notifyOperatorOfNewWorkspace(facts({ tenantId }), deps)).resolves.toBe(
+        'not-configured'
+      );
+    }
+    expect(info).toHaveBeenCalledTimes(1);
+  });
+
   it('never throws: a refused or throwing send becomes a log line without addresses', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const refused = vi

@@ -78,6 +78,23 @@ describe('ensureAppUserSession tells the operator about a new workspace', () => 
     );
   });
 
+  it('logs the new account by id and role, without its email or name', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await ensureAppUserSession(prismaFor(null) as never, SUPABASE_USER);
+    const line = log.mock.calls.find(([text]) =>
+      String(text).includes('[Auth] Auto-provisioned new user')
+    );
+    expect(line).toBeDefined();
+    expect(line![1]).toEqual(
+      expect.objectContaining({ id: SUPABASE_USER.id, tenantId: 'tenant-new' })
+    );
+    const logged = JSON.stringify(line);
+    expect(logged).not.toContain(SUPABASE_USER.email);
+    expect(logged).not.toContain('brightclean');
+    expect(logged).not.toContain('Sofia');
+    log.mockRestore();
+  });
+
   it('tells nobody when the account already exists', async () => {
     const prisma = prismaFor({
       id: SUPABASE_USER.id,

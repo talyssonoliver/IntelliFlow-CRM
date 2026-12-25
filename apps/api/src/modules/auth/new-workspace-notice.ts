@@ -4,7 +4,8 @@
  * One email per new account to the address in NEW_WORKSPACE_NOTIFY_EMAIL. It holds the
  * workspace id, when it was created (UTC), the sign-in method, whether the email is verified
  * and the email's domain: enough to notice and look the account up, no name, no full
- * address, no password or token. Without the setting nothing is sent and one line says so.
+ * address, no password or token. Without the setting nothing is sent, and one line says so the
+ * first time in the process.
  * It never throws: the caller starts it after the user row exists and does not wait for it.
  */
 import { escapeHtml } from '../../security/html-escape';
@@ -32,6 +33,9 @@ interface NoticeSender {
 }
 
 export type NewWorkspaceNoticeOutcome = 'sent' | 'not-configured' | 'no-sender' | 'failed';
+
+/** The missing setting is said once per process, not once per new workspace. */
+let notConfiguredLogged = false;
 
 function emailDomain(email: string | undefined): string {
   const at = email?.lastIndexOf('@') ?? -1;
@@ -71,9 +75,12 @@ export async function notifyOperatorOfNewWorkspace(
 ): Promise<NewWorkspaceNoticeOutcome> {
   const to = deps.env[NEW_WORKSPACE_NOTIFY_ENV]?.trim();
   if (!to) {
-    console.info(
-      `[new-workspace] ${NEW_WORKSPACE_NOTIFY_ENV} is not set, so no operator email was sent`
-    );
+    if (!notConfiguredLogged) {
+      notConfiguredLogged = true;
+      console.info(
+        `[new-workspace] ${NEW_WORKSPACE_NOTIFY_ENV} is not set, so no operator email is sent`
+      );
+    }
     return 'not-configured';
   }
   if (!deps.sender) {
