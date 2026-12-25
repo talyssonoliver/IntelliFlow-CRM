@@ -42,7 +42,6 @@ import {
   BOOKING_CONSENT_VERSION,
   BOOKING_HORIZON_DAYS,
   CAP_COUNTED_STATUSES,
-  PhoneNumber,
   listOpenSlots,
   localDayBoundsUtc,
   splitBookerName,
@@ -83,6 +82,7 @@ import {
 import { sendBookingEmails } from './booking-email';
 import { recurringBusyIntervals, type RecurringBusyRow } from './recurring-busy';
 import { requiredProdEnv } from '@intelliflow/validators/required-url';
+import { noteUnreadPhone, readEnquiryPhone } from '../inbound/enquiry-phone';
 import { enqueueLeadAi } from '../lead/lead-scoring-enqueue';
 import { restrictionReader } from '../privacy/restriction-reader';
 import { onAppointmentCreated } from '../legal/appointment-side-effects';
@@ -421,17 +421,13 @@ async function createBookingLead(
       return outcomeFor(match);
     }
     const { firstName, lastName } = splitBookerName(booker.name);
-    const phone =
-      booker.answers.phone && PhoneNumber.create(booker.answers.phone).isSuccess
-        ? booker.answers.phone
-        : undefined;
     const result = await leadService.createLeadInTransaction(
       {
         email: booker.email,
         firstName,
         lastName,
         company: booker.answers.company,
-        phone,
+        phone: readEnquiryPhone(booker.answers.phone).phone,
         source: leadSource as 'WEBSITE' | 'BOOKING',
         ownerId: hostUserId,
         tenantId,
@@ -439,12 +435,44 @@ async function createBookingLead(
       tx as unknown as RepositoryTransaction
     );
     if (result.isFailure) throw new Error('lead rejected by the domain');
-    await linkAppointmentLead(tx, tenantId, appointmentId, result.value.id.value);
+    const leadId = result.value.id.value;
+    await linkAppointmentLead(tx, tenantId, appointmentId, leadId);
     return {
       ...outcomeFor({ kind: 'new' }),
-      leadId: result.value.id.value,
+      leadId,
       created: result.value,
     };
+  });
+}
+
+/**
+ * The notes on a new lead. Only after its transaction has committed: a statement that fails inside
+ * one makes Postgres undo all of it, so a note would take the lead and its link along.
+ */
+async function writeLeadNotes(
+  prisma: Pick<Context['prisma'], 'leadActivity'>,
+  eventType: Bookable['eventType'],
+  lead: CreatedLead,
+  booking: { id: string; phone?: string }
+): Promise<void> {
+  const { tenantId } = eventType;
+  const leadId = lead.id.value;
+  await noteUnreadPhone(
+    prisma,
+    { leadId, tenantId, sourceId: booking.id },
+    readEnquiryPhone(booking.phone).unread
+  );
+  await prisma.leadActivity.create({
+    data: {
+      type: 'NOTE',
+      title: 'Lead created from a booking',
+      description: `Booked ${eventType.name} on the public booking page`,
+      metadata: { source: lead.source, eventTypeId: eventType.id },
+      timestamp: new Date(),
+      userName: 'Public booking',
+      leadId,
+      tenantId,
+    },
   });
 }
 
@@ -577,17 +605,9 @@ async function afterBooking(
       )
     ).catch(logDetachedFailure);
     await step('lead-activity', () =>
-      ctx.prisma.leadActivity.create({
-        data: {
-          type: 'NOTE',
-          title: 'Lead created from a booking',
-          description: `Booked ${eventType.name} on the public booking page`,
-          metadata: { source: created.source, eventTypeId: eventType.id },
-          timestamp: new Date(),
-          userName: 'Public booking',
-          leadId: created.id.value,
-          tenantId: eventType.tenantId,
-        },
+      writeLeadNotes(ctx.prisma, eventType, created, {
+        id: appointment.id,
+        phone: booker.answers.phone,
       })
     );
   }

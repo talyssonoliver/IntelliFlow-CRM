@@ -5,11 +5,13 @@ import {
   REPLY_TASK_FAILED,
   inboxEventId,
   isWaitingWithoutClock,
+  phoneNoteId,
   receivedAtOf,
   recordEnquiry,
   stampLead,
   startReplyTimer,
 } from '../enquiry-intake';
+import { noteUnreadPhone } from '../enquiry-phone';
 
 type Row = Record<string, unknown> & { id: string };
 
@@ -399,5 +401,35 @@ describe('isWaitingWithoutClock', () => {
         grace
       )
     ).toBe(true);
+  });
+});
+
+describe('the note about an unread phone', () => {
+  it('keeps one note per lead: a second lead with the same source id gets its own', async () => {
+    const notes = new Map<string, Row>();
+    const store = {
+      leadActivity: {
+        createMany: vi.fn(
+          async ({ data, skipDuplicates }: { data: Row; skipDuplicates: boolean }) => {
+            if (skipDuplicates && notes.has(data.id)) return { count: 0 };
+            notes.set(data.id, data);
+            return { count: 1 };
+          }
+        ),
+      },
+    } as never;
+    // A portal submission and a booking that happen to share a source id.
+    const shared = { tenantId: 't1', sourceId: 'sub-1' };
+
+    await noteUnreadPhone(store, { ...shared, leadId: 'lead-1' }, '7700900000');
+    await noteUnreadPhone(store, { ...shared, leadId: 'lead-1' }, '7700900000');
+    await noteUnreadPhone(store, { ...shared, leadId: 'lead-2' }, '7700900001');
+
+    expect([...notes.values()].map((n) => [n.leadId, n.description])).toEqual([
+      ['lead-1', expect.stringContaining('7700900000')],
+      ['lead-2', expect.stringContaining('7700900001')],
+    ]);
+    expect(phoneNoteId('t1', 'lead-1', 'sub-1')).toBe(phoneNoteId('t1', 'lead-1', 'sub-1'));
+    expect(phoneNoteId('t1', 'lead-1', 'sub-1')).not.toBe(phoneNoteId('t1', 'lead-2', 'sub-1'));
   });
 });
