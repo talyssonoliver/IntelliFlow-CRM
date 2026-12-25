@@ -171,8 +171,9 @@ are data-driven, time-sensitive, and include clear reasoning.`,
   maxIterations: 3,
   allowDelegation: false,
   verbose: true,
-  // ADR-049: enable blocking reflection gate. NBA recommendations are advisory
-  // (the user decides), so the default confidenceThreshold of 0.3 is sufficient.
+  // ADR-049: blocking reflection gate on schema and confidence. NBA recommendations are
+  // advisory (the user decides), so the default confidenceThreshold of 0.3 is sufficient.
+  // Their content is not checked before they are returned (see BaseAgent.checkAnswer).
   usesReflection: true,
 };
 

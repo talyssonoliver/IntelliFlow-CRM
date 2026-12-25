@@ -79,7 +79,8 @@ Your recommendations are data-driven, actionable, and focused on conversion opti
       allowDelegation: false,
       verbose: true,
       purpose: 'qualification',
-      // ADR-049: enable blocking reflection gate for output quality assurance.
+      // ADR-049: blocking reflection gate on schema and confidence. It does not check the
+      // answer's content: the job checks the reasoning afterwards and only warns.
       // usesPlanning remains false — LLM-driven plan override needs product design first.
       usesReflection: true,
       ...config,

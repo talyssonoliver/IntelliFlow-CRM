@@ -6,7 +6,7 @@ import { countTokens } from '../utils/token-counter';
 import { ConversationRecordCallbackHandler } from '../callbacks/conversation-record.handler';
 import { createLLM, createLLMForTenant, type LLMPurpose } from '../lib/llm-factory';
 import { tenantContextStore } from '../tracing/tenant-context.js';
-import { hallucinationChecker } from '../monitoring/hallucination-checker';
+import type { HallucinationResult } from '../monitoring/hallucination-checker';
 import pino from 'pino';
 
 /** Expected output-token range for a "normal" response. */
@@ -114,6 +114,17 @@ export class OutputRejectedError extends Error {
   }
 }
 
+/**
+ * What an answer's own content check said, in `metadata.answerCheck` and the completion log.
+ * `failed` appears there only without reflection: with it, a failed check rejects the answer.
+ */
+export type AnswerCheckStatus = 'passed' | 'failed' | 'not_checked';
+
+function answerCheckStatus(check: HallucinationResult | null): AnswerCheckStatus {
+  if (!check) return 'not_checked';
+  return check.hallucinated ? 'failed' : 'passed';
+}
+
 /** Sentinel plan used when usesPlanning is false. */
 const DEFAULT_PLAN: AgentPlan = {
   intent: 'execute',
@@ -203,12 +214,27 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
   }
 
   /**
+   * The content check of this one answer, run before it is judged; null means not checked.
+   *
+   * No agent overrides this today, so no answer's content is checked before it is returned.
+   * The checks that run after a job only record and warn; their results never reach the gate.
+   * The result is passed on as an argument and never stored, because one agent instance serves
+   * tasks of several tenants at once.
+   */
+  protected async checkAnswer(
+    _task: AgentTask<TInput, TOutput>,
+    _output: TOutput
+  ): Promise<HallucinationResult | null> {
+    return null;
+  }
+
+  /**
    * ADR-049 Phase 3: Reflection hook.
    * Default rule-based implementation — zero LLM cost.
    *
    * Rules (applied in order):
    *   1. Schema mismatch  → reject
-   *   2. Hallucination detected → reject
+   *   2. This answer's own check failed → reject (an answer without a check goes on)
    *   3. Confidence below threshold and attempt 0 → retry
    *   4. Otherwise → approve
    *
@@ -219,7 +245,8 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
     output: TOutput,
     plan: AgentPlan,
     task: AgentTask<TInput, TOutput>,
-    attempt: number = 0
+    attempt: number = 0,
+    check: HallucinationResult | null = null
   ): Promise<AgentReflection> {
     const threshold = this.config.confidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
 
@@ -235,12 +262,11 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
       }
     }
 
-    // Rule 2 — hallucination gate (blocking — ADR-049 M11 fix)
-    const lastHallucination = hallucinationChecker.lastCheck;
-    if (lastHallucination?.hallucinated === true) {
+    // Rule 2 — only the check of this same answer counts (see checkAnswer)
+    if (check?.hallucinated === true) {
       return {
         action: 'reject',
-        reason: `Hallucination detected: types=${lastHallucination.hallucinationTypes.join(', ')}`,
+        reason: `Hallucination detected: types=${check.hallucinationTypes.join(', ')}`,
         confidence: 0,
       };
     }
@@ -484,20 +510,23 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
 
       this.emitPhaseTransition('execute', task);
 
+      const check = await this.checkAnswer(task, output);
+
       // ── Phase 3: Reflect ──────────────────────────────────────────────────
       if (!this.config.usesReflection) {
         const { result, confidence } = await this.finalizeWithoutReflection(
           task,
           output,
-          startTime
+          startTime,
+          check
         );
         finalizeOutcome = 'success';
         finalizeConfidence = confidence;
         return result;
       }
 
-      // Reflection path — blocking quality gate
-      const verdict = await this.reflect(output, plan, task, attempt);
+      // Reflection path — blocks on schema, the answer's own check (if any) and confidence
+      const verdict = await this.reflect(output, plan, task, attempt, check);
       this.emitPhaseTransition('reflect', task, {
         action: verdict.action,
         confidence: verdict.confidence,
@@ -522,7 +551,7 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
       }
 
       // Approved
-      const result = this.buildReflectApprovedResult(task, output, verdict, startTime);
+      const result = this.buildReflectApprovedResult(task, output, verdict, startTime, check);
       finalizeOutcome = 'success';
       finalizeConfidence = verdict.confidence;
       return result;
@@ -559,9 +588,11 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
     task: AgentTask<TInput, TOutput>,
     output: TOutput,
     verdict: AgentReflection,
-    startTime: number
+    startTime: number,
+    check: HallucinationResult | null
   ): AgentResult<TOutput> {
     const duration = Date.now() - startTime;
+    const answerCheck = answerCheckStatus(check);
     const result: AgentResult<TOutput> = {
       success: true,
       output,
@@ -573,11 +604,18 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
         executionCount: this.executionCount,
         taskId: task.id,
         reflectVerdict: verdict.action,
+        answerCheck,
       },
     };
 
     logger.info(
-      { agentName: this.config.name, taskId: task.id, confidence: verdict.confidence, duration },
+      {
+        agentName: this.config.name,
+        taskId: task.id,
+        confidence: verdict.confidence,
+        duration,
+        answerCheck,
+      },
       'Agent task completed successfully (reflect approved)'
     );
 
@@ -626,14 +664,16 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
   private async finalizeWithoutReflection(
     task: AgentTask<TInput, TOutput>,
     output: TOutput,
-    startTime: number
+    startTime: number,
+    check: HallucinationResult | null
   ): Promise<{ result: AgentResult<TOutput>; confidence: number }> {
     if (task.expectedOutput) {
       task.expectedOutput.parse(output);
     }
 
     const duration = Date.now() - startTime;
-    const confidence = await this.calculateConfidence(task, output);
+    const confidence = await this.calculateConfidence(task, output, check);
+    const answerCheck = answerCheckStatus(check);
 
     const result: AgentResult<TOutput> = {
       success: true,
@@ -645,11 +685,12 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
         agentName: this.config.name,
         executionCount: this.executionCount,
         taskId: task.id,
+        answerCheck,
       },
     };
 
     logger.info(
-      { agentName: this.config.name, taskId: task.id, confidence, duration },
+      { agentName: this.config.name, taskId: task.id, confidence, duration, answerCheck },
       'Agent task completed successfully'
     );
 
@@ -668,7 +709,7 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
    * Formula:
    *   baseline          = 0.5
    *   +0.2  if output validated against Zod schema without violations
-   *   -0.3  if hallucinationChecker.lastCheck reports hallucinated === true
+   *   -0.3  if this answer's own check failed (no check: no change)
    *   +0.1  if output token count is in the expected range [OUTPUT_TOKEN_MIN, OUTPUT_TOKEN_MAX]
    *   clamped to [0, 1]
    *
@@ -676,7 +717,8 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
    */
   protected async calculateConfidence(
     task: AgentTask<TInput, TOutput>,
-    output: TOutput
+    output: TOutput,
+    check: HallucinationResult | null = null
   ): Promise<number> {
     let score = 0.5;
 
@@ -691,9 +733,8 @@ export abstract class BaseAgent<TInput = unknown, TOutput = unknown> {
       score += 0.2;
     }
 
-    // -0.3 if the most recent hallucination check flagged the output
-    const lastHallucination = hallucinationChecker.lastCheck;
-    if (lastHallucination?.hallucinated === true) {
+    // -0.3 if the check of this same answer flagged it
+    if (check?.hallucinated === true) {
       score -= 0.3;
     }
 
