@@ -208,8 +208,8 @@ export interface StripeCreateSubscriptionParams {
   cancelAtPeriodEnd?: boolean;
   /** A promotion code's id (promo_…), from findActivePromotionCode; applied as a discount. */
   promotionCodeId?: string;
-  /** The card this subscription charges, whatever the customer's default is. */
-  defaultPaymentMethodId?: string;
+  /** The card this subscription charges, whatever the customer's default is. Null: that default. */
+  defaultPaymentMethodId?: string | null;
 }
 
 /** A subscription change: the plan item to change, by id, and what to change on it. */

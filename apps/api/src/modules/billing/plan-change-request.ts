@@ -15,6 +15,10 @@ export interface PlanChange extends Target {
   prorationDate: number;
   /** What was planned for the end of the period before. It comes back when this change fails. */
   planned?: Target;
+  /** The customer's other card, which pays instead of the plan's own: `own` default, or a typed one. */
+  otherCard?: string;
+  /** Set while that card is on the plan, because Stripe charges a change to the plan's card only. */
+  cards?: { paying: string; ofPlan: string | null };
 }
 
 const MARK = '{"planChange":';

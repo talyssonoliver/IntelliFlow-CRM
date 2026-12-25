@@ -177,12 +177,15 @@ function scheduleForm(current: Phase, target: PlanTarget, card?: string): URLSea
 /**
  * Plans a change for the end of the paid period: the customer keeps what they paid for until then,
  * and nothing is charged now. A plan with a schedule gets the new target on the same schedule.
+ * With one key, asking again after a lost answer finds the schedule of the first request.
  */
 export function schedulePlanChange(
   config: StripeConfig,
   plan: { id: string; scheduleId?: string; defaultPaymentMethodId?: string },
-  target: PlanTarget
+  target: PlanTarget,
+  idempotencyKey?: string
 ): Promise<Result<{ id: string }, DomainError>> {
+  const keyFor = (step: string) => idempotencyKey && `${idempotencyKey}-${step}`;
   return reaching(async () => {
     const read = plan.scheduleId
       ? await makeRequest(config, 'GET', `/subscription_schedules/${plan.scheduleId}`)
@@ -190,7 +193,8 @@ export function schedulePlanChange(
           config,
           'POST',
           '/subscription_schedules',
-          new URLSearchParams({ from_subscription: plan.id })
+          new URLSearchParams({ from_subscription: plan.id }),
+          keyFor('schedule')
         );
     if (read.isFailure) return Result.fail(read.error);
     const schedule = read.value as unknown as Schedule;
@@ -200,7 +204,8 @@ export function schedulePlanChange(
       config,
       'POST',
       `/subscription_schedules/${schedule.id}`,
-      scheduleForm(current, target, plan.defaultPaymentMethodId)
+      scheduleForm(current, target, plan.defaultPaymentMethodId),
+      keyFor('phases')
     );
     if (written.isSuccess) return Result.ok({ id: schedule.id });
     // An empty schedule changes nothing, but it stands in the way of a cancellation.

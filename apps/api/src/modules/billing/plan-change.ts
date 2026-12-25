@@ -4,7 +4,9 @@
  * A change that costs money happens now, and only when it is paid. Stripe keeps the old plan until
  * then (a pending update), so the invoice of the change is the one thing to follow: paid, the new
  * plan is on; void, nothing happened. The plan's own card is charged first. Another card is tried
- * only after a definite refusal, on the same invoice, so that two cards can never both pay.
+ * only after a definite refusal, on the same invoice, so that two cards can never both pay. After
+ * their bank said no, the customer may choose to pay with that other card alone: it is on the plan
+ * while the change is made, and the plan's own card is put back when it ends.
  *
  * A change that costs less is planned for the end of the paid period.
  *
@@ -21,6 +23,9 @@ import {
   ENDING_BLOCKS_PLAN_CHANGE_MESSAGE,
   PLANNED_CHANGE_LOST_MESSAGE,
   PLANNED_CHANGE_STAYS_MESSAGE,
+  PLAN_ALREADY_PLANNED_MESSAGE,
+  PLAN_BEING_CHANGED_MESSAGE,
+  PLAN_CARD_NOT_BACK_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
@@ -28,6 +33,7 @@ import {
 import {
   HELD_AFTER_FAILURE_MS,
   IN_FLIGHT_MS,
+  REFUSALS,
   SETTLING,
   alarm,
   askUntilClear,
@@ -80,7 +86,12 @@ export interface PlanChangeStripe extends Pick<CheckoutStripe, 'voidInvoice'> {
   ): Promise<Answer<unknown>>;
   schedulePlanChange(
     plan: { id: string; scheduleId?: string; defaultPaymentMethodId?: string },
-    target: Target
+    target: Target,
+    idempotencyKey?: string
+  ): Promise<Answer<unknown>>;
+  updateSubscription(
+    subscriptionId: string,
+    params: { defaultPaymentMethodId: string | null }
   ): Promise<Answer<unknown>>;
   releaseSchedule(scheduleId: string): Promise<Answer<unknown>>;
 }
@@ -95,6 +106,8 @@ export type ChangeOutcome =
 interface Refused {
   status: 'refused';
   plannedLost: boolean;
+  /** The other card may still be on the plan. */
+  cardStays?: boolean;
 }
 type Ended = Exclude<ChangeOutcome, { status: 'planned' }> | Refused;
 
@@ -111,14 +124,17 @@ export interface Order extends PlanOrder {
   checkPrice: (plan: PlanInStripe) => Promise<void>;
 }
 
-/** The card to try after the plan's own was refused, ready to be charged, or undefined. */
-export type BackupCard = (plan: PlanInStripe) => Promise<string | undefined>;
+/** A card that is not the plan's own, ready to be charged, or undefined. */
+export type OtherCard = (plan: PlanInStripe) => Promise<string | undefined>;
 
 const sameTarget = (a: Target, b: Target) => a.priceId === b.priceId && a.quantity === b.quantity;
 const targetOf = ({ priceId, quantity }: Target): Target => ({ priceId, quantity });
 /** The same change at the same amount. What was planned before says nothing about that. */
 const sameChange = (a: PlanChange, b: PlanChange) =>
-  sameTarget(a, b) && a.subscriptionId === b.subscriptionId && a.prorationDate === b.prorationDate;
+  sameTarget(a, b) &&
+  a.subscriptionId === b.subscriptionId &&
+  a.prorationDate === b.prorationDate &&
+  a.otherCard === b.otherCard;
 
 // ─── What Stripe says of a change ────────────────────────────────────────────
 
@@ -161,8 +177,36 @@ async function readSettled(stripe: PlanChangeStripe, change: PlanChange): Promis
 
 // ─── Ending a change ─────────────────────────────────────────────────────────
 
+/**
+ * Takes the card that paid for this change off the plan, which renews from its own. A card the
+ * customer has put on the plan meanwhile stays. Says whether the plan is as it should be.
+ */
+async function restoreCard(stripe: PlanChangeStripe, change: PlanChange): Promise<boolean> {
+  const { cards, subscriptionId } = change;
+  if (!cards) return true;
+  const isOff = async () =>
+    (await readPlan(stripe, subscriptionId)).defaultPaymentMethodId !== cards.paying;
+  try {
+    if (await isOff()) return true;
+    await stripe.updateSubscription(subscriptionId, { defaultPaymentMethodId: cards.ofPlan });
+    if (await isOff()) return true;
+    throw new Error('Stripe did not take the card of the plan back');
+  } catch (error) {
+    alarm(
+      'The card of a plan could not be put back after a plan change',
+      { subscriptionId },
+      error
+    );
+    return false;
+  }
+}
+
 /** Puts a change planned for the end of the period back. Says whether it is there. */
-async function restorePlanned(stripe: PlanChangeStripe, change: PlanChange): Promise<boolean> {
+async function restorePlanned(
+  stripe: PlanChangeStripe,
+  change: PlanChange,
+  attemptId: string
+): Promise<boolean> {
   const { planned, subscriptionId } = change;
   if (!planned) return true;
   const isBack = async () => {
@@ -172,7 +216,7 @@ async function restorePlanned(stripe: PlanChangeStripe, change: PlanChange): Pro
   try {
     const { now, back } = await isBack();
     if (back) return true;
-    await stripe.schedulePlanChange(now, planned);
+    await stripe.schedulePlanChange(now, planned, `${attemptId}-back`);
     if ((await isBack()).back) return true;
     throw new Error('Stripe did not take the planned change back');
   } catch (error) {
@@ -188,22 +232,48 @@ async function endRefused(
   held: Held,
   change: PlanChange
 ): Promise<Refused> {
-  const plannedLost = !(await restorePlanned(stripe, change));
+  const { plannedLost, cardStays } = await putBack(stripe, change, held.id);
   await fail(db, held);
-  return { status: 'refused', plannedLost };
+  return { status: 'refused', plannedLost, cardStays };
 }
 
-async function endChanged(db: Db, held: Held, plan: PlanInStripe): Promise<Ended> {
-  await settle(db, held, plan.id).catch((error: unknown) => {
-    // It stays open. The webhook, or the next change, finds the new plan and settles it.
+/** The plan as it was before the change: its card first, which a planned change names, too. */
+export async function putBack(
+  stripe: PlanChangeStripe,
+  change: PlanChange,
+  attemptId: string,
+  wasMade = false
+): Promise<{ cardStays: boolean; plannedLost: boolean }> {
+  const cardStays = !(await restoreCard(stripe, change));
+  const plannedLost = !wasMade && !(await restorePlanned(stripe, change, attemptId));
+  return { cardStays, plannedLost };
+}
+
+async function endChanged(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  change: PlanChange,
+  plan: PlanInStripe
+): Promise<Ended> {
+  const isDone = await restoreCard(stripe, change);
+  // Otherwise it stays open. The webhook, or the next change, finds the new plan and ends it.
+  await (isDone ? settle(db, held, plan.id) : leaveOpen(db, held)).catch((error: unknown) => {
     console.error('[Billing] A plan change could not be settled', { id: held.id, error });
   });
-  return { status: 'changed', plan };
+  if (!change.cards) return { status: 'changed', plan };
+  // The customer has the plan, whether or not it can be read once more.
+  const now = await readPlan(stripe, plan.id).catch(() => plan);
+  return { status: 'changed', plan: now };
 }
 
-function refusal(ended: Refused, why: string): never {
-  const message = ended.plannedLost ? `${why} ${PLANNED_CHANGE_LOST_MESSAGE}` : why;
-  throw new TRPCError({ code: 'BAD_REQUEST', message });
+function refusal({ plannedLost, cardStays }: Refused, why: string): never {
+  const message = [
+    why,
+    cardStays && PLAN_CARD_NOT_BACK_MESSAGE,
+    plannedLost && PLANNED_CHANGE_LOST_MESSAGE,
+  ];
+  throw new TRPCError({ code: 'BAD_REQUEST', message: message.filter(Boolean).join(' ') });
 }
 
 /** Leaves it open: nobody knows yet whether it was paid, so nothing else may be charged. */
@@ -230,7 +300,7 @@ async function takeBack(
     await stripe.voidInvoice(plan.latestInvoice.id);
     ({ plan, stand } = await readSettled(stripe, change));
   }
-  if (stand === 'changed') return endChanged(db, held, plan);
+  if (stand === 'changed') return endChanged(db, stripe, held, change, plan);
   if (stand === 'gone') return endRefused(db, stripe, held, change);
   return endUnclear(db, held);
 }
@@ -307,7 +377,7 @@ async function conclude(
   stripe: PlanChangeStripe,
   held: Held,
   change: PlanChange,
-  backup?: BackupCard
+  backup?: OtherCard
 ): Promise<Ended> {
   let { plan, stand } = await readSettled(stripe, change);
   if (stand === 'refused' && plan.latestInvoice) {
@@ -320,7 +390,7 @@ async function conclude(
       ({ plan, stand } = await readSettled(stripe, change));
     }
   }
-  if (stand === 'changed') return endChanged(db, held, plan);
+  if (stand === 'changed') return endChanged(db, stripe, held, change, plan);
   if (stand === 'approval') return waitForBank(db, held, plan);
   if (stand === 'settling') return endUnclear(db, held);
   return takeBack(db, stripe, held, change);
@@ -339,7 +409,7 @@ async function waitForBank(db: Db, held: Held, plan: PlanInStripe): Promise<Ende
 interface Resumed {
   /** What the customer asks for now, when it may be the same change. */
   wanted?: PlanChange;
-  backup?: BackupCard;
+  backup?: OtherCard;
   /** The customer gave the bank's approval up, or asks for something else. */
   gaveUp?: boolean;
 }
@@ -360,7 +430,7 @@ async function resume(
   try {
     const { plan, stand } = await readSettled(stripe, change);
     const isWanted = !!wanted && sameChange(wanted, change);
-    if (stand === 'changed') return await endChanged(db, held, plan);
+    if (stand === 'changed') return await endChanged(db, stripe, held, change, plan);
     if (stand === 'settling') return await endUnclear(db, held);
     if (stand === 'approval' && !gaveUp && (!wanted || isWanted)) {
       return await waitForBank(db, held, plan);
@@ -460,7 +530,7 @@ const refuseEnding = ({ cancelAtPeriodEnd }: PlanInStripe) => {
   throw new TRPCError({ code: 'PRECONDITION_FAILED', message: ENDING_BLOCKS_PLAN_CHANGE_MESSAGE });
 };
 
-const changeOf = (plan: PlanInStripe, target: Target, prorationDate = 0): PlanChange => {
+const changeOf = (plan: PlanInStripe, target: Target, prorationDate: number): PlanChange => {
   if (!plan.itemId) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -474,6 +544,53 @@ const changeOf = (plan: PlanInStripe, target: Target, prorationDate = 0): PlanCh
 const lock = (db: Db, { userId, tenantId, plan }: PlanOrder, change: PlanChange) =>
   open(db, { userId, tenantId, customerId: plan.customerId }, async () => requestOf(change));
 
+/** Written down by work that charges nothing. A change that is paid counts from a real moment. */
+const FREE = 0;
+
+/**
+ * Whoever is second hears of a payment, unless the open row says that there is none: it was written
+ * by `underLock`. When that cannot be told, the word of a payment is the safe one.
+ */
+async function whenFree<T>(
+  db: Db,
+  { tenantId, plan }: PlanOrder,
+  take: () => Promise<T>
+): Promise<T> {
+  return take().catch(async (error: unknown) => {
+    const first = planChangeIn((await openRow(db, tenantId))?.request ?? '');
+    const isFree = first?.prorationDate === FREE && sameTarget(first, plan);
+    if (isFree) return refuse(PLAN_BEING_CHANGED_MESSAGE);
+    throw error;
+  });
+}
+
+/** The other card, or a refusal: nothing was charged, and the customer can type one. */
+async function otherCardFor(plan: PlanInStripe, find: OtherCard): Promise<PlanChange['cards']> {
+  const paying = await find(plan);
+  if (paying) return { paying, ofPlan: plan.defaultPaymentMethodId ?? null };
+  throw new TRPCError({ code: 'BAD_REQUEST', message: PLAN_CHANGE_CARD_REFUSED_MESSAGE });
+}
+
+/** Puts the other card on the plan for this change, and makes sure that it is the one to charge. */
+async function useOtherCard(
+  stripe: PlanChangeStripe,
+  { cards, subscriptionId }: PlanChange
+): Promise<void> {
+  if (!cards) return;
+  await stripe.updateSubscription(subscriptionId, { defaultPaymentMethodId: cards.paying });
+  const { defaultPaymentMethodId } = await readPlan(stripe, subscriptionId);
+  if (defaultPaymentMethodId === cards.paying) return;
+  throw new TRPCError({ code: 'BAD_REQUEST', message: PLAN_CHANGE_CARD_REFUSED_MESSAGE });
+}
+
+export interface OrderNow extends Order {
+  prorationDate: number;
+  /** The card to try when the plan's own is refused. */
+  other: OtherCard;
+  /** The customer chose to pay with the other card alone: `own` default, or the one they typed. */
+  otherCard?: string;
+}
+
 /**
  * Changes the plan now. The difference is charged at once, and the new plan is on only when that
  * charge has gone through.
@@ -481,28 +598,34 @@ const lock = (db: Db, { userId, tenantId, plan }: PlanOrder, change: PlanChange)
 export async function changePlanNow(
   db: Db,
   stripe: PlanChangeStripe,
-  order: Order & { prorationDate: number; backup: BackupCard }
+  order: OrderNow
 ): Promise<ChangeOutcome> {
   refuseEnding(order.plan);
-  let change = changeOf(order.plan, order.target, order.prorationDate);
-  const { backup } = order;
-  const earlier = await clearTheWay(db, stripe, order, { wanted: change, backup });
+  const { other, otherCard } = order;
+  let change = { ...changeOf(order.plan, order.target, order.prorationDate), otherCard };
+  const backup = otherCard ? undefined : other;
+  const wanted = change;
+  const { earlier, held } = await whenFree(db, order, async () => {
+    const ended = await clearTheWay(db, stripe, order, { wanted, backup });
+    return ended ? { earlier: ended } : { held: await lock(db, order, wanted) };
+  });
   if (earlier) return earlier;
 
-  const held = await lock(db, order, change);
   try {
     const plan = await planToChange(db, stripe, held, order.plan);
     await order.checkPrice(plan);
     await hold(db, held);
-    // Written down before it is removed, as it is now: whoever ends this change puts it back.
-    change = { ...change, planned: plan.plannedChange && targetOf(plan.plannedChange) };
+    // Written down before anything is touched, as it is now: whoever ends this change puts it back.
+    const cards = otherCard ? await otherCardFor(plan, other) : undefined;
+    change = { ...change, cards, planned: plan.plannedChange && targetOf(plan.plannedChange) };
     held.request = requestOf(change);
     if (!(await writeDown(db, held, { request: held.request }))) throw running();
     await removePlanned(stripe, plan);
+    await useOtherCard(stripe, change);
   } catch (error) {
     // Stripe was not asked to charge anything yet, so the next try may start at once.
     const ended = await endRefused(db, stripe, held, change);
-    if (!ended.plannedLost) throw error;
+    if (!ended.plannedLost && !ended.cardStays) throw error;
     return refusal(ended, error instanceof Error ? error.message : '');
   }
   const ended = await mayHaveCharged(namesOf(held), async () => {
@@ -517,13 +640,15 @@ async function underLock(
   db: Db,
   stripe: PlanChangeStripe,
   order: PlanOrder,
-  work: (plan: PlanInStripe) => Promise<PlanInStripe>
+  work: (plan: PlanInStripe, held: Held) => Promise<PlanInStripe>
 ): Promise<PlanInStripe> {
-  await clearTheWay(db, stripe, order);
   const { plan } = order;
-  const held = await lock(db, order, changeOf(plan, targetOf(plan)));
+  const held = await whenFree(db, order, async () => {
+    await clearTheWay(db, stripe, order);
+    return lock(db, order, changeOf(plan, targetOf(plan), FREE));
+  });
   try {
-    const done = await work(await planToChange(db, stripe, held, plan));
+    const done = await work(await planToChange(db, stripe, held, plan), held);
     await settle(db, held, plan.id);
     return done;
   } catch (error) {
@@ -540,12 +665,19 @@ export async function changePlanLater(
 ): Promise<ChangeOutcome> {
   refuseEnding(order.plan);
   const { target } = order;
-  const plan = await underLock(db, stripe, order, async (now) => {
+  const plan = await underLock(db, stripe, order, async (now, held) => {
     await order.checkPrice(now);
-    const written = await stripe.schedulePlanChange(now, target);
+    const ask = () => stripe.schedulePlanChange(now, target, held.id);
+    let written = await ask();
+    // No answer is not a refusal. With the same key, asking again makes no second schedule.
+    if (written.isFailure && !REFUSALS.has(failureOf(written).code ?? '')) written = await ask();
     const after = await readPlan(stripe, now.id);
     if (after.plannedChange && sameTarget(after.plannedChange, target)) return after;
-    throw new TRPCError({ code: 'BAD_REQUEST', message: failureOf(written).message });
+    const { code = '', message } = failureOf(written);
+    // Stripe takes one schedule for a plan: another one was made since this plan was read.
+    const isNew = after.scheduleId !== now.scheduleId;
+    if (isNew && (after.plannedChange || REFUSALS.has(code))) refuse(PLAN_ALREADY_PLANNED_MESSAGE);
+    throw new TRPCError({ code: 'BAD_REQUEST', message });
   });
   return { status: 'planned', plan };
 }
@@ -569,12 +701,12 @@ export function cancelChangingPlan(
   order: PlanOrder,
   cancel: (plan: PlanInStripe) => Promise<PlanInStripe>
 ): Promise<PlanInStripe> {
-  return underLock(db, stripe, order, async (plan) => {
-    const change = changeOf(plan, targetOf(plan));
+  return underLock(db, stripe, order, async (plan, held) => {
+    const change = changeOf(plan, targetOf(plan), FREE);
     try {
       return await cancel(await removePlanned(stripe, plan));
     } catch (error) {
-      if (await restorePlanned(stripe, change)) throw error;
+      if (await restorePlanned(stripe, change, held.id)) throw error;
       const message = error instanceof Error ? error.message : '';
       return refusal({ status: 'refused', plannedLost: true }, message);
     }

@@ -2,7 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { billingRouter } from '../billing.router';
 import { createTenantScopedPrisma } from '../../../security/tenant-context';
+import { requestOf } from '../plan-change-request';
 import { checkoutDb } from './checkout-db';
+import { fakeStripePlan } from './stripe-plan-fake';
 
 // The scoped client is the plain one in unit tests, so what is asked for is what can be checked.
 vi.mock('../../../security/tenant-context', async (importOriginal) => {
@@ -80,6 +82,22 @@ describe('billing.releaseHeldCheckout', () => {
       expect.objectContaining({ by: 'u9' })
     );
     expect(syncModulesToPlan).not.toHaveBeenCalled();
+  });
+
+  it('puts back what a plan change had taken off the plan', async () => {
+    const stripe = fakeStripePlan();
+    stripe.planCard = 'pm_admin';
+    const change = {
+      ...{ subscriptionId: 'sub_1', itemId: 'si_1', priceId: 'price_pro', quantity: 2 },
+      ...{ prorationDate: 1, planned: { priceId: 'price_starter', quantity: 1 } },
+      ...{ otherCard: 'own', cards: { paying: 'pm_admin', ofPlan: 'pm_plan' } },
+    };
+    db.attempts[0]!.request = requestOf(change);
+    await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).resolves.toMatchObject({
+      released: true,
+    });
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(stripe.schedule).toMatchObject({ next: { quantity: 1 }, card: 'pm_plan' });
   });
 
   it('switches the plan on when the payment had gone through', async () => {

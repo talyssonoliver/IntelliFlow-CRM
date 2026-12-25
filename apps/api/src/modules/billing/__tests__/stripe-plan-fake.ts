@@ -53,6 +53,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     invoice: { id: 'in_0', status: 'paid', payment: 'succeeded', amount: 0 } as Invoice,
     invoices: 0,
     schedule: null as { id: string; next: Target | null; card?: string } | null,
+    schedules: 0,
     planCard: 'pm_plan' as string | null,
     defaultCard: 'pm_plan',
     cards: { pm_plan: 'pays', pm_admin: 'pays', pm_typed: 'pays' } as Record<string, CardAnswer>,
@@ -145,7 +146,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   }
   function updateSubscription(form: Form) {
     if (form['items[0][price]']) return changePlan(form);
-    if (form.default_payment_method) state.planCard = form.default_payment_method;
+    if ('default_payment_method' in form) state.planCard = form.default_payment_method || null;
     if (form.cancel_at_period_end) {
       if (state.schedule) throw new Refused(400, 'The subscription is managed by a schedule');
       state.cancelAtPeriodEnd = form.cancel_at_period_end === 'true';
@@ -164,7 +165,11 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     return { id: state.invoice.id };
   }
   function schedules(method: string, id: string | undefined, action: string, form: Form) {
-    if (!id) state.schedule = { id: 'sched_1', next: null };
+    if (!id) {
+      if (state.schedule) throw new Refused(400, 'The subscription has a schedule already');
+      state.schedules++;
+      state.schedule = { id: 'sched_1', next: null };
+    }
     if (!state.schedule) throw new Refused(404, 'No such schedule');
     if (action === 'release') {
       state.schedule = null;
@@ -223,11 +228,12 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       init: { method: string; body?: string; headers: Record<string, string> }
     ) => {
       const path = new URL(input).pathname.replace('/v1', '');
-      const request = `${init.method} ${path}`;
+      const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+      const card = path.startsWith('/subscriptions/') ? form.default_payment_method : undefined;
+      const request = card === undefined ? `${init.method} ${path}` : `CARD ${card}`;
       await state.before(request);
       if (init.method !== 'GET' && !path.endsWith('create_preview')) state.asked.push(request);
       if (state.loseRequest(request)) throw new Error('lost on the way');
-      const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
       const { status, body } = answerOnce(init.headers['Idempotency-Key'], () =>
         answer(init.method, path, form)
       );

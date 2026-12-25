@@ -72,6 +72,7 @@ import {
   finishPlanChange,
   followPlanChange,
   keepPlan,
+  putBack,
   type ChangeOutcome,
   type PlanChangeStripe,
   type PlanInStripe,
@@ -363,7 +364,7 @@ interface IStripeAdapter
       priceId?: string;
       quantity?: number;
       cancelAtPeriodEnd?: boolean;
-      defaultPaymentMethodId?: string;
+      defaultPaymentMethodId?: string | null;
     }
   ): Promise<StripeResult<StripeSubscription>>;
   cancelSubscription(
@@ -857,8 +858,8 @@ async function ownBackupCard(
   return own === (await cardOfPlan(stripe, plan)) ? undefined : own;
 }
 
-/** A card typed in for this payment goes first: the customer chose it for exactly this. */
-function backupCard(
+/** The card typed in for this payment, or else the person's own: the customer chose the first. */
+function otherCardOf(
   stripe: IStripeAdapter,
   stripeCustomerId: string | null | undefined,
   typed: string | undefined
@@ -1320,8 +1321,15 @@ export const billingRouter = createTRPCRouter({
       const change = (): Promise<ChangeOutcome> => {
         if (kind === 'none') return Promise.resolve({ status: 'changed', plan });
         if (kind === 'later') return changePlanLater(prismaWithTenant, stripe, order);
-        const backup = backupCard(stripe, user.stripeCustomerId, input.paymentMethodId);
-        return changePlanNow(prismaWithTenant, stripe, { ...order, prorationDate, backup });
+        const { paymentMethodId, otherCardFirst } = input;
+        const other = otherCardOf(stripe, user.stripeCustomerId, paymentMethodId);
+        const otherCard = otherCardFirst ? (paymentMethodId ?? 'own') : undefined;
+        return changePlanNow(prismaWithTenant, stripe, {
+          ...order,
+          prorationDate,
+          other,
+          otherCard,
+        });
       };
       const outcome = await change().finally(() => invalidateBillingCache(plan.customerId));
       return changeAnswer(ctx, user.tenantId, outcome);
@@ -1944,11 +1952,13 @@ export const billingRouter = createTRPCRouter({
           message: 'This is not a workspace id. Copy the tenantId from the alert.',
         });
       }
-      const { released, stripeCustomerId, subscription } = await releaseHeldAttempt(
+      const stripe = await getStripeAdapter();
+      const { released, stripeCustomerId, subscription, change } = await releaseHeldAttempt(
         createTenantScopedPrisma(ctx.prisma, serviceTenantContext(input.tenantId)),
-        await getStripeAdapter(),
+        stripe,
         input
       );
+      if (change) await putBack(stripe, change, input.attemptId, !!subscription);
       invalidateBillingCache(stripeCustomerId);
       // A payment that went through gives its plan here too: its webhook may never have worked.
       const paid =

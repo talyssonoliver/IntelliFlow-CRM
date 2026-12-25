@@ -26,7 +26,7 @@ import {
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
-import { planChangeIn } from './plan-change-request';
+import { planChangeIn, type PlanChange } from './plan-change-request';
 
 export type Db = Pick<PrismaClient, 'user' | 'stripeSubscription' | 'billingCheckoutAttempt'>;
 
@@ -434,7 +434,7 @@ export const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve
  * Stripe read the request and said no: nothing was charged. Everything else leaves it open, also a
  * refused API key, which says nothing about a request that was sent before it.
  */
-const REFUSALS = new Set(['STRIPE_CARD_ERROR', 'STRIPE_INVALID_REQUEST']);
+export const REFUSALS = new Set(['STRIPE_CARD_ERROR', 'STRIPE_INVALID_REQUEST']);
 /** Stripe turned the request away without reading it: too many, or a refused API key. */
 const NOT_TAKEN = new Set(['STRIPE_RATE_LIMIT', 'STRIPE_AUTH_ERROR']);
 
@@ -698,7 +698,13 @@ export async function releaseHeldAttempt(
   db: Db,
   stripe: CheckoutStripe,
   { tenantId, attemptId }: { tenantId: string; attemptId: string }
-): Promise<{ released: boolean; stripeCustomerId: string; subscription?: FoundSubscription }> {
+): Promise<{
+  released: boolean;
+  stripeCustomerId: string;
+  subscription?: FoundSubscription;
+  /** The plan change it was held for. What that had taken off the plan is still to be put back. */
+  change?: PlanChange;
+}> {
   const open = await db.billingCheckoutAttempt.findFirst({
     where: { id: attemptId, tenantId, state: 'ASKING' },
   });
@@ -715,7 +721,8 @@ export async function releaseHeldAttempt(
     const done = found ? await settle(db, held, found.id) : await fail(db, held);
     if (!done) refuse('Someone else has just finished this checkout.');
     const counts = !!found && (TAKEN.has(found.status) || isSettling(found));
-    return { released: !counts, stripeCustomerId: held.customerId, subscription: found };
+    const change = planChangeIn(held.request);
+    return { released: !counts, stripeCustomerId: held.customerId, subscription: found, change };
   } catch (error) {
     await leaveOpen(db, held);
     throw error;

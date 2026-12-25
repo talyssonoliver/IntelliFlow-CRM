@@ -4,7 +4,10 @@
  * moment: only a real database can show that they make one change.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHECKOUT_RUNNING_MESSAGE } from '../../packages/validators/src/billing';
+import {
+  CHECKOUT_RUNNING_MESSAGE,
+  PLAN_BEING_CHANGED_MESSAGE,
+} from '../../packages/validators/src/billing';
 import { createIsolatedTestPrismaClient } from './setup';
 import {
   billingRouter,
@@ -71,13 +74,13 @@ describeDb('a plan change is charged once (real database)', () => {
       container: { get: () => ({ syncModulesToPlan: async () => [] }) },
     } as never);
   type Choice = { planId?: string; billingCycle?: 'monthly'; quantity?: number };
-  async function confirm(choice: Choice, person = 0) {
+  async function confirm(choice: Choice, person = 0, more: { otherCardFirst?: boolean } = {}) {
     const offer = await tab(person).previewPlanChange(choice);
     const { amount, currency, amountToday, prorationDate } = offer;
     const expected = { amount, currency, amountToday, prorationDate };
     return () =>
       tab(person)
-        .updateSubscription({ ...choice, expected })
+        .updateSubscription({ ...choice, ...more, expected })
         .catch((error: Error) => error.message);
   }
   const attempts = (): Promise<{ id: string; state: string }[]> =>
@@ -125,6 +128,32 @@ describeDb('a plan change is charged once (real database)', () => {
     expect(finished).toMatchObject({ status: 'changed' });
     expect(await states()).toEqual(['SETTLED']);
     expect(stripe.paid).toHaveLength(1);
+  });
+
+  it('when the other card is pressed twice after the bank said no', async () => {
+    stripe.cards.pm_plan = 'asks the bank';
+    stripe.defaultCard = 'pm_admin';
+    await (
+      await confirm(toPro)
+    )();
+    const [{ id: changeId }] = await attempts();
+    await expect(tab().finishPlanChange({ changeId: changeId!, gaveUp: true })).rejects.toThrow();
+    const pressed = await confirm(toPro, 0, { otherCardFirst: true });
+    const answers = await Promise.all([pressed(), pressed()]);
+    expect(answers).toContainEqual(expect.objectContaining({ status: 'changed' }));
+    expect(stripe.paid).toEqual([expect.stringContaining('pm_admin in_2')]);
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(await states()).toEqual(['FAILED', 'SETTLED']);
+  });
+
+  it('when two administrators plan a smaller plan at the same moment', async () => {
+    stripe.plan = { price: 'price_pro', quantity: 2 };
+    const [first, second] = [await confirm(toStarter, 0), await confirm({ quantity: 1 }, 1)];
+    const answers = await Promise.all([first(), second()]);
+    expect(answers).toContainEqual(expect.objectContaining({ status: 'planned' }));
+    expect(answers).toContain(PLAN_BEING_CHANGED_MESSAGE);
+    expect(stripe.schedules).toBe(1);
+    expect(stripe.paid).toEqual([]);
   });
 
   it('and nobody buys a second plan while a change is open', async () => {

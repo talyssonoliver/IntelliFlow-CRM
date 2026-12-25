@@ -113,6 +113,14 @@ describe('a change that is charged now', () => {
     ]);
   });
 
+  it.each([
+    ['pm_1', 'pm_1'],
+    [null, ''],
+  ])('puts a card on the plan, or takes it off: %s', async (card, sentAs) => {
+    await adapter.updateSubscription('sub_1', { defaultPaymentMethodId: card });
+    expect(sent.map(({ form }) => form)).toEqual([{ default_payment_method: sentAs }]);
+  });
+
   it('pays the same invoice with another card', async () => {
     await adapter.payInvoiceWithCard('in_1', 'pm_2', 'key_2');
     expect(sent).toEqual([
@@ -162,9 +170,12 @@ describe('a change planned for the end of the period', () => {
     replies['POST /subscription_schedules'] = [200, schedule];
     const answer = await adapter.schedulePlanChange(
       { id: 'sub_1', defaultPaymentMethodId: 'pm_1' },
-      target
+      target,
+      'key_1'
     );
     expect(answer.value).toEqual({ id: 'sched_1' });
+    // Each request has its own key: asking twice makes one schedule.
+    expect(sent.map(({ key }) => key)).toEqual(['key_1-schedule', 'key_1-phases']);
     expect(sent.map(({ path, form }) => [path, form])).toEqual([
       ['/subscription_schedules', { from_subscription: 'sub_1' }],
       [

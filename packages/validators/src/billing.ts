@@ -247,6 +247,11 @@ export const updateSubscriptionInputSchema = z
       .string()
       .regex(/^pm_[a-zA-Z0-9]+$/, 'Invalid payment method ID format')
       .optional(),
+    /**
+     * The customer's choice after their bank said no: only the other card is charged, the one typed
+     * or else their own default. The plan still renews from its own card.
+     */
+    otherCardFirst: z.boolean().optional(),
   })
   .refine(
     (data) => data.planId || data.priceId || data.quantity || data.cancelAtPeriodEnd !== undefined,
@@ -275,6 +280,18 @@ export const PLAN_CHANGE_NOT_APPROVED_MESSAGE =
 /** Added when a change failed and the one planned before it could not be put back. */
 export const PLANNED_CHANGE_LOST_MESSAGE =
   'The change you had planned for the end of the period was removed. Plan it again if you still want it.';
+
+/** Added when a change failed and the card used for it could not be taken off the plan again. */
+export const PLAN_CARD_NOT_BACK_MESSAGE =
+  'Your plan may now renew from the card you just used. Check the card in Billing.';
+
+/** Another smaller plan was planned at the same moment. */
+export const PLAN_ALREADY_PLANNED_MESSAGE =
+  'A change is already planned for the end of the period, so this one was not added. Check your plan, then choose again.';
+
+/** Another tab or person is planning a smaller plan or taking one back right now: no payment is open. */
+export const PLAN_BEING_CHANGED_MESSAGE =
+  'Another change to your plan is being made. Try again in a moment.';
 
 /** What was planned could not be removed, so nothing new was started. */
 export const PLANNED_CHANGE_STAYS_MESSAGE =

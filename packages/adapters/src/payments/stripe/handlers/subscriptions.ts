@@ -85,8 +85,8 @@ export async function updateSubscription(
       body.append('cancel_at_period_end', params.cancelAtPeriodEnd.toString());
     }
 
-    if (params.defaultPaymentMethodId) {
-      body.append('default_payment_method', params.defaultPaymentMethodId);
+    if (params.defaultPaymentMethodId !== undefined) {
+      body.append('default_payment_method', params.defaultPaymentMethodId ?? '');
     }
 
     if (params.metadata) {

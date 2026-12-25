@@ -279,9 +279,10 @@ export class StripeAdapter implements PaymentServicePort {
 
   schedulePlanChange(
     plan: { id: string; scheduleId?: string; defaultPaymentMethodId?: string },
-    target: PlanTarget
+    target: PlanTarget,
+    idempotencyKey?: string
   ) {
-    return schedulePlanChangeHandler(this.config, plan, target);
+    return schedulePlanChangeHandler(this.config, plan, target, idempotencyKey);
   }
 
   releaseSchedule(scheduleId: string) {
