@@ -47,15 +47,19 @@ export class ScoreLeadUseCase {
     }
 
     // 2. Call AI service to calculate score
-    const scoringResult = await this.aiService.scoreLead({
-      email: lead.email.value,
-      firstName: lead.firstName,
-      lastName: lead.lastName,
-      company: lead.company,
-      title: lead.title,
-      phone: lead.phone?.value,
-      source: lead.source,
-    });
+    const scoringResult = await this.aiService.scoreLead(
+      {
+        email: lead.email.value,
+        firstName: lead.firstName,
+        lastName: lead.lastName,
+        company: lead.company,
+        title: lead.title,
+        phone: lead.phone?.value,
+        source: lead.source,
+      },
+      // The AI audit entry is stored for this workspace; without one it is not stored.
+      { tenantId: lead.tenantId, leadId: lead.id.value }
+    );
 
     if (scoringResult.isFailure) {
       return Result.fail(scoringResult.error);

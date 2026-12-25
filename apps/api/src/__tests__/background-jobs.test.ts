@@ -113,6 +113,7 @@ import {
   startBackgroundJobs,
   stopBackgroundJobs,
 } from '../background-jobs';
+import { getRequestScope } from '../security/request-scope';
 
 // The project config resets mocks between tests, so (re)install the defaults.
 beforeEach(() => {
@@ -218,6 +219,28 @@ describe('startBackgroundJobs / stopBackgroundJobs', () => {
     expect(options.intervalMs).toBe(666);
     await options.run();
     expect(m.runKeptLocationsSweep).toHaveBeenCalledWith({ marker: 'kept-store' });
+  });
+
+  it('runs every timer as system work', async () => {
+    const starters = [
+      m.startApprovalSweep,
+      m.startBounceScanner,
+      m.startInboxSync,
+      m.startDsarSlaScheduler,
+      m.startComplianceSnapshotScheduler,
+      m.startKeptLocationsScheduler,
+    ];
+    const scopes: unknown[] = [];
+    const jobs = startBackgroundJobs({
+      env: {},
+      ready: async () => scopes.push(getRequestScope()),
+    });
+    // A seventh timer has to be added to the list above.
+    expect(Object.keys(jobs)).toHaveLength(starters.length);
+
+    for (const start of starters) await start.mock.calls[0]![0].run();
+
+    expect(scopes).toEqual(starters.map(() => ({ kind: 'system', reason: 'background job' })));
   });
 
   it('stops the kept-locations clearing with the other timers', async () => {

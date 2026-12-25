@@ -120,7 +120,7 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
   };
 
   /** Call the router bound to tenant A, with the real scoped client (not the VITEST bypass). */
-  async function bookAsTenantA() {
+  async function bookAsTenantA(over: { submissionId?: string; callDate?: string } = {}) {
     vi.stubEnv('VITEST', 'false');
     vi.stubEnv('NODE_ENV', 'development');
     vi.stubEnv('PORTAL_INTERNAL_SECRET', SECRET);
@@ -138,6 +138,7 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
         firstName: 'A',
         callDate: '2030-01-02',
         callTime: '09:00',
+        ...over,
       } as never);
     } finally {
       vi.unstubAllEnvs();
@@ -184,6 +185,104 @@ describeDb('inbound routes on the tenant-scoped client (real database)', () => {
       `SELECT current_setting('app.current_tenant_id', true) AS tenant`
     );
     expect(row.tenant).toBe(tA);
+  });
+
+  it('asks to rebook a late call once per booking, and keeps the tenant on a retry', async () => {
+    const late = { submissionId: `${TAG}-late-1`, callDate: '2020-01-02' };
+    const first = await bookAsTenantA(late);
+    const retry = await bookAsTenantA(late);
+    const [row] = await pinned.$queryRawUnsafe(
+      `SELECT current_setting('app.current_tenant_id', true) AS tenant`
+    );
+    // The same person and slot, booked separately.
+    const other = await bookAsTenantA({ ...late, submissionId: `${TAG}-late-2` });
+
+    expect(row.tenant).toBe(tA);
+    expect(first).toMatchObject({ appointmentId: null, noMeeting: 'late' });
+    expect(retry.taskId).toBe(first.taskId);
+    expect(other.taskId).not.toBe(first.taskId);
+    const asked = await prisma.task.findMany({
+      where: { tenantId: tA, title: { startsWith: 'Rebook discovery call' } },
+      select: { id: true },
+    });
+    expect(asked.map((t: { id: string }) => t.id).sort()).toEqual(
+      [first.taskId, other.taskId].sort()
+    );
+  });
+
+  it('a booking sent twice at the same moment is one meeting, one task and one history entry', async () => {
+    const twice = { submissionId: `${TAG}-twice`, callDate: '2030-01-03' };
+    const parallel = new (await import('../../packages/db/src')).PrismaClient({
+      adapter: new PrismaPg({ connectionString: DB_URL!, max: 8 }),
+    });
+    const single = pinned;
+    pinned = parallel;
+    try {
+      const sent = await Promise.all(Array.from({ length: 6 }, () => bookAsTenantA(twice)));
+      expect(new Set(sent.map((r) => r.appointmentId)).size).toBe(1);
+      expect(new Set(sent.map((r) => r.taskId)).size).toBe(1);
+
+      const externalCalendarId = `booking:${twice.submissionId}`;
+      expect(await prisma.appointment.count({ where: { tenantId: tA, externalCalendarId } })).toBe(
+        1
+      );
+      expect(await prisma.task.count({ where: { id: sent[0]!.taskId } })).toBe(1);
+      const history = await prisma.leadActivity.findMany({ where: { tenantId: tA } });
+      expect(
+        history.filter((h: any) => h.metadata?.submissionId === twice.submissionId)
+      ).toHaveLength(1);
+      const calls = await prisma.task.count({
+        where: { tenantId: tA, dueDate: new Date('2030-01-03T09:00:00Z') },
+      });
+      expect(calls).toBe(1);
+    } finally {
+      pinned = single;
+      await parallel.$disconnect();
+    }
+  });
+
+  it('a booking over another meeting of the owner gets its task and no meeting', async () => {
+    const other = await prisma.appointment.create({
+      data: {
+        title: `${TAG} other meeting`,
+        startTime: new Date('2030-01-04T08:45:00Z'),
+        endTime: new Date('2030-01-04T09:15:00Z'),
+        appointmentType: 'MEETING',
+        status: 'SCHEDULED',
+        tenantId: tA,
+        organizerId: ownerA,
+      },
+    });
+    const submissionId = `${TAG}-overlap`;
+    const result = await bookAsTenantA({ submissionId, callDate: '2030-01-04' });
+    // The slot is free again: the repeat must still say what the first answer said.
+    await prisma.appointment.delete({ where: { id: other.id } });
+    const again = await bookAsTenantA({ submissionId, callDate: '2030-01-04' });
+
+    expect(result).toMatchObject({ appointmentId: null, noMeeting: 'slot_taken' });
+    expect(again).toMatchObject({
+      appointmentId: null,
+      noMeeting: 'slot_taken',
+      taskId: result.taskId,
+    });
+    const task = await prisma.task.findUnique({ where: { id: result.taskId } });
+    expect(task.title).toMatch(/^Call without a meeting, slot taken/);
+    const history = (await prisma.leadActivity.findMany({ where: { tenantId: tA } })).filter(
+      (h: any) => h.metadata?.submissionId === submissionId
+    );
+    expect(history).toHaveLength(1);
+    expect(history[0].title).toMatch(/^Call requested, slot taken/);
+    expect(
+      await prisma.appointment.count({ where: { externalCalendarId: `booking:${submissionId}` } })
+    ).toBe(0);
+    expect(await prisma.task.count({ where: { id: result.taskId, tenantId: tA } })).toBe(1);
+    expect(task.dueDate.getTime()).toBeLessThanOrEqual(Date.now());
+    // One alert for the owner, although it was sent twice.
+    const alerts = await prisma.notification.findMany({
+      where: { tenantId: tA, sourceId: result.leadId, body: { contains: '2030-01-04' } },
+      select: { recipientId: true },
+    });
+    expect(alerts).toEqual([{ recipientId: ownerA }]);
   });
 
   it("the call's client cannot read or change tenant B's rows without a filter of its own", async () => {

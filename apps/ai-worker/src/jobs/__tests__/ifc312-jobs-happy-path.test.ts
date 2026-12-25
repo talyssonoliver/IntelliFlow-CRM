@@ -16,6 +16,7 @@ const prismaContactSettingMock = { findUnique: vi.fn() };
 const prismaAccountSettingMock = { findUnique: vi.fn() };
 const prismaContactFindUniqueMock = vi.fn();
 const prismaAccountFindUniqueMock = vi.fn();
+const prismaAccountFindFirstMock = vi.fn();
 const prismaContactUpdateMock = vi.fn().mockResolvedValue({});
 const prismaAccountUpdateMock = vi.fn().mockResolvedValue({});
 const prismaContactAIInsightUpsertMock = vi.fn().mockResolvedValue({});
@@ -54,6 +55,7 @@ vi.mock('@intelliflow/db', async () => {
       },
       account: {
         findUnique: prismaAccountFindUniqueMock,
+        findFirst: prismaAccountFindFirstMock,
         update: prismaAccountUpdateMock,
       },
       contactAIInsight: { upsert: prismaContactAIInsightUpsertMock },
@@ -234,6 +236,7 @@ describe('IFC-312 job happy paths', () => {
 
     it('executes account insight chain when flag on', async () => {
       prismaAccountSettingMock.findUnique.mockResolvedValue({ aiInsightGeneration: true });
+      prismaAccountFindFirstMock.mockResolvedValueOnce({ id: 'a-1' });
       const { processEntityInsightJob } = await import('../entity-insight.job.js');
       const out = await processEntityInsightJob({
         data: {
@@ -244,6 +247,9 @@ describe('IFC-312 job happy paths', () => {
         },
       } as any);
       expect(out.skipped).toBeUndefined();
+      expect(prismaAccountFindFirstMock).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'a-1', tenantId: 't-1' } })
+      );
       expect(prismaAccountAIInsightUpsertMock).toHaveBeenCalledTimes(1);
     });
 

@@ -51,6 +51,8 @@ describe('riskArea', () => {
   it.each([
     ['apps/api/src/modules/auth/auth.router.ts', 'auth'],
     ['apps/web/src/lib/session.ts', 'auth'],
+    ['apps/api/src/modules/admin/queues.router.ts', 'auth'],
+    ['apps/api/src/trpc.ts', 'auth'],
     ['packages/db/src/tenant-context.ts', 'tenancy'],
     ['packages/db/prisma/migrations/2026_x/migration.sql', 'migration'],
     ['packages/db/prisma/schema.prisma', 'prisma-schema'],

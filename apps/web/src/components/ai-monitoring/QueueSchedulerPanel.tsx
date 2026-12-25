@@ -243,11 +243,16 @@ export function QueueSchedulerPanel({
           if (!data) return <EmptyState entity="agents" showCta={false} className="py-4" />;
           return (
             <div className="space-y-2">
+              {!data.canManage && (
+                <p className="text-sm text-muted-foreground">
+                  Only a platform operator can change these queues.
+                </p>
+              )}
               {data.queues.map((queue) => (
                 <QueueRow
                   key={queue.name}
                   queue={queue}
-                  isPending={isPending[queue.name] ?? false}
+                  isPending={!data.canManage || (isPending[queue.name] ?? false)}
                   onPause={onPause}
                   onResume={onResume}
                   onRetryFailed={onRetryFailed}

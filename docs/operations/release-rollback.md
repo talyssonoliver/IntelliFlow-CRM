@@ -89,9 +89,10 @@ Limits worth knowing:
 The API and workers run on Railway and are **not** touched by `cd.yml` or by
 `vercel-rollback.yml`. There is no automated rollback for them. The manual paths
 are in the [Railway runbook, section 6](./runbooks/railway-deploy.md): promote
-the last good deployment in the Railway dashboard, or pin the previous image SHA
-in Terraform and re-apply. Neither path has been rehearsed from this repository,
-and `deploy-workers.yml` is dormant until the workers are provisioned.
+the last good deployment in the Railway dashboard, or run the production
+promotion for an earlier commit. Terraform cannot do it: it ignores images after
+a service exists. Neither path has been rehearsed from this repository, and
+`deploy-workers.yml` is dormant until the workers are provisioned.
 
 Because web and API roll back independently, a web rollback is only safe while
 the previous web build is compatible with the API currently running.

@@ -17,11 +17,15 @@ const INSIGHT_PAYLOAD = {
 vi.mock('../lib/llm-factory.js', () => ({ createLLMForTenant: vi.fn() }));
 
 const upsertMock = vi.fn().mockResolvedValue({});
+const findAccountMock = vi.fn();
 vi.mock('@intelliflow/db', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('@intelliflow/db');
   return {
     ...actual,
-    prisma: { accountAIInsight: { upsert: upsertMock } },
+    prisma: {
+      account: { findFirst: findAccountMock },
+      accountAIInsight: { upsert: upsertMock },
+    },
   };
 });
 
@@ -30,7 +34,22 @@ describe('AccountInsightChain (IFC-312)', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     upsertMock.mockResolvedValue({});
+    findAccountMock.mockResolvedValue({ id: 'a-1' });
     createLLMForTenant = ((await import('../lib/llm-factory.js')) as any).createLLMForTenant;
+  });
+
+  it('writes nothing and asks no model for an account that is not found', async () => {
+    findAccountMock.mockResolvedValueOnce(null);
+    const mod = await import('../account-insight.chain.js');
+    const out = await mod.generateAccountInsight({
+      accountId: 'a-1',
+      tenantId: 't-1',
+      context: {},
+    });
+    expect(out).toEqual({ success: false, reason: 'account-not-found' });
+    expect(findAccountMock.mock.calls[0]![0].where).toEqual({ id: 'a-1', tenantId: 't-1' });
+    expect(createLLMForTenant).not.toHaveBeenCalled();
+    expect(upsertMock).not.toHaveBeenCalled();
   });
 
   it('upserts AccountAIInsight on happy path', async () => {

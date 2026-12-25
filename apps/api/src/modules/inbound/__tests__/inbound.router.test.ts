@@ -336,7 +336,7 @@ describe('inboundRouter.createLead — actor class and received time', () => {
     vi.stubEnv('LEANGENCY_TENANT_ID', TENANT_ID);
     vi.stubEnv('LEANGENCY_SYSTEM_USER_ID', SYSTEM_USER_ID);
     prismaMock.lead.updateMany.mockClear();
-    prismaMock.domainEvent.create.mockClear();
+    prismaMock.domainEvent.createMany.mockClear();
   });
 
   const created = (id: string) =>
@@ -386,7 +386,7 @@ describe('inboundRouter.createLead — actor class and received time', () => {
         actorReason: 'honeypot-filled',
       },
     ]);
-    const event = prismaMock.domainEvent.create.mock.calls[0]![0] as {
+    const event = prismaMock.domainEvent.createMany.mock.calls[0]![0] as {
       data: { payload: Record<string, unknown> };
     };
     expect(event.data.payload).toMatchObject({

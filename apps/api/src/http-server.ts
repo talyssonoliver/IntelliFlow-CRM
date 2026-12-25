@@ -17,6 +17,7 @@ import {
   getReadinessHealth,
 } from './modules/misc/health.service';
 import { container, containerReady } from './container';
+import { runAsSystem } from './security/request-scope';
 import {
   API_BACKGROUND_JOBS_ENV,
   apiBackgroundJobsEnabled,
@@ -483,7 +484,8 @@ async function handleStripeWebhookRoute(
   const { createEndedSubscriptionExportHook } =
     await import('./modules/workspace-export/ended-subscription-export.js');
 
-  const result = await processStripeWebhook(rawBody, headers, {
+  // Signed by Stripe, no session: the event names the customer it is about.
+  const webhookDeps: Parameters<typeof processStripeWebhook>[2] = {
     currentSubscription: currentStripeSubscription,
     settleAttempt: (tenantId, made) =>
       settleAttemptOf(prisma as unknown as import('@intelliflow/db').PrismaClient, tenantId, made),
@@ -498,7 +500,10 @@ async function handleStripeWebhookRoute(
     moduleAccess,
     webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
     logger: console,
-  });
+  };
+  const result = await runAsSystem('stripe webhook', () =>
+    processStripeWebhook(rawBody, headers, webhookDeps)
+  );
 
   sendJson(
     res,
@@ -525,11 +530,8 @@ async function handleRequest(
   const webhookToken = matchTaskAutomationWebhookPath(pathname);
   if (webhookToken !== null) {
     applyCorrelationHeaders(res);
-    await handleTaskAutomationWebhookRoute(
-      req,
-      res,
-      webhookToken,
-      await getTaskAutomationWebhookDeps()
+    await runAsSystem('task automation webhook', async () =>
+      handleTaskAutomationWebhookRoute(req, res, webhookToken, await getTaskAutomationWebhookDeps())
     );
     return;
   }
@@ -638,7 +640,10 @@ export function startApiServer(options: ApiServerOptions = {}): http.Server {
     containerReady
       .then(() => createTaskAutomationRuntime())
       .then((runtime) =>
-        startTaskAutomationRunner({ intervalMs: automationIntervalMs, run: () => runtime.tick() })
+        startTaskAutomationRunner({
+          intervalMs: automationIntervalMs,
+          run: () => runAsSystem('task automation runner', () => runtime.tick()),
+        })
       )
       .catch((error: unknown) => {
         console.error(

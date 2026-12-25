@@ -466,6 +466,7 @@ export class ExperimentService {
    * Get variant for a lead (without creating assignment)
    */
   async getVariant(experimentId: string, leadId: string): Promise<ExperimentVariant | null> {
+    await this.requireExperiment(experimentId);
     const assignment = await this.assignmentRepo.findByExperimentAndLead(experimentId, leadId);
     return assignment ? (assignment.variant as ExperimentVariant) : null;
   }
@@ -502,6 +503,7 @@ export class ExperimentService {
    * Record a score for a lead in an experiment
    */
   async recordScore(input: RecordScoreInput): Promise<AssignmentRecord> {
+    await this.requireExperiment(input.experimentId);
     const assignment = await this.assignmentRepo.findByExperimentAndLead(
       input.experimentId,
       input.leadId
@@ -525,6 +527,7 @@ export class ExperimentService {
    * Record a conversion for a lead
    */
   async recordConversion(input: RecordConversionInput): Promise<AssignmentRecord> {
+    await this.requireExperiment(input.experimentId);
     const assignment = await this.assignmentRepo.findByExperimentAndLead(
       input.experimentId,
       input.leadId
@@ -768,6 +771,7 @@ export class ExperimentService {
    * Get experiment results
    */
   async getResults(experimentId: string): Promise<ExperimentResult | null> {
+    await this.requireExperiment(experimentId);
     const result = await this.resultRepo.findByExperimentId(experimentId);
     if (!result) {
       return null;
@@ -800,6 +804,16 @@ export class ExperimentService {
   // ===========================================================================
   // Private Statistical Methods
   // ===========================================================================
+
+  /**
+   * Assignments and results carry no tenant of their own: the experiment they belong to is
+   * what says whose they are, so it is looked up before they are read or written.
+   */
+  private async requireExperiment(experimentId: string): Promise<void> {
+    if (!(await this.experimentRepo.findById(experimentId))) {
+      throw new Error(`Experiment ${experimentId} not found`);
+    }
+  }
 
   private calculateStats(data: number[]): {
     n: number;

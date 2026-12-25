@@ -517,6 +517,7 @@ describe('Routing Router', () => {
             findFirst: async () => mockLead,
             update: async () => ({}),
           },
+          user: { count: async () => 1 },
           routingAudit: { create: async () => mockAudit },
         });
       });
@@ -534,6 +535,24 @@ describe('Routing Router', () => {
         reason: 'manual',
         createdAt: mockAudit.createdAt,
       });
+    });
+
+    it('rejects an unknown user and leaves the lead as it is', async () => {
+      const update = vi.fn();
+      (prismaMock.$transaction as any).mockImplementation(async (fn: (tx: any) => Promise<any>) =>
+        fn({
+          lead: { findFirst: async () => ({ id: TEST_UUIDS.lead1 }), update },
+          user: { count: async () => 0 },
+        })
+      );
+      await expect(
+        caller.assignLead({
+          leadId: TEST_UUIDS.lead1,
+          userId: TEST_UUIDS.user1,
+          reason: 'manual',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(update).not.toHaveBeenCalled();
     });
 
     it('should reject assignment for lead not in tenant', async () => {
@@ -702,6 +721,20 @@ describe('Routing Router', () => {
   // ── IFC-030: Auto-routing and suggestions ──
 
   describe('autoRouteLead', () => {
+    beforeEach(() => {
+      prismaMock.lead.findUnique.mockResolvedValue({ id: TEST_UUIDS.lead1 } as never);
+    });
+
+    it('answers NOT_FOUND for an unknown lead', async () => {
+      prismaMock.lead.findUnique.mockResolvedValue(null);
+      const ctx = createTestContext();
+
+      await expect(
+        routingRouter.createCaller(ctx).autoRouteLead({ leadId: TEST_UUIDS.lead1 })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect((ctx.services!.leadRouting as any).routeLead).not.toHaveBeenCalled();
+    });
+
     it('should throw when LeadRoutingService not configured', async () => {
       const ctx = createTestContext({
         services: { ...createTestContext().services!, leadRouting: undefined as any },

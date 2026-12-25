@@ -51,7 +51,7 @@ ignore="$work/noignore"
 mkdir "$ignore" || exit 1
 # This machine's git settings must not change the diffs that are read: forced
 # colour blinds gitleaks, and a personal attributes file can hide a file.
-GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'color.ui=never' 'color.diff=never' 'diff.color=never' 'core.attributesFile=/dev/null'"
+GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'color.ui=never' 'color.diff=never' 'diff.color=never' 'core.attributesFile=/dev/null' 'i18n.logOutputEncoding=UTF-8'"
 export GIT_CONFIG_PARAMETERS
 local_attr=$(git rev-parse --git-path info/attributes) || exit 2
 if [ -f "$local_attr" ] && grep -v '^[[:space:]]*#' "$local_attr" | grep -qE '[[:space:]][-!]?(diff|filter|binary)([=[:space:]]|$)'; then
@@ -69,6 +69,8 @@ findings_help() {
   echo "  *.example.invalid hosts, or read real values from the environment." >&2
   echo "  A genuine exception needs a per-file [[allowlists]] entry with a reason" >&2
   echo "  in .gitleaks.toml." >&2
+  echo "  A file reported as f~<name>~<hash>~scanned-as-text is a copy of a lock or" >&2
+  echo "  binary file: the allowlist path must match that name, not the real path." >&2
   echo "  A password-named string next to another string (or a method on a password-named" >&2
   echo "  variable called with a literal): split the pair, or use a non-password name." >&2
 }
@@ -156,9 +158,15 @@ pick_files() {
     /^\001/ { c = substr($0, 2); next }
     NF >= 3 {
       kind = ($1 == "-" && $2 == "-") ? "b" : "t"
-      if (kind == "b" || tolower($3) ~ skipped) print (c == "" ? "-" : c) "\t" kind "\t" $3
-    }' "$work/numstat" >"$work/binary"
+      if (kind == "b" || tolower($3) ~ skipped || index($3, "\305\277") || index($3, "\342\204\252") || $3 ~ /(^|\/)(nul|con|aux|prn|com[0-9]|lpt[0-9])([.\/]|$)/ || $3 ~ /~[0-9]|[. ](\/|$)/) print (c == "" ? "-" : c) "\t" kind "\t" $3
+    }' "$work/numstat" >"$work/binary" || return 1
+  if cut -f3- "$work/numstat" | grep -qi 'scanned-as-text'; then
+    echo "secret-scan: a file name holding 'scanned-as-text' is reserved for the scanner's copies; rename it. Blocking." >&2
+    return 1
+  fi
+  cut -f3- "$work/binary" | sort -u | tr 'A-Z' 'a-z' | sort | uniq -d >"$work/dups"
 }
+apart=0
 # add_blob REV PATH DIR KIND   (empty REV = the index)
 add_blob() {
   case "$2" in '"'*) echo "secret-scan: a binary file has a name that cannot be read; blocking." >&2; return 1 ;; esac
@@ -166,22 +174,39 @@ add_blob() {
   entry=$(if [ -n "$1" ]; then git --literal-pathspecs ls-tree "$1" -- "$2"; else git --literal-pathspecs ls-files -s -- "$2"; fi) ||
     { echo "secret-scan: cannot read $2; blocking." >&2; return 1; }
   case "$entry" in 160000*) mkdir -p "$3"; return ;; esac
-  { mkdir -p "$3/$(dirname "$2")" && git cat-file blob "$1:$2" >"$work/blob"; } ||
+  { mkdir -p "$3/$(dirname -- "$2")" && git cat-file blob "$1:$2" >"$work/blob"; } ||
     { echo "secret-scan: cannot read $2; blocking." >&2; return 1; }
   dest="$3/$2"
   lower=$(printf '%s' "$2" | tr 'A-Z' 'a-z')
-  if printf '%s' "$lower" | grep -qE "$skipped"; then
+  flatten=0
+  # gitleaks ignores case the Unicode way: these two letters fold to s and k.
+  folded=$(printf '%s' "$lower" | LC_ALL=C sed "s/$(printf '\305\277')/s/g; s/$(printf '\342\204\252')/k/g")
+  printf '%s' "$folded" | grep -qE "$skipped" && flatten=1
+  # Names Windows would alter or send to a device, and the scanner's own config
+  # names: a copy under the real path could be lost.
+  printf '%s' "$folded" | grep -qE '(^[.]gitleaks)|[. ](/|$)|:|(^|/)(nul|con|aux|prn|com[0-9]|lpt[0-9])([./]|$)' && flatten=1
+  if [ "$flatten" = 1 ]; then
     # Flattened and dot-free, with a hash so two paths cannot share a copy. The
     # end of a real extension is kept: some rules only look at .yml or .ts.
-    flat=$(printf '%s' "$2" | tr '/.' '~_' | tail -c 120)
+    flat=$(printf '%s' "$2" | tr '/.' '~_' | LC_ALL=C tr -c 'A-Za-z0-9~_-' '_' | tail -c 120)
     hash=$(printf '%s' "$2" | git hash-object --stdin | cut -c1-8) || return 1
     ext=txt
-    printf '%s' "$lower" | grep -qE "$skipped_ext" || case "${lower##*/}" in *.*) ext=${lower##*.} ;; esac
-    # An extension gitleaks would skip again is not kept.
+    printf '%s' "$folded" | grep -qE "$skipped_ext" || case "${lower##*/}" in *.*) ext=${lower##*.} ;; esac
+    # An extension gitleaks would skip again, or could fold to one, is not kept.
+    printf '%s' "$ext" | LC_ALL=C grep -q '[^a-z0-9_-]' && ext=txt
+    [ -n "$ext" ] || ext=txt
     printf '%s' "scanned-as-text.$ext" | grep -qE "$skipped" && ext=txt
     dest="$3/f~$flat~$hash~scanned-as-text.$ext"
     # A flattened path gitleaks would still skip (Database_refactorlog) is dropped.
     printf '%s' "${dest##*/}" | tr 'A-Z' 'a-z' | grep -qE "$skipped" && dest="$3/f~$hash~scanned-as-text.$ext"
+  fi
+  # The file system also decides what is one file: Windows folds accented letters,
+  # which `tr` above does not. Tree mode writes over its own checkout, which has
+  # already refused names that collide, so an existing file there is expected.
+  if [ "$flatten" = 0 ] && { { [ "$3" != "${snap:-}" ] && [ -e "$dest" ]; } || grep -qxF -- "$lower" "$work/dups" 2>/dev/null || printf '%s' "$2" | grep -qE '~[0-9]'; }; then
+    apart=$((apart + 1))
+    dest="$3.apart$apart/$2"
+    mkdir -p "$3.apart$apart/$(dirname -- "$2")" || return 1
   fi
   tr -d '\000' <"$work/blob" >"$dest" || { echo "secret-scan: cannot write a copy of $2; blocking." >&2; return 1; }
 }
@@ -204,8 +229,10 @@ scan_binary_staged() {
   pick_files || return 1
   [ -s "$work/binary" ] || return 0
   rm -rf "$work/blobs"
-  while IFS='	' read -r c kind p; do add_blob "" "$p" "$work/blobs" "$kind" || return 1; done <"$work/binary"
-  scan_dir "$work/blobs"
+  while IFS='	' read -r c kind p; do add_blob "" "$p" "$work/blobs/index" "$kind" || return 1; done <"$work/binary"
+  found=0
+  for d in "$work/blobs"/*; do scan_dir "$d" || found=1; done
+  return "$found"
 }
 
 # The allowlist, the rules and the report template come from the index, never
@@ -390,7 +417,12 @@ case "$mode" in
     GIT_ATTR_SOURCE=$attr git -c core.quotepath=off diff --numstat --no-renames "$attr" HEAD >"$work/numstat" || exit 2
     pick_files || exit 2
     while IFS='	' read -r c kind p; do add_blob HEAD "$p" "$snap" "$kind" || exit 1; done <"$work/binary"
-    scan_dir "$snap" || exit 1
+    found=0
+    for d in "$snap" "$snap".apart*; do
+      [ -d "$d" ] || continue
+      scan_dir "$d" || found=1
+    done
+    [ "$found" = 0 ] || exit 1
     ;;
   *)
     echo "usage: scan.sh staged | message FILE | push [REMOTE] | range BASE HEAD | tree" >&2

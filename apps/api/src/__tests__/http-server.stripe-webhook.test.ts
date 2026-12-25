@@ -27,6 +27,7 @@ vi.mock('../webhooks/stripe-webhook', () => ({
 }));
 
 import { createApiServer } from '../http-server';
+import { getRequestScope } from '../security/request-scope';
 import { createTRPCRouter, publicProcedure } from '../trpc';
 
 async function startTestServer(): Promise<{ server: Server; baseUrl: string }> {
@@ -139,6 +140,21 @@ describe('HTTP Stripe webhook route (IFC-314)', () => {
     expect(deps.portalSync).toBe(adapters.portalDeliverySync);
     expect(deps.moduleAccess).toBe(moduleAccess);
     expect(deps.webhookSecret).toBe(process.env.STRIPE_WEBHOOK_SECRET);
+  });
+
+  it('handles the event as system work', async () => {
+    containerGet.mockReturnValue(adapters);
+    let scope: unknown;
+    processStripeWebhookMock.mockImplementation(async () => {
+      scope = getRequestScope();
+      return { success: true, statusCode: 200, message: 'ok' };
+    });
+
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+    await fetch(`${baseUrl}/api/webhooks/stripe`, { method: 'POST', body: '{}' });
+
+    expect(scope).toEqual({ kind: 'system', reason: 'stripe webhook' });
   });
 
   it('falls back to a null moduleAccess when the container has none bound', async () => {
