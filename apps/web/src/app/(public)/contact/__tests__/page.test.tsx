@@ -34,9 +34,15 @@ describe('Contact Page', () => {
       render(<ContactPage />);
 
       expect(screen.getByText(/crm@leangency\.com/i)).toBeInTheDocument();
-      // The "24 hours" text appears in multiple places - use getAllByText
-      const elements24Hours = screen.getAllByText(/within 24 hours/i);
-      expect(elements24Hours.length).toBeGreaterThan(0);
+    });
+
+    it('promises support by email within one working day, UK time, and no more', () => {
+      render(<ContactPage />);
+
+      expect(screen.getAllByText(/within one working day, UK time/i)).toHaveLength(2);
+      expect(document.body.textContent).not.toMatch(
+        /24 hours|live support|\bEST\b|call us|by phone/i
+      );
     });
 
     it('should render FAQ section', () => {

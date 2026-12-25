@@ -49,10 +49,19 @@ interface TierCtaProps {
   isRequired: boolean;
   meetsRequirement: boolean | null | undefined;
   tierName: string;
+  /** Where this very plan and period is confirmed, or bought. */
+  href: string;
 }
 
 /** CTA button rendered at the bottom of each pricing tier card. */
-function TierCta({ isCurrentPlan, isAdmin, isRequired, meetsRequirement, tierName }: TierCtaProps) {
+function TierCta({
+  isCurrentPlan,
+  isAdmin,
+  isRequired,
+  meetsRequirement,
+  tierName,
+  href,
+}: TierCtaProps) {
   if (isCurrentPlan) {
     return (
       <Button variant="outline" disabled className="w-full">
@@ -71,9 +80,7 @@ function TierCta({ isCurrentPlan, isAdmin, isRequired, meetsRequirement, tierNam
         )}
         variant={isRequired || meetsRequirement ? 'default' : 'outline'}
       >
-        <Link href="/billing/subscriptions">
-          {isRequired ? 'Upgrade Now' : `Select ${tierName}`}
-        </Link>
+        <Link href={href}>{isRequired ? 'Upgrade Now' : `Select ${tierName}`}</Link>
       </Button>
     );
   }
@@ -168,8 +175,7 @@ function UpgradePageContent() {
                   Upgrade Your Plan
                 </h1>
                 <p className="text-base text-slate-600 dark:text-slate-400">
-                  Get more from Aurora with advanced features, AI intelligence, and dedicated
-                  support.
+                  Get more from Aurora with advanced features, AI intelligence and higher limits.
                 </p>
               </>
             )}
@@ -353,6 +359,11 @@ function UpgradePageContent() {
                   isRequired={isRequired}
                   meetsRequirement={meetsRequirement}
                   tierName={tier.name}
+                  href={
+                    tier.price.custom
+                      ? `/contact?plan=${tier.id}`
+                      : `/billing/upgrade?plan=${tier.id}&cycle=${billing}`
+                  }
                 />
               </Card>
             );

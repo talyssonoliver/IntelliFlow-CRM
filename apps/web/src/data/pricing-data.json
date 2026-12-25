@@ -36,7 +36,7 @@
         "10,000 AI predictions/month",
         "Workflow automation (planned)",
         "AI explainability dashboard (planned)",
-        "Priority email support",
+        "Email support",
         "3 years data retention",
         "API access (planned)",
         "Custom reports"
@@ -298,7 +298,7 @@
     },
     {
       "question": "What's included in support?",
-      "answer": "Every plan includes support by email. Phone support, set response times and a named account contact are not offered yet."
+      "answer": "Every plan includes support by email. We reply within one working day, UK time. Phone support and a named account contact are not offered yet."
     },
     {
       "question": "Can I get a refund if I'm not satisfied?",
