@@ -16,6 +16,7 @@
 import { TRPCError } from '@trpc/server';
 import { PrismaClient } from '@intelliflow/db';
 import { Context } from '../context';
+import { runInRequestScope } from './request-scope';
 import { scopeTenantArgs } from './tenant-filter';
 
 /**
@@ -295,7 +296,7 @@ export function tenantContextMiddleware(options: TenantContextMiddlewareOptions 
       prismaWithTenant,
     };
 
-    return next({ ctx: tenantCtx });
+    return runInRequestScope(tenant.tenantId, () => next({ ctx: tenantCtx }));
   };
 }
 

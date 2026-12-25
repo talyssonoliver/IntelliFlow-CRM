@@ -1270,7 +1270,7 @@ export const accountRouter = createTRPCRouter({
 
     if (result.isFailure) {
       throw new TRPCError({
-        code: 'BAD_REQUEST',
+        code: result.error.code === 'NOT_FOUND_ERROR' ? 'NOT_FOUND' : 'BAD_REQUEST',
         message: result.error.message,
       });
     }
@@ -1607,6 +1607,12 @@ export const accountRouter = createTRPCRouter({
     .output(accountGenerateInsightOutputSchema)
     .mutation(async ({ ctx, input }) => {
       const typedCtx = getTenantContext(ctx);
+      const account = await typedCtx.prismaWithTenant.account.findUnique({
+        where: { id: input.accountId },
+        select: { id: true },
+      });
+      if (!account) throw new TRPCError({ code: 'NOT_FOUND', message: 'Account not found' });
+
       const flags = await loadAccountAutomation(typedCtx);
       if (!flags.aiInsightGeneration) return { enqueued: false };
 

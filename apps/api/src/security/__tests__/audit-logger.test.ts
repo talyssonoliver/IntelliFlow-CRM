@@ -306,6 +306,100 @@ describe('AuditLogger', () => {
     });
   });
 
+  describe('records with a fixed id', () => {
+    const login = {
+      userId: 'user-123',
+      email: 'user@example.invalid',
+      sessionId: 'session-1',
+      workspaceSource: 'chosen' as const,
+    };
+    const duplicateKey = () => Object.assign(new Error('duplicate key'), { code: 'P2002' });
+    const entryCalls = () => vi.mocked(mockPrisma.auditLogEntry.create).mock.calls;
+    const eventCalls = () => vi.mocked(mockPrisma.securityEvent.create).mock.calls;
+
+    it('gives both records of a session the same ids every time, without the session id', async () => {
+      await logger.logLoginSuccess(TEST_TENANT_ID, login);
+      await logger.logLoginSuccess('another-tenant', login);
+      await logger.logLoginSuccess(TEST_TENANT_ID, { ...login, sessionId: 'session-2' });
+
+      const entryIds = entryCalls().map(([args]) => args.data.id);
+      const eventIds = eventCalls().map(([args]) => args.data.id);
+      expect(entryIds[0]).toMatch(/^c[a-z0-9]{40}$/);
+      expect(entryIds[1]).toBe(entryIds[0]);
+      expect(entryIds[2]).not.toBe(entryIds[0]);
+      expect(eventIds[1]).toBe(eventIds[0]);
+      expect(eventIds[0]).not.toBe(entryIds[0]);
+      expect(JSON.stringify([entryCalls()[0], eventCalls()[0]])).not.toContain('session-1');
+    });
+
+    it('says whether the workspace was chosen, and stores no address or browser', async () => {
+      await logger.logLoginSuccess(TEST_TENANT_ID, login);
+
+      const entry = entryCalls()[0][0].data;
+      expect(entry.metadata).toMatchObject({ workspaceSource: 'chosen' });
+      expect(entry.ipAddress).toBeUndefined();
+      expect(entry.userAgent).toBeUndefined();
+      const event = eventCalls()[0][0].data;
+      expect(event.details).toMatchObject({ workspaceSource: 'chosen' });
+      expect(event.actorIp).toBeUndefined();
+    });
+
+    it('leaves the id to the database when there is no session id', async () => {
+      await logger.logLoginSuccess(TEST_TENANT_ID, { ...login, sessionId: undefined });
+
+      expect(entryCalls()[0][0].data.id).toBeUndefined();
+      expect(eventCalls()[0][0].data.id).toBeUndefined();
+    });
+
+    it('takes a duplicate id as already recorded and still writes the other record', async () => {
+      vi.mocked(mockPrisma.auditLogEntry.create).mockRejectedValueOnce(duplicateKey());
+
+      await expect(logger.logLoginSuccess(TEST_TENANT_ID, login)).resolves.toBeUndefined();
+
+      expect(mockPrisma.securityEvent.create).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    });
+
+    it('takes a duplicate security event as already recorded', async () => {
+      vi.mocked(mockPrisma.securityEvent.create).mockRejectedValueOnce(duplicateKey());
+
+      await expect(logger.logLoginSuccess(TEST_TENANT_ID, login)).resolves.toBeUndefined();
+    });
+
+    it('still reports any other database error', async () => {
+      const failure = Object.assign(new Error('write failed'), { code: 'P2003' });
+      vi.mocked(mockPrisma.auditLogEntry.create).mockRejectedValueOnce(failure);
+      await expect(logger.logLoginSuccess(TEST_TENANT_ID, login)).rejects.toBe(failure);
+      expect(consoleErrorSpy).toHaveBeenCalled();
+
+      vi.mocked(mockPrisma.securityEvent.create).mockRejectedValueOnce(failure);
+      await expect(logger.logLoginSuccess(TEST_TENANT_ID, login)).rejects.toBe(failure);
+    });
+
+    it('still reports a duplicate key of an entry that brought no id', async () => {
+      const failure = duplicateKey();
+      vi.mocked(mockPrisma.auditLogEntry.create).mockRejectedValueOnce(failure);
+
+      await expect(
+        logger.logAction('UPDATE', 'lead', 'lead-1', TEST_TENANT_ID, { actorId: 'user-123' })
+      ).rejects.toBe(failure);
+    });
+
+    it('writes the rest of a batch once when one of its entries is a duplicate', async () => {
+      const batched = new AuditLogger(mockPrisma, { async: true, consoleLog: false });
+      vi.mocked(mockPrisma.auditLogEntry.create).mockRejectedValueOnce(duplicateKey());
+      await batched.logLoginSuccess(TEST_TENANT_ID, login);
+      await batched.logAction('UPDATE', 'lead', 'lead-1', TEST_TENANT_ID, { actorId: 'user-123' });
+
+      await batched.flush();
+      await batched.flush();
+      await batched.shutdown();
+
+      expect(mockPrisma.auditLogEntry.create).toHaveBeenCalledTimes(2);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('logBulkOperation', () => {
     it('should log bulk update operation', async () => {
       await logger.logBulkOperation(

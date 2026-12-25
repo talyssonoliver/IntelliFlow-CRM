@@ -85,6 +85,7 @@ vi.mock('@opentelemetry/api', () => ({
 
 vi.mock('../tracing/sentry', () => ({
   captureException: vi.fn(),
+  captureMessage: vi.fn(),
   setUser: vi.fn(),
   setTag: vi.fn(),
   setContext: vi.fn(),

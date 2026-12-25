@@ -437,6 +437,27 @@ describe('notificationsRouter', () => {
       expect(where.id).toEqual({ in: ['notif-1'] });
     });
 
+    it('hands the orchestrator the notifications of the caller', async () => {
+      const markAsRead = vi.fn().mockResolvedValue(undefined);
+      prismaMock.notification.findMany.mockResolvedValue([{ id: 'notif-1' }] as never);
+      const withService = notificationsRouter.createCaller(
+        createTestContext({ services: { notificationOrchestrator: { markAsRead } } as never })
+      );
+
+      const result = await withService.markAsRead({ notificationIds: ['notif-1', 'notif-2'] });
+
+      expect(prismaMock.notification.findMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['notif-1', 'notif-2'] },
+          tenantId: TENANT_ID,
+          recipientId: USER_ID,
+        },
+        select: { id: true },
+      });
+      expect(markAsRead.mock.calls).toEqual([['notif-1']]);
+      expect(result.updatedCount).toBe(1);
+    });
+
     it('should return count=0 when no matching notifications found', async () => {
       prismaMock.notification.updateMany.mockResolvedValue({ count: 0 });
 

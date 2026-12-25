@@ -35,6 +35,7 @@ import {
   dealReleaseBlockedReason,
   evaluateDealRelease,
   isContractInForce,
+  type DealReleaseBasis,
   type DealReleaseDecision,
   type DealReleaseFacts,
 } from '@intelliflow/domain';
@@ -81,6 +82,15 @@ export interface PortalSyncPrismaLike {
       create: DealReleaseOutcome & { opportunityId: string; tenantId: string };
       update: DealReleaseOutcome;
     }): Promise<unknown>;
+    updateMany(args: {
+      where: {
+        opportunityId: string;
+        tenantId: string;
+        startUnpaidApprovalId: string | null;
+        releasedAt: null;
+      };
+      data: { releaseBasis: DealReleaseBasis };
+    }): Promise<{ count: number }>;
   };
   domainEvent: {
     create(args: {
@@ -264,6 +274,8 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
       return;
     }
 
+    await claimApproval(deps, { opportunityId, tenantId, facts, decision });
+
     const name = opp.account?.name ?? opp.name ?? payload.opportunityName ?? slug;
     const tier = opp.deliveryTier ? (opp.deliveryTier.toLowerCase() as DeliveryTierApi) : undefined;
 
@@ -319,6 +331,32 @@ export function createPortalDeliverySyncHandler(deps: PortalDeliverySyncHandlerD
       await rePushPaymentUrls(deps, { opportunityId, tenantId, slug });
     }
   };
+}
+
+/**
+ * Mark a start-unpaid approval as used before anything opens: from here on it cannot be withdrawn.
+ * When it was withdrawn after we read it, no row matches; the outbox retries and the gate reads the
+ * deal again.
+ */
+async function claimApproval(
+  deps: PortalDeliverySyncHandlerDeps,
+  ctx: {
+    opportunityId: string;
+    tenantId: string;
+    facts: DealReleaseRow | null;
+    decision: DealReleaseDecision;
+  }
+): Promise<void> {
+  const { opportunityId, tenantId, facts, decision } = ctx;
+  if (decision.basis !== 'start_unpaid' || facts?.releasedAt) return;
+  const startUnpaidApprovalId = facts?.startUnpaidApprovalId ?? null;
+  const { count } = await deps.prisma.dealRelease.updateMany({
+    where: { opportunityId, tenantId, startUnpaidApprovalId, releasedAt: null },
+    data: { releaseBasis: 'start_unpaid' },
+  });
+  if (count !== 1) {
+    throw new Error(`[portal-sync] the approval changed while releasing ${opportunityId}`);
+  }
 }
 
 /**

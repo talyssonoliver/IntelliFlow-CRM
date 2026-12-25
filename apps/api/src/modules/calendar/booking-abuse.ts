@@ -18,7 +18,7 @@ import { TRPCError } from '@trpc/server';
 import type { PrismaClient } from '@intelliflow/db';
 import { BOOKING_CAPS } from '@intelliflow/domain';
 import { PublicRateLimiter } from '../../security/public-rate-limiter';
-import { pickTrustedForwardedIp } from '../../security/client-ip';
+import { ipv6Prefix64, pickTrustedForwardedIp } from '../../security/client-ip';
 
 type AttemptPrisma = Pick<PrismaClient, 'bookingAttempt'>;
 type BookedPrisma = Pick<PrismaClient, 'appointment'>;
@@ -37,20 +37,7 @@ export const bookingLookupLimiter = new PublicRateLimiter({ windowMs: 250 });
 /** Per-IP throttle on submits, before any database read or lock (lock-queue flooding). */
 export const bookingSubmitLimiter = new PublicRateLimiter({ windowMs: 2000 });
 
-/** Reduce an IPv6 address to its /64, so one host cannot rotate addresses inside its prefix. */
-export function ipv6Prefix64(ip: string): string {
-  const address = ip.split('%')[0].toLowerCase();
-  if (address.includes('.')) return address; // IPv4-mapped: the IPv4 part identifies the client
-  const [head, tail = ''] = address.split('::');
-  const headParts = head ? head.split(':') : [];
-  const tailParts = address.includes('::') && tail ? tail.split(':') : [];
-  const missing = 8 - headParts.length - tailParts.length;
-  const groups = [...headParts, ...new Array<string>(Math.max(missing, 0)).fill('0'), ...tailParts];
-  return `${groups
-    .slice(0, 4)
-    .map((g) => g.replace(/^0+(?=.)/, ''))
-    .join(':')}::/64`;
-}
+export { ipv6Prefix64 };
 
 /**
  * The client IP for booking caps. The browser calls the API directly on Railway, whose edge

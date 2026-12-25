@@ -22,14 +22,16 @@ const matching = (where: Row): Row[] =>
 
 const prisma = {
   domainEvent: {
-    create: vi.fn(async ({ data }: { data: Row }) => {
+    createMany: vi.fn(async ({ data, skipDuplicates }: { data: Row; skipDuplicates?: boolean }) => {
       if (events.some((e) => e.id === data.id)) {
+        if (skipDuplicates) return { count: 0 };
         throw Object.assign(new Error('unique'), { code: 'P2002' });
       }
       events.push({ ...data });
-      return data;
+      return { count: 1 };
     }),
     count: vi.fn(async ({ where }: { where: Row }) => matching(where).length),
+    findFirst: vi.fn(async ({ where }: { where: Row }) => matching(where)[0] ?? null),
     updateMany: vi.fn(async ({ where, data }: { where: Row; data: Record<string, unknown> }) => {
       const hits = matching(where);
       hits.forEach((e) => Object.assign(e, data));
@@ -37,13 +39,14 @@ const prisma = {
     }),
   },
   task: {
-    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+    createMany: vi.fn(async ({ data, skipDuplicates }: { data: Row; skipDuplicates?: boolean }) => {
       if (taskFails) throw new Error('database down');
       if (tasks.some((t) => t.id === data.id)) {
+        if (skipDuplicates) return { count: 0 };
         throw Object.assign(new Error('unique'), { code: 'P2002' });
       }
       tasks.push(data);
-      return { id: `task-${tasks.length}` };
+      return { count: 1 };
     }),
   },
 } as never;
@@ -68,6 +71,8 @@ describe('website enquiry intake', () => {
   it('replaying the same submission leaves one event and one task due in 2 h', async () => {
     await process();
     await process();
+    // A refused insert would be logged, and would close the call's connection.
+    expect(console.error).not.toHaveBeenCalled();
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       id: inboxEventId('t1', 'sub-1'),
@@ -99,6 +104,20 @@ describe('website enquiry intake', () => {
     await process();
     expect(events[0]).toMatchObject({ status: 'PROCESSED', lastError: null });
     expect(tasks).toHaveLength(1);
+  });
+
+  it('counts the 2 h from the first arrival when a retry brings no time of its own', async () => {
+    taskFails = true;
+    await process();
+    taskFails = false;
+    const retry = { ...full, receivedAt: new Date('2026-12-08T15:00:00.000Z') };
+    await recordEnquiry(prisma, retry);
+    await startReplyTimer(prisma, retry);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      dueDate: new Date('2026-12-08T11:00:00.000Z'),
+      description: expect.stringContaining('received 2026-12-08T09:00:00.000Z'),
+    });
   });
 
   it('finishes an enquiry after a crash between the task and closing the event', async () => {
@@ -136,7 +155,7 @@ describe('website enquiry intake', () => {
   });
 
   it('does not throw when the event cannot be stored', async () => {
-    const broken = { domainEvent: { create: vi.fn().mockRejectedValue(new Error('down')) } };
+    const broken = { domainEvent: { createMany: vi.fn().mockRejectedValue(new Error('down')) } };
     await expect(recordEnquiry(broken as never, enquiry)).resolves.toBeUndefined();
     expect(console.error).toHaveBeenCalled();
   });

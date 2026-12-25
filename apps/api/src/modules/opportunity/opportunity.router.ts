@@ -204,8 +204,13 @@ function throwOpportunityUpdateError(error: { code: string; message: string }): 
   });
 }
 
+/** The service reports a missing deal under either code. */
+function isMissingOpportunity(error: { code: string; message: string }): boolean {
+  return error.code === 'NOT_FOUND_ERROR' || error.message.startsWith('Opportunity not found');
+}
+
 function throwOpportunityDeleteError(error: { code: string; message: string }): never {
-  if (error.code === 'NOT_FOUND_ERROR') {
+  if (isMissingOpportunity(error)) {
     throw new TRPCError({ code: 'NOT_FOUND', message: error.message });
   }
   if (error.code === 'VALIDATION_ERROR') {
@@ -215,7 +220,7 @@ function throwOpportunityDeleteError(error: { code: string; message: string }): 
 }
 
 function throwMoveStageError(error: { code: string; message: string }): never {
-  if (error.code === 'NOT_FOUND_ERROR') {
+  if (isMissingOpportunity(error)) {
     throw new TRPCError({ code: 'NOT_FOUND', message: error.message });
   }
   throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });

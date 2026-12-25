@@ -121,14 +121,13 @@ describe('Money — RACE-PURE-01: currency validation and round-trip', () => {
     }
   );
 
-  // Property 6: create() rejects all unsupported currency codes (arbitrary strings
-  // that are neither GBP/EUR/CAD/AUD/JPY).
+  // Property 6: create() rejects every code that Money itself does not list, in any case.
   test.prop(
     [
       amount,
       fc
         .string({ minLength: 3, maxLength: 3 })
-        .filter((s) => !['GBP', 'EUR', 'CAD', 'AUD', 'JPY'].includes(s.toUpperCase())),
+        .filter((s) => !Money.SUPPORTED_CURRENCIES.includes(s.toUpperCase())),
     ],
     propertyParams()
   )('create rejects unsupported currency codes (RACE-PURE-01)', (a, badCur) => {

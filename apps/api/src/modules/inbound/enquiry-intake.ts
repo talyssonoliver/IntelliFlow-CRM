@@ -85,8 +85,6 @@ export function receivedAtOf(
   return parsed;
 }
 
-const isDuplicate = (err: unknown): boolean => (err as { code?: string } | null)?.code === 'P2002';
-
 /** Name and code only: a database error message can repeat the values of the row. */
 const reason = (err: unknown): string => {
   const code = (err as { code?: unknown } | null)?.code;
@@ -96,12 +94,14 @@ const reason = (err: unknown): string => {
 
 /**
  * Store the enquiry before it is processed. A failure is logged, never thrown:
- * the lead must still be saved.
+ * the lead must still be saved. A retry skips the stored row instead of raising a duplicate:
+ * pg closes the connection of a refused query, and the call's RLS tenant goes with it.
  */
 export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Promise<void> {
   const { tenantId, submissionId, receivedAt, actor } = enquiry;
   try {
-    await prisma.domainEvent.create({
+    await prisma.domainEvent.createMany({
+      skipDuplicates: true,
       data: {
         id: inboxEventId(tenantId, submissionId),
         eventType: ENQUIRY_EVENT_TYPE,
@@ -124,7 +124,6 @@ export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Pro
       },
     });
   } catch (err) {
-    if (isDuplicate(err)) return;
     // Without the event nothing is marked as waiting, so no reply task either.
     console.error('[inbound.enquiry] inbox event not stored, LEAD WAITING WITHOUT A CLOCK:', {
       submissionId,
@@ -133,17 +132,33 @@ export async function recordEnquiry(prisma: IntakePrisma, enquiry: Enquiry): Pro
   }
 }
 
-/** A valid UUID that is the same for every retry of one enquiry. */
-export function replyTaskId(tenantId: string, submissionId: string): string {
-  const hex = createHash('sha256').update(inboxEventId(tenantId, submissionId)).digest('hex');
+/** A valid UUID that is the same for the same seed. */
+function stableUuid(seed: string): string {
+  const hex = createHash('sha256').update(seed).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+/** The reply task's id: the same for every retry of one enquiry. */
+export const replyTaskId = (tenantId: string, submissionId: string): string =>
+  stableUuid(inboxEventId(tenantId, submissionId));
+
+/** The id of a late booking's rebook task: the same for every retry of one booking. */
+export const rebookTaskId = (tenantId: string, submissionId: string): string =>
+  stableUuid(`rebook:${inboxEventId(tenantId, submissionId)}`);
+
+/** The ids of a booking's meeting, call task and history entry: the same for every send of it. */
+export const bookingIds = (tenantId: string, submissionId: string) => {
+  const id = (what: string) =>
+    stableUuid(`booking-${what}:${inboxEventId(tenantId, submissionId)}`);
+  return { meeting: id('meeting'), callTask: id('task'), history: id('history') };
+};
+
 /**
- * Create the reply task due 2 h after the enquiry arrived, once. The task comes
+ * Create the reply task due 2 h after the enquiry FIRST arrived, once: the stored event
+ * holds that time, a retry may only know its own. The task comes
  * first and the event is closed after it, so a crash in between leaves the event
- * PROCESSING for the next retry. The derived task id makes the primary key refuse
- * a second task from a concurrent or repeated run.
+ * PROCESSING for the next retry. The derived task id keeps it to one task, and a
+ * concurrent or repeated run skips it instead of raising a duplicate.
  */
 export async function startReplyTimer(
   prisma: IntakePrisma,
@@ -156,30 +171,33 @@ export async function startReplyTimer(
   };
   const waiting: Prisma.DomainEventWhereInput = { ...where, status: 'PROCESSING' };
   try {
-    if ((await prisma.domainEvent.count({ where: waiting })) === 0) return;
+    const event = await prisma.domainEvent.findFirst({
+      where: waiting,
+      select: { occurredAt: true },
+    });
+    if (!event) return;
+    const arrivedAt = event.occurredAt;
     try {
-      await prisma.task.create({
+      await prisma.task.createMany({
+        skipDuplicates: true,
         data: {
           id: replyTaskId(tenantId, submissionId),
           title: 'Reply to website enquiry',
-          description: `Enquiry ${submissionId}, received ${receivedAt.toISOString()}. Reply within 2 hours.`,
-          dueDate: new Date(receivedAt.getTime() + REPLY_WINDOW_MS),
+          description: `Enquiry ${submissionId}, received ${arrivedAt.toISOString()}. Reply within 2 hours.`,
+          dueDate: new Date(arrivedAt.getTime() + REPLY_WINDOW_MS),
           priority: 'HIGH',
           status: 'PENDING',
           tenantId,
           ownerId,
           leadId,
         },
-        select: { id: true },
       });
     } catch (err) {
-      if (!isDuplicate(err)) {
-        await prisma.domainEvent.updateMany({
-          where: waiting,
-          data: { lastError: `${REPLY_TASK_FAILED}: ${reason(err)}`.slice(0, 500) },
-        });
-        throw err;
-      }
+      await prisma.domainEvent.updateMany({
+        where: waiting,
+        data: { lastError: `${REPLY_TASK_FAILED}: ${reason(err)}`.slice(0, 500) },
+      });
+      throw err;
     }
     await prisma.domainEvent.updateMany({
       where: waiting,

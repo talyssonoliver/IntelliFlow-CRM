@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-19T12:17:14.995Z",
+  "timestamp": "2026-12-22T14:27:32.989Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -3564,8 +3564,8 @@
     "total_schemas": 708,
     "by_complexity": {
       "complex": 39,
-      "moderate": 29,
-      "simple": 10
+      "moderate": 30,
+      "simple": 9
     },
     "validators": [
       {
@@ -3938,7 +3938,7 @@
         "name": "deal-release",
         "file": "deal-release.ts",
         "schemas": 2,
-        "complexity": "simple"
+        "complexity": "moderate"
       },
       {
         "name": "mailbox-fields",

@@ -50,6 +50,7 @@ function wonDeal(over: Record<string, unknown>) {
 function makeDeps(): {
   findRelease: ReturnType<typeof vi.fn>;
   upsertRelease: ReturnType<typeof vi.fn>;
+  claimRelease: ReturnType<typeof vi.fn>;
   createActivity: ReturnType<typeof vi.fn>;
   createEvent: ReturnType<typeof vi.fn>;
   deps: PortalDeliverySyncHandlerDeps;
@@ -69,6 +70,7 @@ function makeDeps(): {
   );
   const findRelease = vi.fn().mockResolvedValue(RELEASE);
   const upsertRelease = vi.fn().mockResolvedValue({});
+  const claimRelease = vi.fn().mockResolvedValue({ count: 1 });
   const createActivity = vi.fn().mockResolvedValue({});
   const createEvent = vi.fn().mockResolvedValue({});
   const findByOpportunity = vi.fn().mockResolvedValue([
@@ -95,7 +97,7 @@ function makeDeps(): {
   const deps: PortalDeliverySyncHandlerDeps = {
     prisma: {
       opportunity: { findUnique },
-      dealRelease: { findUnique: findRelease, upsert: upsertRelease },
+      dealRelease: { findUnique: findRelease, upsert: upsertRelease, updateMany: claimRelease },
       activityEvent: { create: createActivity },
       domainEvent: { create: createEvent },
     } as any,
@@ -111,6 +113,7 @@ function makeDeps(): {
     pushDelivery,
     findRelease,
     upsertRelease,
+    claimRelease,
     createActivity,
     createEvent,
   };
@@ -397,6 +400,44 @@ describe('release gate (LAOS WP-W1-05)', () => {
       releaseBasis: 'start_unpaid',
       blockedReason: null,
     });
+  });
+
+  it('marks the approval as used before the portal opens', async () => {
+    h.findRelease.mockResolvedValue({ tenantId: TENANT, startUnpaidApprovalId: 'owner-ok-7' });
+    await run();
+    expect(h.claimRelease).toHaveBeenCalledWith({
+      where: {
+        opportunityId: OPP,
+        tenantId: TENANT,
+        startUnpaidApprovalId: 'owner-ok-7',
+        releasedAt: null,
+      },
+      data: { releaseBasis: 'start_unpaid' },
+    });
+    expect(h.claimRelease.mock.invocationCallOrder[0]).toBeLessThan(
+      h.provisionTenant.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it('opens nothing when the approval was withdrawn after it was read', async () => {
+    h.findRelease.mockResolvedValue({ tenantId: TENANT, startUnpaidApprovalId: 'owner-ok-7' });
+    h.claimRelease.mockResolvedValue({ count: 0 });
+    await expect(run()).rejects.toThrow('approval changed');
+    expect(h.provisionTenant).not.toHaveBeenCalled();
+    expect(h.pushDelivery).not.toHaveBeenCalled();
+    expect(h.upsertRelease).not.toHaveBeenCalled();
+  });
+
+  it('needs no approval for a complete deal, or for one that is released already', async () => {
+    await run();
+    h.findRelease.mockResolvedValue({
+      tenantId: TENANT,
+      startUnpaidApprovalId: 'owner-ok-7',
+      releasedAt: new Date(),
+    });
+    await run();
+    expect(h.claimRelease).not.toHaveBeenCalled();
+    expect(h.pushDelivery).toHaveBeenCalledTimes(2);
   });
 
   it('names the filed contract behind the signature date it pushes', async () => {
