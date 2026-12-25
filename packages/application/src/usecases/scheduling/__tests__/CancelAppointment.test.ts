@@ -164,5 +164,35 @@ describe('CancelAppointmentUseCase', () => {
 
       expect(result.isFailure).toBe(true);
     });
+
+    it('stores the cancellation through the conditional write, not a full save', async () => {
+      const appointment = await createAndSaveAppointment();
+      const save = vi.spyOn(repository, 'save');
+      const saveCancellation = vi.spyOn(repository, 'saveCancellation');
+
+      const result = await useCase.execute({
+        appointmentId: appointment.id.value,
+        tenantId: 'tenant-1',
+        cancelledBy: 'user-123',
+      });
+
+      expect(result.isSuccess).toBe(true);
+      expect(saveCancellation).toHaveBeenCalledTimes(1);
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it('reports already cancelled when the stored row was cancelled in the meantime', async () => {
+      const appointment = await createAndSaveAppointment();
+      vi.spyOn(repository, 'saveCancellation').mockResolvedValue(false);
+
+      const result = await useCase.execute({
+        appointmentId: appointment.id.value,
+        tenantId: 'tenant-1',
+        cancelledBy: 'user-123',
+      });
+
+      expect(result.isFailure).toBe(true);
+      expect(result.error.code).toBe('APPOINTMENT_ALREADY_CANCELLED');
+    });
   });
 });

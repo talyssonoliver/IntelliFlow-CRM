@@ -62,6 +62,8 @@ export interface CalendarSyncDeps {
   now: () => Date;
   /** The Google client for a round; defaults to the Google Calendar adapter. */
   gatewayFor?: (mailbox: { id: string }) => CalendarGateway;
+  /** Tells the booker of a public booking cancelled from Google; none in tests that do not ask. */
+  notifyCancelled?: SyncContext['notifyCancelled'];
 }
 
 /** The provider connection (the credential) as the encrypted client returns it. */
@@ -227,6 +229,7 @@ function roundContext(
     hasTime: () => deps.now().getTime() < deadline,
     report,
     failed: new Map(),
+    notifyCancelled: deps.notifyCancelled,
   };
 }
 
@@ -472,14 +475,28 @@ export function calendarSyncEnabled(env: NodeJS.ProcessEnv): boolean {
   return (env.GOOGLE_CALENDAR_SYNC ?? '').trim().toLowerCase() !== 'off';
 }
 
-/** Production wiring: the shared encrypted Prisma client and the container's transports. */
+/**
+ * Production wiring: the shared encrypted Prisma client, the container's transports, and the booking
+ * cancellation notice with the container's email sender.
+ */
 export async function createCalendarSyncDeps(): Promise<CalendarSyncDeps> {
-  const [{ prisma }, { container }] = await Promise.all([
-    import('@intelliflow/db'),
-    import('../../container.js'),
-  ]);
-  const adapters = container.adapters as unknown as { mailboxTransports: MailboxTransports };
-  return { prisma, transports: adapters.mailboxTransports, now: () => new Date() };
+  const [{ prisma }, { container, getApiPrisma }, { notifyBookerOfCancellation }] =
+    await Promise.all([
+      import('@intelliflow/db'),
+      import('../../container.js'),
+      import('./booking-cancellation.js'),
+    ]);
+  const adapters = container.adapters as unknown as {
+    mailboxTransports: MailboxTransports;
+    notificationService?: Parameters<typeof notifyBookerOfCancellation>[2];
+  };
+  return {
+    prisma,
+    transports: adapters.mailboxTransports,
+    now: () => new Date(),
+    notifyCancelled: (appointment) =>
+      notifyBookerOfCancellation(getApiPrisma(), appointment, adapters.notificationService),
+  };
 }
 
 /**
