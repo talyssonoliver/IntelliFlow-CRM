@@ -21,7 +21,7 @@ import {
   isNearUsageLimit,
   isAtUsageLimit,
   formatStorageSize,
-  getPlanByPriceId,
+  getPlanOfSubscription,
 } from '@/lib/billing/stripe-portal';
 import { ErrorState, CardSkeleton } from './billing-shared';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
@@ -183,7 +183,7 @@ export function UsageDashboard() {
     return <ErrorState message="Unable to load usage data. Please try again later." />;
   }
 
-  const plan = subscription ? getPlanByPriceId(subscription.priceId) : null;
+  const plan = getPlanOfSubscription(subscription);
   const planName = plan?.name ?? 'Free';
   const { planLimits, crm, ai, activity, content } = usage;
 

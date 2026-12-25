@@ -14,7 +14,7 @@ import * as React from 'react';
 import { cn } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
-import { PLANS, getPlanByPriceId, getAnnualSavingsPercent } from '@/lib/billing/stripe-portal';
+import { PLANS, getPlanOfSubscription, getAnnualSavingsPercent } from '@/lib/billing/stripe-portal';
 import {
   getPlanPriceForInterval,
   getPlanChangeDirection,
@@ -57,7 +57,7 @@ export function PlanComparison() {
     return <ErrorState message="Failed to load subscription data. Please try again later." />;
   }
 
-  const currentPlan = subscription ? getPlanByPriceId(subscription.priceId) : null;
+  const currentPlan = getPlanOfSubscription(subscription) ?? null;
   const currentPlanId = currentPlan?.id ?? null;
   const locked = isPlanInUse(subscription) && !isPlanManager;
 

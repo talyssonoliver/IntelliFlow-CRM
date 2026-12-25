@@ -11,6 +11,7 @@
 
 import { useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import pricingData from '@/data/pricing-data.json';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
 import {
@@ -35,7 +36,7 @@ import {
   formatBillingDate,
   getSubscriptionStatusDisplay,
   getPlanById,
-  getPlanByPriceId,
+  getPlanOfSubscription,
   getAnnualSavingsPercent,
 } from '@/lib/billing/stripe-portal';
 import {
@@ -49,12 +50,18 @@ import {
   getPlansWithSelectionState,
   getBillingIntervals,
   getPlanPriceForInterval,
-  estimateProration,
-  getDaysRemainingInPeriod,
   CANCELLATION_REASONS,
   CANCELLATION_REASON_LABELS,
 } from '@/lib/billing/plan-changes';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
+import {
+  BankStep,
+  PlanChangeProblem,
+  PlanChangeTerms,
+  PlannedChange,
+  usePlanChange,
+  type PlanChangeInProgress,
+} from './plan-change';
 
 // ============================================
 // Types
@@ -74,6 +81,9 @@ interface Subscription {
     | 'unpaid'
     | 'paused';
   priceId: string;
+  planId?: string;
+  billingCycle?: BillingInterval;
+  plannedChange?: { planId?: string; at: string };
   quantity: number;
   currency: string;
   currentPeriodStart: string;
@@ -95,6 +105,17 @@ type BillingInterval = 'monthly' | 'annual';
 // Sub-components
 // ============================================
 
+function Problem({ message }: Readonly<{ message: string }>) {
+  return (
+    <p
+      role="alert"
+      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+    >
+      {message}
+    </p>
+  );
+}
+
 /**
  * Current subscription status card
  */
@@ -103,15 +124,18 @@ function CurrentPlanCard({
   canManage,
   onCancelClick,
   onReactivate,
+  problem,
 }: Readonly<{
   subscription: Subscription;
   /** Whether this person may cancel or resume the plan. */
   canManage: boolean;
   onCancelClick: () => void;
   onReactivate: () => void;
+  /** Why the plan could not be resumed. */
+  problem?: string;
 }>) {
   const statusDisplay = getSubscriptionStatusDisplay(subscription.status);
-  const currentPlan = getPlanByPriceId(subscription.priceId);
+  const currentPlan = getPlanOfSubscription(subscription);
 
   const badgeVariantMap: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
     success: 'default',
@@ -185,6 +209,10 @@ function CurrentPlanCard({
             )}
           </div>
         )}
+
+        <PlannedChange planned={subscription.plannedChange} canManage={canManage} />
+
+        {problem && <Problem message={problem} />}
 
         {!canManage && isPlanInUse(subscription) && <PlanManagersNotice />}
 
@@ -346,7 +374,9 @@ function IntervalToggle({
         >
           {interval.label}
           {interval.id === 'annual' && (
-            <span className="ml-1 text-xs text-green-600 dark:text-green-400">Save 20%</span>
+            <span className="ml-1 text-xs text-green-600 dark:text-green-400">
+              Save {pricingData.metadata.annualDiscountPercent}%
+            </span>
           )}
         </button>
       ))}
@@ -362,20 +392,18 @@ function ChangePlanDialog({
   onOpenChange,
   currentPlanId,
   targetPlan,
-  isLoading,
+  interval,
+  change,
   onConfirm,
-  subscription,
-  errorMessage,
 }: Readonly<{
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentPlanId: string | null;
   targetPlan: Plan | null;
-  isLoading: boolean;
+  interval: BillingInterval;
+  /** The change of the plan in use. Without one it is a purchase, made on the checkout page. */
+  change: PlanChangeInProgress | null;
   onConfirm: () => void;
-  subscription?: Subscription | null;
-  /** Why the last try did not change the plan. */
-  errorMessage?: string;
 }>) {
   if (!targetPlan) return null;
 
@@ -385,29 +413,18 @@ function ChangePlanDialog({
   const directionDisplay = getPlanChangeDirectionDisplay(comparison.direction);
   const priceDiff = formatPriceDifference(comparison.priceDifference, targetPlan.currency);
 
-  // Proration estimate for upgrades
-  // Note: client-side estimate using monthly price; actual charge computed by Stripe at mutation time
-  let prorationText: string | null = null;
-  if (comparison.direction === 'upgrade' && subscription && currentPlanId) {
-    const currentPlan = getPlanById(currentPlanId);
-    if (currentPlan) {
-      const periodEnd = new Date(subscription.currentPeriodEnd);
-      const periodStart = new Date(subscription.currentPeriodStart);
-      const daysRemaining = getDaysRemainingInPeriod(periodEnd);
-      const totalDays = Math.ceil(
-        (periodEnd.getTime() - periodStart.getTime()) / (1000 * 60 * 60 * 24)
-      );
-      const prorationAmount = estimateProration(currentPlan, targetPlan, daysRemaining, totalDays);
-      prorationText = `Estimated charge today: £${(prorationAmount / 100).toFixed(2)} (prorated for ${daysRemaining} remaining days)`;
-    }
-  }
+  const isLoading = !!change && change.phase !== 'choosing';
 
   const gainedFeatures = comparison.featureChanges.filter((f) => f.change === 'gained');
   const lostFeatures = comparison.featureChanges.filter((f) => f.change === 'lost');
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+    // Closed while the bank's window is open: a modal dialog would keep the customer from using it.
+    <Dialog
+      open={open && change?.phase !== 'bank'}
+      onOpenChange={(next) => !isLoading && onOpenChange(next)}
+    >
+      <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <span
@@ -425,7 +442,9 @@ function ChangePlanDialog({
         <div className="space-y-4 py-4">
           <div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800">
             <div className="flex items-center justify-between">
-              <span className="text-sm text-slate-600 dark:text-slate-400">Price Change</span>
+              <span className="text-sm text-slate-600 dark:text-slate-400">
+                {currentPlanId ? 'Price Change' : 'Price'}
+              </span>
               {(() => {
                 let priceColorClass: string;
                 if (priceDiff.isIncrease) {
@@ -436,19 +455,17 @@ function ChangePlanDialog({
                   priceColorClass = '';
                 }
                 return (
-                  <span className={`font-semibold ${priceColorClass}`}>{priceDiff.formatted}</span>
+                  <span className={`font-semibold ${priceColorClass}`}>
+                    {currentPlanId
+                      ? priceDiff.formatted
+                      : getPlanPriceForInterval(targetPlan, interval).formatted}
+                  </span>
                 );
               })()}
             </div>
           </div>
 
-          {prorationText && (
-            <div className="rounded-lg bg-blue-50 p-3 dark:bg-blue-900/20">
-              <p className="text-sm font-medium text-blue-800 dark:text-blue-200">
-                {prorationText}
-              </p>
-            </div>
-          )}
+          {change && <PlanChangeTerms change={change} billingCycle={interval} />}
 
           {gainedFeatures.length > 0 && (
             <div>
@@ -482,29 +499,22 @@ function ChangePlanDialog({
             </div>
           )}
 
-          {errorMessage && (
-            <p
-              role="alert"
-              className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
-            >
-              {errorMessage}
+          {change ? (
+            <PlanChangeProblem change={change} />
+          ) : (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              You enter your card on the next page. Nothing is charged before that.
             </p>
           )}
-
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            {comparison.direction === 'upgrade'
-              ? 'You will be charged the prorated difference immediately.'
-              : 'The change will take effect at the end of your current billing period.'}
-          </p>
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading}>
             Cancel
           </Button>
           <Button
             onClick={onConfirm}
-            disabled={isLoading}
+            disabled={isLoading || (!!change && !change.ready)}
             className={
               comparison.direction === 'upgrade'
                 ? 'bg-[#2a78f6] hover:bg-[#1f63d4]'
@@ -537,12 +547,15 @@ function CancelDialog({
   subscription,
   isLoading,
   onConfirm,
+  problem,
 }: Readonly<{
   open: boolean;
   onOpenChange: (open: boolean) => void;
   subscription: Subscription | null;
   isLoading: boolean;
   onConfirm: (atPeriodEnd: boolean, reason?: string) => void;
+  /** Why the plan could not be cancelled. */
+  problem?: string;
 }>) {
   const [reason, setReason] = useState<string>('');
 
@@ -617,6 +630,7 @@ function CancelDialog({
               ))}
             </select>
           </div>
+          {problem && <Problem message={problem} />}
         </div>
 
         <DialogFooter className="flex-col gap-2 sm:flex-row">
@@ -700,7 +714,8 @@ export function SubscriptionManager({
   const router = useRouter();
 
   // State
-  const [interval, setInterval] = useState<BillingInterval>('monthly');
+  const [chosenInterval, setInterval] = useState<BillingInterval | null>(null);
+  const [done, setDone] = useState<string | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
   const [showChangePlanDialog, setShowChangePlanDialog] = useState(false);
   const [showCancelDialog, setShowCancelDialog] = useState(false);
@@ -718,12 +733,32 @@ export function SubscriptionManager({
     | null
     | undefined;
 
+  const planInUse = isPlanInUse(subscription);
+  // The period the workspace pays for now, until the customer chooses one.
+  const interval = (chosenInterval ?? (planInUse && subscription?.billingCycle)) || 'monthly';
+
   // Mutations
-  const updateSubscription = trpc.billing.updateSubscription.useMutation({
-    onSuccess: () => {
+  const utils = trpc.useUtils();
+  const change = usePlanChange(
+    planInUse && isPlanManager && showChangePlanDialog && selectedPlanId
+      ? { planId: selectedPlanId, billingCycle: interval }
+      : null,
+    (status) => {
+      const name = getPlanById(selectedPlanId ?? '')?.name ?? 'The new plan';
+      setDone(
+        status === 'changed'
+          ? `${name} is your plan now.`
+          : `${name} starts at the end of the period you paid for.`
+      );
       setShowChangePlanDialog(false);
       setSelectedPlanId(null);
       onPlanChange?.();
+    }
+  );
+  const resume = trpc.billing.updateSubscription.useMutation({
+    onSuccess: () => {
+      onPlanChange?.();
+      return utils.billing.invalidate();
     },
   });
 
@@ -731,15 +766,15 @@ export function SubscriptionManager({
     onSuccess: () => {
       setShowCancelDialog(false);
       onPlanChange?.();
+      return utils.billing.invalidate();
     },
   });
 
-  // Derived state
-  const currentPlanId = useMemo(() => {
-    if (!subscription) return null;
-    const plan = getPlanByPriceId(subscription.priceId);
-    return plan?.id ?? null;
-  }, [subscription]);
+  // Derived state. A plan that has ended can be bought again, so it is not the current one.
+  const currentPlanId = useMemo(
+    () => (planInUse ? (getPlanOfSubscription(subscription)?.id ?? null) : null),
+    [subscription, planInUse]
+  );
 
   const plansWithState = useMemo(() => getPlansWithSelectionState(currentPlanId), [currentPlanId]);
 
@@ -749,29 +784,23 @@ export function SubscriptionManager({
   );
 
   // Handlers
-  const { reset: forgetLastTry } = updateSubscription;
-  const handleSelectPlan = useCallback(
-    (planId: string) => {
-      forgetLastTry();
-      setSelectedPlanId(planId);
-      setShowChangePlanDialog(true);
-    },
-    [forgetLastTry]
-  );
+  const handleSelectPlan = (planId: string) => {
+    change.clearError();
+    setDone(null);
+    setSelectedPlanId(planId);
+    setShowChangePlanDialog(true);
+  };
 
-  const planInUse = isPlanInUse(subscription);
-  const handleConfirmChange = useCallback(() => {
+  const handleConfirmChange = async () => {
     if (!selectedPlan) return;
     // Without a plan there is nothing to change: it is a purchase, which is open to everyone.
     if (!planInUse) {
       router.push(`/billing/checkout?plan=${selectedPlan.id}&cycle=${interval}`);
       return;
     }
-
-    // The server resolves plan and period to the real Stripe price (#1239). The price ids built
-    // here before were placeholders, not Stripe's.
-    updateSubscription.mutate({ planId: selectedPlan.id, billingCycle: interval });
-  }, [selectedPlan, interval, updateSubscription, planInUse, router]);
+    // The server resolves plan and period to the real Stripe price (#1239).
+    await change.confirm();
+  };
 
   const handleCancelSubscription = useCallback(
     (atPeriodEnd: boolean, reason?: string) => {
@@ -787,13 +816,24 @@ export function SubscriptionManager({
 
   return (
     <div className="space-y-8">
+      <BankStep change={change} />
+      {done && (
+        <output className="flex items-center gap-2 rounded-lg bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-200">
+          <span className="material-symbols-outlined text-lg" aria-hidden="true">
+            check_circle
+          </span>
+          {done}
+        </output>
+      )}
+
       {/* Current Plan */}
       {subscription ? (
         <CurrentPlanCard
           subscription={subscription}
           canManage={isPlanManager}
           onCancelClick={() => setShowCancelDialog(true)}
-          onReactivate={() => updateSubscription.mutate({ cancelAtPeriodEnd: false })}
+          onReactivate={() => resume.mutate({ cancelAtPeriodEnd: false })}
+          problem={resume.error?.message}
         />
       ) : (
         <NoSubscriptionState onSelectPlan={() => setShowPlanSelector(true)} />
@@ -847,10 +887,9 @@ export function SubscriptionManager({
         onOpenChange={setShowChangePlanDialog}
         currentPlanId={currentPlanId}
         targetPlan={selectedPlan ?? null}
-        isLoading={updateSubscription.isPending}
+        interval={interval}
+        change={planInUse ? change : null}
         onConfirm={handleConfirmChange}
-        subscription={subscription}
-        errorMessage={updateSubscription.error?.message}
       />
 
       {/* Cancel Dialog */}
@@ -860,6 +899,7 @@ export function SubscriptionManager({
         subscription={subscription ?? null}
         isLoading={cancelSubscription.isPending}
         onConfirm={handleCancelSubscription}
+        problem={cancelSubscription.error?.message}
       />
     </div>
   );

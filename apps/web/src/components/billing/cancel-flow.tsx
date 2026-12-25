@@ -24,7 +24,11 @@ import {
 } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
-import { getPlanByPriceId, formatBillingDate, type PlanFeature } from '@/lib/billing/stripe-portal';
+import {
+  getPlanOfSubscription,
+  formatBillingDate,
+  type PlanFeature,
+} from '@/lib/billing/stripe-portal';
 import {
   getCancellationInfo,
   formatCancellationMessage,
@@ -597,7 +601,7 @@ export function CancelFlow() {
   }
 
   // Derive plan data
-  const plan = getPlanByPriceId(subscription.priceId);
+  const plan = getPlanOfSubscription(subscription);
   const planName = plan?.name ?? 'Current Plan';
   const includedFeatures = plan?.features.filter((f) => f.included) ?? [];
   const cancellationInfo = getCancellationInfo(

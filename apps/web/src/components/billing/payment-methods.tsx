@@ -247,13 +247,26 @@ interface AddCardFormProps {
   onClose: () => void;
   isAdding: boolean;
   setIsAdding: (v: boolean) => void;
+  /** Why the card could not be saved. Shown here: a message on the page is hidden by the dialog. */
+  problem?: string | null;
+  submitLabel?: string;
+  busyLabel?: string;
 }
 
-function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<AddCardFormProps>) {
+export function AddCardForm({
+  onSuccess,
+  onClose,
+  isAdding,
+  setIsAdding,
+  problem,
+  submitLabel,
+  busyLabel = 'Adding...',
+}: Readonly<AddCardFormProps>) {
   const stripe = useStripe();
   const elements = useElements();
   const [cardholderName, setCardholderName] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const shownError = formError ?? problem;
 
   const handleSubmit = async (e: React.SyntheticEvent) => {
     e.preventDefault();
@@ -295,7 +308,7 @@ function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<Add
   return (
     <form onSubmit={handleSubmit}>
       <div className="space-y-4 py-4">
-        {formError && (
+        {shownError && (
           <div
             role="alert"
             className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-sm text-destructive"
@@ -304,7 +317,7 @@ function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<Add
               <span className="material-symbols-outlined text-base" aria-hidden="true">
                 error
               </span>{' '}
-              {formError}
+              {shownError}
             </div>
           </div>
         )}
@@ -363,14 +376,14 @@ function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<Add
               >
                 progress_activity
               </span>{' '}
-              Adding...
+              {busyLabel}
             </>
           ) : (
             <>
               <span className="material-symbols-outlined text-lg mr-2" aria-hidden="true">
-                add
+                {submitLabel ? 'lock' : 'add'}
               </span>{' '}
-              Add Card
+              {submitLabel ?? 'Add Card'}
             </>
           )}
         </Button>
@@ -388,6 +401,7 @@ interface AddCardDialogProps {
   onAddSuccess: (paymentMethodId: string) => void;
   isAdding: boolean;
   setIsAdding: (v: boolean) => void;
+  problem: string | null;
 }
 
 function AddCardDialog({
@@ -396,6 +410,7 @@ function AddCardDialog({
   onAddSuccess,
   isAdding,
   setIsAdding,
+  problem,
 }: Readonly<AddCardDialogProps>) {
   const handleClose = () => {
     if (!isAdding) {
@@ -423,6 +438,7 @@ function AddCardDialog({
               onClose={handleClose}
               isAdding={isAdding}
               setIsAdding={setIsAdding}
+              problem={problem}
             />
           </Elements>
         )}
@@ -604,17 +620,19 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
   }, [removeCard, removePaymentMethodMutation]);
 
   const [isAddingCard, setIsAddingCard] = useState(false);
+  const [addProblem, setAddProblem] = useState<string | null>(null);
 
   const handleAddCardSuccess = useCallback(
     async (paymentMethodId: string) => {
+      setAddProblem(null);
       try {
         await updatePaymentMethodMutation.mutateAsync({
           paymentMethodId,
           setAsDefault: !paymentMethods || paymentMethods.length === 0,
         });
         setIsAddDialogOpen(false);
-      } catch {
-        // Error handled by mutation onError callback
+      } catch (problem) {
+        setAddProblem(problem instanceof Error ? problem.message : 'Failed to add card');
       } finally {
         setIsAddingCard(false);
       }
@@ -735,10 +753,14 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
       {/* Add Card Dialog */}
       <AddCardDialog
         isOpen={isAddDialogOpen}
-        onClose={() => setIsAddDialogOpen(false)}
+        onClose={() => {
+          setIsAddDialogOpen(false);
+          setAddProblem(null);
+        }}
         onAddSuccess={handleAddCardSuccess}
         isAdding={isAddingCard}
         setIsAdding={setIsAddingCard}
+        problem={addProblem}
       />
 
       {/* Remove Card Dialog */}

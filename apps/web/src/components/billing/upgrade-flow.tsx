@@ -19,15 +19,12 @@ import { useAuth } from '@/lib/auth/AuthContext';
 import {
   PLANS,
   getPlanById,
-  getPlanByPriceId,
+  getPlanOfSubscription,
   getAnnualSavingsPercent,
-  formatCurrency,
   type Plan,
 } from '@/lib/billing/stripe-portal';
 import {
   comparePlans,
-  estimateProration,
-  getDaysRemainingInPeriod,
   getPlanChangeDirection,
   getPlanChangeDirectionDisplay,
   getPlanPriceForInterval,
@@ -45,6 +42,13 @@ import pricingData from '@/data/pricing-data.json';
 import { PlanCard } from './plan-card';
 import { ErrorState, CardSkeleton } from './billing-shared';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
+import {
+  BankStep,
+  PlanChangeProblem,
+  PlanChangeTerms,
+  usePlanChange,
+  type PlanChangeInProgress,
+} from './plan-change';
 
 // =============================================
 // Helpers
@@ -112,7 +116,9 @@ function PlanSelectionView({
             )}
           >
             Annual{' '}
-            <span className="text-xs bg-[#10b981] text-white px-2 py-0.5 rounded">Save 17%</span>
+            <span className="text-xs bg-[#10b981] text-white px-2 py-0.5 rounded">
+              Save {pricingData.metadata.annualDiscountPercent}%
+            </span>
           </button>
         </div>
       </div>
@@ -194,36 +200,34 @@ interface ConfirmViewProps {
   targetPlan: Plan;
   currentPlan: Plan | null;
   currentPlanId: string | null;
-  periodEnd: Date | null;
+  /** The period the workspace pays for now. */
+  currentCycle: 'monthly' | 'annual';
   /** The billing period chosen on the plan cards (#1220). */
   cycle: 'monthly' | 'annual';
   onConfirm: () => void;
-  isPending: boolean;
-  /** Why the last attempt failed, shown above the buttons (#1239). */
-  errorMessage?: string | null;
+  /** The change of the plan in use. Without one it is a purchase, made on the checkout page. */
+  change: PlanChangeInProgress | null;
 }
 
 function ConfirmView({
   targetPlan,
   currentPlan,
   currentPlanId,
-  periodEnd,
+  currentCycle,
   cycle,
   onConfirm,
-  isPending,
-  errorMessage = null,
+  change,
 }: Readonly<ConfirmViewProps>) {
+  const isPending = !!change && change.phase !== 'choosing';
   // The price for the period being bought, so an annual purchase never shows a monthly price.
   const price = getPlanPriceForInterval(targetPlan, cycle);
   const isSamePlan = targetPlan.id === currentPlanId;
-  const isNewSubscription = !currentPlan && !periodEnd;
+  const isNewSubscription = !change;
   const comparison =
     !isNewSubscription && currentPlanId && !isSamePlan
       ? comparePlans(currentPlanId, targetPlan.id)
       : null;
-  const daysRemaining = periodEnd ? getDaysRemainingInPeriod(periodEnd) : 0;
-  const prorationAmount =
-    currentPlan && !isSamePlan ? estimateProration(currentPlan, targetPlan, daysRemaining, 30) : 0;
+
   const priceDiff = comparison
     ? formatPriceDifference(comparison.priceDifference, currentPlan?.currency ?? 'GBP')
     : null;
@@ -269,8 +273,7 @@ function ConfirmView({
               <div>
                 <p className="font-semibold text-lg">{currentPlan.name}</p>
                 <p className="text-sm text-slate-500 dark:text-slate-400">
-                  {formatCurrency(currentPlan.priceMonthly, currentPlan.currency)}{' '}
-                  <span className="text-slate-400">/mo</span>
+                  {getPlanPriceForInterval(currentPlan, currentCycle).formatted}
                 </p>
               </div>
               <Badge variant="outline">{currentPlan.name}</Badge>
@@ -320,24 +323,20 @@ function ConfirmView({
         </CardContent>
       </Card>
 
-      {/* Proration preview (plan change only) */}
-      {!isNewSubscription && !isSamePlan && (
+      {/* What the change costs and when it happens, as the server works it out */}
+      {change && (
         <Card className="border border-slate-200 dark:border-slate-800">
           <CardHeader className="pb-3">
-            <CardTitle className="text-base font-semibold">Estimated Cost</CardTitle>
+            <CardTitle className="text-base font-semibold">What you pay</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="flex justify-between text-sm">
               <span className="text-slate-600 dark:text-slate-400">
                 New plan ({targetPlan.name})
               </span>
-              {/* Monthly like the difference and proration beside it: this card is the plan-change
-                  path, which #1239 reworks with the chosen period. */}
-              <span className="font-medium">
-                {formatCurrency(targetPlan.priceMonthly, targetPlan.currency)} <span>/mo</span>
-              </span>
+              <span className="font-medium">{price.formatted}</span>
             </div>
-            {priceDiff && (
+            {priceDiff && cycle === 'monthly' && currentCycle === 'monthly' && (
               <div className="flex justify-between text-sm">
                 <span className="text-slate-600 dark:text-slate-400">Price difference</span>
                 <span className={priceDiffClass(priceDiff.isIncrease, priceDiff.isDecrease)}>
@@ -345,12 +344,7 @@ function ConfirmView({
                 </span>
               </div>
             )}
-            <div className="flex justify-between text-sm border-t pt-3 border-slate-200 dark:border-slate-700">
-              <span className="text-slate-600 dark:text-slate-400">Estimated prorated charge</span>
-              <span className="font-semibold">
-                {formatCurrency(Math.abs(prorationAmount), currentPlan?.currency ?? 'GBP')}
-              </span>
-            </div>
+            <PlanChangeTerms change={change} billingCycle={cycle} />
           </CardContent>
         </Card>
       )}
@@ -390,19 +384,14 @@ function ConfirmView({
         </Card>
       )}
 
-      {/* Disclaimer */}
-      <p className="text-xs text-slate-500 dark:text-slate-400 text-center">
-        Estimated amount — final charge calculated by payment provider.
-      </p>
-
-      {errorMessage && (
-        <p
-          role="alert"
-          className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
-        >
-          {errorMessage}
+      {isNewSubscription && (
+        <p className="text-xs text-slate-500 dark:text-slate-400 text-center">
+          You enter your card on the next page. Nothing is charged before that.
         </p>
       )}
+
+      {change && <BankStep change={change} />}
+      {change && <PlanChangeProblem change={change} />}
 
       {/* Confirm buttons */}
       <div className="flex gap-3">
@@ -412,7 +401,7 @@ function ConfirmView({
         <Button
           className="flex-1"
           onClick={onConfirm}
-          disabled={isPending}
+          disabled={isPending || (!!change && !change.ready)}
           aria-label="Confirm plan change"
         >
           {confirmLabel}
@@ -461,8 +450,32 @@ function PlanChangeBlockedNotice({ paused }: Readonly<{ paused: boolean }>) {
   );
 }
 
+/** Why this person cannot change this plan now, or null when they can. */
+function changeBlocker(status: string | undefined, locked: boolean) {
+  if (locked) {
+    return (
+      <div className="max-w-2xl mx-auto space-y-4">
+        <PlanManagersNotice />
+        <Button variant="outline" asChild>
+          <Link href="/billing/plans">Back to plans</Link>
+        </Button>
+      </div>
+    );
+  }
+  // A subscription whose last payment failed can't change plan until the payment is fixed.
+  if (status === 'paused') return <PlanChangeBlockedNotice paused />;
+  return (PAYMENT_ISSUE_SUBSCRIPTION_STATUSES as readonly (string | undefined)[]).includes(
+    status
+  ) ? (
+    <PlanChangeBlockedNotice paused={false} />
+  ) : null;
+}
+
 /** Statuses after which a subscription can't be changed any more (#1220). */
 const ENDED_SUBSCRIPTION_STATUSES = new Set(['canceled', 'incomplete_expired']);
+
+/** Only these can change plan: the others are ended, paused or have a payment to fix (#1239). */
+const CHANGEABLE_SUBSCRIPTION_STATUSES = new Set(['active', 'trialing']);
 
 export function UpgradeFlow() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
@@ -483,11 +496,12 @@ export function UpgradeFlow() {
     retry: 1,
   });
 
-  const updateMutation = trpc.billing.updateSubscription.useMutation({
-    onSuccess: () => {
-      router.push('/billing');
-    },
-  });
+  const canChange =
+    isPlanManager && !!subscription && CHANGEABLE_SUBSCRIPTION_STATUSES.has(subscription.status);
+  const change = usePlanChange(
+    canChange && planId && getPlanById(planId) ? { planId, billingCycle: cycle } : null,
+    () => router.push('/billing')
+  );
 
   if (isLoading || authLoading) {
     return (
@@ -509,7 +523,7 @@ export function UpgradeFlow() {
   // start a second subscription), and it waits for its payment to be fixed (#1239).
   const liveSubscription =
     subscription && !ENDED_SUBSCRIPTION_STATUSES.has(subscription.status) ? subscription : null;
-  const currentPlan = liveSubscription ? getPlanByPriceId(liveSubscription.priceId) : null;
+  const currentPlan = getPlanOfSubscription(liveSubscription) ?? null;
   const currentPlanId = currentPlan?.id ?? null;
   const targetPlan = planId ? getPlanById(planId) : null;
   const locked = isPlanInUse(liveSubscription) && !isPlanManager;
@@ -526,7 +540,7 @@ export function UpgradeFlow() {
   }
 
   // MODE 2: ?plan=X → confirmation with proration
-  function handleConfirm() {
+  async function handleConfirm() {
     // No subscription yet (a trial, or an ended trial): buying a plan is a checkout, since
     // there is nothing to change, and updateSubscription would refuse it (#1220).
     if (!liveSubscription) {
@@ -534,39 +548,21 @@ export function UpgradeFlow() {
       return;
     }
     // The server resolves the plan and period to the Stripe price, as checkout does (#1239).
-    updateMutation.mutate({ planId: planId ?? undefined, billingCycle: cycle });
+    await change.confirm();
   }
 
-  if (locked) {
-    return (
-      <div className="max-w-2xl mx-auto space-y-4">
-        <PlanManagersNotice />
-        <Button variant="outline" asChild>
-          <Link href="/billing/plans">Back to plans</Link>
-        </Button>
-      </div>
-    );
-  }
-
-  // A subscription whose last payment failed can't change plan until the payment is fixed.
-  if (liveSubscription?.status === 'paused') return <PlanChangeBlockedNotice paused />;
-  if (
-    liveSubscription &&
-    (PAYMENT_ISSUE_SUBSCRIPTION_STATUSES as readonly string[]).includes(liveSubscription.status)
-  ) {
-    return <PlanChangeBlockedNotice paused={false} />;
-  }
+  const blocker = changeBlocker(liveSubscription?.status, locked);
+  if (blocker) return blocker;
 
   return (
     <ConfirmView
       targetPlan={targetPlan}
-      currentPlan={currentPlan ?? null}
+      currentPlan={currentPlan}
       currentPlanId={currentPlanId}
-      periodEnd={liveSubscription ? new Date(liveSubscription.currentPeriodEnd) : null}
+      currentCycle={liveSubscription?.billingCycle ?? 'monthly'}
       cycle={cycle}
       onConfirm={handleConfirm}
-      isPending={updateMutation.isPending}
-      errorMessage={updateMutation.error?.message ?? null}
+      change={liveSubscription ? change : null}
     />
   );
 }

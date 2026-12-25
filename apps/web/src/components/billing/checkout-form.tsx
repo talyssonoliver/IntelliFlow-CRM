@@ -29,6 +29,7 @@ import { cn } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { getPaymentErrorMessage } from '@/lib/billing/payment-processor';
 import { checkoutAnswer } from '@/lib/billing/checkout-answer';
+import pricingData from '@/data/pricing-data.json';
 import {
   CHECKOUT_REFUSALS,
   INVALID_PROMOTION_CODE_MESSAGE,
@@ -213,6 +214,7 @@ export function CheckoutForm({
         createCheckoutMutation.mutateAsync({
           planId,
           billingCycle,
+          expected: { amount: displayPrice, currency: pricingData.metadata.currency },
           paymentMethodId: paymentMethod.id,
           promotionCode: code.data,
         })

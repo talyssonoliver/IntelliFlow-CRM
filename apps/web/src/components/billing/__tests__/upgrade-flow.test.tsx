@@ -26,23 +26,26 @@ const mockGetSubscription = vi.fn<() => MockQueryReturn<typeof mockSubscription>
 }));
 
 const mockMutate = vi.fn();
+const shown = { amount: 19_900, currency: 'GBP', amountToday: 750, prorationDate: 1_798_200_000 };
+const offer = { ...shown, kind: 'now', credit: 0 };
 let mockUpdateError: { message: string } | null = null;
 const mockPush = vi.fn();
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({ billing: { invalidate: async () => undefined } }),
     billing: {
+      previewPlanChange: {
+        useQuery: () => ({ data: offer, isFetching: false, error: mockUpdateError }),
+      },
+      finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getSubscription: { useQuery: () => mockGetSubscription() },
       updateSubscription: {
-        useMutation: (opts?: Record<string, unknown>) => ({
-          mutate: (...args: unknown[]) => {
+        useMutation: () => ({
+          mutateAsync: async (...args: unknown[]) => {
             mockMutate(...args);
-            if (opts && typeof (opts as Record<string, unknown>).onSuccess === 'function')
-              (opts as { onSuccess: () => void }).onSuccess();
+            return { status: 'changed' };
           },
-          isPending: false,
-          isSuccess: false,
-          error: mockUpdateError,
         }),
       },
     },
@@ -92,7 +95,7 @@ describe('UpgradeFlow', () => {
   it('shows loading skeleton when data is loading', () => {
     mockGetSubscription.mockReturnValue({ data: undefined, isLoading: true, error: null });
     render(<UpgradeFlow />);
-    expect(screen.queryByText('Estimated Cost')).not.toBeInTheDocument();
+    expect(screen.queryByText('What you pay')).not.toBeInTheDocument();
   });
 
   it('shows error state when query fails', () => {
@@ -161,8 +164,8 @@ describe('UpgradeFlow', () => {
 
   it('shows confirmation view with ?plan= param', () => {
     render(<UpgradeFlow />);
-    expect(screen.getByText('Estimated Cost')).toBeInTheDocument();
-    expect(screen.getByText(/estimated prorated charge/i)).toBeInTheDocument();
+    expect(screen.getByText('What you pay')).toBeInTheDocument();
+    expect(screen.getByText('To pay today').parentElement).toHaveTextContent('£7.50');
   });
 
   it('shows current plan summary when switching plans', () => {
@@ -355,7 +358,10 @@ describe('UpgradeFlow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /confirm plan change/i }));
 
-    expect(mockMutate).toHaveBeenCalledWith({ planId: 'enterprise', billingCycle: 'annual' });
+    expect(mockMutate).toHaveBeenCalledWith({
+      ...{ planId: 'enterprise', billingCycle: 'annual' },
+      expected: shown,
+    });
   });
   it('shows why a plan change was refused', () => {
     mockUpdateError = { message: 'Update your payment method before changing plans.' };
@@ -368,7 +374,7 @@ describe('UpgradeFlow', () => {
   it('does not show proration for new subscriptions', () => {
     mockGetSubscription.mockReturnValue({ data: null, isLoading: false, error: null });
     render(<UpgradeFlow />);
-    expect(screen.queryByText('Estimated Cost')).not.toBeInTheDocument();
+    expect(screen.queryByText('What you pay')).not.toBeInTheDocument();
     expect(screen.queryByText('Current Plan')).not.toBeInTheDocument();
   });
 });

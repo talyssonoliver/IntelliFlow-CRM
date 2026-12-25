@@ -49,6 +49,8 @@ import type { TenantBusinessType } from '@intelliflow/domain';
 import { BusinessTypePicker } from '@/components/workspace/BusinessTypePicker';
 import { trpc } from '@/lib/trpc';
 import { checkoutAnswer } from '@/lib/billing/checkout-answer';
+import { getPlanPriceForInterval } from '@/lib/billing/plan-changes';
+import { getPlanById } from '@/lib/billing/stripe-portal';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { isPublicAuthRoute, isProtectedAppRoute } from '@/lib/auth/route-protection';
 import { isHomePath } from '@/lib/auth/home-paths';
@@ -104,10 +106,12 @@ interface StripeCardFormProps {
   planId: string;
   planName: string;
   billingCycle: BillingCycle;
-  priceMonthly: number;
-  priceAnnual: number;
+  /** For one billing period, in pence: what Stripe charges. */
+  price: number;
   onSuccess: (subscriptionId: string) => void;
   onCancel: () => void;
+  /** The bank's window opens over the page, and this dialog has to be out of its way. */
+  onBank: (open: boolean) => void;
 }
 
 // ============================================
@@ -118,10 +122,10 @@ function StripeCardForm({
   planId,
   planName,
   billingCycle,
-  priceMonthly,
-  priceAnnual,
+  price,
   onSuccess,
   onCancel,
+  onBank,
 }: Readonly<StripeCardFormProps>) {
   const stripe = useStripe();
   const elements = useElements();
@@ -133,9 +137,8 @@ function StripeCardForm({
 
   const createCheckoutMutation = trpc.billing.createCheckoutSubscription.useMutation();
 
-  const displayPrice = billingCycle === 'monthly' ? priceMonthly : priceAnnual;
   const currencySymbol = pricingData.metadata.currencySymbol;
-  const priceLabel = `${currencySymbol}${displayPrice}/${billingCycle === 'monthly' ? 'mo' : 'yr'}`;
+  const priceLabel = `${currencySymbol}${price / 100}/${billingCycle === 'monthly' ? 'mo' : 'yr'}`;
 
   const handleSubmit = async (e: SyntheticEvent) => {
     e.preventDefault();
@@ -169,13 +172,17 @@ function StripeCardForm({
         createCheckoutMutation.mutateAsync({
           planId: planId.toUpperCase(),
           billingCycle,
+          expected: { amount: price, currency: pricingData.metadata.currency },
           paymentMethodId: paymentMethod.id,
         })
       );
 
       // Handle 3D Secure / SCA
       if (result.status === 'incomplete' && result.clientSecret) {
-        const { error: confirmError } = await stripe.confirmCardPayment(result.clientSecret);
+        onBank(true);
+        const { error: confirmError } = await stripe
+          .confirmCardPayment(result.clientSecret)
+          .finally(() => onBank(false));
         if (confirmError) {
           setFormError(confirmError.message ?? '3D Secure authentication failed');
           return;
@@ -692,6 +699,13 @@ function OnboardingWelcomeInner() {
     setSessionDismissed(true);
   }, [completeMutation]);
 
+  // A modal <dialog> makes the rest of the page unusable, the bank's window included.
+  const handleBank = useCallback((open: boolean) => {
+    const el = dialogRef.current;
+    if (open) el?.close();
+    else if (el && !el.open) el.showModal();
+  }, []);
+
   const handleCheckoutSuccess = useCallback(
     (subscriptionId: string) => {
       void subscriptionId; // surfaced to parent if needed in future
@@ -717,6 +731,7 @@ function OnboardingWelcomeInner() {
   // ==========================================
 
   const selectedTier = ONBOARDING_TIERS.find((t) => t.id === selectedTierId);
+  const selectedPlan = getPlanById(selectedTierId ?? '');
   const showUnverifiedNotice = step === 'plan' && selectedTierId !== null && !emailConfirmed;
 
   const firstName = user?.name ? user.name.split(' ')[0] : 'there';
@@ -1041,9 +1056,13 @@ function OnboardingWelcomeInner() {
                       <p className="mt-2 text-lg font-bold">
                         {pricingData.metadata.currencySymbol}
                         {price}
-                        <span className="text-xs font-normal text-muted-foreground">
-                          /{billingCycle === 'monthly' ? 'mo' : 'yr'}
-                        </span>
+                        <span className="text-xs font-normal text-muted-foreground">/mo</span>
+                        {billingCycle === 'annual' && (
+                          <span className="block text-xs font-normal text-muted-foreground">
+                            Billed {pricingData.metadata.currencySymbol}
+                            {price * 12}/yr
+                          </span>
+                        )}
                       </p>
                     ) : (
                       <p className="mt-2 text-sm font-bold">Contact Sales</p>
@@ -1090,7 +1109,7 @@ function OnboardingWelcomeInner() {
       )}
 
       {/* ---- Step: Checkout (Stripe Elements) ---- */}
-      {step === 'checkout' && selectedTier && stripeJsPromise && (
+      {step === 'checkout' && selectedTier && selectedPlan && stripeJsPromise && (
         <section aria-label="Payment step" className="overflow-y-auto p-6">
           <h2 className="mb-1 text-xl font-bold">Subscribe to {selectedTier.name}</h2>
           <p className="text-sm text-muted-foreground">
@@ -1102,8 +1121,8 @@ function OnboardingWelcomeInner() {
               planId={selectedTier.id}
               planName={selectedTier.name}
               billingCycle={billingCycle}
-              priceMonthly={selectedTier.price.monthly ?? 0}
-              priceAnnual={selectedTier.price.annual ?? 0}
+              price={getPlanPriceForInterval(selectedPlan, billingCycle).amount}
+              onBank={handleBank}
               onSuccess={handleCheckoutSuccess}
               onCancel={() => {
                 setSelectedTierId(null);

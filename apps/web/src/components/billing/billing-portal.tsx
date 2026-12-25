@@ -35,9 +35,12 @@ import {
   getSubscriptionStatusDisplay,
   getInvoiceStatusDisplay,
   getCardBrandDisplay,
-  getPlanByPriceId,
+  getPlanById,
+  getPlanOfSubscription,
 } from '@/lib/billing/stripe-portal';
+import { getPlanPriceForInterval } from '@/lib/billing/plan-changes';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
+import { PlannedChange } from './plan-change';
 import { PlanManagersNotice, useIsPlanManager } from './plan-managers';
 
 // ============================================
@@ -106,7 +109,11 @@ function SubscriptionOverviewCard() {
   }
 
   const status = getSubscriptionStatusDisplay(subscription.status);
-  const plan = getPlanByPriceId(subscription.priceId);
+  const plan = getPlanOfSubscription(subscription);
+  // The next bill is for the plan that is on by then.
+  const next = getPlanById(subscription.plannedChange?.planId ?? '') ?? plan;
+  const nextQuantity = subscription.plannedChange?.quantity ?? subscription.quantity;
+  const nextPrice = next && getPlanPriceForInterval(next, subscription.billingCycle ?? 'monthly');
   const planName = plan?.name ?? 'Current Plan';
 
   return (
@@ -150,10 +157,19 @@ function SubscriptionOverviewCard() {
               {formatBillingDate(subscription.currentPeriodEnd)}
             </p>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Amount due: {plan ? formatCurrency(plan.priceMonthly, plan.currency) : '--'}
+              Amount due:{' '}
+              {next && nextPrice
+                ? formatCurrency(nextPrice.amount * nextQuantity, next.currency)
+                : '--'}
             </p>
           </div>
         </div>
+
+        {subscription.plannedChange && (
+          <div className="mt-6">
+            <PlannedChange planned={subscription.plannedChange} canManage={isPlanManager} />
+          </div>
+        )}
 
         {subscription.cancelAtPeriodEnd && (
           <div className="mt-6 flex items-start gap-3 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">

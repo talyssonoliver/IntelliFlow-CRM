@@ -31,11 +31,20 @@ vi.mock('@/lib/trpc', () => {
     useQuery: () => ({ data: data(), isLoading: false, error: null, refetch: vi.fn() }),
   });
   const mutation = {
-    useMutation: () => ({ mutate: vi.fn(), reset: vi.fn(), isPending: false, error: null }),
+    useMutation: () => ({
+      ...{ mutate: vi.fn(), mutateAsync: vi.fn(), reset: vi.fn(), isPending: false, error: null },
+    }),
   };
   return {
     trpc: {
+      useUtils: () => ({ billing: { invalidate: vi.fn() } }),
       billing: {
+        previewPlanChange: query(() => ({
+          ...{ kind: 'now', amount: 19_900, currency: 'GBP', amountToday: 750, credit: 0 },
+          prorationDate: 1,
+        })),
+        finishPlanChange: mutation,
+        keepPlan: mutation,
         getSubscription: query(() => seen.subscription),
         getUsageMetrics: query(() => seen.usage),
         getPaymentMethods: query(() => []),

@@ -574,6 +574,7 @@ describe('OnboardingWelcome', () => {
         expect.objectContaining({
           planId: 'PROFESSIONAL',
           billingCycle: 'monthly',
+          expected: { amount: 7_900, currency: 'GBP' },
           paymentMethodId: 'pm_test_123',
         })
       );
@@ -633,6 +634,11 @@ describe('OnboardingWelcome', () => {
     fireEvent.submit(screen.getByRole('form', { name: /card payment form/i }));
 
     await waitFor(() => expect(mockConfirmCardPayment).toHaveBeenCalledWith('cs_test_secret'));
+    // The dialog is out of the way of the bank's window, and back after it.
+    expect(mockClose.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      mockConfirmCardPayment.mock.invocationCallOrder[0]!
+    );
+    await waitFor(() => expect(mockShowModal).toHaveBeenCalledTimes(2));
     // No error → success step
     await waitFor(() => expect(screen.getByText(/you're all set/i)).toBeDefined());
   });
@@ -809,9 +815,9 @@ describe('OnboardingWelcome', () => {
     fireEvent.click(starterBtn);
 
     await waitFor(() => expect(screen.getByTestId('stripe-elements')).toBeDefined());
-    // Annual pricing label for starter (£24/yr) appears in the order summary
+    // Annual pricing label for starter (£288/yr) appears in the order summary
     // and also inside the subscribe button — use getAllByText
-    expect(screen.getAllByText(/£24\/yr/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/£288\/yr/i).length).toBeGreaterThan(0);
   });
 
   // ------------------------------------------------------------------

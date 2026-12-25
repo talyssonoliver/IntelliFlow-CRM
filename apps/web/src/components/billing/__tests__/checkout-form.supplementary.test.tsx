@@ -370,6 +370,7 @@ describe('CheckoutForm - Supplementary', () => {
         expect(mockMutateAsync).toHaveBeenCalledWith({
           planId: 'professional',
           billingCycle: 'monthly',
+          expected: { amount: 7900, currency: 'GBP' },
           paymentMethodId: 'pm_test_123',
         });
       });

@@ -1,0 +1,334 @@
+/**
+ * @vitest-environment jsdom
+ */
+/**
+ * Changing the plan on the Subscriptions and the Upgrade page (#1697): what the customer agrees to,
+ * the bank's own step, a refused card, a smaller plan later, and buying the first plan.
+ */
+import type { ReactElement } from 'react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  PAYMENT_UNCONFIRMED_MESSAGE,
+  PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+  PLAN_CHANGE_NOT_APPROVED_MESSAGE,
+  PRICE_CHANGED_MESSAGE,
+} from '@intelliflow/validators';
+import { createMockSubscription } from '@/test/fixtures/billing-data';
+
+const api = vi.hoisted(() => ({
+  subscription: null as unknown,
+  offer: {} as Record<string, unknown>,
+  previewError: null as { message: string } | null,
+  asked: [] as unknown[],
+  update: vi.fn(),
+  finish: vi.fn(),
+  keep: vi.fn(),
+  keepError: null as { message: string } | null,
+  invalidate: vi.fn(async () => undefined),
+  addCard: vi.fn(),
+  search: '',
+  push: vi.fn(),
+  confirmCardPayment: vi.fn(),
+  createPaymentMethod: vi.fn(),
+}));
+
+vi.mock('@/lib/auth/AuthContext', () => ({
+  useAuth: () => ({ isAuthenticated: true, isLoading: false, user: { role: 'ADMIN' } }),
+}));
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(api.search),
+  useRouter: () => ({ push: api.push }),
+}));
+vi.mock('@/lib/billing/stripe-client', () => ({
+  getStripePromise: () => Promise.resolve({ confirmCardPayment: api.confirmCardPayment }),
+}));
+vi.mock('@stripe/react-stripe-js', () => ({
+  Elements: ({ children }: { children: ReactElement }) => children,
+  CardNumberElement: () => null,
+  CardExpiryElement: () => null,
+  CardCvcElement: () => null,
+  useStripe: () => ({ createPaymentMethod: api.createPaymentMethod }),
+  useElements: () => ({ getElement: () => ({}) }),
+}));
+vi.mock('@/lib/trpc', () => {
+  const idle = { isPending: false, error: null, reset: vi.fn() };
+  const answer = (data: unknown) => ({ data, isLoading: false, isFetching: false, error: null });
+  return {
+    trpc: {
+      useUtils: () => ({
+        billing: { invalidate: api.invalidate, getPaymentMethods: { invalidate: api.invalidate } },
+      }),
+      billing: {
+        getSubscription: { useQuery: () => answer(api.subscription) },
+        getPaymentMethods: { useQuery: () => answer([]) },
+        listInvoices: { useQuery: () => answer({ invoices: [], total: 0, hasMore: false }) },
+        getBillingInformation: { useQuery: () => answer(null) },
+        previewPlanChange: {
+          useQuery: (choice: unknown, { enabled }: { enabled: boolean }) => {
+            if (enabled) api.asked.push(choice);
+            const data = enabled && !api.previewError ? api.offer : undefined;
+            return { ...answer(data), error: enabled ? api.previewError : null };
+          },
+        },
+        updateSubscription: {
+          useMutation: () => ({ ...idle, mutate: api.update, mutateAsync: api.update }),
+        },
+        finishPlanChange: { useMutation: () => ({ ...idle, mutateAsync: api.finish }) },
+        keepPlan: { useMutation: () => ({ ...idle, error: api.keepError, mutate: api.keep }) },
+        cancelSubscription: { useMutation: () => ({ ...idle, mutate: vi.fn() }) },
+        updatePaymentMethod: { useMutation: () => ({ ...idle, mutateAsync: api.addCard }) },
+        removePaymentMethod: { useMutation: () => ({ ...idle, mutateAsync: vi.fn() }) },
+      },
+    },
+  };
+});
+
+import { BillingPortal } from '../billing-portal';
+import { PaymentMethods } from '../payment-methods';
+import { SubscriptionManager } from '../subscription-manager';
+import { UpgradeFlow } from '../upgrade-flow';
+
+/** What the server charges for the change, and what the page sends back with Confirm. */
+const SHOWN = { amount: 19_900, currency: 'GBP', amountToday: 6_032, prorationDate: 1_798_200_000 };
+const TODAY = {
+  ...SHOWN,
+  ...{ kind: 'now', credit: 0, at: null, replacesPlanned: false, hasBackupCard: false },
+};
+const TO_ENTERPRISE = { planId: 'enterprise', billingCycle: 'monthly' };
+/** What our server answers with: the message, and data beside it. */
+const refusal = (message: string) => Object.assign(new Error(message), { data: { code: 'X' } });
+const changed = { status: 'changed', subscription: {} };
+const needsBank = { status: 'needs_approval', changeId: 'att_1', clientSecret: 'pi_1_secret' };
+
+const user = userEvent.setup();
+const press = (name: RegExp) => user.click(screen.getByRole('button', { name }));
+
+/** Both pages, up to the moment the customer sees what they agree to. */
+const pages: Array<[string, () => Promise<void>, () => void]> = [
+  [
+    'the Subscriptions page',
+    async () => {
+      render(<SubscriptionManager />);
+      await press(/upgrade to enterprise/i);
+    },
+    () => expect(screen.getByText('Enterprise is your plan now.')).toBeInTheDocument(),
+  ],
+  [
+    'the Upgrade page',
+    async () => {
+      api.search = 'plan=enterprise&cycle=monthly';
+      render(<UpgradeFlow />);
+    },
+    () => expect(api.push).toHaveBeenCalledWith('/billing'),
+  ],
+];
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  api.invalidate.mockResolvedValue(undefined);
+  api.createPaymentMethod.mockResolvedValue({ paymentMethod: { id: 'pm_typed' } });
+  api.confirmCardPayment.mockResolvedValue({ paymentIntent: { status: 'succeeded' } });
+  api.update.mockResolvedValue(changed);
+  api.finish.mockResolvedValue(changed);
+  Object.assign(api, { offer: TODAY, previewError: null, keepError: null, asked: [], search: '' });
+  // Stripe's own price id, which no page can know: the server names the plan.
+  api.subscription = {
+    ...createMockSubscription({ priceId: 'price_1AbC', quantity: 1 }),
+    ...{ planId: 'professional', billingCycle: 'monthly' },
+  };
+});
+
+describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
+  it('is confirmed at the price the server worked out', async () => {
+    await open();
+    expect(api.asked).toContainEqual(TO_ENTERPRISE);
+    expect(screen.getByText('To pay today').parentElement).toHaveTextContent('£60.32');
+    expect(screen.getByText(/after that you pay £199.00 a month/i)).toBeInTheDocument();
+    await press(/confirm/i);
+    expect(api.update).toHaveBeenCalledExactlyOnceWith({ ...TO_ENTERPRISE, expected: SHOWN });
+    expectDone();
+    expect(api.invalidate).toHaveBeenCalled();
+  });
+
+  it('cannot be confirmed before there is a price', async () => {
+    api.previewError = { message: 'Stripe did not answer' };
+    await open();
+    expect(screen.getByRole('alert')).toHaveTextContent('Stripe did not answer');
+    expect(screen.getByRole('button', { name: /confirm/i })).toBeDisabled();
+  });
+
+  it('says which card pays when the first is refused, before Confirm', async () => {
+    api.offer = { ...TODAY, hasBackupCard: true, replacesPlanned: true, credit: 500 };
+    await open();
+    expect(screen.getByText(/your own default card for today's payment only/i)).toHaveTextContent(
+      'The card on your plan stays for renewals.'
+    );
+    expect(screen.getByText(/replaces the change you had planned/i)).toBeInTheDocument();
+    expect(screen.getByText(/£5.00 is left from your current plan/i)).toBeInTheDocument();
+  });
+
+  it('is on only after the bank approved the payment, in a window nothing covers', async () => {
+    api.update.mockResolvedValue(needsBank);
+    let approve = (_answer: object) => {};
+    api.confirmCardPayment.mockReturnValue(new Promise((resolve) => (approve = resolve)));
+    await open();
+    await press(/confirm/i);
+    expect(api.confirmCardPayment).toHaveBeenCalledWith('pi_1_secret');
+    expect(screen.getByText(/your bank asks you to approve/i)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(api.finish).not.toHaveBeenCalled();
+    await act(async () => approve({ paymentIntent: { status: 'succeeded' } }));
+    expect(api.finish).toHaveBeenCalledExactlyOnceWith({ changeId: 'att_1', gaveUp: false });
+    expectDone();
+  });
+
+  it.each([
+    ['the bank refuses', async () => ({ error: { message: 'no' } })],
+    ['its window breaks', () => Promise.reject(new Error('no window'))],
+  ])('is taken back when %s, and says so', async (_case, bank) => {
+    api.update.mockResolvedValue(needsBank);
+    api.confirmCardPayment.mockImplementation(bank);
+    api.finish.mockRejectedValue(refusal(PLAN_CHANGE_NOT_APPROVED_MESSAGE));
+    await open();
+    await press(/confirm/i);
+    expect(api.finish).toHaveBeenCalledExactlyOnceWith({ changeId: 'att_1', gaveUp: true });
+    expect(await screen.findByRole('alert')).toHaveTextContent(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+    expect(api.push).not.toHaveBeenCalled();
+  });
+
+  it('can be paid with another card after a refusal', async () => {
+    api.update.mockRejectedValueOnce(refusal(PLAN_CHANGE_CARD_REFUSED_MESSAGE));
+    await open();
+    await press(/confirm/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent('did not go through');
+    await press(/pay with another card/i);
+    expect(screen.getByText(/this card pays today's amount only/i)).toBeInTheDocument();
+    await press(/pay with this card/i);
+    await waitFor(() =>
+      expect(api.update).toHaveBeenLastCalledWith({
+        ...{ ...TO_ENTERPRISE, expected: SHOWN },
+        paymentMethodId: 'pm_typed',
+      })
+    );
+    await waitFor(expectDone);
+  });
+
+  it('offers no other card when the card was not the problem', async () => {
+    api.update.mockRejectedValue(refusal(PRICE_CHANGED_MESSAGE));
+    await open();
+    await press(/confirm/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(PRICE_CHANGED_MESSAGE);
+    expect(screen.queryByRole('button', { name: /another card/i })).not.toBeInTheDocument();
+    // The price is asked for again, so that the customer sees the new one.
+    expect(api.invalidate).toHaveBeenCalled();
+  });
+
+  it('says not to pay again when the answer got lost', async () => {
+    api.update.mockRejectedValue(new TypeError('Failed to fetch'));
+    await open();
+    await press(/confirm/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(PAYMENT_UNCONFIRMED_MESSAGE);
+    expect(screen.queryByRole('button', { name: /another card/i })).not.toBeInTheDocument();
+  });
+
+  it('is sent once, however often Confirm is pressed', async () => {
+    api.update.mockReturnValue(new Promise(() => {}));
+    await open();
+    const confirm = screen.getByRole('button', { name: /confirm/i });
+    await user.dblClick(confirm);
+    expect(api.update).toHaveBeenCalledOnce();
+    expect(confirm).toBeDisabled();
+  });
+});
+
+describe('a smaller plan', () => {
+  const LATER = { ...TODAY, kind: 'later', amount: 2_900, amountToday: 0, at: '2027-01-31' };
+  const planned = { planId: 'starter', quantity: 1, at: '2027-01-31' };
+
+  it('costs nothing today and starts when the paid period ends', async () => {
+    api.offer = LATER;
+    api.update.mockResolvedValue({ status: 'planned', subscription: {} });
+    render(<SubscriptionManager />);
+    await press(/downgrade to starter/i);
+    expect(screen.getByText('To pay today').parentElement).toHaveTextContent('£0.00');
+    expect(screen.getByText(/your current plan stays until 31 Jan 2027/i)).toHaveTextContent(
+      'After that you pay £29.00 a month.'
+    );
+    await press(/confirm downgrade/i);
+    expect(
+      screen.getByText('Starter starts at the end of the period you paid for.')
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['the Subscriptions page', () => <SubscriptionManager />],
+    ['the billing page', () => <BillingPortal />],
+  ])('is shown on %s with a way back', async (_name, page) => {
+    api.subscription = { ...(api.subscription as object), plannedChange: planned };
+    api.keepError = { message: 'It could not be removed.' };
+    render(page());
+    expect(screen.getByText(/your plan changes to Starter on 31 Jan 2027/i)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('It could not be removed.');
+    await press(/keep my plan/i);
+    expect(api.keep).toHaveBeenCalledOnce();
+  });
+
+  it('is the price of the next bill on the billing page', () => {
+    api.subscription = { ...(api.subscription as object), plannedChange: planned };
+    render(<BillingPortal />);
+    expect(screen.getByText(/amount due/i)).toHaveTextContent('£29.00');
+  });
+});
+
+describe('the plan in use', () => {
+  it('is named by the server, on every page', () => {
+    render(<BillingPortal />);
+    expect(screen.getByText('Professional')).toBeInTheDocument();
+    expect(screen.getByText(/amount due/i)).toHaveTextContent('£79.00');
+  });
+
+  it('shows what a year costs when it is paid by the year', () => {
+    api.subscription = { ...(api.subscription as object), billingCycle: 'annual' };
+    render(<BillingPortal />);
+    expect(screen.getByText(/amount due/i)).toHaveTextContent('£780.00');
+  });
+
+  it('keeps its period until the customer chooses another', async () => {
+    api.subscription = { ...(api.subscription as object), billingCycle: 'annual' };
+    render(<SubscriptionManager />);
+    await press(/upgrade to enterprise/i);
+    expect(api.asked).toContainEqual({ planId: 'enterprise', billingCycle: 'annual' });
+  });
+});
+
+describe('the first plan', () => {
+  it.each([
+    ['during the trial and after it', null],
+    ['after the last plan has ended', { status: 'canceled' }],
+  ])('is bought at checkout %s, and says so', async (_case, last) => {
+    api.subscription = last && { ...(api.subscription as object), ...last };
+    render(<SubscriptionManager />);
+    if (!last) await press(/view plans/i);
+    await press(/upgrade to professional/i);
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText('£79.00/mo')).toBeInTheDocument();
+    expect(dialog.getByText(/nothing is charged before that/i)).toBeInTheDocument();
+    await press(/confirm/i);
+    expect(api.push).toHaveBeenCalledWith('/billing/checkout?plan=professional&cycle=monthly');
+    expect(api.asked).toEqual([]);
+    expect(api.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('adding a card', () => {
+  it('says inside the dialog why the card was not saved', async () => {
+    api.addCard.mockRejectedValue(refusal('Your card was declined.'));
+    render(<PaymentMethods />);
+    await press(/add payment method/i);
+    await press(/add card/i);
+    const dialog = within(screen.getByRole('dialog'));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Your card was declined.');
+  });
+});

@@ -50,6 +50,7 @@ const mockSubscriptionQueryResult = vi.hoisted(() => ({
 
 const mockUpdateSubscription = vi.hoisted(() => ({
   mutate: mockMutateUpdate,
+  mutateAsync: mockMutateUpdate,
   reset: vi.fn(),
   isPending: false,
   error: null as { message: string } | null,
@@ -60,6 +61,11 @@ const mockCancelSubscription = vi.hoisted(() => ({
   mutate: mockMutateCancel,
   isPending: false,
 }));
+
+const mockShown = vi.hoisted(() => ({
+  ...{ amount: 19_900, currency: 'GBP', amountToday: 750, prorationDate: 1_798_200_000 },
+}));
+const mockOffer = vi.hoisted(() => ({ ...mockShown, kind: 'now', credit: 0 }));
 
 // ============================================
 // Module mocks
@@ -73,7 +79,13 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({ billing: { invalidate: async () => undefined } }),
     billing: {
+      previewPlanChange: {
+        useQuery: () => ({ data: mockOffer, isFetching: false, error: null }),
+      },
+      finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      keepPlan: { useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }) },
       getSubscription: {
         useQuery: (_input: unknown, _opts?: unknown) => mockSubscriptionQueryResult,
       },
@@ -94,6 +106,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/billing/stripe-portal', () => ({
+  formatCurrency: (amount: number) => `£${(amount / 100).toFixed(2)}`,
   formatBillingDate: (d: string | Date) => {
     const date = typeof d === 'string' ? new Date(d) : d;
     return date.toLocaleDateString('en-GB');
@@ -142,7 +155,7 @@ vi.mock('@/lib/billing/stripe-portal', () => ({
     };
     return plans[id] ?? null;
   },
-  getPlanByPriceId: (priceId: string) => {
+  getPlanOfSubscription: ({ priceId }: { priceId: string }) => {
     if (priceId.includes('pro'))
       return {
         id: 'professional',
@@ -268,9 +281,7 @@ vi.mock('@/lib/billing/plan-changes', () => ({
     formattedPerMonth: '£79/mo',
     savings: interval === 'annual' ? 'Save 20%' : undefined,
   }),
-  estimateProration: (_fromPlan: any, _toPlan: any, daysRemaining: number, _totalDays: number) =>
-    Math.round(daysRemaining * 50),
-  getDaysRemainingInPeriod: (_periodEnd: Date) => 15,
+
   CANCELLATION_REASONS: [
     'too_expensive',
     'missing_features',
@@ -315,7 +326,7 @@ describe('SubscriptionManager', () => {
   beforeEach(() => {
     mockSubscriptionQueryResult.data = null;
     mockSubscriptionQueryResult.isLoading = false;
-    mockMutateUpdate.mockClear();
+    mockMutateUpdate.mockReset().mockResolvedValue({ status: 'changed' });
     mockMutateCancel.mockClear();
     mockOnPlanChange.mockClear();
   });
@@ -432,10 +443,10 @@ describe('SubscriptionManager', () => {
       expect(screen.getByText('Annual')).toBeInTheDocument();
     });
 
-    it('shows Save 20% on annual toggle', () => {
+    it('shows the saving of the price list on the annual toggle', () => {
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
-      expect(screen.getByText('Save 20%')).toBeInTheDocument();
+      expect(screen.getByText('Save 17%')).toBeInTheDocument();
     });
   });
 
@@ -563,16 +574,18 @@ describe('SubscriptionManager', () => {
       expect(mockMutateUpdate).toHaveBeenCalledWith({
         planId: 'enterprise',
         billingCycle: 'monthly',
+        expected: mockShown,
       });
     });
 
     it('says in the dialog why a plan change was refused', async () => {
-      mockUpdateSubscription.error = { message: 'The payment for this change did not go through.' };
+      const refused = new Error('The payment for this change did not go through.');
+      mockMutateUpdate.mockRejectedValue(Object.assign(refused, { data: {} }));
       const user = userEvent.setup();
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
       await user.click(screen.getByRole('button', { name: /upgrade to enterprise/i }));
+      await user.click(screen.getByRole('button', { name: /confirm upgrade/i }));
       expect(screen.getByRole('alert')).toHaveTextContent('did not go through');
-      mockUpdateSubscription.error = null;
     });
 
     it('sends a first purchase to checkout, since there is no plan to change', async () => {
@@ -611,10 +624,11 @@ describe('SubscriptionManager', () => {
       expect(mockMutateUpdate).toHaveBeenCalledWith({
         planId: 'enterprise',
         billingCycle: 'annual',
+        expected: mockShown,
       });
     });
 
-    it('T9: downgrade plan shows "Features You\'ll Lose" and period-end text', async () => {
+    it('T9: downgrade plan shows "Features You\'ll Lose"', async () => {
       const user = userEvent.setup();
       // Use enterprise subscription so Starter is a downgrade
       const enterpriseSub = {
@@ -628,12 +642,11 @@ describe('SubscriptionManager', () => {
       await user.click(starterBtn);
 
       expect(screen.getByText(/features you.ll lose/i)).toBeInTheDocument();
-      expect(screen.getByText(/end of your current billing period/i)).toBeInTheDocument();
     });
   });
 
   describe('Mutation callbacks', () => {
-    it('T4: updateSubscription.onSuccess closes dialog and calls onPlanChange', async () => {
+    it('T4: a change that is made closes the dialog and calls onPlanChange', async () => {
       const user = userEvent.setup();
       render(
         <SubscriptionManager
@@ -649,11 +662,10 @@ describe('SubscriptionManager', () => {
       // Dialog should be open
       expect(screen.getByText('Price Change')).toBeInTheDocument();
 
-      // Simulate onSuccess callback
-      const opts = (mockUpdateSubscription as any)._opts;
-      opts?.onSuccess?.();
+      await user.click(screen.getByRole('button', { name: /confirm upgrade/i }));
 
       expect(mockOnPlanChange).toHaveBeenCalled();
+      expect(screen.queryByText('Price Change')).not.toBeInTheDocument();
     });
 
     it('T5: cancelSubscription.onSuccess closes dialog and calls onPlanChange', async () => {
@@ -679,16 +691,15 @@ describe('SubscriptionManager', () => {
   describe('Loading states', () => {
     it('T6: shows "Processing..." spinner in ChangePlanDialog when isPending', async () => {
       const user = userEvent.setup();
-      mockUpdateSubscription.isPending = true;
+      mockMutateUpdate.mockReturnValue(new Promise(() => {}));
 
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
       const enterpriseBtn = screen.getByRole('button', { name: /upgrade to enterprise/i });
       await user.click(enterpriseBtn);
+      await user.click(screen.getByRole('button', { name: /confirm upgrade/i }));
 
       expect(screen.getByText('Processing...')).toBeInTheDocument();
-
-      mockUpdateSubscription.isPending = false;
     });
 
     it('T7: shows "Cancelling..." spinner in CancelDialog when isPending', async () => {
@@ -723,7 +734,7 @@ describe('SubscriptionManager', () => {
   });
 
   describe('Fallback text', () => {
-    it('T10: shows "Current Plan" fallback when getPlanByPriceId returns null', () => {
+    it('T10: shows "Current Plan" fallback when the plan is not one of ours', () => {
       const unknownSub = {
         ...mockActiveSubscription,
         priceId: 'price_unknown_plan',
@@ -827,8 +838,8 @@ describe('SubscriptionManager', () => {
     });
   });
 
-  describe('Proration estimate (C3)', () => {
-    it('T13: upgrade dialog shows estimated proration amount', async () => {
+  describe('Price of the change (C3)', () => {
+    it("T13: upgrade dialog shows the server's amount for today", async () => {
       const user = userEvent.setup();
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
@@ -836,9 +847,7 @@ describe('SubscriptionManager', () => {
       const enterpriseBtn = screen.getByRole('button', { name: /upgrade to enterprise/i });
       await user.click(enterpriseBtn);
 
-      // Should show estimated proration text
-      expect(screen.getByText(/estimated charge today/i)).toBeInTheDocument();
-      expect(screen.getByText(/prorated for.*remaining days/i)).toBeInTheDocument();
+      expect(screen.getByText('To pay today').parentElement).toHaveTextContent('£7.50');
     });
   });
 });
