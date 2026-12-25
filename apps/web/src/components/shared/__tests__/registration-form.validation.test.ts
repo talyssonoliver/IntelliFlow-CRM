@@ -27,10 +27,12 @@ describe('calculatePasswordStrength', () => {
   it.each([
     [{ length: 2 }, 'weak', 1],
     [{ length: 7 }, 'weak', 1],
-    [{ length: 8, upper: true }, 'fair', 3],
-    [{ length: 8, upper: true, digit: true }, 'good', 4],
-    [{ length: 12, upper: true, digit: true }, 'good', 5],
-    [{ length: 12, upper: true, digit: true, symbol: true }, 'strong', 6],
+    [{ length: 8, upper: true }, 'weak', 2],
+    [{ length: 8, upper: true, digit: true }, 'fair', 3],
+    // No special character: the API refuses it, so the meter stops at Fair.
+    [{ length: 12, upper: true, digit: true }, 'fair', 4],
+    [{ length: 12, upper: true, digit: true, symbol: true }, 'good', 5],
+    [{ length: 16, upper: true, digit: true, symbol: true }, 'strong', 6],
   ])('scores %j as %s', (spec, strength, score) => {
     const result = calculatePasswordStrength(sample(spec));
     expect(result.strength).toBe(strength);
@@ -39,7 +41,7 @@ describe('calculatePasswordStrength', () => {
 
   it('lists what is missing, and nothing for a strong password', () => {
     expect(calculatePasswordStrength(sample({ length: 3 })).feedback).toEqual([
-      'At least 8 characters',
+      'At least 12 characters',
       'Uppercase letter',
       'Number',
       'Special character',
@@ -48,11 +50,11 @@ describe('calculatePasswordStrength', () => {
     expect(calculatePasswordStrength(strong).feedback).toEqual([]);
   });
 
-  it('gives the 12-character bonus point without a feedback line', () => {
-    const eleven = calculatePasswordStrength(sample({ length: 11, upper: true, digit: true }));
-    const twelve = calculatePasswordStrength(sample({ length: 12, upper: true, digit: true }));
-    expect(twelve.score).toBe(eleven.score + 1);
-    expect(twelve.feedback).toEqual(eleven.feedback);
+  it('gives the 16-character bonus point without a feedback line', () => {
+    const fifteen = calculatePasswordStrength(sample({ length: 15, upper: true, digit: true }));
+    const sixteen = calculatePasswordStrength(sample({ length: 16, upper: true, digit: true }));
+    expect(sixteen.score).toBe(fifteen.score + 1);
+    expect(sixteen.feedback).toEqual(fifteen.feedback);
   });
 });
 
@@ -74,11 +76,15 @@ describe('field validators', () => {
     expect(validateEmail('user@example.com')).toBeUndefined();
   });
 
-  it('password: required, at least 8 characters', () => {
+  it("password: required, and the API's rule (12 characters, upper, lower, number, special)", () => {
     expect(validatePassword('')).toBe('Password is required');
     expect(validatePassword(false)).toBe('Password is required');
-    expect(validatePassword(sample({ length: 7 }))).toBe('Password must be at least 8 characters');
-    expect(validatePassword(sample({ length: 8 }))).toBeUndefined();
+    expect(validatePassword(sample({ length: 11, upper: true, digit: true, symbol: true }))).toBe(
+      'Password must be at least 12 characters'
+    );
+    expect(
+      validatePassword(sample({ length: 12, upper: true, digit: true, symbol: true }))
+    ).toBeUndefined();
   });
 
   it('confirm password: required, and equal to the password', () => {
