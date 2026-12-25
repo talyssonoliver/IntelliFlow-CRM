@@ -2,7 +2,8 @@
  * The booker of a public booking hears about a cancellation by the business, read from the
  * stored appointment on a real Postgres: the booker email and `bookedVia` columns, the event
  * type name, the host's email (reply-to), the firm name and the appointment's own timezone.
- * Appointments made inside the app, or not cancelled, send nothing.
+ * Appointments made inside the app, not cancelled, or already over send nothing, and a host who
+ * is a member of the workspace with their home elsewhere still becomes the reply-to.
  *
  * Skips cleanly (with a visible reason) when DATABASE_URL is not set.
  */
@@ -22,6 +23,10 @@ const HOST = `bcn-host-${suffix}`;
 const EVENT = `bcn-event-${suffix}`;
 const BOOKER = `booker-${suffix}@example.invalid`;
 const HOST_EMAIL = `host-${suffix}@example.invalid`;
+const HOME = `bcn-home-${suffix}`;
+const MEMBER = `bcn-member-${suffix}`;
+const MEMBER_EMAIL = `member-${suffix}@example.invalid`;
+const MEMBER_EVENT = `bcn-member-event-${suffix}`;
 const START = new Date('2027-03-01T15:00:00Z');
 const END = new Date('2027-03-01T15:45:00Z');
 
@@ -55,15 +60,90 @@ describeDb('notifyBookerOfCancellation (real database)', () => {
         hostUserId: HOST,
       },
     });
+    // A host whose home is another workspace, and a member of this one.
+    await prisma.tenant.create({ data: { id: HOME, name: 'Home firm', slug: HOME } });
+    await prisma.user.create({ data: { id: MEMBER, tenantId: HOME, email: MEMBER_EMAIL } });
+    await prisma.tenantMembership.create({
+      data: { userId: MEMBER, tenantId: TENANT, source: 'OWNER_INVITE' },
+    });
+    await prisma.eventType.create({
+      data: {
+        id: MEMBER_EVENT,
+        tenantId: TENANT,
+        name: 'Office visit',
+        slug: `office-visit-${suffix}`,
+        hostUserId: MEMBER,
+      },
+    });
   });
 
   afterAll(async () => {
     if (!prisma) return;
     await prisma.appointment.deleteMany({ where: { tenantId: TENANT } });
     await prisma.eventType.deleteMany({ where: { tenantId: TENANT } });
-    await prisma.user.deleteMany({ where: { tenantId: TENANT } });
-    await prisma.tenant.deleteMany({ where: { id: TENANT } });
+    await prisma.tenantMembership.deleteMany({ where: { tenantId: TENANT } });
+    await prisma.user.deleteMany({ where: { tenantId: { in: [TENANT, HOME] } } });
+    await prisma.tenant.deleteMany({ where: { id: { in: [TENANT, HOME] } } });
     await prisma.$disconnect();
+  });
+
+  it('makes a member host whose home is another workspace the reply-to', async () => {
+    const row = await appointment({
+      status: 'CANCELLED',
+      cancelledAt: new Date(),
+      eventTypeId: MEMBER_EVENT,
+      organizerId: MEMBER,
+      bookedVia: 'PUBLIC_LINK',
+      bookerEmail: BOOKER,
+      startTime: new Date('2027-03-05T15:00:00Z'),
+      endTime: new Date('2027-03-05T15:45:00Z'),
+    });
+    const sendEmail = vi.fn().mockResolvedValue({ isFailure: false });
+    await expect(notifyBookerOfCancellation(prisma, row, { sendEmail })).resolves.toBe('sent');
+    expect(sendEmail.mock.calls[0]![0].replyTo).toBe(MEMBER_EMAIL);
+  });
+
+  it('says "your booking" rather than the appointment title when there is no event type', async () => {
+    const row = await appointment({
+      title: 'Deep clean with Sofia Marchetti',
+      status: 'CANCELLED',
+      cancelledAt: new Date(),
+      bookedVia: 'PUBLIC_LINK',
+      bookerEmail: BOOKER,
+      startTime: new Date('2027-03-06T15:00:00Z'),
+      endTime: new Date('2027-03-06T15:45:00Z'),
+    });
+    const sendEmail = vi.fn().mockResolvedValue({ isFailure: false });
+    await expect(notifyBookerOfCancellation(prisma, row, { sendEmail })).resolves.toBe('sent');
+    const mail = sendEmail.mock.calls[0]![0];
+    expect(mail.subject).toBe('Your booking was cancelled');
+    expect(mail.textBody).toContain('Bright & Clean has cancelled your booking.');
+    expect(JSON.stringify(mail)).not.toContain('Sofia');
+  });
+
+  it('sends nothing for a booking whose time has passed, and logs the reason only', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const row = await appointment({
+      status: 'CANCELLED',
+      cancelledAt: new Date(),
+      eventTypeId: EVENT,
+      bookedVia: 'PUBLIC_LINK',
+      bookerEmail: BOOKER,
+      startTime: new Date('2027-03-07T15:00:00Z'),
+      endTime: new Date('2027-03-07T15:45:00Z'),
+    });
+    const sendEmail = vi.fn();
+    const later = new Date('2027-03-07T16:00:00Z');
+    await expect(notifyBookerOfCancellation(prisma, row, { sendEmail }, later)).resolves.toBe(
+      'in-the-past'
+    );
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('[public-booking] Booking email was not sent', {
+      kind: 'booker-cancellation',
+      reason: 'in-the-past',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(BOOKER);
+    warn.mockRestore();
   });
 
   it('sends one fixed cancellation to the booker, built from the stored rows', async () => {

@@ -204,8 +204,10 @@ function plainAnswerLine(label: string, value: string): string {
 }
 
 export interface BookingCancellationDetails {
-  firmName: string;
-  eventName: string;
+  /** The business's name; null when it cannot be read, and the text then says "the business". */
+  firmName: string | null;
+  /** The event type's name; null when the booking has none, and the text says "booking". */
+  eventName: string | null;
   startsAt: Date;
   endsAt: Date;
   timezone: string;
@@ -219,25 +221,23 @@ export interface BookingCancellationDetails {
  */
 export function buildBookerCancellation(d: BookingCancellationDetails): EmailMessage {
   const when = formatBookingTime(d);
-  const eventName = stripLineBreaks(d.eventName);
+  const eventName = d.eventName ? stripLineBreaks(d.eventName) : null;
+  const what = eventName ?? 'booking';
+  const firm = d.firmName ?? 'the business';
+  const headline = d.firmName
+    ? `${d.firmName} has cancelled your ${what}.`
+    : `Your ${what} has been cancelled by the business.`;
   const contact = d.hostEmail
-    ? `To book another time, contact ${d.firmName} by replying to this email.`
-    : `To book another time, contact ${d.firmName}.`;
+    ? `To book another time, contact ${firm} by replying to this email.`
+    : `To book another time, contact ${firm}.`;
   return {
     to: [d.bookerEmail],
     ...(d.hostEmail ? { replyTo: d.hostEmail } : {}),
-    subject: `Booking cancelled: ${eventName}`,
-    textBody: [
-      'Hello,',
-      '',
-      `${d.firmName} has cancelled your ${eventName}.`,
-      `It was booked for: ${when}`,
-      '',
-      contact,
-    ].join('\n'),
+    subject: eventName ? `Booking cancelled: ${eventName}` : 'Your booking was cancelled',
+    textBody: ['Hello,', '', headline, `It was booked for: ${when}`, '', contact].join('\n'),
     htmlBody: paragraphs([
       'Hello,',
-      `${escapeHtml(d.firmName)} has cancelled your ${escapeHtml(eventName)}.`,
+      escapeHtml(headline),
       `<strong>It was booked for:</strong> ${escapeHtml(when)}`,
       escapeHtml(contact),
     ]),

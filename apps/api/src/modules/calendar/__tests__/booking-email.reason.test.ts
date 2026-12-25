@@ -148,6 +148,34 @@ describe('booking email failure log', () => {
     ]);
     expect(bodies.map((b) => b.to)).toEqual([[BOOKER], [HOST]]);
   });
+
+  it.each([
+    ['a comma', { EMAIL_FROM_NAME: 'Smith, Jones & Co' }, '"Smith, Jones & Co"'],
+    ['quotes', { EMAIL_FROM_NAME: 'The "Best" Cleaners' }, '"The \\"Best\\" Cleaners"'],
+    [
+      'a quoted name with a comma in the address setting',
+      { RESEND_FROM_EMAIL: '"Smith, Jones" <bookings@example.invalid>' },
+      '"Smith, Jones"',
+    ],
+    ['a plain name', { EMAIL_FROM_NAME: 'Aurora Bookings' }, 'Aurora Bookings'],
+  ])('gives the provider a correctly quoted sender for %s', async (_case, env, name) => {
+    const fetchStub = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ id: 'msg-1' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchStub);
+    const identity = senderIdentityFromEnv({
+      RESEND_FROM_EMAIL: 'bookings@example.invalid',
+      ...env,
+    });
+    const sender = new RealNotificationServiceAdapter(
+      createEmailServiceAdapter({ resendApiKey: LOCAL_KEY }),
+      identity
+    );
+    await sendBookerCancellation(sender, cancellation());
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(fetchStub.mock.calls[0]![1].body));
+    expect(body.from).toBe(`${name} <bookings@example.invalid>`);
+  });
 });
 
 describe('buildBookerCancellation', () => {
@@ -168,6 +196,22 @@ describe('buildBookerCancellation', () => {
     expect(mail.subject).not.toMatch(/[\r\n]/);
     expect(mail.htmlBody).toContain('&lt;b&gt;Firm&lt;/b&gt;');
     expect(mail.htmlBody).not.toContain('<b>Firm</b>');
+  });
+
+  it('reads naturally when the business name and the event name are missing', () => {
+    const mail = buildBookerCancellation(cancellation({ firmName: null, eventName: null }));
+    expect(mail.subject).toBe('Your booking was cancelled');
+    expect(mail.textBody).toContain('Your booking has been cancelled by the business.');
+    expect(mail.textBody).toContain('To book another time, contact the business by replying');
+    expect(mail.textBody).not.toMatch(/The business/);
+    expect(mail.htmlBody).toContain('Your booking has been cancelled by the business.');
+  });
+
+  it('keeps the business name when only the event name is missing', () => {
+    const mail = buildBookerCancellation(cancellation({ eventName: null, hostEmail: null }));
+    expect(mail.subject).toBe('Your booking was cancelled');
+    expect(mail.textBody).toContain('Smith & Co Law has cancelled your booking.');
+    expect(mail.textBody).toContain('To book another time, contact Smith & Co Law.');
   });
 
   it('logs a refused cancellation email with its reason only', async () => {

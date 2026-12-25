@@ -441,8 +441,16 @@ export class ResendProvider implements EmailProvider {
     this.baseUrl = baseUrl.replace(/\/$/, '');
   }
 
+  /**
+   * "Name <address>". A name holding a character with a meaning in an address header (a
+   * comma, quotes, brackets...) goes inside double quotes, with `\` and `"` escaped, so the
+   * provider reads one sender and not a list. Line breaks never reach the header.
+   */
   private static formatRecipient(r: EmailRecipient): string {
-    return r.name ? `${r.name} <${r.email}>` : r.email;
+    const name = r.name?.replace(/[\r\n]+/g, ' ').trim();
+    if (!name) return r.email;
+    if (!/[",;:<>@()[\]\\.]/.test(name)) return `${name} <${r.email}>`;
+    return `"${name.replace(/[\\"]/g, '\\$&')}" <${r.email}>`;
   }
 
   async send(email: OutboundEmail): Promise<EmailSendResult> {
