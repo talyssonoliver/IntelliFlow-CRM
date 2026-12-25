@@ -6,7 +6,8 @@
  * clears it from the URL, and renders the password reset form.
  */
 import { render, screen, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { renderToString } from 'react-dom/server';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ============================================
 // Mock Setup
@@ -191,7 +192,7 @@ describe('ResetPasswordCallbackPage (IFC-120 AC-002)', () => {
 
   describe('Success State', () => {
     beforeEach(() => {
-      mockSearchParams = new URLSearchParams('access_token=test-token-abc123');
+      mockSearchParams = new URLSearchParams('access_token=test-token-abc123&type=recovery');
     });
 
     it('transitions to success state when onSuccess is called', () => {
@@ -213,6 +214,84 @@ describe('ResetPasswordCallbackPage (IFC-120 AC-002)', () => {
       });
 
       expect(screen.getByTestId('auth-card-title').textContent).toBe('Password Reset');
+    });
+  });
+
+  // --- The link as Supabase really sends it: outcome after the '#' ---
+
+  describe('Recovery link in the URL fragment', () => {
+    const fragmentToken = 'fragment-token-' + 'x'.repeat(24);
+
+    afterEach(() => {
+      window.location.hash = '';
+      vi.restoreAllMocks();
+    });
+
+    it('renders the form with the token from the fragment', () => {
+      window.location.hash = `#access_token=${fragmentToken}&expires_in=3600&type=recovery`;
+      render(<ResetPasswordCallbackPage />);
+      expect(screen.getByTestId('password-reset-form')).toBeTruthy();
+      expect(capturedFormProps.token).toBe(fragmentToken);
+    });
+
+    it('takes the fragment out of the address bar', () => {
+      window.location.hash = `#access_token=${fragmentToken}&type=recovery`;
+      render(<ResetPasswordCallbackPage />);
+      expect(mockReplaceState).toHaveBeenCalledWith({}, '', '/reset-password/callback');
+    });
+
+    it('says the link expired or was used when Supabase reports otp_expired', () => {
+      window.location.hash =
+        '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired';
+      render(<ResetPasswordCallbackPage />);
+      expect(screen.getByTestId('auth-card-title').textContent).toBe('Link expired');
+      expect(screen.getByText(/expired or has already been used/i)).toBeTruthy();
+      expect(screen.getByText('Request a new link').getAttribute('href')).toBe('/forgot-password');
+      expect(screen.queryByTestId('password-reset-form')).toBeNull();
+      expect(mockReplaceState).toHaveBeenCalledWith({}, '', '/reset-password/callback');
+    });
+
+    it('never shows the text Supabase put in error_description', () => {
+      window.location.hash = '#error=server_error&error_description=Something+odd';
+      render(<ResetPasswordCallbackPage />);
+      expect(screen.getByTestId('auth-card-title').textContent).toBe('Invalid Reset Link');
+      expect(screen.queryByText(/Something odd/)).toBeNull();
+    });
+
+    it('refuses a token whose type is not recovery', () => {
+      window.location.hash = `#access_token=${fragmentToken}&type=signup`;
+      render(<ResetPasswordCallbackPage />);
+      expect(screen.queryByTestId('password-reset-form')).toBeNull();
+      expect(screen.getByTestId('auth-card-title').textContent).toBe('Invalid Reset Link');
+    });
+
+    it('refuses a query-string token without type=recovery', () => {
+      mockSearchParams = new URLSearchParams(`access_token=${fragmentToken}`);
+      render(<ResetPasswordCallbackPage />);
+      expect(screen.queryByTestId('password-reset-form')).toBeNull();
+    });
+
+    it('does not send a signed-in visitor away from a valid reset link', () => {
+      window.location.hash = `#access_token=${fragmentToken}&type=recovery`;
+      render(<ResetPasswordCallbackPage />);
+      expect(mockUseRedirectIfAuthenticated).not.toHaveBeenCalled();
+    });
+
+    it('never writes the token to the console', () => {
+      const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) =>
+        vi.spyOn(console, m).mockImplementation(() => undefined)
+      );
+      window.location.hash = `#access_token=${fragmentToken}&type=recovery`;
+      render(<ResetPasswordCallbackPage />);
+      const written = spies.flatMap((s) => s.mock.calls.flat().map((v) => String(v)));
+      expect(written.some((line) => line.includes(fragmentToken))).toBe(false);
+    });
+
+    it('renders the same neutral screen on the server, where there is no fragment', () => {
+      mockSearchParams = new URLSearchParams();
+      const html = renderToString(<ResetPasswordCallbackPage />);
+      expect(html).toContain('Verifying reset link');
+      expect(html).not.toContain('Invalid Reset Link');
     });
   });
 });
