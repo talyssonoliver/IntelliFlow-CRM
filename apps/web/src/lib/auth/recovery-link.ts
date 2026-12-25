@@ -61,7 +61,7 @@ export function addressHoldsRecoveryData(hash: string, query: ParamsLike | null)
 
 /**
  * Read the link once, then take it out of the address bar and the history entry straight away,
- * so the token cannot leak through a bookmark, a shared screenshot or a later navigation.
+ * so the token does not stay in a bookmark, a shared screenshot or a later navigation.
  */
 export function takeRecoveryLink(query: ParamsLike | null, win: Window = window): RecoveryLink {
   const hash = win.location.hash;

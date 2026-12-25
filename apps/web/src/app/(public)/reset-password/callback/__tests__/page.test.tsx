@@ -217,7 +217,7 @@ describe('ResetPasswordCallbackPage (IFC-120 AC-002)', () => {
     });
   });
 
-  // --- The link as Supabase really sends it: outcome after the '#' ---
+  // --- The recovery link as Supabase returns it: the outcome after the '#' ---
 
   describe('Recovery link in the URL fragment', () => {
     const fragmentToken = 'fragment-token-' + 'x'.repeat(24);
@@ -232,6 +232,28 @@ describe('ResetPasswordCallbackPage (IFC-120 AC-002)', () => {
       render(<ResetPasswordCallbackPage />);
       expect(screen.getByTestId('password-reset-form')).toBeTruthy();
       expect(capturedFormProps.token).toBe(fragmentToken);
+    });
+
+    it('opens the form from the link in the exact form the recovery email returns', () => {
+      // Key order and fields as Supabase's verify step redirects (checked on a local stack).
+      const refreshValue = 'r'.repeat(12);
+      window.location.hash =
+        `#access_token=${fragmentToken}&expires_at=1798200000&expires_in=3600` +
+        `&refresh_token=${refreshValue}&sb=&token_type=bearer&type=recovery`;
+      render(<ResetPasswordCallbackPage />);
+      expect(screen.getByTestId('password-reset-form')).toBeTruthy();
+      expect(capturedFormProps.token).toBe(fragmentToken);
+      expect(mockReplaceState).toHaveBeenCalledWith({}, '', '/reset-password/callback');
+    });
+
+    it('shows the expired screen for a used link in the exact form Supabase returns', () => {
+      window.location.hash =
+        '#error=access_denied&error_code=otp_expired' +
+        '&error_description=Email+link+is+invalid+or+has+expired&sb=';
+      render(<ResetPasswordCallbackPage />);
+      expect(screen.getByTestId('auth-card-title').textContent).toBe('Link expired');
+      expect(screen.queryByTestId('password-reset-form')).toBeNull();
+      expect(mockReplaceState).toHaveBeenCalledWith({}, '', '/reset-password/callback');
     });
 
     it('takes the fragment out of the address bar', () => {

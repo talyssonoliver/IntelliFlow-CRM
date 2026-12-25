@@ -165,7 +165,7 @@ describe('ForgotPasswordPage (IFC-120)', () => {
       expect(screen.getByText(/valid for 1 hour/i)).toBeTruthy();
     });
 
-    // /support has no page (404); /contact is public and works without signing in.
+    // Help goes to /contact, which is public and works without signing in.
     it('shows "Need help?" link to the public contact page', () => {
       render(<ForgotPasswordPage />);
       const link = screen.getByText('Need help?').closest('a');
