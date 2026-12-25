@@ -27,6 +27,7 @@ import {
   deleteCustomer as deleteCustomerHandler,
   attachPaymentMethod as attachPaymentMethodHandler,
   detachPaymentMethod as detachPaymentMethodHandler,
+  getPaymentMethod as getPaymentMethodHandler,
   listPaymentMethods as listPaymentMethodsHandler,
   createPaymentIntent as createPaymentIntentHandler,
   confirmPaymentIntent as confirmPaymentIntentHandler,
@@ -47,6 +48,8 @@ import {
   getPriceProductId as getPriceProductIdHandler,
   getPrice as getPriceHandler,
   previewPlanChange as previewPlanChangeHandler,
+  previewNextPeriod as previewNextPeriodHandler,
+  previewNextBill as previewNextBillHandler,
   chargePlanChange as chargePlanChangeHandler,
   payInvoiceWithCard as payInvoiceWithCardHandler,
   schedulePlanChange as schedulePlanChangeHandler,
@@ -206,6 +209,10 @@ export class StripeAdapter implements PaymentServicePort {
     return detachPaymentMethodHandler(this.config, paymentMethodId);
   }
 
+  getPaymentMethod(paymentMethodId: string) {
+    return getPaymentMethodHandler(this.config, paymentMethodId);
+  }
+
   listPaymentMethods(customerId: string) {
     return listPaymentMethodsHandler(this.config, customerId);
   }
@@ -267,6 +274,14 @@ export class StripeAdapter implements PaymentServicePort {
 
   previewPlanChange(subscriptionId: string, change: ChargedPlanChange) {
     return previewPlanChangeHandler(this.config, subscriptionId, change);
+  }
+
+  previewNextPeriod(subscriptionId: string, target: PlanTarget & { itemId: string }) {
+    return previewNextPeriodHandler(this.config, subscriptionId, target);
+  }
+
+  previewNextBill(plan: { id: string; scheduleId?: string }) {
+    return previewNextBillHandler(this.config, plan);
   }
 
   chargePlanChange(subscriptionId: string, change: ChargedPlanChange, idempotencyKey: string) {

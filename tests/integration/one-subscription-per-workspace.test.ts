@@ -546,7 +546,12 @@ describeDb('one subscription per workspace (real database)', () => {
       const { StripeAdapter } = await import('../../packages/adapters/src/payments/stripe/adapter');
       const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16) } as never);
       const release = (workspace: string) =>
-        releaseHeldAttempt(prisma, adapter as never, { tenantId: workspace, attemptId: id });
+        releaseHeldAttempt(
+          prisma,
+          adapter as never,
+          { tenantId: workspace, attemptId: id },
+          async () => true
+        );
       await expect(release('another-workspace')).rejects.toMatchObject({ code: 'NOT_FOUND' });
       // Two operators at once: one of them ends it.
       const both = await Promise.allSettled([release(tenantId), release(tenantId)]);

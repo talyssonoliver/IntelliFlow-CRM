@@ -61,6 +61,7 @@ const charged = chargedChanges(stripe);
 class MockStripeAdapter {
   getPrice = charged.getPrice;
   previewPlanChange = charged.previewPlanChange;
+  previewNextPeriod = charged.previewNextPeriod;
   getSubscription = charged.getSubscription;
   chargePlanChange = charged.chargePlanChange;
   listSubscriptions = stripe.listSubscriptions;

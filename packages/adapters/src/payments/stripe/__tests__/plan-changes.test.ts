@@ -73,6 +73,71 @@ describe('what a price costs', () => {
   });
 });
 
+describe('what the bills to come are', () => {
+  const bill = { amount_due: 5000, total: 5200, currency: 'gbp' };
+
+  it('asks for one whole period of a plan, with nothing for the days until then', async () => {
+    replies['POST /invoices/create_preview'] = [200, bill];
+    const target = { itemId: 'si_1', priceId: 'price_pro', quantity: 3 };
+    const preview = await adapter.previewNextPeriod('sub_1', target);
+    expect(preview.value).toEqual({ amountDue: 5000, total: 5200, currency: 'GBP' });
+    expect(sent[0]!.form).toEqual({
+      subscription: 'sub_1',
+      'subscription_details[items][0][id]': 'si_1',
+      'subscription_details[items][0][price]': 'price_pro',
+      'subscription_details[items][0][quantity]': '3',
+      'subscription_details[proration_behavior]': 'none',
+    });
+  });
+
+  it.each([
+    [{ id: 'sub_1' }, { subscription: 'sub_1' }],
+    [{ id: 'sub_1', scheduleId: 'sched_1' }, { schedule: 'sched_1' }],
+  ])('asks for the next bill of %j', async (plan, form) => {
+    replies['POST /invoices/create_preview'] = [200, bill];
+    expect((await adapter.previewNextBill(plan)).value).toMatchObject({ amountDue: 5000 });
+    expect(sent[0]!.form).toEqual(form);
+  });
+
+  it.each([
+    ['none is coming', { code: 'invoice_upcoming_none' }, true],
+    ['Stripe refuses', { code: 'other' }, false],
+  ])('has no next bill only when %s', async (_case, error, isNone) => {
+    replies['POST /invoices/create_preview'] = [404, { error: { message: 'no', ...error } }];
+    const answer = await adapter.previewNextBill({ id: 'sub_1' });
+    expect(answer.isSuccess).toBe(isNone);
+    if (isNone) expect(answer.value).toBeNull();
+  });
+
+  it('is a failure without an amount, never a zero', async () => {
+    replies['POST /invoices/create_preview'] = [200, { currency: 'gbp' }];
+    expect((await adapter.previewNextBill({ id: 'sub_1' })).isFailure).toBe(true);
+    expect((await adapter.previewPlanChange('sub_1', change)).isFailure).toBe(true);
+  });
+});
+
+describe('who has a card', () => {
+  it('reads the card and its customer', async () => {
+    replies['GET /payment_methods/pm_1'] = [
+      200,
+      { id: 'pm_1', type: 'card', customer: 'cus_1', card: { last4: '4242' } },
+    ];
+    expect((await adapter.getPaymentMethod('pm_1')).value).toMatchObject({
+      id: 'pm_1',
+      customerId: 'cus_1',
+    });
+  });
+
+  it.each([
+    ['is null when there is no such card', 'resource_missing', true],
+    ['is a failure when Stripe cannot say', 'api_error', false],
+  ])('%s', async (_case, code, known) => {
+    replies['GET /payment_methods/pm_1'] = [404, { error: { message: 'no', code } }];
+    const answer = await adapter.getPaymentMethod('pm_1');
+    expect(answer.isSuccess).toBe(known);
+  });
+});
+
 describe('a change that is charged now', () => {
   it('keeps the old plan until the charge has gone through, once per key', async () => {
     replies['POST /subscriptions/sub_1'] = [
@@ -138,6 +203,9 @@ describe('a change that is charged now', () => {
     ['previewPlanChange', () => adapter.previewPlanChange('sub_1', change)],
     ['chargePlanChange', () => adapter.chargePlanChange('sub_1', change, 'k')],
     ['payInvoiceWithCard', () => adapter.payInvoiceWithCard('in_1', 'pm_2', 'k')],
+    ['previewNextPeriod', () => adapter.previewNextPeriod('sub_1', change)],
+    ['previewNextBill', () => adapter.previewNextBill({ id: 'sub_1' })],
+    ['getPaymentMethod', () => adapter.getPaymentMethod('pm_1')],
     ['schedulePlanChange', () => adapter.schedulePlanChange({ id: 'sub_1' }, change)],
     ['releaseSchedule', () => adapter.releaseSchedule('sched_1')],
   ])('%s answers a lost connection and a refusal as failures', async (_name, ask) => {

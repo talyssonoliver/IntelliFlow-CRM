@@ -1022,9 +1022,12 @@ describe('the price the customer saw (#1697)', () => {
     expect(shownPlanChangeSchema.safeParse({ ...shown, ...wrong }).success).toBe(false);
   });
 
-  it('is needed to buy', () => {
+  it('may be missing from an old page, which the server then answers in words', () => {
     const purchase = { planId: 'starter', billingCycle: 'monthly', paymentMethodId: 'pm_1' };
-    expect(createCheckoutInputSchema.safeParse(purchase).success).toBe(false);
+    const read = (expected?: object) =>
+      createCheckoutInputSchema.safeParse({ ...purchase, expected }).success;
+    expect(read()).toBe(true);
+    expect(read({ amount: -1, currency: 'gbp' })).toBe(false);
   });
 
   it('is asked for a plan, a price or seats, and for nothing else', () => {

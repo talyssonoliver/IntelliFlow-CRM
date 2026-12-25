@@ -26,6 +26,8 @@ export function chargedChanges(stripe: { listSubscriptions: Mock; updateSubscrip
         billingCycle: id.includes('annual') ? 'annual' : 'monthly',
       }),
     previewPlanChange: async () => ok({ amountDue: 100, total: 100, currency: 'GBP' }),
+    previewNextPeriod: async (_id: string, { quantity }: { quantity: number }) =>
+      ok({ total: quantity * 100, currency: 'GBP' }),
     getSubscription: async (id: string) => {
       const now = changed?.id === id ? changed : await listed(id);
       changed = undefined;
@@ -44,6 +46,7 @@ export function chargedChanges(stripe: { listSubscriptions: Mock; updateSubscrip
 export const shownFor = (seats: number) => ({
   ...{ amount: seats * 100, currency: 'GBP', amountToday: 100 },
   prorationDate: Math.floor(Date.now() / 1000),
+  replaces: null,
 });
 /** What checkout showed. */
 export const SHOWN_PRICE = { amount: 100, currency: 'GBP' };

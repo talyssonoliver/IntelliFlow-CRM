@@ -8,6 +8,7 @@ import { TRPCError } from '@trpc/server';
 import type { PlanTier } from '@intelliflow/domain';
 import {
   PRICE_CHANGED_MESSAGE,
+  PRICE_UNREADABLE_MESSAGE,
   type ShownPlanChange,
   type ShownPrice,
 } from '@intelliflow/validators';
@@ -28,6 +29,11 @@ export interface OfferStripe {
     subscriptionId: string,
     change: Target & { itemId: string; prorationDate: number }
   ): Promise<Answer<{ amountDue: number; total: number; currency: string }>>;
+  /** One full period of the target, with the discounts the subscription has. */
+  previewNextPeriod(
+    subscriptionId: string,
+    target: Target & { itemId: string }
+  ): Promise<Answer<{ total: number; currency: string }>>;
 }
 
 export interface Offer extends ShownPlanChange {
@@ -36,6 +42,13 @@ export interface Offer extends ShownPlanChange {
   billingCycle?: 'monthly' | 'annual';
   /** What is left of the old plan beyond today's price. It pays for the next bills. */
   credit: number;
+}
+
+/** When a change happens, and what it moves to. */
+interface Kind {
+  kind: Offer['kind'];
+  currency: string;
+  billingCycle?: 'monthly' | 'annual';
 }
 
 type Changeable = PlanInStripe & { billingCycle?: 'monthly' | 'annual' };
@@ -51,22 +64,25 @@ const rankOf = (priceId: string) => RANK[planTierForPriceId(priceId) ?? 'PARTNER
 
 /**
  * More plan, a longer period or more seats start now; less waits for the end of the paid period.
- * The plan counts first, then the period, then the seats.
+ * The plan counts first, then the period, then the seats. Between two prices of the same plan, as
+ * when an old price is given up, the dearer one starts now.
  */
 export function kindOfChange(
   plan: Changeable,
   target: Target,
-  billingCycle?: 'monthly' | 'annual'
+  billingCycle?: 'monthly' | 'annual',
+  dearerBy = 0
 ): Offer['kind'] {
   const longer = (cycle?: string) => (cycle === 'annual' ? 1 : 0);
   const steps = [
     rankOf(target.priceId) - rankOf(plan.priceId),
     longer(billingCycle) - longer(plan.billingCycle),
     target.quantity - plan.quantity,
+    dearerBy,
   ];
   const first = steps.find((step) => step !== 0) ?? 0;
-  if (first === 0) return 'none';
-  return first > 0 ? 'now' : 'later';
+  if (first === 0 && target.priceId === plan.priceId) return 'none';
+  return first < 0 ? 'later' : 'now';
 }
 
 function answerOf<T>(answer: Answer<T>): T {
@@ -74,36 +90,62 @@ function answerOf<T>(answer: Answer<T>): T {
   const { code, message } = (('error' in answer && answer.error) || {}) as Partial<StripeFailure>;
   // Stripe read the question and cannot answer it: the plan is not the one the page was made for.
   if (code === 'STRIPE_INVALID_REQUEST') return priceChanged();
-  throw new TRPCError({
-    code: 'INTERNAL_SERVER_ERROR',
-    message: message ?? 'Stripe did not answer',
-  });
+  console.error('[Billing] Stripe gave no price', { code, message });
+  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: PRICE_UNREADABLE_MESSAGE });
 }
 
 function priceChanged(): never {
   throw new TRPCError({ code: 'CONFLICT', message: PRICE_CHANGED_MESSAGE });
 }
 
-/** What one billing period costs, in Stripe, now. */
+/** The list price of one billing period, in Stripe, now. */
 async function priceOf(stripe: Pick<OfferStripe, 'getPrice'>, { priceId, quantity }: Target) {
   const { unitAmount, currency, billingCycle } = answerOf(await stripe.getPrice(priceId));
   if (unitAmount === null) return priceChanged();
   return { amount: unitAmount * quantity, currency, billingCycle };
 }
 
+/** Whether a change starts now or later. No amount is worked out for it. */
+export async function kindFor(
+  stripe: Pick<OfferStripe, 'getPrice'>,
+  plan: Changeable,
+  target: Target
+): Promise<Kind> {
+  const { amount, currency, billingCycle } = await priceOf(stripe, target);
+  const samePlan = rankOf(target.priceId) === rankOf(plan.priceId);
+  const isOtherPrice = samePlan && target.priceId !== plan.priceId;
+  const isOnlyPrice =
+    isOtherPrice && billingCycle === plan.billingCycle && target.quantity === plan.quantity;
+  const dearerBy = isOnlyPrice ? amount - (await priceOf(stripe, plan)).amount : 0;
+  return { kind: kindOfChange(plan, target, billingCycle, dearerBy), currency, billingCycle };
+}
+
+/**
+ * Every amount is Stripe's own preview for this subscription: its period, seats and discounts. When
+ * one cannot be read there is no offer, rather than one with a number that may be wrong.
+ */
 export async function offerFor(
   stripe: OfferStripe,
   plan: Changeable,
   target: Target,
   prorationDate: number
 ): Promise<Offer> {
-  const price = await priceOf(stripe, target);
-  const kind = kindOfChange(plan, target, price.billingCycle);
-  const offer = { ...price, kind, prorationDate, amountToday: 0, credit: 0 };
-  if (kind !== 'now' || !plan.itemId) return offer;
-  const { amountDue, total, currency } = answerOf(
-    await stripe.previewPlanChange(plan.id, { ...target, itemId: plan.itemId, prorationDate })
-  );
+  const price = await kindFor(stripe, plan, target);
+  const { kind } = price;
+  const none = { ...price, amount: 0, prorationDate, amountToday: 0, credit: 0 };
+  if (kind === 'none') return none;
+  const { itemId } = plan;
+  if (!itemId) return priceChanged();
+  // Asked together: the lock is held for three calls in a row, not for four.
+  const [whole, today] = await Promise.all([
+    stripe.previewNextPeriod(plan.id, { ...target, itemId }),
+    kind === 'now' && stripe.previewPlanChange(plan.id, { ...target, itemId, prorationDate }),
+  ]);
+  const next = answerOf(whole);
+  if (next.currency !== price.currency) return priceChanged();
+  const offer = { ...none, amount: Math.max(0, next.total) };
+  if (!today) return offer;
+  const { amountDue, total, currency } = answerOf(today);
   if (currency !== price.currency) return priceChanged();
   return { ...offer, amountToday: amountDue, credit: Math.max(0, -total) };
 }
@@ -131,8 +173,10 @@ export function refuseOtherPrice(offer: Offer, shown: ShownPlanChange | undefine
 export async function refuseOtherCheckoutPrice(
   stripe: Pick<OfferStripe, 'getPrice'>,
   purchase: { priceId: string; billingCycle: 'monthly' | 'annual' },
-  shown: ShownPrice
+  shown: ShownPrice | undefined
 ): Promise<void> {
+  // A page from before the price had to be sent: nothing is charged, and it is loaded again.
+  if (!shown) return priceChanged();
   const price = await priceOf(stripe, { priceId: purchase.priceId, quantity: 1 });
   const same =
     price.amount === shown.amount &&

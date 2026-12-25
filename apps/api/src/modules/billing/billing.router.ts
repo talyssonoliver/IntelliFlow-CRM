@@ -49,6 +49,8 @@ import {
   CARD_NOT_CHARGED_MESSAGE,
   INVALID_PROMOTION_CODE_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
+  PLAN_CHANGED_MEANWHILE_MESSAGE,
+  PRICE_UNREADABLE_MESSAGE,
 } from '@intelliflow/validators';
 import { callStripeAPI } from '../../shared/external-service-wrapper';
 import { mapErrorToTRPCError } from '../../shared/error-mapper';
@@ -69,16 +71,20 @@ import {
   cancelChangingPlan,
   changePlanLater,
   changePlanNow,
+  endChangeOfGonePlan,
   finishPlanChange,
   followPlanChange,
   keepPlan,
   putBack,
+  waitingChange,
   type ChangeOutcome,
   type PlanChangeStripe,
   type PlanInStripe,
 } from './plan-change';
 import type { Target } from './plan-change-request';
+import { refuseCardInUse, refuseTypedCard, withoutTypedCards } from './plan-change-cards';
 import {
+  kindFor,
   offerFor,
   refuseOtherCheckoutPrice,
   refuseOtherPrice,
@@ -87,6 +93,7 @@ import {
 import { isLive, payersOf, planToShow, plansPaidBy } from './workspace-plan';
 import { resolvePlanState } from './plan-state';
 import {
+  billingCycleForPriceId,
   grantsPlan,
   isPriceSold,
   planTierForPriceId,
@@ -97,6 +104,7 @@ import {
 import type { QuotaService } from '@intelliflow/application';
 import {
   type PlanTier,
+  type QuotaLimits,
   getQuotaLimitsForPlan,
   SubscriptionCanceledEvent,
   SubscriptionPausedEvent,
@@ -129,32 +137,47 @@ const QUOTA_PLAN_FOR_KEY: Record<string, PlanTier> = {
   enterprise: 'ENTERPRISE',
 };
 
+type UsageQuota = Pick<QuotaService, 'getLimits' | 'getKeyUsage'> | undefined;
+
 /**
- * AI actions used this month and the plan's limit (-1 = unlimited, as the usage card renders
- * it), from QuotaService, which enforces the same number: plan default plus any tenant override.
- * Without a quota service (only an unwired test context; production fails closed without one)
- * the registry default for the plan is used and nothing has been counted, so used is 0.
+ * The limits the usage page shows, from QuotaService, which enforces them: the plan's defaults plus
+ * what was agreed for this workspace. Without a quota service (only an unwired test context;
+ * production fails closed without one), or when it cannot be read, the plan's own defaults.
  */
-async function resolveAiActionsUsage(
-  quota: Pick<QuotaService, 'getLimits' | 'getKeyUsage'> | undefined,
+async function usageLimits(
+  quota: UsageQuota,
   tenantId: string,
-  planKey: string
-): Promise<{ current: number; limit: number }> {
+  { planKey, paidTier }: { planKey: string; paidTier?: PlanTier }
+): Promise<QuotaLimits> {
   if (quota) {
     try {
-      const [limits, used] = await Promise.all([
-        quota.getLimits(tenantId),
-        quota.getKeyUsage(tenantId, 'aiActionsPerMonth'),
-      ]);
-      return { current: used, limit: limits.aiActionsPerMonth ?? -1 };
+      return await (paidTier ? quota.getLimits(tenantId, paidTier) : quota.getLimits(tenantId));
     } catch (error) {
-      // The AI card must not take the whole usage view down; fall back to the plan default.
-      console.warn('[billing] could not read the AI actions usage', { tenantId, error });
+      // The usage view stays up; what the plan gives by default is still true for most.
+      console.warn('[billing] could not read the limits of the workspace', { tenantId, error });
     }
   }
-  const plan = QUOTA_PLAN_FOR_KEY[planKey] ?? 'PARTNER_FREE';
-  return { current: 0, limit: getQuotaLimitsForPlan(plan).aiActionsPerMonth ?? -1 };
+  return getQuotaLimitsForPlan(QUOTA_PLAN_FOR_KEY[planKey] ?? 'PARTNER_FREE');
 }
+
+/** AI actions used this month. Nothing has been counted without a quota service. */
+async function aiActionsUsed(quota: UsageQuota, tenantId: string): Promise<number> {
+  try {
+    return (await quota?.getKeyUsage(tenantId, 'aiActionsPerMonth')) ?? 0;
+  } catch (error) {
+    // The AI card must not take the whole usage view down.
+    console.warn('[billing] could not read the AI actions usage', { tenantId, error });
+    return 0;
+  }
+}
+
+/** Storage in GB, as the price list has it. -1 is unlimited, which the page shows as such. */
+const STORAGE_GB: Record<string, number> = {
+  free: 0.5,
+  starter: 1,
+  professional: 5,
+  enterprise: -1,
+};
 
 /**
  * The plan the workspace pays for, from its price, whoever pays (#1697). Undefined without one, and
@@ -325,7 +348,11 @@ interface IStripeAdapter
     Pick<CheckoutStripe, 'subscriptionForm' | 'sendSubscription'>,
     Pick<
       PlanChangeStripe,
-      'chargePlanChange' | 'payInvoiceWithCard' | 'schedulePlanChange' | 'releaseSchedule'
+      | 'chargePlanChange'
+      | 'payInvoiceWithCard'
+      | 'schedulePlanChange'
+      | 'releaseSchedule'
+      | 'getPaymentMethod'
     >,
     OfferStripe {
   createCustomer(
@@ -382,6 +409,11 @@ interface IStripeAdapter
   ): Promise<
     StripeResult<{ id: string; customerId: string | null; productIds: string[] | null } | null>
   >;
+  /** What the plan's next bill comes to, or null when there is none. */
+  previewNextBill(plan: {
+    id: string;
+    scheduleId?: string;
+  }): Promise<StripeResult<{ amountDue: number; currency: string } | null>>;
   /** #1220: the product a price belongs to. */
   getPriceProductId(priceId: string): Promise<StripeResult<string | null>>;
 }
@@ -815,14 +847,42 @@ const nowInSeconds = () => Math.floor(Date.now() / 1000);
 /** What a price is sold as, for the pages: they know plans by name, not by Stripe's ids. */
 const planIdOf = (priceId: string) => planTierForPriceId(priceId)?.toLowerCase();
 
-/** A plan as the pages see it. */
+/**
+ * A plan as the pages see it. Every member of the workspace may, so what belongs to the person who
+ * pays stays here: their Stripe customer, their card, and who they are.
+ */
 function shownPlan(plan: StripeSubscription) {
   const { plannedChange } = plan;
   return {
-    ...plan,
+    id: plan.id,
+    status: plan.status,
+    priceId: plan.priceId,
     planId: planIdOf(plan.priceId),
-    plannedChange: plannedChange && { ...plannedChange, planId: planIdOf(plannedChange.priceId) },
+    billingCycle: plan.billingCycle,
+    quantity: plan.quantity,
+    currency: plan.currency,
+    currentPeriodStart: plan.currentPeriodStart,
+    currentPeriodEnd: plan.currentPeriodEnd,
+    cancelAtPeriodEnd: plan.cancelAtPeriodEnd,
+    canceledAt: plan.canceledAt,
+    trialStart: plan.trialStart,
+    trialEnd: plan.trialEnd,
+    plannedChange: plannedChange && {
+      ...plannedChange,
+      planId: planIdOf(plannedChange.priceId),
+      billingCycle: billingCycleForPriceId(plannedChange.priceId),
+    },
   };
+}
+
+/** What is planned for the end of the period, as one word that a page sends back with a change. */
+const plannedWord = ({ plannedChange: planned }: StripeSubscription): string | null =>
+  planned ? `${planned.priceId}:${planned.quantity}` : null;
+
+/** Refuses to replace a planned change that the page did not show: someone else has made it since. */
+function refuseUnseenPlan(plan: StripeSubscription, replaces: string | null | undefined): void {
+  if (replaces === undefined || replaces === plannedWord(plan)) return;
+  throw new TRPCError({ code: 'CONFLICT', message: PLAN_CHANGED_MEANWHILE_MESSAGE });
 }
 
 /** The plan and seats a change asks for. What it does not name stays as it is. */
@@ -856,19 +916,6 @@ async function ownBackupCard(
   if (stripeCustomerId !== plan.customerId) return undefined;
   const own = await defaultCardOf(stripe, plan.customerId);
   return own === (await cardOfPlan(stripe, plan)) ? undefined : own;
-}
-
-/** The card typed in for this payment, or else the person's own: the customer chose the first. */
-function otherCardOf(
-  stripe: IStripeAdapter,
-  stripeCustomerId: string | null | undefined,
-  typed: string | undefined
-) {
-  return async (plan: { customerId: string; defaultPaymentMethodId?: string }) => {
-    if (!typed) return ownBackupCard(stripe, plan, stripeCustomerId);
-    const attached = await stripe.attachPaymentMethod(typed, plan.customerId);
-    return attached.isFailure ? undefined : typed;
-  };
 }
 
 /** The end of a change, for the page. The new plan goes on only when it is paid. */
@@ -1144,7 +1191,8 @@ export const billingRouter = createTRPCRouter({
       : null;
 
     // Map payment methods with isDefault flag
-    const data = result.value.map((pm) => ({
+    const own = await withoutTypedCards(ctx.prisma, user.stripeCustomerId, result.value);
+    const data = own.map((pm) => ({
       ...pm,
       isDefault: pm.id === defaultPaymentMethodId,
     }));
@@ -1162,6 +1210,7 @@ export const billingRouter = createTRPCRouter({
       const stripe = await getStripeAdapter();
       // Someone on a trial has no customer yet: their first card makes it, as checkout does.
       const stripeCustomerId = await customerOf(ctx.prisma, stripe, ctx.user);
+      await refuseTypedCard(ctx.prisma, stripeCustomerId, input.paymentMethodId);
 
       // Attach payment method to customer
       const result = await stripe.attachPaymentMethod(input.paymentMethodId, stripeCustomerId);
@@ -1214,6 +1263,7 @@ export const billingRouter = createTRPCRouter({
       }
 
       const stripe = await getStripeAdapter();
+      await refuseCardInUse(ctx.prisma, user.stripeCustomerId, input.paymentMethodId);
 
       // Check subscription guard before removing
       const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
@@ -1234,9 +1284,10 @@ export const billingRouter = createTRPCRouter({
 
         // Check if there are other payment methods
         const pmResult = await stripe.listPaymentMethods(user.stripeCustomerId);
-        const otherMethods = pmResult.isSuccess
-          ? pmResult.value.filter((pm) => pm.id !== input.paymentMethodId)
+        const methods = pmResult.isSuccess
+          ? await withoutTypedCards(ctx.prisma, user.stripeCustomerId, pmResult.value)
           : [];
+        const otherMethods = methods.filter((pm) => pm.id !== input.paymentMethodId);
 
         if (otherMethods.length === 0) {
           throw new TRPCError({
@@ -1284,7 +1335,12 @@ export const billingRouter = createTRPCRouter({
         at: offer.kind === 'later' ? plan.currentPeriodEnd : null,
         /** This change takes the place of the one planned for the end of the period. */
         replacesPlanned: !!plan.plannedChange,
+        replaces: plannedWord(plan),
         hasBackupCard: !!backup,
+        /** Nothing can be changed until the plan is resumed. */
+        isEnding: plan.cancelAtPeriodEnd,
+        /** The first bill comes when the trial is over. */
+        trialEnd: plan.status === 'trialing' ? (plan.trialEnd ?? plan.currentPeriodEnd) : null,
       };
     }),
 
@@ -1316,19 +1372,20 @@ export const billingRouter = createTRPCRouter({
       const prorationDate = expected?.prorationDate ?? 0;
       const checkPrice = async (current: PlanInStripe) =>
         refuseOtherPrice(await offerFor(stripe, current, target, prorationDate), expected);
-      const { kind } = await offerFor(stripe, plan, target, prorationDate || nowInSeconds());
+      refuseUnseenPlan(plan, expected?.replaces);
+      const { kind } = await kindFor(stripe, plan, target);
       const order = { userId: user.userId, tenantId: user.tenantId, plan, target, checkPrice };
       const change = (): Promise<ChangeOutcome> => {
         if (kind === 'none') return Promise.resolve({ status: 'changed', plan });
         if (kind === 'later') return changePlanLater(prismaWithTenant, stripe, order);
+        // A card the customer typed is the one they want to pay with, and no other.
         const { paymentMethodId, otherCardFirst } = input;
-        const other = otherCardOf(stripe, user.stripeCustomerId, paymentMethodId);
-        const otherCard = otherCardFirst ? (paymentMethodId ?? 'own') : undefined;
         return changePlanNow(prismaWithTenant, stripe, {
           ...order,
           prorationDate,
-          other,
-          otherCard,
+          own: (current) => ownBackupCard(stripe, current, user.stripeCustomerId),
+          otherCard: paymentMethodId ?? (otherCardFirst ? 'own' : undefined),
+          isPayer: plan.customerId === user.stripeCustomerId,
         });
       };
       const outcome = await change().finally(() => invalidateBillingCache(plan.customerId));
@@ -1339,11 +1396,29 @@ export const billingRouter = createTRPCRouter({
   finishPlanChange: planManagerProcedure
     .input(finishPlanChangeInputSchema)
     .mutation(async ({ ctx, input }) => {
-      const { tenantId } = ctx.user;
+      const { tenantId, userId } = ctx.user;
       const stripe = await getStripeAdapter();
-      const outcome = await finishPlanChange(ctx.prismaWithTenant, stripe, { tenantId, ...input });
+      const asked = { tenantId, userId, ...input };
+      const outcome = await finishPlanChange(ctx.prismaWithTenant, stripe, asked);
       return changeAnswer(ctx, tenantId, outcome);
     }),
+
+  /**
+   * The payment that waits for a bank, for every page the customer opens after it began. The person
+   * who pays goes on with it through finishPlanChange, or takes it back there.
+   */
+  getWaitingPlanChange: planManagerProcedure.query(async ({ ctx }) => {
+    const { tenantId, userId } = ctx.user;
+    const stripe = await getStripeAdapter();
+    const waiting = await waitingChange(ctx.prismaWithTenant, stripe, { tenantId, userId });
+    if (!waiting) return null;
+    return {
+      changeId: waiting.changeId,
+      isMine: waiting.isMine,
+      planId: planIdOf(waiting.priceId),
+      billingCycle: billingCycleForPriceId(waiting.priceId),
+    };
+  }),
 
   /** Takes back what was planned for the end of the paid period. */
   keepPlan: planManagerProcedure.mutation(async ({ ctx }) => {
@@ -1355,6 +1430,7 @@ export const billingRouter = createTRPCRouter({
     );
     return changeAnswer(ctx, tenantId, { status: 'changed', plan: kept });
   }),
+
   /**
    * Cancel subscription
    */
@@ -1393,7 +1469,7 @@ export const billingRouter = createTRPCRouter({
       if (eventBus) await eventBus.publish(cancelEvent);
 
       invalidateBillingCache(activeSubscription.customerId);
-      return canceled;
+      return shownPlan(canceled);
     }),
 
   /**
@@ -1435,36 +1511,29 @@ export const billingRouter = createTRPCRouter({
 
       invalidateBillingCache(activeSubscription.customerId);
       return {
-        ...result.value,
+        ...shownPlan(result.value),
         pauseDurationMonths: input.durationMonths,
         resumesAt,
       };
     }),
 
   /**
-   * Get upcoming invoice (proration preview)
+   * What the workspace's next bill comes to, whoever pays it: Stripe's own preview, with the seats,
+   * the discounts and what is planned for that day. Null when there is no next bill.
    */
   getUpcomingInvoice: tenantProcedure
     .input(getUpcomingInvoiceInputSchema)
     .query(async ({ ctx }) => {
-      const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        return null;
-      }
-
+      if ((await payersOf(ctx.prisma, ctx.user)).length === 0) return null;
       const stripe = await getStripeAdapter();
-      const result = await (stripe as any).retrieveUpcomingInvoice(user.stripeCustomerId);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: result.error.message,
-        });
+      const plan = (await workspacePlans(ctx, stripe, ctx.user)).find(isLive);
+      if (!plan || plan.cancelAtPeriodEnd) return null;
+      const bill = await stripe.previewNextBill(plan);
+      if (bill.isFailure) {
+        console.error('[Billing] The next bill could not be read', { error: bill.error.message });
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: PRICE_UNREADABLE_MESSAGE });
       }
-
-      // null means no upcoming invoice (e.g. no active subscription)
-      return result.value;
+      return bill.value && { amountDue: bill.value.amountDue, currency: bill.value.currency };
     }),
 
   /**
@@ -1526,23 +1595,6 @@ export const billingRouter = createTRPCRouter({
   getUsageMetrics: tenantProcedure.query(async ({ ctx }) => {
     const user = ctx.user;
 
-    // Plan tier limits — aligned with pricing-data.json comparisonFeatures. The AI allowance is
-    // not in this table: it is aiActionsPerMonth in QuotaRegistry (see aiActions below).
-    // "Unlimited" is represented as -1 (frontend renders as "Unlimited")
-    const PLAN_LIMITS: Record<
-      string,
-      {
-        maxUsers: number;
-        contacts: number;
-        storageGB: number;
-      }
-    > = {
-      free: { maxUsers: 5, contacts: 500, storageGB: 0.5 },
-      starter: { maxUsers: 5, contacts: 1000, storageGB: 1 },
-      professional: { maxUsers: 25, contacts: 10000, storageGB: 5 },
-      enterprise: { maxUsers: -1, contacts: -1, storageGB: -1 },
-    };
-
     // Resolve plan tier from subscription (default to free if no subscription)
     let planKey: string;
     // Plan the limits actually come from, reported to the UI ('contract' = Tenant.plan CUSTOM)
@@ -1567,20 +1619,21 @@ export const billingRouter = createTRPCRouter({
     }
 
     effectivePlan ??= planKey;
-    const limits = { ...PLAN_LIMITS[planKey]! };
-
-    // Nothing paid in Stripe: seats and contacts follow the quotas the application enforces
-    // (QuotaRegistry defaults plus tenant overrides); null means unlimited (-1 here).
-    if (!paidTier && user.role !== 'SUPER_ADMIN' && ctx.services?.quota) {
-      const quotaLimits = await ctx.services.quota.getLimits(user.tenantId);
-      limits.maxUsers = quotaLimits.seats ?? -1;
-      limits.contacts = quotaLimits.contacts ?? -1;
-    }
     const tenantId = user.tenantId;
-
-    // AI allowance: AI actions this month against aiActionsPerMonth, the one number the pricing
-    // page, the enforcement and this card share (QuotaRegistry plus any tenant override).
-    const aiActions = await resolveAiActionsUsage(ctx.services?.quota, tenantId, planKey);
+    const quota = ctx.services?.quota;
+    // Seats, contacts and AI actions: the numbers the application enforces and the price list
+    // sells (QuotaRegistry plus what was agreed for this workspace). Unlimited is null there.
+    const enforced = await usageLimits(quota, tenantId, { planKey, paidTier });
+    const unlimited = !paidTier && user.role === 'SUPER_ADMIN';
+    const limits = {
+      maxUsers: unlimited ? -1 : (enforced.seats ?? -1),
+      contacts: unlimited ? -1 : (enforced.contacts ?? -1),
+      storageGB: STORAGE_GB[planKey] ?? 0,
+    };
+    const aiActions = {
+      current: await aiActionsUsed(quota, tenantId),
+      limit: enforced.aiActionsPerMonth ?? -1,
+    };
 
     // Billing period start (first day of current month)
     const periodStart = new Date();
@@ -1852,8 +1905,8 @@ export const billingRouter = createTRPCRouter({
         paymentMethodId: z.string().regex(/^pm_[a-zA-Z0-9]+$/, 'Invalid payment method ID format'),
         // #1220: a code such as a founding-customer discount, created in Stripe by the owner.
         promotionCode: promotionCodeSchema.optional(),
-        // The price the page shows. Nothing is charged when Stripe's is another one.
-        expected: shownPriceSchema,
+        // The price the page shows. Nothing is charged when Stripe's is another one, or without it.
+        expected: shownPriceSchema.optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -1891,6 +1944,7 @@ export const billingRouter = createTRPCRouter({
             input.expected
           ),
         planTier: input.planId.toUpperCase(),
+        endPlanChange: () => endChangeOfGonePlan(ctx.prismaWithTenant, stripe, user.tenantId),
       }).catch((error: unknown) => {
         // The message may send the customer to Billing, which must not show what it had before.
         invalidateBillingCache(customerId);
@@ -1953,12 +2007,16 @@ export const billingRouter = createTRPCRouter({
         });
       }
       const stripe = await getStripeAdapter();
-      const { released, stripeCustomerId, subscription, change } = await releaseHeldAttempt(
+      const { released, stripeCustomerId, subscription } = await releaseHeldAttempt(
         createTenantScopedPrisma(ctx.prisma, serviceTenantContext(input.tenantId)),
         stripe,
-        input
+        input,
+        async (change, wasMade, keepHold) => {
+          const { attemptId } = input;
+          const left = await putBack(stripe, change, { attemptId, keepHold, wasMade });
+          return !left.cardStays && !left.typedStays;
+        }
       );
-      if (change) await putBack(stripe, change, input.attemptId, !!subscription);
       invalidateBillingCache(stripeCustomerId);
       // A payment that went through gives its plan here too: its webhook may never have worked.
       const paid =

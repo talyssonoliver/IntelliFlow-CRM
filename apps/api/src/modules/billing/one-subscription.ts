@@ -23,6 +23,7 @@ import {
   CHECKOUT_RUNNING_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
+  PLAN_CHANGE_NOT_CLOSED_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
@@ -591,7 +592,7 @@ async function finishOpenAttempt(
   db: Db,
   stripe: CheckoutStripe,
   tenantId: string,
-  formFor: FormFor
+  { formFor, endPlanChange }: { formFor: FormFor; endPlanChange: () => Promise<void> }
 ): Promise<FoundSubscription | undefined> {
   const open = await db.billingCheckoutAttempt.findFirst({ where: { tenantId, state: 'ASKING' } });
   if (!open) return undefined;
@@ -601,6 +602,14 @@ async function finishOpenAttempt(
     const plan = valueOf(await stripe.getSubscription(planChange.subscriptionId));
     if (plan && TAKEN.has(plan.status)) refuse(ALREADY_SUBSCRIBED_MESSAGE);
     if (open.workedOnUntil > new Date()) refuse(CHECKOUT_RUNNING_MESSAGE);
+    // What it paid with may still be saved. The row is what remembers that, so it is not closed here.
+    if (planChange.cards) {
+      await endPlanChange();
+      const left = await db.billingCheckoutAttempt.findFirst({
+        where: { id: open.id, tenantId, state: 'ASKING' },
+      });
+      return left ? refuse(CHECKOUT_RUNNING_MESSAGE) : undefined;
+    }
     await endUnmade(db, heldFrom(open));
     return undefined;
   }
@@ -697,13 +706,13 @@ async function madeBy(stripe: CheckoutStripe, held: Held): Promise<FoundSubscrip
 export async function releaseHeldAttempt(
   db: Db,
   stripe: CheckoutStripe,
-  { tenantId, attemptId }: { tenantId: string; attemptId: string }
+  { tenantId, attemptId }: { tenantId: string; attemptId: string },
+  /** Puts back what a plan change had taken off the plan. False: not all of it, so it stays open. */
+  putBack: (change: PlanChange, wasMade: boolean, keepHold: () => Promise<void>) => Promise<boolean>
 ): Promise<{
   released: boolean;
   stripeCustomerId: string;
   subscription?: FoundSubscription;
-  /** The plan change it was held for. What that had taken off the plan is still to be put back. */
-  change?: PlanChange;
 }> {
   const open = await db.billingCheckoutAttempt.findFirst({
     where: { id: attemptId, tenantId, state: 'ASKING' },
@@ -718,11 +727,14 @@ export async function releaseHeldAttempt(
   await hold(db, held);
   try {
     const found = await madeBy(stripe, held);
+    const change = planChangeIn(held.request);
+    if (change && !(await putBack(change, !!found, () => hold(db, held)))) {
+      refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
+    }
     const done = found ? await settle(db, held, found.id) : await fail(db, held);
     if (!done) refuse('Someone else has just finished this checkout.');
     const counts = !!found && (TAKEN.has(found.status) || isSettling(found));
-    const change = planChangeIn(held.request);
-    return { released: !counts, stripeCustomerId: held.customerId, subscription: found, change };
+    return { released: !counts, stripeCustomerId: held.customerId, subscription: found };
   } catch (error) {
     await leaveOpen(db, held);
     throw error;
@@ -827,6 +839,8 @@ export async function buyPlan(
     /** Refuses when Stripe would charge another price than the customer was shown. */
     checkPrice: () => Promise<void>;
     planTier: string;
+    /** Ends the open change of a plan that is gone, with the cards it holds. */
+    endPlanChange: () => Promise<void>;
   }
 ): Promise<FoundSubscription> {
   const { userId, tenantId, customerId, paymentMethodId, planTier } = purchase;
@@ -839,7 +853,8 @@ export async function buyPlan(
       metadata: { userId, tenantId, planTier, attemptId },
     });
 
-  const earlier = await finishOpenAttempt(db, stripe, tenantId, formFor);
+  const { endPlanChange } = purchase;
+  const earlier = await finishOpenAttempt(db, stripe, tenantId, { formFor, endPlanChange });
   if (earlier) return makeDefault(stripe, customerId, earlier);
 
   await purchase.checkPrice();

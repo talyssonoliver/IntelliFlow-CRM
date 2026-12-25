@@ -19,10 +19,12 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
   // Dates to the millisecond, as the database compares them: a claim is one.
   const text = (value: unknown) =>
     value instanceof Date ? value.toISOString() : String(value ?? null);
-  const fits = (value: unknown, wanted: unknown) =>
-    wanted && typeof wanted === 'object' && 'lte' in wanted
-      ? text(value) <= text(wanted.lte)
-      : text(value) === text(wanted);
+  const fits = (value: unknown, wanted: unknown) => {
+    if (!wanted || typeof wanted !== 'object') return text(value) === text(wanted);
+    if ('lte' in wanted) return text(value) <= text(wanted.lte);
+    if ('startsWith' in wanted) return text(value).startsWith(text(wanted.startsWith));
+    return text(value) === text(wanted);
+  };
   const matches = (row: Attempt, where: Record<string, unknown>) =>
     Object.entries(where).every(([field, wanted]) => fits(row[field], wanted));
   return {
@@ -39,8 +41,11 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
         attempts.filter((row) => matches(row, where))
       ),
       findFirst: vi.fn(
-        async ({ where }: { where: Record<string, unknown> }) =>
-          attempts.find((row) => matches(row, where)) ?? null
+        async ({ where, orderBy }: { where: Record<string, unknown>; orderBy?: object }) => {
+          const found = attempts.filter((row) => matches(row, where));
+          // Rows are kept in the order they were made: the only other order asked for is the last.
+          return (orderBy ? found.at(-1) : found[0]) ?? null;
+        }
       ),
       create: vi.fn(async ({ data }: { data: Omit<Attempt, 'state'> }) => {
         // The index that is the workspace's lock: one open attempt at most.

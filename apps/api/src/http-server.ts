@@ -39,6 +39,11 @@ import {
   startTaskAutomationRunner,
   taskAutomationRunnerIntervalFromEnv,
 } from './modules/task/automation/task-automation-runner';
+import {
+  lookAtOpenChanges,
+  openChangesIntervalFromEnv,
+  startOpenChangesLook,
+} from './modules/billing/open-changes-look';
 
 export const API_PORT = Number(process.env.PORT ?? 4000);
 
@@ -613,6 +618,14 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
   });
 }
 
+/** Every workspace's plan changes that were left open: nobody asks for them, so it is the system. */
+async function followOpenChanges(): Promise<void> {
+  const { prisma } = await import('@intelliflow/db');
+  const { followOpenPlanChange } = await import('./modules/billing/billing.router.js');
+  const db = prisma as unknown as import('@intelliflow/db').PrismaClient;
+  await lookAtOpenChanges(db, (tenantId) => followOpenPlanChange(db, tenantId));
+}
+
 export function startApiServer(options: ApiServerOptions = {}): http.Server {
   const port = options.port ?? API_PORT;
   const server = createApiServer(options);
@@ -657,6 +670,13 @@ export function startApiServer(options: ApiServerOptions = {}): http.Server {
         );
       });
   }
+
+  // Not behind API_BACKGROUND_JOBS: the worker has no Stripe key. Off without one here, too.
+  const stopLooking = startOpenChangesLook({
+    intervalMs: openChangesIntervalFromEnv(process.env),
+    run: () => runAsSystem('open plan changes', followOpenChanges),
+  });
+  server.once('close', stopLooking);
 
   return server;
 }

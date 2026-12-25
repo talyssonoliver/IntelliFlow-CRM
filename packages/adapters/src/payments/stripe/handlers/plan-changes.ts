@@ -64,7 +64,7 @@ export function previewPlanChange(
   config: StripeConfig,
   subscriptionId: string,
   { itemId, priceId, quantity, prorationDate }: ChargedPlanChange
-): Promise<Result<{ amountDue: number; total: number; currency: string }, DomainError>> {
+): Promise<Result<PreviewedInvoice, DomainError>> {
   return reaching(async () => {
     const body = new URLSearchParams({
       subscription: subscriptionId,
@@ -74,14 +74,68 @@ export function previewPlanChange(
       'subscription_details[proration_behavior]': 'always_invoice',
       'subscription_details[proration_date]': String(prorationDate),
     });
-    const response = await makeRequest(config, 'POST', '/invoices/create_preview', body);
-    if (response.isFailure) return Result.fail(response.error);
-    const { amount_due: due, total, currency } = response.value;
-    return Result.ok({
-      amountDue: Number(due ?? 0),
-      total: Number(total ?? 0),
-      currency: typeof currency === 'string' ? currency.toUpperCase() : '',
-    });
+    return previewInvoice(config, body);
+  });
+}
+
+/** An invoice Stripe has worked out and not made. */
+export interface PreviewedInvoice {
+  /** After what the customer has left with us. */
+  amountDue: number;
+  /** After discounts, before that. */
+  total: number;
+  currency: string;
+}
+
+async function previewInvoice(
+  config: StripeConfig,
+  body: URLSearchParams
+): Promise<Result<PreviewedInvoice, DomainError>> {
+  const response = await makeRequest(config, 'POST', '/invoices/create_preview', body);
+  if (response.isFailure) return Result.fail(response.error);
+  const { amount_due: due, total, currency } = response.value;
+  if (typeof due !== 'number' || typeof total !== 'number') {
+    return Result.fail(new StripeConnectionError('Stripe gave no amount'));
+  }
+  return Result.ok({
+    amountDue: due,
+    total,
+    currency: typeof currency === 'string' ? currency.toUpperCase() : '',
+  });
+}
+
+/** What one full period of another plan costs, with the discounts this subscription has. */
+export function previewNextPeriod(
+  config: StripeConfig,
+  subscriptionId: string,
+  { itemId, priceId, quantity }: PlanTarget & { itemId: string }
+): Promise<Result<PreviewedInvoice, DomainError>> {
+  return reaching(() =>
+    previewInvoice(
+      config,
+      new URLSearchParams({
+        subscription: subscriptionId,
+        'subscription_details[items][0][id]': itemId,
+        'subscription_details[items][0][price]': priceId,
+        'subscription_details[items][0][quantity]': String(quantity),
+        // Nothing for the days until then: the whole period, and only that.
+        'subscription_details[proration_behavior]': 'none',
+      })
+    )
+  );
+}
+
+/** The next bill of a plan, with what is planned for it. Null when there is none. */
+export function previewNextBill(
+  config: StripeConfig,
+  { id, scheduleId }: { id: string; scheduleId?: string }
+): Promise<Result<PreviewedInvoice | null, DomainError>> {
+  return reaching(async () => {
+    const body = new URLSearchParams(scheduleId ? { schedule: scheduleId } : { subscription: id });
+    const preview = await previewInvoice(config, body);
+    if (preview.isSuccess) return Result.ok(preview.value);
+    const { reason } = preview.error as { reason?: string };
+    return reason === 'invoice_upcoming_none' ? Result.ok(null) : Result.fail(preview.error);
   });
 }
 

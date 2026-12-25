@@ -6,6 +6,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { TRPCError } from '@trpc/server';
+import { getQuotaLimitsForPlan, type PlanTier } from '@intelliflow/domain';
+import { PRICE_UNREADABLE_MESSAGE } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import { createTRPCRouter } from '../../../trpc';
 import type { UserSession } from '../../../context';
@@ -87,16 +89,7 @@ const mockStripeAdapterMethods: Record<string, any> = {
   createSubscription: vi.fn(),
   getInvoice: vi.fn(),
   payInvoice: vi.fn(),
-  retrieveUpcomingInvoice: vi.fn().mockResolvedValue({
-    isSuccess: true,
-    isFailure: false,
-    value: {
-      amountDue: 7900,
-      currency: 'gbp',
-      prorationDate: new Date('2025-02-01'),
-      invoiceItems: [],
-    },
-  }),
+  previewNextBill: vi.fn(),
 };
 
 // Create a proper class mock for StripeAdapter
@@ -104,6 +97,7 @@ const charged = chargedChanges(mockStripeAdapterMethods as never);
 class MockStripeAdapter {
   getPrice = charged.getPrice;
   previewPlanChange = charged.previewPlanChange;
+  previewNextPeriod = charged.previewNextPeriod;
   getSubscription = charged.getSubscription;
   chargePlanChange = charged.chargePlanChange;
   listSubscriptions = mockStripeAdapterMethods.listSubscriptions;
@@ -122,7 +116,7 @@ class MockStripeAdapter {
     mockStripeAdapterMethods.createSubscription(JSON.parse(form));
   getInvoice = mockStripeAdapterMethods.getInvoice;
   payInvoice = mockStripeAdapterMethods.payInvoice;
-  retrieveUpcomingInvoice = mockStripeAdapterMethods.retrieveUpcomingInvoice;
+  previewNextBill = mockStripeAdapterMethods.previewNextBill;
 }
 
 // Mock the StripeAdapter module with a proper class
@@ -220,7 +214,14 @@ describe('billingRouter', () => {
       );
 
       const result = await caller.getSubscription();
-      expect(result).toEqual(mockSubscription);
+      // Who pays, and with what, stays on the server: every member of the workspace may ask.
+      const {
+        customerId: _customer,
+        itemId: _item,
+        metadata: _labels,
+        ...shown
+      } = mockSubscription;
+      expect(result).toEqual(shown);
     });
 
     it('returns null when no subscriptions exist', async () => {
@@ -266,7 +267,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -294,7 +295,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -323,7 +324,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -356,7 +357,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -477,7 +478,7 @@ describe('billingRouter', () => {
       const result = await caller.getUsageMetrics();
       expect(result).not.toBeNull();
       expect(result?.effectivePlan).toBe('free');
-      expect(result?.planLimits.activeUsers.limit).toBe(5);
+      expect(result?.planLimits.activeUsers.limit).toBe(2);
       expect(result?.planLimits.contacts.limit).toBe(500);
       expect(result?.crm).toBeDefined();
       expect(mockStripeAdapterMethods.listSubscriptions).not.toHaveBeenCalled();
@@ -718,6 +719,40 @@ describe('billingRouter', () => {
       expect(result?.planLimits.contacts.limit).toBe(10_000);
     });
 
+    it.each([
+      ['its own', { seats: 40, contacts: null, aiActionsPerMonth: 7 }, 40, -1, 7],
+      ['none of its own', undefined, 25, 10_000, 10_000],
+    ])('a paying workspace with %s limits sees what is enforced', async (_which, own, ...shown) => {
+      vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_1AbC');
+      mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: [{ ...mockSubscription, priceId: 'price_1AbC' }],
+      });
+      const getLimits = vi.fn(async (_tenantId: string, plan?: PlanTier) => ({
+        ...getQuotaLimitsForPlan(plan ?? 'PARTNER_FREE'),
+        ...own,
+      }));
+      const db = createUsageMetricsPrismaMock('PARTNER_FREE');
+      const result = await billingRouter
+        .createCaller({
+          user: {
+            userId: 'user_123',
+            email: 'test@example.com',
+            role: 'ADMIN',
+            tenantId: 'tenant_123',
+            stripeCustomerId: 'cus_123',
+            emailVerified: true,
+          } as UserSession,
+          prisma: db,
+          prismaWithTenant: db,
+          services: { quota: { getLimits, getKeyUsage: vi.fn().mockResolvedValue(3) } },
+        } as unknown as Parameters<typeof billingRouter.createCaller>[0])
+        .getUsageMetrics();
+      const { activeUsers, contacts, aiPredictions } = result.planLimits;
+      expect([activeUsers.limit, contacts.limit, aiPredictions.limit]).toEqual(shown);
+    });
+
     it("takes the workspace's own plan when Stripe cannot be asked", async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
@@ -788,7 +823,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -828,7 +863,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -860,7 +895,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -888,7 +923,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -921,7 +956,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -954,7 +989,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1233,7 +1268,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1245,17 +1280,15 @@ describe('billingRouter', () => {
     });
 
     it('returns upcoming invoice preview', async () => {
-      // vi.clearAllMocks() in beforeEach clears the default .mockResolvedValue;
-      // re-setup the mock for this test
-      mockStripeAdapterMethods.retrieveUpcomingInvoice.mockResolvedValue({
+      mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
         isSuccess: true,
         isFailure: false,
-        value: {
-          amountDue: 7900,
-          currency: 'gbp',
-          prorationDate: new Date('2025-02-01'),
-          invoiceItems: [],
-        },
+        value: [mockSubscription],
+      });
+      mockStripeAdapterMethods.previewNextBill.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: { amountDue: 7900, total: 7900, currency: 'GBP' },
       });
 
       const mockContext = {
@@ -1267,19 +1300,40 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
       );
 
-      const result = await caller.getUpcomingInvoice({});
-      expect(result).not.toBeNull();
-      expect(result?.amountDue).toBeDefined();
-      expect(result?.currency).toBe('gbp');
-      expect(result?.prorationDate).toBeInstanceOf(Date);
-      expect(result?.invoiceItems).toBeDefined();
+      expect(await caller.getUpcomingInvoice({})).toEqual({ amountDue: 7900, currency: 'GBP' });
+    });
+
+    it.each([
+      ['the plan is ending', { ...mockSubscription, cancelAtPeriodEnd: true }, null],
+      ['Stripe cannot say', mockSubscription, PRICE_UNREADABLE_MESSAGE],
+    ])('shows no amount when %s', async (_case, plan, answer) => {
+      mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
+        isSuccess: true,
+        isFailure: false,
+        value: [plan],
+      });
+      mockStripeAdapterMethods.previewNextBill.mockResolvedValue({
+        isSuccess: false,
+        isFailure: true,
+        error: new Error('no answer'),
+      });
+      vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+      const caller = billingRouter.createCaller({
+        user: {
+          ...{ userId: 'user_123', email: 'test@example.com', role: 'USER' },
+          ...{ tenantId: 'tenant_123', stripeCustomerId: 'cus_123', emailVerified: true },
+        },
+        prisma: checkoutDb(),
+      } as never);
+      const asked = caller.getUpcomingInvoice({}).catch((error: Error) => error.message);
+      expect(await asked).toBe(answer);
     });
   });
 
@@ -1400,7 +1454,7 @@ describe('billingRouter', () => {
     it('throws error when user is not authenticated', async () => {
       const mockContext = {
         user: null,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1453,7 +1507,7 @@ describe('billingRouter', () => {
     it('throws error when user is not authenticated', async () => {
       const mockContext = {
         user: null,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1742,7 +1796,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1770,7 +1824,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -1997,7 +2051,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2048,7 +2102,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2081,7 +2135,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2184,7 +2238,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2208,7 +2262,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2237,7 +2291,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2266,7 +2320,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2321,7 +2375,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2350,7 +2404,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2379,7 +2433,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2422,7 +2476,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2469,7 +2523,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         },
-        prisma: {},
+        prisma: checkoutDb(),
       } as never);
 
       await caller.updatePaymentMethod({ paymentMethodId: 'pm_123', setAsDefault: true });
@@ -2500,7 +2554,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2553,7 +2607,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2594,7 +2648,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2634,7 +2688,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2682,7 +2736,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
 
       const caller = billingRouter.createCaller(
@@ -2722,7 +2776,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
@@ -2754,7 +2808,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
@@ -2785,7 +2839,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
@@ -2815,7 +2869,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
@@ -2840,7 +2894,7 @@ describe('billingRouter', () => {
           stripeCustomerId: undefined,
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
@@ -2865,7 +2919,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
@@ -2902,7 +2956,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
@@ -2935,7 +2989,7 @@ describe('billingRouter', () => {
           stripeCustomerId: 'cus_123',
           emailVerified: true,
         } as UserSession,
-        prisma: {} as unknown,
+        prisma: checkoutDb() as unknown,
       };
       const caller = billingRouter.createCaller(
         mockContext as Parameters<typeof billingRouter.createCaller>[0]

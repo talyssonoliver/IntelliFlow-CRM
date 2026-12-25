@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { billingRouter, clearBillingCache } from '../billing.router';
+import { checkoutDb } from './checkout-db';
 
 interface Plan {
   id: string;
@@ -64,7 +65,7 @@ const caller = () =>
       stripeCustomerId: 'cus_1',
       emailVerified: true,
     },
-    prisma: {},
+    prisma: checkoutDb(),
   } as never);
 const makeDefault = (paymentMethodId: string) =>
   caller().updatePaymentMethod({ paymentMethodId, setAsDefault: true });

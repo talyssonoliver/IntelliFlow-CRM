@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   CHECKOUT_RUNNING_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
+  PLAN_CHANGE_AT_BANK_MESSAGE,
 } from '../../packages/validators/src/billing';
 import { createIsolatedTestPrismaClient } from './setup';
 import {
@@ -14,6 +15,7 @@ import {
   clearBillingCache,
   followOpenPlanChange,
 } from '../../apps/api/src/modules/billing/billing.router';
+import { lookAtOpenChanges } from '../../apps/api/src/modules/billing/open-changes-look';
 import {
   fakeStripePlan,
   PRICE_ENV,
@@ -74,10 +76,14 @@ describeDb('a plan change is charged once (real database)', () => {
       container: { get: () => ({ syncModulesToPlan: async () => [] }) },
     } as never);
   type Choice = { planId?: string; billingCycle?: 'monthly'; quantity?: number };
-  async function confirm(choice: Choice, person = 0, more: { otherCardFirst?: boolean } = {}) {
+  async function confirm(
+    choice: Choice,
+    person = 0,
+    more: { otherCardFirst?: boolean; paymentMethodId?: string } = {}
+  ) {
     const offer = await tab(person).previewPlanChange(choice);
-    const { amount, currency, amountToday, prorationDate } = offer;
-    const expected = { amount, currency, amountToday, prorationDate };
+    const { amount, currency, amountToday, prorationDate, replaces } = offer;
+    const expected = { amount, currency, amountToday, prorationDate, replaces };
     return () =>
       tab(person)
         .updateSubscription({ ...choice, ...more, expected })
@@ -114,6 +120,22 @@ describeDb('a plan change is charged once (real database)', () => {
     expect(await states()).not.toContain('ASKING');
   });
 
+  it('when two servers look at a paid change at once that no event told of', async () => {
+    stripe.cards.pm_plan = 'asks the bank';
+    await (
+      await confirm(toPro)
+    )();
+    stripe.approve();
+    const look = () =>
+      lookAtOpenChanges(prisma, async (workspace) => {
+        // Other tests may leave rows of their own in this database.
+        if (workspace === tenantId) await followOpenPlanChange(prisma, workspace);
+      });
+    await Promise.all([look(), look()]);
+    expect(await states()).toEqual(['SETTLED']);
+    expect(stripe.paid).toHaveLength(1);
+  });
+
   it('when the page and the webhook hear of the bank at once', async () => {
     stripe.cards.pm_plan = 'asks the bank';
     const waiting = await (await confirm(toPro))();
@@ -137,13 +159,59 @@ describeDb('a plan change is charged once (real database)', () => {
       await confirm(toPro)
     )();
     const [{ id: changeId }] = await attempts();
-    await expect(tab().finishPlanChange({ changeId: changeId!, gaveUp: true })).rejects.toThrow();
+    stripe.invoice.payment = 'requires_payment_method';
+    await expect(tab().finishPlanChange({ changeId: changeId! })).rejects.toThrow();
     const pressed = await confirm(toPro, 0, { otherCardFirst: true });
     const answers = await Promise.all([pressed(), pressed()]);
     expect(answers).toContainEqual(expect.objectContaining({ status: 'changed' }));
     expect(stripe.paid).toEqual([expect.stringContaining('pm_admin in_2')]);
     expect(stripe.planCard).toBe('pm_plan');
     expect(await states()).toEqual(['FAILED', 'SETTLED']);
+  });
+
+  it('when a colleague comes while a payment waits for the bank, and it is approved', async () => {
+    stripe.cards.pm_plan = 'asks the bank';
+    const first = await (await confirm(toPro))();
+    const { changeId } = (await tab(1).getWaitingPlanChange())!;
+    expect(await tab(1).getWaitingPlanChange()).toMatchObject({ isMine: false });
+    const theirs = await Promise.all([
+      (await confirm({ quantity: 9 }, 1))(),
+      tab(1)
+        .finishPlanChange({ changeId, gaveUp: true })
+        .catch((error: Error) => error.message),
+    ]);
+    expect(theirs).toContain(PLAN_CHANGE_AT_BANK_MESSAGE);
+    expect(theirs).not.toContainEqual(expect.objectContaining({ status: expect.anything() }));
+    expect(stripe.invoice).toMatchObject({ status: 'open', payment: 'requires_action' });
+    // The person who pays goes on with it from another tab.
+    expect(await tab().finishPlanChange({ changeId })).toEqual(first);
+    stripe.approve();
+    expect(await tab().finishPlanChange({ changeId })).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toHaveLength(1);
+    expect(await states()).toEqual(['SETTLED']);
+  });
+
+  it('when a typed card could not be taken off, and two events try again at once', async () => {
+    stripe.cards.pm_plan = 'refused';
+    await (
+      await confirm(toPro)
+    )();
+    const typed = { paymentMethodId: 'pm_typed', otherCardFirst: true };
+    stripe.loseRequest = (request) => request.endsWith('/detach');
+    expect(await (await confirm(toPro, 0, typed))()).toMatchObject({ status: 'changed' });
+    expect(await states()).toEqual(['FAILED', 'ASKING']);
+    expect(await tab(1).getPaymentMethods()).not.toContainEqual(
+      expect.objectContaining({ id: 'pm_typed' })
+    );
+    stripe.loseRequest = () => false;
+    await Promise.all([
+      followOpenPlanChange(prisma, tenantId),
+      followOpenPlanChange(prisma, tenantId),
+    ]);
+    expect(stripe.savedBy.pm_typed).toBeNull();
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(await states()).toEqual(['FAILED', 'SETTLED']);
+    expect(stripe.paid).toHaveLength(1);
   });
 
   it('when two administrators plan a smaller plan at the same moment', async () => {

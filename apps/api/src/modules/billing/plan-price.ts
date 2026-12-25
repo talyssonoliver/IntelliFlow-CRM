@@ -56,6 +56,15 @@ function isSoldAs(tier: PlanTier, priceId: string): boolean {
   });
 }
 
+/** The period a configured price is paid for, or undefined for one that is no longer sold. */
+export function billingCycleForPriceId(priceId: string): 'monthly' | 'annual' | undefined {
+  return (['monthly', 'annual'] as const).find((cycle) =>
+    PLAN_TIERS.some(
+      (tier) => process.env[`STRIPE_PRICE_${tier}_${cycle.toUpperCase()}`] === priceId
+    )
+  );
+}
+
 /** Whether a plan is sold at this price today. One that is no longer sold can be kept, not chosen. */
 export function isPriceSold(priceId: string): boolean {
   return PLAN_TIERS.some((tier) => isSoldAs(tier, priceId));

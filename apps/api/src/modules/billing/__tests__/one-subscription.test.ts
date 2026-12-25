@@ -70,6 +70,7 @@ const purchase = {
   priceId: 'price_pro',
   paymentMethodId: 'pm_1',
   checkPrice: async () => {},
+  endPlanChange: async () => {},
   planTier: 'PROFESSIONAL',
 };
 
@@ -290,7 +291,8 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     it('can be released by hand', async () => {
       await stop(60 * MINUTE);
       const names = { tenantId: 't1', attemptId: db.attempts[0]!.id };
-      const answer = await releaseHeldAttempt(db as never, stripe as never, names);
+      const back = async () => true;
+      const answer = await releaseHeldAttempt(db as never, stripe as never, names, back);
       expect(answer).toMatchObject({ released: true });
     });
 
@@ -413,10 +415,12 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     afterEach(() => log.mockRestore());
     const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
     const release = () =>
-      releaseHeldAttempt(db as never, stripe as never, {
-        tenantId: 't1',
-        attemptId: db.attempts[0]!.id,
-      });
+      releaseHeldAttempt(
+        db as never,
+        stripe as never,
+        { tenantId: 't1', attemptId: db.attempts[0]!.id },
+        async () => true
+      );
 
     it('tells us at once, and the customer that it takes longer than minutes', async () => {
       expect(await buy()).toBe(PAYMENT_HELD_MESSAGE);

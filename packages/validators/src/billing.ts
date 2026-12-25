@@ -204,6 +204,8 @@ export const shownPlanChangeSchema = shownPriceSchema.extend({
   amountToday: minorUnits,
   /** Unix seconds: the moment the amount for today was counted from. */
   prorationDate: z.number().int().positive(),
+  /** The change already planned that the page said this one replaces, as the server named it. */
+  replaces: z.string().nullable().optional(),
 });
 export type ShownPlanChange = z.infer<typeof shownPlanChangeSchema>;
 
@@ -221,10 +223,13 @@ export const previewPlanChangeInputSchema = z
     message: 'Either planId, priceId or quantity must be provided',
   });
 
-/** After the customer's bank has answered. */
+/**
+ * After the bank's step, however it ended: what the bank said is read from Stripe. A closed window or
+ * a lost connection is no answer, and the payment then goes on waiting.
+ */
 export const finishPlanChangeInputSchema = z.object({
   changeId: z.string().min(1),
-  /** The bank refused, or the customer closed its window: the change is taken back. */
+  /** The customer pressed "Cancel this change". Nothing else takes a waiting payment back. */
   gaveUp: z.boolean().default(false),
 });
 
@@ -242,13 +247,13 @@ export const updateSubscriptionInputSchema = z
     cancelAtPeriodEnd: z.boolean().optional(),
     /** Needed for a change of plan or seats: see previewPlanChange. */
     expected: shownPlanChangeSchema.optional(),
-    /** Another card for this one payment, tried only when the plan's own card is refused. */
+    /** A card typed for this one payment, after another was refused. It alone is charged. */
     paymentMethodId: z
       .string()
       .regex(/^pm_[a-zA-Z0-9]+$/, 'Invalid payment method ID format')
       .optional(),
     /**
-     * The customer's choice after their bank said no: only the other card is charged, the one typed
+     * The customer's choice after a card was refused: only the other card is charged, the one typed
      * or else their own default. The plan still renews from its own card.
      */
     otherCardFirst: z.boolean().optional(),
@@ -273,17 +278,45 @@ export const PLAN_MANAGERS_ONLY_MESSAGE =
 export const PLAN_CHANGE_CARD_REFUSED_MESSAGE =
   'The payment for this change did not go through, so your plan has not changed. Check the card in Billing, or use another one, and try again.';
 
-/** The bank refused the payment for a change, or its window was closed. */
+/** The bank refused the payment for a change. */
 export const PLAN_CHANGE_NOT_APPROVED_MESSAGE =
   'Your bank did not approve the payment, so nothing was charged and your plan has not changed.';
+
+/** The customer took a payment back that waited for their bank, and something else went wrong. */
+export const PLAN_CHANGE_CANCELLED_MESSAGE =
+  'The change was cancelled, so nothing was charged and your plan has not changed.';
+
+/** The payment was taken back in another tab, or the bank was not answered in time. */
+export const PLAN_CHANGE_ENDED_MESSAGE =
+  'This payment was cancelled or ran out of time, so nothing was charged and your plan has not changed.';
+
+/** Another change, or another person, while a payment waits for the bank of the one who pays. */
+export const PLAN_CHANGE_AT_BANK_MESSAGE =
+  'A payment for a plan change is waiting for the bank, so nothing else was changed or charged. The person who started it can finish or cancel it in Billing.';
+
+/** The cards of the last change are not as they were yet: it is tried again before anything new. */
+export const PLAN_CHANGE_NOT_CLOSED_MESSAGE =
+  'The card used for the last plan change is still being taken off, so nothing was changed or charged now. Try again in a moment.';
+
+/** Another card was to go first, and no card was refused for this change. */
+export const OTHER_CARD_TOO_EARLY_MESSAGE =
+  'The card on your plan is charged first, so nothing was charged now. You can pay with another card if that one is refused.';
+
+/** The renewal would be charged to whichever card is on the plan at that moment. */
+export const OTHER_CARD_AT_RENEWAL_MESSAGE =
+  'Your plan renews within a day, so another card cannot pay for this change now. Nothing was charged. Try again after the renewal.';
+
+/** A card typed for a plan change was sent to be kept. */
+export const CARD_FOR_ONE_PAYMENT_MESSAGE =
+  'This card was given for one payment only and cannot be used for anything else.';
 
 /** Added when a change failed and the one planned before it could not be put back. */
 export const PLANNED_CHANGE_LOST_MESSAGE =
   'The change you had planned for the end of the period was removed. Plan it again if you still want it.';
 
-/** Added when a change failed and the card used for it could not be taken off the plan again. */
+/** Added when a change failed and the card used for it could not be taken off the plan yet. */
 export const PLAN_CARD_NOT_BACK_MESSAGE =
-  'Your plan may now renew from the card you just used. Check the card in Billing.';
+  "The card you just used is still on your plan. We keep trying to put the plan's own card back.";
 
 /** Another smaller plan was planned at the same moment. */
 export const PLAN_ALREADY_PLANNED_MESSAGE =
@@ -300,6 +333,10 @@ export const PLANNED_CHANGE_STAYS_MESSAGE =
 /** Stripe would charge something else than the page shows. */
 export const PRICE_CHANGED_MESSAGE =
   'The price is not the one this page shows, so nothing was charged. Load the page again to see the new price.';
+
+/** Stripe did not say what a change costs. */
+export const PRICE_UNREADABLE_MESSAGE =
+  'We could not read the price, so no amount is shown and nothing can be charged. Try again in a moment.';
 
 /** Someone else, or another tab, changed the plan after this page was opened. */
 export const PLAN_CHANGED_MEANWHILE_MESSAGE =
@@ -543,7 +580,8 @@ export const createCheckoutInputSchema = z.object({
   billingCycle: billingCycleSchema,
   paymentMethodId: z.string().min(1, 'Payment method ID is required'),
   promotionCode: promotionCodeSchema.optional(),
-  expected: shownPriceSchema,
+  /** A page from before the price had to be sent has none: it is refused, and says to load again. */
+  expected: shownPriceSchema.optional(),
 });
 
 export type CreateCheckoutInput = z.infer<typeof createCheckoutInputSchema>;

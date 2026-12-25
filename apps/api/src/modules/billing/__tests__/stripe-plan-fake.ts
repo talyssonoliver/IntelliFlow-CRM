@@ -29,11 +29,11 @@ export const PRICE_ENV = {
   STRIPE_PRICE_PROFESSIONAL_ANNUAL: 'price_pro_year',
 };
 
-const PERIOD_END = 1_900_000_000;
 class Refused extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    readonly code?: string
   ) {
     super(message);
   }
@@ -54,7 +54,12 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     invoices: 0,
     schedule: null as { id: string; next: Target | null; card?: string } | null,
     schedules: 0,
+    periodEnd: 1_900_000_000,
+    /** What the subscription's discount takes off every bill, in per cent. */
+    discount: 0,
     planCard: 'pm_plan' as string | null,
+    /** Who has each card saved. A card that was taken off a customer can never be saved again. */
+    savedBy: { pm_plan: 'cus_1', pm_admin: 'cus_1' } as Record<string, string | null>,
     defaultCard: 'pm_plan',
     cards: { pm_plan: 'pays', pm_admin: 'pays', pm_typed: 'pays' } as Record<string, CardAnswer>,
     /** Every payment that went through: the card, the invoice and the amount. */
@@ -92,9 +97,12 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     else state.invoice.payment = UNPAID[answer];
   }
   const amountFor = (target: Target) => {
-    const cost = ({ price, quantity }: Target) => state.prices[price]!.amount * quantity;
-    return Math.round((cost(target) - cost(state.plan)) / 2);
+    return Math.round((periodOf(target) - periodOf(state.plan)) / 2);
   };
+  /** One whole period, as Stripe bills it: after the discount. */
+  function periodOf({ price, quantity }: Target) {
+    return Math.round((state.prices[price]!.amount * quantity * (100 - state.discount)) / 100);
+  }
   const price = (id: string) => {
     const known = state.prices[id];
     if (!known) throw new Refused(404, 'No such price');
@@ -104,10 +112,12 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   const secret = () => (state.invoice.payment === 'requires_action' ? 'approval' : null);
   const schedule = () => ({
     id: state.schedule!.id,
-    current_phase: { start_date: 1, end_date: PERIOD_END },
+    current_phase: { start_date: 1, end_date: state.periodEnd },
     phases: [
-      { start_date: 1, end_date: PERIOD_END, items: [{ ...state.plan }] },
-      ...(state.schedule!.next ? [{ start_date: PERIOD_END, items: [state.schedule!.next] }] : []),
+      { start_date: 1, end_date: state.periodEnd, items: [{ ...state.plan }] },
+      ...(state.schedule!.next
+        ? [{ start_date: state.periodEnd, items: [state.schedule!.next] }]
+        : []),
     ],
   });
   const subscription = () => ({
@@ -115,13 +125,13 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     customer: 'cus_1',
     status: state.status,
     cancel_at_period_end: state.cancelAtPeriodEnd,
-    current_period_end: PERIOD_END,
+    current_period_end: state.periodEnd,
     default_payment_method: state.planCard,
     metadata: state.metadata,
     items: {
       data: [{ id: 'si_1', quantity: state.plan.quantity, price: price(state.plan.price) }],
     },
-    pending_update: state.pending && { expires_at: PERIOD_END },
+    pending_update: state.pending && { expires_at: state.periodEnd },
     latest_invoice: {
       id: state.invoice.id,
       status: state.invoice.status,
@@ -184,11 +194,41 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     }
     return schedule();
   }
+  function nextBill(form: Form) {
+    if (state.cancelAtPeriodEnd) {
+      throw new Refused(404, 'No upcoming invoice', 'invoice_upcoming_none');
+    }
+    const total = periodOf((form.schedule && state.schedule?.next) || state.plan);
+    return { amount_due: total, total, currency: 'gbp' };
+  }
   function preview(form: Form) {
+    if (!form['subscription_details[items][0][price]']) return nextBill(form);
     const at = (field: string) => form[`subscription_details[items][0][${field}]`]!;
     price(at('price'));
-    const amount = amountFor({ price: at('price'), quantity: Number(at('quantity')) });
+    const target = { price: at('price'), quantity: Number(at('quantity')) };
+    const isWhole = form['subscription_details[proration_behavior]'] === 'none';
+    const amount = isWhole ? periodOf(target) : amountFor(target);
     return { amount_due: Math.max(0, amount), total: amount, currency: 'gbp' };
+  }
+  const card = (id: string) => ({ id, type: 'card', customer: state.savedBy[id] ?? null });
+  function paymentMethods(id: string | undefined, action: string, form: Form) {
+    if (!id) {
+      return {
+        data: Object.keys(state.savedBy)
+          .filter((one) => state.savedBy[one])
+          .map(card),
+      };
+    }
+    if (!(id in state.cards)) throw new Refused(404, 'No such payment method', 'resource_missing');
+    if (action === 'attach') {
+      if (state.savedBy[id] === null) throw new Refused(400, 'It was used and taken off before');
+      state.savedBy[id] = form.customer!;
+    }
+    if (action === 'detach') {
+      if (!state.savedBy[id]) throw new Refused(400, 'It is not attached to a customer');
+      state.savedBy[id] = null;
+    }
+    return card(id);
   }
   function customer(form: Form) {
     state.defaultCard = form['invoice_settings[default_payment_method]'] ?? state.defaultCard;
@@ -201,7 +241,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     if (path === '/invoices/create_preview') return preview(form);
     if (kind === 'invoices') return invoiceAction(action, form);
     if (kind === 'subscription_schedules') return schedules(method, id, action, form);
-    if (kind === 'payment_methods') return { id, type: 'card' };
+    if (kind === 'payment_methods') return paymentMethods(id, action, form);
     if (kind === 'customers') return customer(form);
     if (!id) return { data: [subscription()] };
     return method === 'POST' ? updateSubscription(form) : subscription();
@@ -215,7 +255,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       given = { status: 200, body: structuredClone(work()) };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
-      given = { status: error.status, body: { error: { message: error.message } } };
+      const { status, message, code } = error;
+      given = { status, body: { error: { message, code } } };
     }
     if (key) answers.set(key, given);
     return given;
@@ -229,8 +270,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     ) => {
       const path = new URL(input).pathname.replace('/v1', '');
       const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
-      const card = path.startsWith('/subscriptions/') ? form.default_payment_method : undefined;
-      const request = card === undefined ? `${init.method} ${path}` : `CARD ${card}`;
+      const onPlan = path.startsWith('/subscriptions/') ? form.default_payment_method : undefined;
+      const request = onPlan === undefined ? `${init.method} ${path}` : `CARD ${onPlan}`;
       await state.before(request);
       if (init.method !== 'GET' && !path.endsWith('create_preview')) state.asked.push(request);
       if (state.loseRequest(request)) throw new Error('lost on the way');

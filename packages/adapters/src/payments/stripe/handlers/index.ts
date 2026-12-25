@@ -4,7 +4,12 @@
 
 export { createCustomer, getCustomer, updateCustomer, deleteCustomer } from './customers';
 
-export { attachPaymentMethod, detachPaymentMethod, listPaymentMethods } from './payment-methods';
+export {
+  attachPaymentMethod,
+  detachPaymentMethod,
+  getPaymentMethod,
+  listPaymentMethods,
+} from './payment-methods';
 
 export {
   createPaymentIntent,
@@ -45,6 +50,8 @@ export type { ActivePromotionCode } from './promotion-codes';
 export {
   getPrice,
   previewPlanChange,
+  previewNextPeriod,
+  previewNextBill,
   chargePlanChange,
   payInvoiceWithCard,
   schedulePlanChange,
