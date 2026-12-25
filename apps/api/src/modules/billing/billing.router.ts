@@ -109,6 +109,7 @@ import {
   SubscriptionCanceledEvent,
   SubscriptionPausedEvent,
 } from '@intelliflow/domain';
+import { senderIdentityFromEnv } from '../../lib/sender-identity';
 import { formatDateTimeInTimezone } from '../../lib/timezone-utils';
 
 /**
@@ -2114,12 +2115,14 @@ export const billingRouter = createTRPCRouter({
           sendgridApiKey: process.env.SENDGRID_API_KEY,
         });
 
-        // Prefer the verified Resend sender — Resend rejects unverified `from` domains.
-        const fromEmail =
-          process.env.RESEND_FROM_EMAIL || process.env.BILLING_FROM_EMAIL || 'crm@leangency.com';
+        // The sender of all our emails: Resend rejects a domain that is not verified.
+        const { fromAddress, fromName = 'IntelliFlow Billing' } = senderIdentityFromEnv(
+          process.env,
+          process.env.BILLING_FROM_EMAIL
+        );
 
         const sendResult = await emailAdapter.sendEmail({
-          from: { email: fromEmail, name: 'IntelliFlow Billing' },
+          from: { email: fromAddress, name: fromName },
           recipients: [{ email: recipientEmail, type: 'to' }],
           subject,
           textBody,
