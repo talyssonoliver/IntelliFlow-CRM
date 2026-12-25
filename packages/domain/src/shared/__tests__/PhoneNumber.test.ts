@@ -157,8 +157,10 @@ describe('PhoneNumber', () => {
     it.each([
       ['(011) 3456-7890', '+441134567890'],
       ['01 20 45 67 89', '+44120456789'],
+      ['0172 1234567', '+441721234567'],
+      ['(071) 3456-7890', '+447134567890'],
     ])(
-      'still reads %s as the UK number %s: it looks exactly like one, so mail triage looks at the sender',
+      'accepts %s as the UK number %s on purpose: no rule can tell it from a UK number',
       (typed, expected) => {
         expect(PhoneNumber.create(typed).value.value).toBe(expected);
       }
