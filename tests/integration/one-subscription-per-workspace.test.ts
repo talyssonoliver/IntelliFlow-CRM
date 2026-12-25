@@ -133,7 +133,10 @@ function fakeStripe(firstPayment: Answer = 'paid') {
         return list(asked.get('customer')!, asked.get('status') === 'all', withPayment);
       },
       promotion_codes: () => reply({ data: [{ id: 'promo_1', active: true }] }),
-      prices: () => reply({ id, product: 'prod_1' }),
+      prices: () => {
+        const recurring = { interval: 'month', interval_count: 1 };
+        return reply({ id, product: 'prod_1', unit_amount: 100, currency: 'gbp', recurring });
+      },
       payment_methods: () => reply({ id, type: 'card' }),
     };
     // Once per key, however often it is asked.
@@ -231,6 +234,7 @@ describeDb('one subscription per workspace (real database)', () => {
       planId,
       billingCycle: 'monthly',
       paymentMethodId: 'pm_card',
+      expected: { amount: 100, currency: 'GBP' },
       ...card,
     });
 

@@ -24,6 +24,9 @@ import {
   planSchema,
   planFeatureSchema,
   createCheckoutInputSchema,
+  finishPlanChangeInputSchema,
+  previewPlanChangeInputSchema,
+  shownPlanChangeSchema,
   billingCycleSchema,
   paymentErrorCodeSchema,
   cardBrandSchema,
@@ -752,6 +755,7 @@ describe('Billing Validators', () => {
       planId: 'plan_professional',
       billingCycle: 'monthly' as const,
       paymentMethodId: 'pm_1234567890',
+      expected: { amount: 7_900, currency: 'GBP' },
     };
 
     it('should accept valid checkout input', () => {
@@ -955,7 +959,10 @@ describe('promotionCodeSchema (#1220)', () => {
   });
 
   it('is optional in the checkout input', () => {
-    const base = { planId: 'professional', billingCycle: 'monthly', paymentMethodId: 'pm_1' };
+    const base = {
+      ...{ planId: 'professional', billingCycle: 'monthly', paymentMethodId: 'pm_1' },
+      expected: { amount: 7_900, currency: 'GBP' },
+    };
     expect(createCheckoutInputSchema.parse(base).promotionCode).toBeUndefined();
     expect(createCheckoutInputSchema.parse({ ...base, promotionCode: 'ABC' }).promotionCode).toBe(
       'ABC'
@@ -987,5 +994,49 @@ describe('updateSubscriptionInputSchema — plan changes (#1239)', () => {
 
   it('still refuses an empty change', () => {
     expect(updateSubscriptionInputSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('takes another card only as Stripe names it', () => {
+    const card = (paymentMethodId: string) =>
+      updateSubscriptionInputSchema.safeParse({ planId: 'starter', paymentMethodId }).success;
+    expect(card('pm_1AbC')).toBe(true);
+    expect(card('../customers')).toBe(false);
+  });
+});
+
+describe('the price the customer saw (#1697)', () => {
+  const shown = { amount: 7_900, currency: 'gbp', amountToday: 500, prorationDate: 1_798_200_000 };
+
+  it('is compared in capitals, whatever the page sends', () => {
+    expect(shownPlanChangeSchema.parse(shown).currency).toBe('GBP');
+  });
+
+  it.each([
+    { amount: -1 },
+    { amount: 79.5 },
+    { amount: undefined },
+    { currency: 'pounds' },
+    { amountToday: -5 },
+    { prorationDate: 0 },
+  ])('is refused when it cannot be one: %o', (wrong) => {
+    expect(shownPlanChangeSchema.safeParse({ ...shown, ...wrong }).success).toBe(false);
+  });
+
+  it('is needed to buy', () => {
+    const purchase = { planId: 'starter', billingCycle: 'monthly', paymentMethodId: 'pm_1' };
+    expect(createCheckoutInputSchema.safeParse(purchase).success).toBe(false);
+  });
+
+  it('is asked for a plan, a price or seats, and for nothing else', () => {
+    const asks = (input: object) => previewPlanChangeInputSchema.safeParse(input).success;
+    expect([{ planId: 'starter' }, { priceId: 'price_1' }, { quantity: 2 }].map(asks)).toEqual([
+      ...[true, true, true],
+    ]);
+    expect(asks({ billingCycle: 'annual' })).toBe(false);
+  });
+
+  it('ends at the bank as approved, unless the page says otherwise', () => {
+    expect(finishPlanChangeInputSchema.parse({ changeId: 'att_1' }).gaveUp).toBe(false);
+    expect(finishPlanChangeInputSchema.safeParse({ changeId: '' }).success).toBe(false);
   });
 });

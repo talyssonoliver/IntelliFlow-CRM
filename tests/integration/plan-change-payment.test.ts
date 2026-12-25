@@ -1,0 +1,157 @@
+/**
+ * A plan change is charged once (#1697) — real database, real router, real Stripe adapter, with
+ * Stripe faked at the network edge. Two people, two tabs, or a tab and the webhook at the same
+ * moment: only a real database can show that they make one change.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHECKOUT_RUNNING_MESSAGE } from '../../packages/validators/src/billing';
+import { createIsolatedTestPrismaClient } from './setup';
+import {
+  billingRouter,
+  clearBillingCache,
+  followOpenPlanChange,
+} from '../../apps/api/src/modules/billing/billing.router';
+import {
+  fakeStripePlan,
+  PRICE_ENV,
+} from '../../apps/api/src/modules/billing/__tests__/stripe-plan-fake';
+
+const describeDb = process.env.DATABASE_URL ? describe : describe.skip;
+const TAG = `planpay_${Date.now()}`;
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const toPro = { planId: 'professional', billingCycle: 'monthly' } as const;
+const toStarter = { planId: 'starter', billingCycle: 'monthly' } as const;
+
+describeDb('a plan change is charged once (real database)', () => {
+  let prisma: any;
+  let tenantId = '';
+  let people: string[] = [];
+  let stripe: ReturnType<typeof fakeStripePlan>;
+
+  beforeAll(async () => {
+    prisma = createIsolatedTestPrismaClient();
+    tenantId = (await prisma.tenant.create({ data: { name: TAG, slug: TAG } })).id;
+    const user = (name: string) =>
+      prisma.user.create({
+        data: { email: `${name}_${TAG}@example.invalid`, name, tenantId, role: 'ADMIN' },
+      });
+    people = [(await user('owner')).id, (await user('colleague')).id];
+  });
+  afterAll(async () => {
+    if (!prisma) return;
+    await prisma.user.deleteMany({ where: { tenantId } });
+    await prisma.tenant.delete({ where: { id: tenantId } });
+    await prisma.$disconnect();
+  });
+  beforeEach(async () => {
+    clearBillingCache();
+    for (const [name, value] of Object.entries(PRICE_ENV)) vi.stubEnv(name, value);
+    await prisma.billingCheckoutAttempt.deleteMany({ where: { tenantId } });
+    stripe = fakeStripePlan();
+    stripe.metadata = { tenantId };
+    // Every answer takes a moment, so that requests really cross.
+    stripe.before = () => pause(20);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  const tab = (person = 0) =>
+    billingRouter.createCaller({
+      user: {
+        userId: people[person],
+        email: 'person@example.invalid',
+        role: 'ADMIN',
+        tenantId,
+        stripeCustomerId: 'cus_1',
+        emailVerified: true,
+      },
+      prisma,
+      container: { get: () => ({ syncModulesToPlan: async () => [] }) },
+    } as never);
+  type Choice = { planId?: string; billingCycle?: 'monthly'; quantity?: number };
+  async function confirm(choice: Choice, person = 0) {
+    const offer = await tab(person).previewPlanChange(choice);
+    const { amount, currency, amountToday, prorationDate } = offer;
+    const expected = { amount, currency, amountToday, prorationDate };
+    return () =>
+      tab(person)
+        .updateSubscription({ ...choice, expected })
+        .catch((error: Error) => error.message);
+  }
+  const attempts = (): Promise<{ id: string; state: string }[]> =>
+    prisma.billingCheckoutAttempt.findMany({ where: { tenantId }, orderBy: { createdAt: 'asc' } });
+  const states = async () => (await attempts()).map(({ state }) => state);
+
+  it('when one person confirms twice at once', async () => {
+    const confirmed = await confirm(toPro);
+    const answers = await Promise.all([confirmed(), confirmed(), confirmed()]);
+    expect(answers).toContainEqual(expect.objectContaining({ status: 'changed' }));
+    expect(stripe.paid).toHaveLength(1);
+    expect(stripe.invoices).toBe(1);
+    expect((await states()).filter((state) => state === 'SETTLED')).toHaveLength(1);
+  });
+
+  it('when two administrators choose different changes at once', async () => {
+    const [first, second] = [await confirm(toPro, 0), await confirm({ quantity: 9 }, 1)];
+    const answers = await Promise.all([first(), second()]);
+    expect(answers).toContainEqual(expect.objectContaining({ status: 'changed' }));
+    expect(answers).toContainEqual(expect.any(String));
+    expect(stripe.paid).toHaveLength(1);
+  });
+
+  it('when a bigger and a smaller change cross', async () => {
+    stripe.plan = { price: 'price_pro', quantity: 2 };
+    const [bigger, smaller] = [await confirm({ quantity: 3 }, 0), await confirm(toStarter, 1)];
+    const answers = await Promise.all([bigger(), smaller()]);
+    // One of them is made. The other is refused, and leaves nothing behind.
+    expect(answers.filter((answer) => typeof answer === 'string')).toHaveLength(1);
+    expect(stripe.paid.length + (stripe.schedule ? 1 : 0)).toBe(1);
+    expect(await states()).not.toContain('ASKING');
+  });
+
+  it('when the page and the webhook hear of the bank at once', async () => {
+    stripe.cards.pm_plan = 'asks the bank';
+    const waiting = await (await confirm(toPro))();
+    expect(waiting).toMatchObject({ status: 'needs_approval' });
+    expect(await states()).toEqual(['ASKING']);
+    stripe.approve();
+    const [{ id: changeId }] = await attempts();
+    const [finished] = await Promise.all([
+      tab().finishPlanChange({ changeId: changeId! }),
+      followOpenPlanChange(prisma, tenantId),
+    ]);
+    expect(finished).toMatchObject({ status: 'changed' });
+    expect(await states()).toEqual(['SETTLED']);
+    expect(stripe.paid).toHaveLength(1);
+  });
+
+  it('and nobody buys a second plan while a change is open', async () => {
+    stripe.cards.pm_plan = 'asks the bank';
+    await (
+      await confirm(toPro)
+    )();
+    await expect(
+      tab(1).createCheckoutSubscription({
+        ...toPro,
+        paymentMethodId: 'pm_typed',
+        expected: { amount: 7_900, currency: 'GBP' },
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(stripe.paid).toEqual([]);
+    expect(await states()).toEqual(['ASKING']);
+  });
+
+  it('and a change waits for a checkout that is open', async () => {
+    const confirmed = await confirm(toPro);
+    await prisma.billingCheckoutAttempt.create({
+      data: {
+        ...{ id: `att_${TAG}`, tenantId, userId: people[1], stripeCustomerId: 'cus_2' },
+        ...{ request: 'customer=cus_2', workedOnUntil: new Date(Date.now() + 60_000) },
+      },
+    });
+    expect(await confirmed()).toBe(CHECKOUT_RUNNING_MESSAGE);
+    expect(stripe.asked).toEqual([]);
+  });
+});

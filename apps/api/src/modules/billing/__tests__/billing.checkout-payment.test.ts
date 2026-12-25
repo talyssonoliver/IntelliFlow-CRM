@@ -6,9 +6,10 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StripeAdapter } from '@intelliflow/adapters';
-import { PAYMENT_UNCONFIRMED_MESSAGE } from '@intelliflow/validators';
+import { PAYMENT_UNCONFIRMED_MESSAGE, PRICE_CHANGED_MESSAGE } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import type { UserSession } from '../../../context';
+import { SHOWN_PRICE } from './charged-change-mock';
 import { checkoutDb } from './checkout-db';
 
 type Form = Record<string, string>;
@@ -25,6 +26,10 @@ function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
   const fetchMock = vi.fn(async (url: string, init: { method?: string; body?: string }) => {
     const path = new URL(url).pathname.replace('/v1', '');
     const form = Object.fromEntries(new URLSearchParams(init.body ?? '')) as Form;
+    if (path.startsWith('/prices/')) {
+      const recurring = { interval: 'month', interval_count: 1 };
+      return reply({ id: path.slice(8), unit_amount: 100, currency: 'gbp', recurring });
+    }
     if (init.method === 'GET') return reply({ data: [] });
     calls.push({ path, form });
     if (path.startsWith('/payment_methods/')) return reply({ id: 'pm_card', type: 'card' });
@@ -79,6 +84,7 @@ const checkout = (planId = 'professional', prisma = checkoutDb()) =>
     planId,
     billingCycle: 'monthly',
     paymentMethodId: 'pm_card',
+    expected: SHOWN_PRICE,
   });
 const created = (calls: Call[]) => calls.filter((call) => call.path === '/subscriptions');
 
@@ -117,6 +123,25 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
       await checkout().catch(() => undefined);
       expect(created(calls)).toHaveLength(1);
       expect(calls.filter(({ path }) => path === '/customers/cus_1')).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['amount', { amount: 99, currency: 'GBP' }, 'monthly'],
+    ['currency', { amount: 100, currency: 'USD' }, 'monthly'],
+    ['period', { amount: 100, currency: 'GBP' }, 'annual'],
+  ] as const)(
+    'charges nothing when the %s in Stripe is not what the page shows',
+    async (_what, expected, billingCycle) => {
+      vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_ANNUAL', 'price_wrong_period');
+      const calls = fakeStripe();
+      await expect(
+        caller().createCheckoutSubscription({
+          ...{ planId: 'professional', billingCycle, paymentMethodId: 'pm_card' },
+          expected,
+        })
+      ).rejects.toThrow(PRICE_CHANGED_MESSAGE);
+      expect(calls).toEqual([]);
     }
   );
 

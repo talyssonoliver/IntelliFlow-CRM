@@ -12,6 +12,7 @@ import {
 } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache, planTierForPriceId } from '../billing.router';
 import type { UserSession } from '../../../context';
+import { chargedChanges, SHOWN_PRICE, shownFor } from './charged-change-mock';
 import { checkoutDb } from './checkout-db';
 
 const ok = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
@@ -32,7 +33,12 @@ const stripe = {
   getPriceProductId: vi.fn(),
 };
 
+const charged = chargedChanges(stripe);
 class MockStripeAdapter {
+  getPrice = charged.getPrice;
+  previewPlanChange = charged.previewPlanChange;
+  getSubscription = charged.getSubscription;
+  chargePlanChange = charged.chargePlanChange;
   listSubscriptions = stripe.listSubscriptions;
   updateSubscription = stripe.updateSubscription;
   attachPaymentMethod = stripe.attachPaymentMethod;
@@ -62,6 +68,7 @@ const caller = () =>
 const sub = (status: string, itemId: string | null = 'si_1') => ({
   id: 'sub_1',
   status,
+  customerId: 'cus_1',
   priceId: 'price_starter_monthly',
   itemId: itemId ?? undefined,
   quantity: 5,
@@ -93,7 +100,10 @@ describe('updateSubscription — plan change (#1239)', () => {
     ['monthly', 'price_pro_monthly'],
     ['annual', 'price_pro_annual'],
   ] as const)('resolves the plan and the %s period to the Stripe price', async (cycle, price) => {
-    await caller().updateSubscription({ planId: 'professional', billingCycle: cycle });
+    await caller().updateSubscription({
+      ...{ planId: 'professional', billingCycle: cycle },
+      expected: shownFor(5),
+    });
 
     // The existing plan item is named, so Stripe replaces it instead of adding a second one.
     expect(stripe.updateSubscription).toHaveBeenCalledWith(
@@ -103,18 +113,21 @@ describe('updateSubscription — plan change (#1239)', () => {
   });
 
   it('keeps the seats a subscription has when only the plan changes', async () => {
-    await caller().updateSubscription({ planId: 'professional', billingCycle: 'monthly' });
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(5) });
 
     expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(5);
   });
 
   it('uses the seats a change sets, over the current ones', async () => {
-    await caller().updateSubscription({ planId: 'professional', quantity: 8 });
+    await caller().updateSubscription({
+      ...{ planId: 'professional', quantity: 8 },
+      expected: shownFor(8),
+    });
 
     expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(8);
   });
   it('defaults to monthly when no period is given', async () => {
-    await caller().updateSubscription({ planId: 'professional' });
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(5) });
 
     expect(stripe.updateSubscription.mock.calls[0][1].priceId).toBe('price_pro_monthly');
   });
@@ -136,7 +149,7 @@ describe('updateSubscription — plan change (#1239)', () => {
   });
 
   it('still accepts a raw price that is a configured plan price', async () => {
-    await caller().updateSubscription({ priceId: 'price_pro_annual' });
+    await caller().updateSubscription({ priceId: 'price_pro_annual', expected: shownFor(5) });
 
     expect(stripe.updateSubscription.mock.calls[0][1].priceId).toBe('price_pro_annual');
   });
@@ -224,6 +237,7 @@ describe('createCheckoutSubscription — Stripe refuses the code (#1239)', () =>
       planId: 'professional',
       billingCycle: 'monthly',
       paymentMethodId: 'pm_1',
+      expected: SHOWN_PRICE,
       ...(promotionCode ? { promotionCode } : {}),
     });
 

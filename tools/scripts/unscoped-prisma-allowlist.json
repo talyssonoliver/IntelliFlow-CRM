@@ -14,8 +14,8 @@
       "reason": "Sign-in, session and MFA records belong to the user, not to a tenant, and are looked up by the authenticated user id. The two sign-in record calls run in sign-in procedures that have no tenant-scoped client and name the tenant on each write: a completed sign-in in the workspace resolved for the signed-in user, a refused one in the home workspace of the account with the submitted email."
     },
     "apps/api/src/modules/billing/billing.router.ts": {
-      "max": 3,
-      "reason": "Usage counts for the billing period filter every query by the caller's tenantId explicitly. Checkout and plan changes (one-subscription.ts) count members whose home is another workspace, which the tenant-scoped client hides; every query there names its tenant or user id."
+      "max": 12,
+      "reason": "Usage counts for the billing period filter every query by the caller's tenantId explicitly. Checkout, the Stripe customer of a person and the search for the workspace's plans (customerOf, payersOf, plansPaidBy, buyPlan in one-subscription.ts) count members whose home is another workspace, which the tenant-scoped client hides; every query there names its tenant or user id."
     },
     "apps/api/src/modules/calendar/public-booking.router.ts": {
       "max": 12,

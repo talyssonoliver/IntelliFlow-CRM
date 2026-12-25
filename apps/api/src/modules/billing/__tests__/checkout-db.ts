@@ -1,3 +1,4 @@
+import { Prisma } from '@intelliflow/db';
 import { vi } from 'vitest';
 
 interface Attempt {
@@ -42,6 +43,11 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
           attempts.find((row) => matches(row, where)) ?? null
       ),
       create: vi.fn(async ({ data }: { data: Omit<Attempt, 'state'> }) => {
+        // The index that is the workspace's lock: one open attempt at most.
+        if (attempts.some((row) => row.state === 'ASKING' && row.tenantId === data.tenantId)) {
+          const code = { code: 'P2002', clientVersion: 'test' };
+          throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', code);
+        }
         attempts.push({ state: 'ASKING', ...data } as Attempt);
       }),
       updateMany: vi.fn(

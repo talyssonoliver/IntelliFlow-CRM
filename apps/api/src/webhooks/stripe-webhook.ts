@@ -28,6 +28,9 @@ const SUBSCRIPTION_EVENTS = [
   'customer.subscription.created',
   'customer.subscription.updated',
   'customer.subscription.deleted',
+  // A plan change that waited for its payment was paid, or given up.
+  'customer.subscription.pending_update_applied',
+  'customer.subscription.pending_update_expired',
 ];
 
 // IFC-314 step 8: a paid setup-fee invoice marks its instalment PAID.
@@ -110,6 +113,8 @@ export interface StripeWebhookDeps {
     attemptId?: string;
     status?: string;
   }): void;
+  /** Ends an open plan change of this workspace that was paid or given up in Stripe. */
+  followPlanChange?(tenantId: string): Promise<void>;
   subscriptionRepository: StripeSubscriptionRepository;
   portalSync?: PortalSyncClient | null;
   /** Optional: sync TenantModules on a plan change (parity with the legacy handler). */
@@ -260,7 +265,10 @@ async function followSubscription(
     if (grantsPlan('customer.subscription.updated', now.status))
       await switchPlanOn(deps, obj, now, logger);
     const after = await subscriptionNow(deps, obj.id);
-    if (sameState(now, after)) return;
+    if (sameState(now, after)) {
+      await deps.followPlanChange?.(tenantId);
+      return;
+    }
     now = after;
   }
   throw new Error('the subscription keeps changing');

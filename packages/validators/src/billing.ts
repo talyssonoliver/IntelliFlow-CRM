@@ -189,6 +189,45 @@ export const updatePaymentMethodInputSchema = z.object({
 
 export type UpdatePaymentMethodInput = z.infer<typeof updatePaymentMethodInputSchema>;
 
+const minorUnits = z.number().int().min(0);
+
+/** What the customer was shown before they confirmed. The server charges this or nothing. */
+export const shownPriceSchema = z.object({
+  /** In the currency's smallest unit, for one billing period. */
+  amount: minorUnits,
+  currency: z.string().length(3).toUpperCase(),
+});
+export type ShownPrice = z.infer<typeof shownPriceSchema>;
+
+export const shownPlanChangeSchema = shownPriceSchema.extend({
+  /** Charged now. Zero for a change at the end of the paid period. */
+  amountToday: minorUnits,
+  /** Unix seconds: the moment the amount for today was counted from. */
+  prorationDate: z.number().int().positive(),
+});
+export type ShownPlanChange = z.infer<typeof shownPlanChangeSchema>;
+
+const planChoice = {
+  planId: z.string().min(1).optional(),
+  billingCycle: z.enum(['monthly', 'annual']).optional(),
+  priceId: z.string().optional(),
+  quantity: z.number().int().min(1).optional(),
+};
+
+/** What a plan change would cost, and when it would happen. */
+export const previewPlanChangeInputSchema = z
+  .object(planChoice)
+  .refine((data) => data.planId || data.priceId || data.quantity, {
+    message: 'Either planId, priceId or quantity must be provided',
+  });
+
+/** After the customer's bank has answered. */
+export const finishPlanChangeInputSchema = z.object({
+  changeId: z.string().min(1),
+  /** The bank refused, or the customer closed its window: the change is taken back. */
+  gaveUp: z.boolean().default(false),
+});
+
 /**
  * Update subscription (change plan or quantity)
  */
@@ -199,11 +238,15 @@ export type UpdatePaymentMethodInput = z.infer<typeof updatePaymentMethodInputSc
  */
 export const updateSubscriptionInputSchema = z
   .object({
-    planId: z.string().min(1).optional(),
-    billingCycle: z.enum(['monthly', 'annual']).optional(),
-    priceId: z.string().optional(),
-    quantity: z.number().int().min(1).optional(),
+    ...planChoice,
     cancelAtPeriodEnd: z.boolean().optional(),
+    /** Needed for a change of plan or seats: see previewPlanChange. */
+    expected: shownPlanChangeSchema.optional(),
+    /** Another card for this one payment, tried only when the plan's own card is refused. */
+    paymentMethodId: z
+      .string()
+      .regex(/^pm_[a-zA-Z0-9]+$/, 'Invalid payment method ID format')
+      .optional(),
   })
   .refine(
     (data) => data.planId || data.priceId || data.quantity || data.cancelAtPeriodEnd !== undefined,
@@ -224,6 +267,30 @@ export const PLAN_MANAGERS_ONLY_MESSAGE =
 /** The charge for a plan change failed. Stripe then leaves the subscription as it was. */
 export const PLAN_CHANGE_CARD_REFUSED_MESSAGE =
   'The payment for this change did not go through, so your plan has not changed. Check the card in Billing, or use another one, and try again.';
+
+/** The bank refused the payment for a change, or its window was closed. */
+export const PLAN_CHANGE_NOT_APPROVED_MESSAGE =
+  'Your bank did not approve the payment, so nothing was charged and your plan has not changed.';
+
+/** Added when a change failed and the one planned before it could not be put back. */
+export const PLANNED_CHANGE_LOST_MESSAGE =
+  'The change you had planned for the end of the period was removed. Plan it again if you still want it.';
+
+/** What was planned could not be removed, so nothing new was started. */
+export const PLANNED_CHANGE_STAYS_MESSAGE =
+  'The change you had planned could not be removed, so nothing was changed or charged. Try again in a moment.';
+
+/** Stripe would charge something else than the page shows. */
+export const PRICE_CHANGED_MESSAGE =
+  'The price is not the one this page shows, so nothing was charged. Load the page again to see the new price.';
+
+/** Someone else, or another tab, changed the plan after this page was opened. */
+export const PLAN_CHANGED_MEANWHILE_MESSAGE =
+  'Your plan was changed a moment ago, so this change was not made. Check your plan, then choose again.';
+
+/** A plan that was cancelled for the end of the period. */
+export const ENDING_BLOCKS_PLAN_CHANGE_MESSAGE =
+  'Your subscription is set to end. Reactivate it before changing plans.';
 
 /** Subscription statuses whose payment needs fixing before the plan can change. */
 export const PAYMENT_ISSUE_SUBSCRIPTION_STATUSES = ['past_due', 'unpaid', 'incomplete'] as const;
@@ -451,6 +518,7 @@ export const CHECKOUT_REFUSALS: readonly string[] = [
   PLAN_NOT_SOLD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PAYMENT_HELD_MESSAGE,
+  PRICE_CHANGED_MESSAGE,
 ];
 
 export const createCheckoutInputSchema = z.object({
@@ -458,6 +526,7 @@ export const createCheckoutInputSchema = z.object({
   billingCycle: billingCycleSchema,
   paymentMethodId: z.string().min(1, 'Payment method ID is required'),
   promotionCode: promotionCodeSchema.optional(),
+  expected: shownPriceSchema,
 });
 
 export type CreateCheckoutInput = z.infer<typeof createCheckoutInputSchema>;

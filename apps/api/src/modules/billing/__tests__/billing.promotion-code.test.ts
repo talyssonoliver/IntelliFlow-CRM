@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vites
 import { INVALID_PROMOTION_CODE_MESSAGE } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import type { UserSession } from '../../../context';
+import { SHOWN_PRICE } from './charged-change-mock';
 import { checkoutDb } from './checkout-db';
 
 const ok = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
@@ -29,6 +30,7 @@ const stripe = {
 };
 
 class MockStripeAdapter {
+  getPrice = async () => ok({ unitAmount: 100, currency: 'GBP', billingCycle: 'monthly' as const });
   attachPaymentMethod = stripe.attachPaymentMethod;
   // What checkout sends reaches createSubscription as the order it was made from.
   subscriptionForm = (order: object) => JSON.stringify(order);
@@ -61,6 +63,7 @@ const checkout = (promotionCode?: string) =>
     planId: 'professional',
     billingCycle: 'monthly',
     paymentMethodId: 'pm_1',
+    expected: SHOWN_PRICE,
     ...(promotionCode === undefined ? {} : { promotionCode }),
   });
 

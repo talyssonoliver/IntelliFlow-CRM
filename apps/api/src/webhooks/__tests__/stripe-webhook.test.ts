@@ -430,6 +430,29 @@ describe('a paid subscription switches the plan on (#1237)', () => {
     });
   });
 
+  it.each([
+    'customer.subscription.updated',
+    'customer.subscription.pending_update_applied',
+    'customer.subscription.pending_update_expired',
+  ])('ends an open plan change once the state is stored, on %s', async (type) => {
+    const followPlanChange = vi.fn(async () => undefined);
+    const { deps, upsertFromWebhook } = makeDeps({ followPlanChange });
+    const body = JSON.stringify({ ...JSON.parse(subscriptionEvent()), type });
+    const headers = { 'stripe-signature': stripeSignature(body) };
+    expect((await processStripeWebhook(body, headers, deps)).statusCode).toBe(200);
+    expect(followPlanChange).toHaveBeenCalledWith('tenant_1');
+    expect(upsertFromWebhook.mock.invocationCallOrder[0]).toBeLessThan(
+      followPlanChange.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it('asks for a resend when an open plan change could not be ended', async () => {
+    const { deps } = makeDeps({ followPlanChange: vi.fn().mockRejectedValue(new Error('no')) });
+    const body = subscriptionEvent();
+    const headers = { 'stripe-signature': stripeSignature(body) };
+    expect((await processStripeWebhook(body, headers, deps)).statusCode).toBe(500);
+  });
+
   it('never switches our plan on from a client portal, even at one of our prices', async () => {
     const { deps, syncModulesToPlan } = makeDeps();
     await send(planEvent({ metadata: { tenantId: 't', tenantSlug: 'acme' } }), deps);

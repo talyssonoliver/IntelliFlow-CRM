@@ -6,11 +6,9 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  PLAN_CHANGE_CARD_REFUSED_MESSAGE,
-  PLAN_MANAGERS_ONLY_MESSAGE,
-} from '@intelliflow/validators';
+import { PLAN_MANAGERS_ONLY_MESSAGE } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
+import { chargedChanges, SHOWN_PRICE, shownFor } from './charged-change-mock';
 import { checkoutDb } from './checkout-db';
 
 const ok = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
@@ -59,7 +57,12 @@ const stripe = {
   createSubscription: vi.fn(),
 };
 
+const charged = chargedChanges(stripe);
 class MockStripeAdapter {
+  getPrice = charged.getPrice;
+  previewPlanChange = charged.previewPlanChange;
+  getSubscription = charged.getSubscription;
+  chargePlanChange = charged.chargePlanChange;
   listSubscriptions = stripe.listSubscriptions;
   updateSubscription = stripe.updateSubscription;
   cancelSubscription = stripe.cancelSubscription;
@@ -107,7 +110,10 @@ function caller(
 
 type Caller = ReturnType<typeof caller>;
 const ACTIONS: [string, (as: Caller) => Promise<unknown>][] = [
-  ['change the plan', (as) => as.updateSubscription({ planId: 'professional' })],
+  [
+    'change the plan',
+    (as) => as.updateSubscription({ planId: 'professional', expected: shownFor(3) }),
+  ],
   ['resume the plan', (as) => as.updateSubscription({ cancelAtPeriodEnd: false })],
   ['cancel the plan', (as) => as.cancelSubscription({ atPeriodEnd: true })],
   ['pause the plan', (as) => as.pauseSubscription({ durationMonths: 1 })],
@@ -181,6 +187,7 @@ describe('who may do it', () => {
         planId: 'professional',
         billingCycle: 'monthly',
         paymentMethodId: 'pm_card',
+        expected: SHOWN_PRICE,
       })
     ).resolves.toMatchObject({ status: 'active' });
   });
@@ -261,7 +268,7 @@ describe('getSubscription', () => {
     inStripe = [plan('sub_theirs', 'cus_colleague', 'tenant_1')];
     const member = caller({ role: 'USER', stripeCustomerId: undefined });
     expect(await member.getSubscription()).toMatchObject({ id: 'sub_theirs' });
-    await caller().updateSubscription({ planId: 'professional' });
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(3) });
     inStripe[0]!.priceId = 'price_pro_monthly';
     expect(await member.getSubscription()).toMatchObject({ priceId: 'price_pro_monthly' });
   });
@@ -292,44 +299,10 @@ describe('getSubscription', () => {
   });
 });
 
-describe('a plan change whose charge fails', () => {
-  it('does not switch the plan on when the card is refused, and says so', async () => {
-    stripe.updateSubscription.mockResolvedValue(
-      fail('Your card was declined.', { code: 'STRIPE_CARD_ERROR' })
-    );
-    await expect(caller().updateSubscription({ planId: 'professional' })).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: PLAN_CHANGE_CARD_REFUSED_MESSAGE,
-    });
-    expect(syncModulesToPlan).not.toHaveBeenCalled();
-  });
-
-  it.each(['past_due', 'unpaid', 'incomplete'])(
-    'does not switch the plan on when Stripe answers that it is %s',
-    async (status) => {
-      stripe.updateSubscription.mockResolvedValue(
-        ok(plan('sub_mine', 'cus_1', 'tenant_1', { status }))
-      );
-      await expect(caller().updateSubscription({ planId: 'professional' })).rejects.toMatchObject({
-        message: PLAN_CHANGE_CARD_REFUSED_MESSAGE,
-      });
-      expect(syncModulesToPlan).not.toHaveBeenCalled();
-    }
-  );
-
+describe('a plan change that was paid', () => {
   it.each(['active', 'trialing'])('switches it on when it is %s', async (status) => {
-    stripe.updateSubscription.mockResolvedValue(
-      ok(plan('sub_mine', 'cus_1', 'tenant_1', { status }))
-    );
-    await caller().updateSubscription({ planId: 'professional' });
+    inStripe = [plan('sub_mine', 'cus_1', 'tenant_1', { status })];
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(3) });
     expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
-  });
-
-  it('reads the plan again after a change without a clear answer', async () => {
-    await caller().getSubscription();
-    stripe.updateSubscription.mockResolvedValue(fail('no answer'));
-    await expect(caller().updateSubscription({ planId: 'professional' })).rejects.toThrow();
-    inStripe[0]!.priceId = 'price_pro_monthly';
-    expect(await caller().getSubscription()).toMatchObject({ priceId: 'price_pro_monthly' });
   });
 });
