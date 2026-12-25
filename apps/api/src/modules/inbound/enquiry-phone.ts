@@ -7,7 +7,7 @@ import { PhoneNumber } from '@intelliflow/domain';
 import { phoneNoteId } from './enquiry-intake';
 
 export interface EnquiryPhone {
-  /** Safe to save on the lead. */
+  /** Safe to save on the lead, in E.164: the form every path stores. */
   readonly phone?: string;
   /** What was sent, when it cannot be read as a phone number. */
   readonly unread?: string;
@@ -15,13 +15,14 @@ export interface EnquiryPhone {
 
 export function readEnquiryPhone(sent: string | undefined): EnquiryPhone {
   if (!sent?.trim()) return {};
-  return PhoneNumber.create(sent).isSuccess ? { phone: sent } : { unread: sent };
+  const read = PhoneNumber.create(sent);
+  return read.isSuccess ? { phone: read.value.value } : { unread: sent };
 }
 
 export interface EnquiryLead {
   readonly leadId: string;
   readonly tenantId: string;
-  /** The enquiry or booking the phone came with: one note for each, however often it is sent. */
+  /** The enquiry or booking the phone came with: one note for each on a lead, however often sent. */
   readonly sourceId: string;
 }
 
@@ -39,7 +40,7 @@ export async function noteUnreadPhone(
     await prisma.leadActivity.createMany({
       skipDuplicates: true,
       data: {
-        id: phoneNoteId(lead.tenantId, lead.sourceId),
+        id: phoneNoteId(lead.tenantId, lead.leadId, lead.sourceId),
         type: 'NOTE',
         title: 'Phone number to check',
         description: `This phone number came with the enquiry. It could not be read, so it is not saved as the lead's phone: ${unread}`,

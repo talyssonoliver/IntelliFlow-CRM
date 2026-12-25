@@ -376,11 +376,13 @@ describe('inboundRouter — logCallBooking', () => {
     ],
     ['a lead that was there before', ['customer'], 0],
   ])('with an unread phone, %s', async (_name, tags, notes) => {
-    prismaMock.lead.findFirst.mockResolvedValue({ id: LEAD_ID, phone: null, tags } as never);
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: LEAD_ID, phone: null, tags } as never);
     prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
 
     const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
     await caller.logCallBooking({ ...BASE_BOOKING_INPUT, phone: '7700900000' });
+    // The one lookup by email found the lead; nothing else read a lead.
+    expect(prismaMock.lead.findFirst).toHaveBeenCalledOnce();
 
     const written = prismaMock.leadActivity.createMany.mock.calls.filter(
       ([args]) => (args?.data as { title: string }).title === 'Phone number to check'

@@ -627,7 +627,8 @@ describe('book — the transaction (AC-012, AC-016, AC-018, AC-019, R5, R7)', ()
         firstName: 'Ada',
         lastName: 'Lovelace',
         company: undefined,
-        phone: '+44 20 7946 0000',
+        // As every path stores it.
+        phone: '+442079460000',
         source: 'BOOKING',
         ownerId: HOST,
         tenantId: TENANT,
@@ -956,8 +957,9 @@ describe('book — after commit (AC-016, AC-019)', () => {
   });
 
   it('writes no such note when the phone can be read', async () => {
-    await caller().book(bookInput);
+    await caller().book({ ...bookInput, answers: { phone: '020 7946 0000' } });
     await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(2));
+    expect(leadService.createLeadInTransaction.mock.calls[0][0].phone).toBe('+442079460000');
     expect(prismaMock.leadActivity.createMany).not.toHaveBeenCalled();
   });
 

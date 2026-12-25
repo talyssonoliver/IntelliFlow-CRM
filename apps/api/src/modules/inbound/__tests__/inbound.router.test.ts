@@ -130,7 +130,8 @@ describe('inboundRouter — portal /discover intake', () => {
   });
 
   it.each([
-    ['020 7946 0000', '020 7946 0000', 0],
+    // Handed over as it is stored, so the lead holds the same form as one from triage or the app.
+    ['020 7946 0000', '+442079460000', 0],
     ['7700900000', undefined, 1],
   ])('keeps the enquiry when its phone is %s', async (sent, savedPhone, notes) => {
     prismaMock.lead.findFirst.mockResolvedValueOnce(null);

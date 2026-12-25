@@ -146,9 +146,13 @@ export const replyTaskId = (tenantId: string, submissionId: string): string =>
 export const rebookTaskId = (tenantId: string, submissionId: string): string =>
   stableUuid(`rebook:${inboxEventId(tenantId, submissionId)}`);
 
-/** The id of the note about an unread phone: the same for every retry, so there is one note. */
-export const phoneNoteId = (tenantId: string, sourceId: string): string =>
-  stableUuid(`phone-note:${inboxEventId(tenantId, sourceId)}`);
+/**
+ * The id of the note about an unread phone: the same for every retry of one enquiry on one lead, so
+ * there is one note. The lead is part of it: two flows can use the same source id (a portal
+ * submission and a booking, say), and a second lead's note must not be skipped as a duplicate.
+ */
+export const phoneNoteId = (tenantId: string, leadId: string, sourceId: string): string =>
+  stableUuid(`phone-note:${leadId}:${inboxEventId(tenantId, sourceId)}`);
 
 /** The ids of a booking's meeting, call task and history entry: the same for every send of it. */
 export const bookingIds = (tenantId: string, submissionId: string) => {
