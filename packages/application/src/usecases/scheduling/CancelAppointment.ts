@@ -1,5 +1,6 @@
 import {
   Appointment,
+  AppointmentAlreadyCancelledError,
   AppointmentRepository,
   AppointmentId,
   DomainError,
@@ -50,8 +51,12 @@ export class CancelAppointmentUseCase {
         return Result.fail(cancelResult.error);
       }
 
-      // Save changes via root repo — entity already carries tenantId
-      await this.appointmentRepository.save(appointment);
+      // Store only while the row is not cancelled yet: when another cancel got there
+      // first, this one reports the appointment as already cancelled and changes nothing.
+      const changed = await this.appointmentRepository.saveCancellation(appointment);
+      if (!changed) {
+        return Result.fail(new AppointmentAlreadyCancelledError());
+      }
 
       return Result.ok({
         appointment,

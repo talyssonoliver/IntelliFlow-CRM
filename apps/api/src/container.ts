@@ -6,6 +6,7 @@
  * this container provides concrete adapter implementations.
  */
 
+import { senderIdentityFromEnv } from './lib/sender-identity';
 import { prisma as sharedPrisma, type PrismaClient } from '@intelliflow/db';
 import {
   PrismaLeadRepository,
@@ -290,11 +291,8 @@ function createNotificationServiceAdapter():
   // module-init fail-fast incident).
   if (emailProvider === 'resend' && process.env.RESEND_API_KEY) {
     const emailAdapter = createEmailServiceAdapter({ resendApiKey: process.env.RESEND_API_KEY });
-    return new RealNotificationServiceAdapter(emailAdapter, {
-      fromAddress:
-        process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM_ADDRESS || 'crm@leangency.com',
-      fromName: process.env.EMAIL_FROM_NAME,
-    });
+    // RESEND_FROM_EMAIL may be a bare address or "Name <address>" (sender-identity).
+    return new RealNotificationServiceAdapter(emailAdapter, senderIdentityFromEnv(process.env));
   }
   if (emailProvider === 'sendgrid') {
     const sendgridApiKey = process.env.SENDGRID_API_KEY;

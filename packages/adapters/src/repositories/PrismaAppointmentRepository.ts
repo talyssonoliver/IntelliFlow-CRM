@@ -563,6 +563,25 @@ export class PrismaAppointmentRepository implements AppointmentRepository {
     }
   }
 
+  async saveCancellation(appointment: Appointment): Promise<boolean> {
+    // One conditional statement: of two cancels arriving together, the database lets only
+    // one of them change the row, and the other sees a count of 0.
+    const { count } = await this.prisma.appointment.updateMany({
+      where: {
+        id: appointment.id.value,
+        tenantId: appointment.tenantId,
+        status: { not: 'CANCELLED' },
+      },
+      data: {
+        status: appointment.status,
+        cancelledAt: appointment.cancelledAt ?? null,
+        cancellationReason: appointment.cancellationReason ?? null,
+        updatedAt: appointment.updatedAt,
+      },
+    });
+    return count === 1;
+  }
+
   async saveAll(appointments: Appointment[]): Promise<void> {
     await withTransaction(async (tx: TransactionClient) => {
       for (const appointment of appointments) {
