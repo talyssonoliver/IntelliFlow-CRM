@@ -230,8 +230,13 @@ describe('BookingContent', () => {
     );
     const heading = await screen.findByRole('heading', { name: 'You are booked' });
     expect(heading).toHaveFocus();
+    // The answer does not say whether the email went out, so the page promises none.
+    expect(screen.queryByText(/on its way/)).toBeNull();
     expect(
-      screen.getByText(/A confirmation is on its way to ada@example.invalid/)
+      screen.getByText(/Your booking is saved\. Keep a note of the time above\./)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/If a confirmation email reaches ada@example\.invalid, you can reply to it/)
     ).toBeInTheDocument();
   });
 

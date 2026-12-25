@@ -42,7 +42,7 @@ const EXPECT = [
 const FAQS: ReadonlyArray<{ q: string; a: string }> = [
   {
     q: 'How quickly can we get started?',
-    a: 'Most teams are up and running within 48 hours. We provide guided onboarding, data migration support, and training to ensure a smooth transition.',
+    a: 'You can start the same day: sign up, answer a few short setup questions, choose a plan, and your workspace is ready. Add your leads by hand or import them from a CSV file. If you get stuck, email us and we will help.',
   },
   {
     q: 'Do you offer a free trial?',

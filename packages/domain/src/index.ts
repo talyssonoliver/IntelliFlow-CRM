@@ -11,6 +11,7 @@ export * from './shared/Result';
 // Common Value Objects
 export * from './shared/Money';
 export * from './shared/PhoneNumber';
+export * from './shared/uk-phone';
 export * from './shared/WebsiteUrl';
 export * from './shared/DateRange';
 export * from './shared/Percentage';

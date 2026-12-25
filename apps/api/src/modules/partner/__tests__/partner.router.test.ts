@@ -23,6 +23,10 @@ const supabaseAdminMock = vi.hoisted(() => ({
   },
 }));
 vi.mock('../../../lib/supabase', () => ({ supabaseAdmin: supabaseAdminMock }));
+const notifyOperator = vi.hoisted(() => vi.fn());
+vi.mock('../../auth/new-workspace-notice', () => ({
+  notifyOperatorOfNewWorkspace: notifyOperator,
+}));
 
 import {
   partnerRouter,
@@ -291,6 +295,63 @@ describe('partner.provisionTenant', () => {
         tenantId: 't-new',
       }),
     });
+  });
+
+  it('tells the operator once, after the commit, about a workspace it created', async () => {
+    const { caller } = callerWith();
+    prismaMock.tenant.findUnique.mockResolvedValue(null);
+    prismaMock.user.findUnique.mockResolvedValue(null);
+    supabaseAdminMock.auth.admin.createUser.mockResolvedValue({
+      data: { user: { id: 'sb-1' } },
+      error: null,
+    });
+    prismaMock.tenant.create.mockResolvedValue({
+      id: 't-new',
+      slug: 'acme-ltd-3f2b8c1e',
+      plan: 'PARTNER_FREE',
+    } as never);
+    prismaMock.user.create.mockResolvedValue({} as never);
+    let committed = false;
+    const transaction = prismaMock.$transaction.getMockImplementation()!;
+    prismaMock.$transaction.mockImplementationOnce(async (...args: unknown[]) => {
+      const result = await (transaction as (...a: unknown[]) => Promise<unknown>)(...args);
+      committed = true;
+      return result;
+    });
+    notifyOperator.mockImplementation(async () => {
+      expect(committed).toBe(true);
+      return 'sent';
+    });
+
+    await caller.provisionTenant(input);
+
+    await vi.waitFor(() => expect(notifyOperator).toHaveBeenCalledTimes(1));
+    const [facts, deps] = notifyOperator.mock.calls[0]!;
+    expect(facts).toEqual({
+      tenantId: 't-new',
+      createdAt: expect.any(Date),
+      provider: 'partner',
+      emailVerified: false,
+      email: 'owner@acme.test',
+    });
+    expect(deps).toEqual(expect.objectContaining({ env: process.env }));
+  });
+
+  it('tells the operator nothing when the workspace already existed or was not created', async () => {
+    const { caller } = callerWith();
+    prismaMock.tenant.findUnique.mockResolvedValue({
+      id: 't1',
+      slug: 'acme',
+      plan: 'STARTER',
+    } as never);
+    await caller.provisionTenant(input);
+
+    prismaMock.tenant.findUnique.mockResolvedValue(null);
+    prismaMock.user.findUnique.mockResolvedValue({ id: 'taken' } as never);
+    await expectCode(caller.provisionTenant(input), 'CONFLICT');
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notifyOperator).not.toHaveBeenCalled();
   });
 
   it('uses a requested slug when free and rejects it with CONFLICT when taken', async () => {

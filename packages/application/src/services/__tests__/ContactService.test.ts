@@ -569,7 +569,7 @@ describe('ContactService', () => {
         firstName: 'Secondary',
         lastName: 'Contact',
         title: 'CEO',
-        phone: '123-456-7890',
+        phone: '020 7946 0000',
         ownerId: 'owner-1',
       }).value;
       await contactRepository.save(primary);

@@ -1,6 +1,7 @@
 'use client';
 
 import { isValidEmailAddress } from '@/lib/shared/email-address';
+import { phoneProblem } from '@/lib/shared/phone-number';
 import React, { useCallback, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -35,7 +36,7 @@ const steps: Step[] = [
 ];
 
 function validatePersonalStep(
-  formData: Pick<ContactFormData, 'firstName' | 'lastName' | 'email'>
+  formData: Pick<ContactFormData, 'firstName' | 'lastName' | 'email' | 'phone'>
 ): Partial<Record<keyof ContactFormData, string>> {
   const errors: Partial<Record<keyof ContactFormData, string>> = {};
   if (!formData.firstName.trim()) errors.firstName = 'First name is required';
@@ -44,6 +45,8 @@ function validatePersonalStep(
   } else if (!isValidEmailAddress(formData.email)) {
     errors.email = 'Please enter a valid email address';
   }
+  const phone = phoneProblem(formData.phone);
+  if (phone) errors.phone = phone;
   return errors;
 }
 
@@ -514,10 +517,15 @@ export default function CreateNewContactPage() {
                           id="phone"
                           value={formData.phone}
                           onChange={(e) => updateField('phone', e.target.value)}
-                          placeholder="+1 (555) 000-0000"
-                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-[#2a78f6]/20 focus:border-[#2a78f6] placeholder-slate-400 transition-shadow"
+                          placeholder="e.g. 07700 900000"
+                          className={`w-full rounded-lg border bg-slate-50 dark:bg-slate-800/50 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-[#2a78f6]/20 focus:border-[#2a78f6] placeholder-slate-400 transition-shadow ${
+                            errors.phone
+                              ? 'border-red-500'
+                              : 'border-slate-200 dark:border-slate-700'
+                          }`}
                         />
                       </div>
+                      {errors.phone && <p className="text-xs text-red-500">{errors.phone}</p>}
                     </div>
 
                     {/* Street Address */}

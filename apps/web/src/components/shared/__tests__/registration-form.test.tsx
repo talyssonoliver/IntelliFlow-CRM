@@ -119,7 +119,7 @@ describe('RegistrationForm', () => {
     await user.tab();
 
     await waitFor(() => {
-      expect(screen.getByText(/password must be at least 8 characters/i)).toBeInTheDocument();
+      expect(screen.getByText(/password must be at least 12 characters/i)).toBeInTheDocument();
     });
   });
 
