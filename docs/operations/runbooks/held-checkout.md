@@ -41,13 +41,20 @@ customer who writes to us first may be held without an alert.
 4. As a platform operator (a verified email on `PLATFORM_ADMIN_EMAILS`), call
    `billing.releaseHeldCheckout` with the `tenantId` and `attemptId`. It looks
    in Stripe once more by itself:
-   - `released: true`: the workspace can buy again. Without a
-     `stripeSubscriptionId`, or with `status` `incomplete` or
-     `incomplete_expired`, tell the customer that we found no payment so far,
-     not that nothing was paid: Stripe may still finish the old request, and
-     then the late-payment alert comes. The next checkout closes what is left.
-     With `status` `canceled` the customer may have paid before it ended: check
-     its payments in Stripe, and refund if needed, before you say anything.
+   - `released: true`: the workspace can buy again. What to tell the customer
+     depends on what was found:
+     - No `stripeSubscriptionId`: we found no payment so far. Do not say that
+       nothing was paid: Stripe may still finish the old request, and then the
+       late-payment alert comes.
+     - `status` `incomplete`: we found no payment so far, but the customer can
+       still pay this subscription, for example by approving it at their bank.
+       The plan then comes on by itself and **no alert comes**. Before you tell
+       them later that nothing was paid, open the subscription in Stripe and
+       look at its status and its first invoice. If they buy again first, the
+       next checkout makes that invoice void.
+     - `status` `incomplete_expired`: it was not paid and can no longer be paid.
+     - `status` `canceled`: the customer may have paid before it ended. Check
+       its payments in Stripe, and refund if needed, before you say anything.
    - `released: false` with `planSwitchedOn: true`: the payment had gone through
      and the workspace has its plan. In Stripe, check that the subscription's
      latest event was delivered, and resend it if not: the billing table is

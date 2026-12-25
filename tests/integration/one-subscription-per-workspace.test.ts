@@ -614,7 +614,7 @@ describeDb('one subscription per workspace (real database)', () => {
       }
     });
 
-    it('is not released when the payment had gone through: the workspace gets its plan', async () => {
+    it('is settled, not released, when the payment had gone through, and asks for its plan', async () => {
       const ago = { askedAgo: 60 * MINUTE, failedAgo: 60 * MINUTE };
       const { stripe, id } = await crashed(fakeStripe(), { ...ago, reached: true });
       const email = `operator_${TAG}@example.invalid`;
