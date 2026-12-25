@@ -3,7 +3,9 @@
  */
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const paid = vi.hoisted(() => ({ subscription: null as unknown }));
 
 vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock('@/lib/auth/AuthContext', () => ({
@@ -12,7 +14,10 @@ vi.mock('@/lib/auth/AuthContext', () => ({
 }));
 vi.mock('@/hooks/useEnabledModules', () => ({ useEnabledModules: () => ({ plan: 'STARTER' }) }));
 vi.mock('@/lib/trpc', () => ({
-  trpc: { moduleAccess: { getPlans: { useQuery: () => ({ data: undefined }) } } },
+  trpc: {
+    moduleAccess: { getPlans: { useQuery: () => ({ data: undefined }) } },
+    billing: { getSubscription: { useQuery: () => ({ data: paid.subscription }) } },
+  },
 }));
 vi.mock('@/components/public/PublicFooter', () => ({ PublicFooter: () => null }));
 
@@ -22,6 +27,7 @@ import UpgradePage from '../page';
 describe('choosing a plan on the Upgrade page', () => {
   const linkOf = (plan: string) =>
     screen.getByRole('link', { name: `Select ${plan}` }).getAttribute('href');
+  beforeEach(() => (paid.subscription = null));
 
   it('leads to that plan and the period that is shown, so nobody chooses twice', async () => {
     render(<UpgradePage />);
@@ -30,6 +36,33 @@ describe('choosing a plan on the Upgrade page', () => {
     expect(linkOf('Professional')).toBe('/billing/upgrade?plan=professional&cycle=monthly');
     expect(linkOf('Enterprise')).toBe('/billing/upgrade?plan=enterprise&cycle=monthly');
   });
+
+  it.each([
+    ['monthly', 'annual', 'Switch to yearly'],
+    ['annual', 'monthly', 'Switch to monthly'],
+  ])('offers the plan in use in the other period: paid %s', async (billingCycle, other, label) => {
+    paid.subscription = { status: 'active', planId: 'starter', billingCycle };
+    render(<UpgradePage />);
+    const show = (period: string) =>
+      userEvent.click(screen.getByRole('button', { name: new RegExp(period, 'i') }));
+    await show(billingCycle);
+    expect(screen.getByRole('button', { name: 'Current Plan' })).toBeDisabled();
+    await show(other);
+    expect(screen.queryByRole('button', { name: 'Current Plan' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: label })).toHaveAttribute(
+      'href',
+      `/billing/upgrade?plan=starter&cycle=${other}`
+    );
+  });
+
+  it.each([null, { status: 'canceled', billingCycle: 'monthly' }])(
+    'offers no other period of a plan that nobody pays for',
+    (subscription) => {
+      paid.subscription = subscription;
+      render(<UpgradePage />);
+      expect(screen.getByRole('button', { name: 'Current Plan' })).toBeDisabled();
+    }
+  );
 
   it('leads to us for a plan by arrangement', () => {
     render(<UpgradePage />);

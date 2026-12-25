@@ -11,7 +11,7 @@
  * - Module metadata from MODULE_METADATA
  * - Plan → module mapping from trpc.moduleAccess.getPlans
  * - Pricing tiers from pricing-data.json
- * - Current plan from useEnabledModules()
+ * - Current plan from useEnabledModules(), and the period it is paid for from trpc.billing.getSubscription
  * - User role from useIsPlanManager()
  */
 
@@ -27,8 +27,9 @@ import {
 } from '@intelliflow/domain';
 import { trpc } from '@/lib/trpc';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
-import { useIsPlanManager } from '@/components/billing/plan-managers';
+import { isPlanInUse, useIsPlanManager } from '@/components/billing/plan-managers';
 import { useEnabledModules } from '@/hooks/useEnabledModules';
+import { getPlanOption } from '@/lib/billing/plan-changes';
 import { PublicFooter } from '@/components/public/PublicFooter';
 import pricingData from '@/data/pricing-data.json';
 
@@ -48,7 +49,8 @@ interface TierCtaProps {
   isAdmin: boolean;
   isRequired: boolean;
   meetsRequirement: boolean | null | undefined;
-  tierName: string;
+  /** What choosing this plan is called. */
+  label: string;
   /** Where this very plan and period is confirmed, or bought. */
   href: string;
 }
@@ -59,7 +61,7 @@ function TierCta({
   isAdmin,
   isRequired,
   meetsRequirement,
-  tierName,
+  label,
   href,
 }: TierCtaProps) {
   if (isCurrentPlan) {
@@ -80,7 +82,7 @@ function TierCta({
         )}
         variant={isRequired || meetsRequirement ? 'default' : 'outline'}
       >
-        <Link href={href}>{isRequired ? 'Upgrade Now' : `Select ${tierName}`}</Link>
+        <Link href={href}>{isRequired ? 'Upgrade Now' : label}</Link>
       </Button>
     );
   }
@@ -130,6 +132,14 @@ function UpgradePageContent() {
     staleTime: 10 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
+
+  // The same plan can be paid by the month or by the year, so the period counts too.
+  const { data: subscription } = trpc.billing.getSubscription.useQuery(undefined, {
+    enabled: isAuthenticated && !authLoading,
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  });
+  const billingCycle = isPlanInUse(subscription) ? subscription?.billingCycle : undefined;
 
   const [billing, setBilling] = useState<'monthly' | 'annual'>('annual');
 
@@ -229,7 +239,9 @@ function UpgradePageContent() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           {pricingData.tiers.map((tier) => {
-            const isCurrentPlan = currentPlan?.toLowerCase() === tier.id.toLowerCase();
+            const planId = currentPlan?.toLowerCase() ?? null;
+            const option = getPlanOption(tier.id, billing, { planId, billingCycle });
+            const isCurrentPlan = option.isCurrent;
             const tierKey = tier.id.toUpperCase();
             const isRequired = requiredPlan === tierKey;
             const meetsRequirement = requiredPlan && planMeetsOrExceeds(tierKey, requiredPlan);
@@ -358,7 +370,7 @@ function UpgradePageContent() {
                   isAdmin={isAdmin}
                   isRequired={isRequired}
                   meetsRequirement={meetsRequirement}
-                  tierName={tier.name}
+                  label={option.isSwitch ? option.label : `Select ${tier.name}`}
                   href={
                     tier.price.custom
                       ? `/contact?plan=${tier.id}`

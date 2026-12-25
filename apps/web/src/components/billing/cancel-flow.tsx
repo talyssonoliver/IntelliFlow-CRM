@@ -82,7 +82,6 @@ const FEATURE_LOSS_DESCRIPTIONS: Record<string, string> = {
     'AI predictions for deal outcomes, lead conversion, and revenue forecasting will stop immediately.',
   'Unlimited AI predictions':
     'All AI predictions including deal outcomes, lead conversion, and revenue forecasting will stop immediately.',
-  'Email support': 'You will lose access to customer support channels.',
   'Custom integrations':
     'Custom API integrations and third-party connections will be disconnected.',
 };
@@ -171,6 +170,8 @@ interface PlanStepProps {
 }
 
 function PlanStep({ planName, periodEnd, includedFeatures }: Readonly<PlanStepProps>) {
+  // Everyone can write to us, with or without a plan.
+  const lost = includedFeatures.filter(({ name }) => name !== 'Email support');
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-4">
@@ -188,13 +189,13 @@ function PlanStep({ planName, periodEnd, includedFeatures }: Readonly<PlanStepPr
         </div>
       </div>
 
-      {includedFeatures.length > 0 && (
+      {lost.length > 0 && (
         <div className="flex flex-col gap-4">
           <h4 className="text-base font-semibold text-slate-800 dark:text-slate-200">
             What you&apos;ll lose access to:
           </h4>
           <div className="flex flex-col gap-3">
-            {includedFeatures.map((feature) => (
+            {lost.map((feature) => (
               <div
                 key={feature.name}
                 className="flex items-start gap-4 bg-white dark:bg-slate-900 p-4 rounded-xl border border-red-100 dark:border-red-900/30 shadow-sm"
@@ -221,6 +222,11 @@ function PlanStep({ planName, periodEnd, includedFeatures }: Readonly<PlanStepPr
             ))}
           </div>
         </div>
+      )}
+      {lost.length < includedFeatures.length && (
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          You can still write to us after that. We reply by email within one working day, UK time.
+        </p>
       )}
     </div>
   );

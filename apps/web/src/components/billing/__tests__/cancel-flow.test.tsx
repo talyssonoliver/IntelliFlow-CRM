@@ -217,7 +217,13 @@ describe('CancelFlow', () => {
     render(<CancelFlow />);
     expect(screen.getByText("What you'll lose access to:")).toBeInTheDocument();
     expect(screen.getByText('Up to 25 users')).toBeInTheDocument();
-    expect(screen.getByText('Email support')).toBeInTheDocument();
+    // Everyone can write to us, with or without a plan.
+    expect(screen.queryByText('Email support')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'You can still write to us after that. We reply by email within one working day, UK time.'
+      )
+    ).toBeInTheDocument();
     // Planned, so nobody can lose it.
     expect(screen.queryByText(/workflow automation/i)).not.toBeInTheDocument();
   });
