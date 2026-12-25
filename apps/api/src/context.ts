@@ -34,6 +34,7 @@ import {
   resolvedSessionTtlMs,
   resolvedSessionKey,
 } from './security/session-cache';
+import { logUnwrittenRecord, recordFirstRequestOfSession } from './security/sign-in-records';
 
 /**
  * User session interface (will be replaced with actual auth implementation)
@@ -684,6 +685,24 @@ function normalizeRequestedTenant(value: string | null | undefined): string | nu
   return raw && raw.length <= 64 ? raw : null;
 }
 
+function decodeCallNames(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * True for the call that opens a sign-in link. It names no workspace yet: the link does, and the
+ * answer tells the browser which. The next request carries it, so the sign-in is recorded there.
+ * One request can hold several calls, with their names separated by commas.
+ */
+function isLoginGrantClaim(req?: Request): boolean {
+  const calls = req?.url?.split('?', 1)[0].split('/').pop() ?? '';
+  return decodeCallNames(calls).split(',').includes('user.claimLoginGrant');
+}
+
 let warnedMissingAuthSessions = false;
 
 /** True for the error Postgres gives when `auth.sessions` (or the `auth` schema) does not exist. */
@@ -725,10 +744,15 @@ async function isSessionStillAlive(userId: string, sessionId: string | null): Pr
  * Uses local JWT verification + in-process session caches to minimize latency, then decides the
  * ACTIVE tenant (home, a membership via `x-active-tenant`, or a pinned staff grant).
  * Returns `none` when the token is invalid or the Supabase user cannot be verified.
+ *
+ * `recordsSignIn`: a session seen for the first time gets its sign-in record. Live connections
+ * leave that to the API: their service is a second process, which a new session reaches at the
+ * same moment, and it does not know what the auth router knows about the sign-in.
  */
 async function resolveUserFromToken(
   token: string,
-  requestedTenantId: string | null
+  requestedTenantId: string | null,
+  recordsSignIn: boolean
 ): Promise<TokenResolution> {
   const { user: supabaseUser, error } = await verifyToken(token);
 
@@ -779,6 +803,13 @@ async function resolveUserFromToken(
   // claimed, including on instances that did not handle the claim.
   if (resolution.pinPending) return { kind: 'pending', user: session };
 
+  if (recordsSignIn) {
+    // Not awaited: the record never delays or refuses the request.
+    recordFirstRequestOfSession(apiPrisma, home, claims, {
+      resolution,
+      requestedTenantId,
+    }).catch(logUnwrittenRecord);
+  }
   resolvedSessionCache.set(home.userId, key, session, resolvedSessionTtlMs(!!session.pinned));
   return { kind: 'ok', user: session };
 }
@@ -807,7 +838,7 @@ async function resolveWsUser(
   // The browser cannot set headers on a WebSocket upgrade, so the active tenant arrives in the
   // connection params. A denied (bad tenant, ended pinned session) or pending session gets no
   // WebSocket user, exactly like the HTTP path refuses it.
-  const resolved = await resolveUserFromToken(token, requestedTenantId);
+  const resolved = await resolveUserFromToken(token, requestedTenantId, false);
   return resolved.kind === 'ok' ? resolved.user : null;
 }
 
@@ -879,7 +910,11 @@ export const createContext = async (opts?: {
   // shared internal secret by the inbound routes, so neither is a session to resolve.
   if (token && !token.startsWith('pk_') && isJwtShaped(token)) {
     try {
-      const resolved = await resolveUserFromToken(token, readRequestedTenant(opts?.req));
+      const resolved = await resolveUserFromToken(
+        token,
+        readRequestedTenant(opts?.req),
+        !isLoginGrantClaim(opts?.req)
+      );
       if (resolved.kind === 'ok') user = resolved.user;
       else if (resolved.kind === 'pending') pendingUser = resolved.user;
       else if (resolved.kind === 'denied') authError = resolved.error;

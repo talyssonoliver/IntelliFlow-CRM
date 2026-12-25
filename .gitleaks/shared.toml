@@ -143,6 +143,10 @@ entropy = 3.0
 keywords = ["secret", "token", "key", "credential", "auth", "passw"]
 
 [[rules.allowlists]]
+description = "Checksum lists: entropy guess only"
+paths = ['''(^|/)f~([^/]*~)?(go_sum|go_work_sum|deno_lock)~[0-9a-f]{8}~scanned-as-text''']
+
+[[rules.allowlists]]
 description = "Mirrors GitGuardian's own exclusions: fewer than two digits, and its value banlist (ids, hashes of tests, examples, versions, bcrypt, hex literals, paths)"
 regexTarget = "secret"
 regexes = [
@@ -207,3 +211,14 @@ regexes = [
   '''^(?i)ep-x+\.[a-z0-9.-]*neon\.tech$''',
   '''^(?i)(redacted|\[redacted\])$''',
 ]
+
+# go.sum and deno.lock are lists of package names and checksums. The two
+# entropy-based rules read a name such as golang.org/x/oauth2 plus its checksum
+# as a key; every shaped rule (tokens, URIs, passwords) still applies to them.
+# The path is the flat copy the scanner makes of a file gitleaks would skip.
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Checksum lists: entropy guess only"
+paths = ['''(^|/)f~([^/]*~)?(go_sum|go_work_sum|deno_lock)~[0-9a-f]{8}~scanned-as-text''']

@@ -20,6 +20,8 @@ const wiring = vi.hoisted(() => ({
   contactServiceArgs: [] as unknown[],
   dsarServiceDeps: null as Record<string, unknown> | null,
   dsarTransferDeps: null as Record<string, unknown> | null,
+  auditAdapterClient: null as unknown,
+  scopedClient: null as unknown,
 }));
 
 // Mock PrismaClient as a class constructor
@@ -38,7 +40,11 @@ const mockPrismaInstance = {
 
 // These tests check the wiring; the scope itself has its own tests.
 vi.mock('../security/request-scope', () => ({
-  createRequestScopedPrisma: (client: unknown) => client,
+  // A separate object, so a test can tell the scoped client from the base one.
+  createRequestScopedPrisma: (client: object) => {
+    wiring.scopedClient = Object.create(client);
+    return wiring.scopedClient;
+  },
 }));
 
 vi.mock('@intelliflow/db', () => {
@@ -166,7 +172,8 @@ vi.mock('@intelliflow/adapters', () => ({
     }
   },
   DurableAuditLogAdapter: class {
-    constructor() {
+    constructor(client: unknown) {
+      wiring.auditAdapterClient = client;
       return { name: 'durableAuditLogAdapter' };
     }
   },
@@ -854,6 +861,13 @@ describe('Container', () => {
       expect(wiring.leadServiceArgs[6]).toEqual({ name: 'processingRestrictionRepo' });
       // ...and into ContactService, so a restriction follows an email change.
       expect(wiring.contactServiceArgs[4]).toEqual({ name: 'processingRestrictionRepo' });
+    });
+
+    it('gives the AI audit adapter the base client, like the other audit writers', () => {
+      // Its entries name their own workspace, and it looks the actor up by id alone.
+      expect(wiring.scopedClient).not.toBeNull();
+      expect(wiring.auditAdapterClient).toBe(mockPrismaInstance);
+      expect(wiring.auditAdapterClient).not.toBe(wiring.scopedClient);
     });
 
     it('wires the DSAR service to its adapters, token port and email notifier (PG-203)', () => {

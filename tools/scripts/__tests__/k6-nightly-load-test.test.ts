@@ -150,5 +150,9 @@ describe('#318 — nightly k6 1,000-VU load test (performance-gate.yml)', () => 
     const [, job] = findNightlyJob(workflow);
     expect(job.if).toBeDefined();
     expect(job.if).toMatch(/schedule/);
+    // The schedule needs a registered runner, announced by this repository variable.
+    expect(job.if).toMatch(/'schedule'\s*&&\s*vars\.K6_NIGHTLY_RUNNER == 'true'/);
+    // The input is a boolean: comparing it with the string 'true' is always false.
+    expect(job.if).toMatch(/inputs\.run_nightly_now == true\b/);
   });
 });

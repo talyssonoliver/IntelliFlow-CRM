@@ -1,7 +1,7 @@
 import { PrismaClient } from '@intelliflow/db';
 import { randomUUID } from 'node:crypto';
 import type { SecurityEventInput } from '../types';
-import { getSeverityMarker } from '../utils';
+import { getSeverityMarker, isDuplicateKeyError } from '../utils';
 import { getAIEventSeverity, isAISecurityEventType } from '@intelliflow/domain';
 
 /**
@@ -30,6 +30,8 @@ async function validateTenant(prisma: PrismaClient, tenantId: string): Promise<b
  *
  * If the tenantId is invalid (empty or doesn't exist), logs to console only
  * to avoid foreign key constraint violations.
+ *
+ * An event that brings its own id and is already stored counts as written.
  */
 export async function logSecurityEventToDb(
   prisma: PrismaClient,
@@ -61,22 +63,29 @@ export async function logSecurityEventToDb(
     return eventId;
   }
 
-  const event = await prisma.securityEvent?.create({
-    data: {
-      eventType: input.eventType,
-      severity,
-      tenantId: input.tenantId,
-      actorId: input.actorId,
-      actorEmail: input.actorEmail,
-      actorIp: input.actorIp,
-      description: input.description,
-      details: input.details as object | undefined,
-      detected: input.detected ?? false,
-      detectedBy: input.detectedBy,
-      blocked: input.blocked ?? false,
-      alertSent: input.alertSent ?? false,
-    },
-  });
+  try {
+    const event = await prisma.securityEvent?.create({
+      data: {
+        id: input.id,
+        createdAt: input.occurredAt,
+        eventType: input.eventType,
+        severity,
+        tenantId: input.tenantId,
+        actorId: input.actorId,
+        actorEmail: input.actorEmail,
+        actorIp: input.actorIp,
+        description: input.description,
+        details: input.details as object | undefined,
+        detected: input.detected ?? false,
+        detectedBy: input.detectedBy,
+        blocked: input.blocked ?? false,
+        alertSent: input.alertSent ?? false,
+      },
+    });
 
-  return event?.id ?? randomUUID();
+    return event?.id ?? randomUUID();
+  } catch (error) {
+    if (input.id && isDuplicateKeyError(error)) return input.id;
+    throw error;
+  }
 }
