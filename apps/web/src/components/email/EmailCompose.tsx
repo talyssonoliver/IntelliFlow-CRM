@@ -13,12 +13,15 @@ import { FormatToolbar } from './FormatToolbar';
 import { AttachmentManager } from './AttachmentManager';
 import { TemplateSelector } from './TemplateSelector';
 import {
+  gapsError,
   getEmailSendError,
   partialSendNotice,
   purposeField,
   type EmailSendErrorView,
 } from './send-errors';
 import { SendErrorAlert } from './SendErrorAlert';
+import { GapsDialog } from './GapsDialog';
+import { openGaps, type GapRule } from './gap-rule';
 import { ComposeFrom } from './ComposeFrom';
 
 type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
@@ -56,6 +59,8 @@ interface EmailComposeProps {
   initialSignatureHtml?: string;
   /** Opens a saved draft instead of starting a new message. */
   initialDraft?: ComposeDraft;
+  /** Owner 25/12: a gap such as "[COMPANY NUMBER]" still in the text stops the send, or asks first. */
+  gapRule?: GapRule;
   /** Told when the draft first gets an id, so the page can come back to it. */
   onDraftSaved?: (draftId: string) => void;
   /** Told after every save, even once the page has gone, so lists can catch up. */
@@ -151,6 +156,7 @@ export function EmailCompose({
   initialTo,
   initialSignatureHtml,
   initialDraft,
+  gapRule: openedWithGapRule,
   onDraftSaved,
   onDraftChanged,
   onLeave,
@@ -202,6 +208,14 @@ export function EmailCompose({
   const [initialBodyProp] = useState(() => (initialBody ? { __html: initialBody } : undefined));
   const [sendError, setSendError] = useState<EmailSendErrorView | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  // As it was when this message opened: a draft removed in another tab is still Aurora's.
+  const [gapRule] = useState(openedWithGapRule);
+  /** Text in brackets the person is asked about, with the purpose the send was for. */
+  const [askGaps, setAskGaps] = useState<{ gaps: string[]; purpose?: EmailSendPurpose } | null>(
+    null
+  );
+  /** The gaps they chose to send with; any other gap asks again. */
+  const acceptedGapsRef = useRef('');
   const [skippedNotice, setSkippedNotice] = useState<string | null>(null);
   // IFC-315: a marketing email is not sent to people who objected to direct marketing.
   const [isMarketing, setIsMarketing] = useState(false);
@@ -403,6 +417,22 @@ export function EmailCompose({
     return refs;
   }, [attachments, uploadMutation]);
 
+  /** Text in brackets still to fill (owner 25/12): says so, or asks, and holds the send. */
+  const stoppedByGaps = useCallback(
+    (purpose?: EmailSendPurpose): boolean => {
+      const gaps = openGaps(gapRule, subject, getBodyHtml(), originalEmail);
+      if (gaps.length === 0) return false;
+      if (gapRule === 'block') {
+        setSendError(gapsError(gaps));
+        return true;
+      }
+      if (acceptedGapsRef.current === gaps.join('\n')) return false;
+      setAskGaps({ gaps, purpose });
+      return true;
+    },
+    [gapRule, subject, getBodyHtml, originalEmail]
+  );
+
   /** `chosen`: the purpose picked after a PURPOSE_REQUIRED refusal (IFC-315). */
   const sendNow = useCallback(
     async (chosen?: EmailSendPurpose) => {
@@ -410,6 +440,7 @@ export function EmailCompose({
       setSendError(null);
       setAttachmentError(null);
       setSkippedNotice(null);
+      if (stoppedByGaps(chosen)) return;
 
       const uploaded = await uploadAttachments();
       if (!uploaded) return;
@@ -425,6 +456,7 @@ export function EmailCompose({
           attachments: uploaded.length > 0 ? uploaded : undefined,
           ...purposeField(isMarketing ? 'MARKETING' : chosen),
           ...(draftIdRef.current ? { draftId: draftIdRef.current } : {}), // MVP-012
+          ...(mode === 'forward' && originalEmail ? { forwardOfId: originalEmail.id } : {}),
           ...(link?.leadId ? { leadId: link.leadId } : {}), // PG-084
           ...(link?.contactId && !link.leadId ? { contactId: link.contactId } : {}),
         });
@@ -441,6 +473,9 @@ export function EmailCompose({
     },
     [
       validate,
+      stoppedByGaps,
+      mode,
+      originalEmail,
       uploadAttachments,
       sendMutation,
       toRecipients,
@@ -484,6 +519,13 @@ export function EmailCompose({
     },
     [handleSend, reportSendError]
   );
+
+  const sendWithGaps = () => {
+    if (!askGaps) return;
+    acceptedGapsRef.current = askGaps.gaps.join('\n');
+    setAskGaps(null);
+    handleSend(askGaps.purpose).catch(reportSendError);
+  };
 
   const handleSaveDraft = useCallback(async () => {
     try {
@@ -856,6 +898,12 @@ export function EmailCompose({
       </div>
 
       {/* Coded send refusal (PG-207, AC-EM-018) */}
+      <GapsDialog
+        gaps={askGaps?.gaps ?? null}
+        onGoBack={() => setAskGaps(null)}
+        onSendAnyway={sendWithGaps}
+      />
+
       {sendError ? (
         <SendErrorAlert
           error={sendError}

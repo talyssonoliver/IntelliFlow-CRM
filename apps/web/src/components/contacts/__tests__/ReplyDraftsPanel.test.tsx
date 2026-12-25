@@ -80,6 +80,30 @@ beforeEach(() => {
 const renderPanel = () => render(<ReplyDraftsPanel contactId="c-1" enabled />);
 
 describe('ReplyDraftsPanel (MVP-012)', () => {
+  it('blocks Send and lists the gaps while the draft has any (owner 25/12)', () => {
+    api.drafts = [
+      { ...waiting, draftBody: 'Our number is [COMPANY NUMBER].\n\nThanks,\n[Your name]' },
+    ];
+    renderPanel();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    const gaps = within(screen.getByTestId('reply-draft-gaps')).getAllByRole('listitem');
+    expect(gaps.map((g) => g.textContent)).toEqual(['COMPANY NUMBER', 'Your name']);
+    expect(screen.getByText('[COMPANY NUMBER]').tagName).toBe('MARK');
+    expect(screen.getByTestId('reply-draft-item')).toHaveTextContent(
+      'Our number is [COMPANY NUMBER]. Thanks, [Your name]'
+    );
+    const fill = screen.getByRole('button', { name: 'Fill in and edit' });
+    expect(fill).toBeEnabled();
+    // A disabled Send cannot be reached by keyboard: the button that can says what is missing.
+    expect(fill).toHaveAccessibleDescription(/Fill these in before sending.*COMPANY NUMBER/);
+  });
+
+  it('blocks Send for a gap between angle brackets too', () => {
+    api.drafts = [{ ...waiting, draftBody: 'Write to <info@[YOUR DOMAIN]>.' }];
+    renderPanel();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  });
+
   it('shows a waiting draft in full, with Send, Edit and Dismiss', () => {
     renderPanel();
     const item = screen.getByTestId('reply-draft-item');
@@ -123,7 +147,9 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
   it('Edit opens the draft in Compose and sends nothing', async () => {
     renderPanel();
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-    await waitFor(() => expect(api.push).toHaveBeenCalledWith('/email/compose?draftId=em%2F9'));
+    await waitFor(() =>
+      expect(api.push).toHaveBeenCalledWith('/email/compose?draftId=em%2F9&aurora=1')
+    );
     expect(api.openInCompose.mutateAsync).toHaveBeenCalledWith({ draftId: 'd1' });
     expect(api.send.mutateAsync).not.toHaveBeenCalled();
   });

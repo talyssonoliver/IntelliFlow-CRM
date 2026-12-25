@@ -57,6 +57,23 @@ beforeEach(() => {
 });
 
 describe('replyDraft.send (MVP-012)', () => {
+  it('never sends a draft with a gap to fill, and leaves it waiting (owner 25/12)', async () => {
+    (prismaMock.contactReplyDraft.findFirst as any).mockResolvedValue(
+      draftRow({ draftBody: 'Our Companies House number is [COMPANY NUMBER].' })
+    );
+    await expect(caller().send({ draftId: 'draft-1' })).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(moves()).toEqual([]);
+  });
+
+  it('reads the draft as plain text: a gap between angle brackets stops it too', async () => {
+    (prismaMock.contactReplyDraft.findFirst as any).mockResolvedValue(
+      draftRow({ draftBody: 'Write to <info@[YOUR DOMAIN]>.' })
+    );
+    await expect(caller().send({ draftId: 'draft-1' })).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('sends the draft to the contact through the mailbox path and records it as sent', async () => {
     const result = await caller().send({ draftId: 'draft-1' });
 

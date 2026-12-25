@@ -8,20 +8,54 @@
  * went out, the AI draft it came from is found and the sent email is linked by the same path as
  * Send (linkSentReply: the restriction check, then "Log to contact"). Linking never fails the send.
  */
+import {
+  findUnfilledInPlainText,
+  findUnfilledPlaceholders,
+  type EmailSendErrorCode,
+} from '@intelliflow/domain';
 import type { SendUserEmailInput, SendUserEmailResultDto } from '@intelliflow/validators';
-import type { EmailRouterCtx, EmailRuntimeDeps } from '../email/email-access';
+import { visibleMail, type EmailRouterCtx, type EmailRuntimeDeps } from '../email/email-access';
+import { emailSendError } from '../email/email-send-error';
 import { dispatchUserMail } from '../email/mailbox-sender';
 import { linkSentToEntity } from '../email/entity-email-link';
+import { isUnsentAuroraDraft, namesAurora } from '../email/aurora-draft';
 import { linkSentReply, loadDraft, type DraftRow } from './reply-draft.router';
 
-/** The AI draft a Compose draft of this user came from, if it came from one. */
-async function replyDraftIdOf(c: EmailRouterCtx, composeDraftId: string): Promise<string | null> {
+/**
+ * How a send with a gap still in its text is refused; null lets it go. When the draft or email it
+ * came from is gone, nobody can say who wrote it: refused too, but in its own words, because the
+ * person may have meant the brackets and can still send the text as a new email.
+ */
+type GapRefusal = Extract<EmailSendErrorCode, 'UNFILLED_PLACEHOLDERS' | 'SOURCE_NOT_FOUND'> | null;
+
+/** The Compose draft being sent: the AI reply it came from, if any, and what a gap in it means. */
+async function composeDraftSource(
+  c: EmailRouterCtx,
+  composeDraftId: string
+): Promise<{ replyDraftId: string | null; gapRefusal: GapRefusal }> {
   const draft: { metadata: unknown } | null = await c.prismaWithTenant.emailRecord.findFirst({
     where: { id: composeDraftId, tenantId: c.tenant.tenantId, userId: c.tenant.userId },
     select: { metadata: true },
   });
   const id = (draft?.metadata as { replyDraftId?: unknown } | null)?.replyDraftId;
-  return typeof id === 'string' && id ? id : null;
+  return {
+    replyDraftId: typeof id === 'string' && id ? id : null,
+    gapRefusal: gapRefusalFor(draft, (d) => namesAurora(d.metadata)),
+  };
+}
+
+/** Forwarding an unsent reply Aurora drafted is one more way to send it, also from the bin. */
+async function forwardGapRefusal(c: EmailRouterCtx, emailId: string): Promise<GapRefusal> {
+  const original = await c.prismaWithTenant.emailRecord.findFirst({
+    where: { id: emailId, tenantId: c.tenant.tenantId, AND: [await visibleMail(c, [emailId])] },
+    select: { status: true, userId: true, metadata: true },
+  });
+  return gapRefusalFor(original, isUnsentAuroraDraft);
+}
+
+function gapRefusalFor<T>(source: T | null, wroteIt: (source: T) => boolean): GapRefusal {
+  if (!source) return 'SOURCE_NOT_FOUND';
+  return wroteIt(source) ? 'UNFILLED_PLACEHOLDERS' : null;
 }
 
 /** True when the AI draft's person was among the recipients sent to (not skipped, refused or dropped for an objection). */
@@ -43,6 +77,13 @@ function sentTo(
   return recipients.includes(address) && !notReached.includes(address);
 }
 
+/** A gap in the subject or in either form of the body; a mail sent as text alone is read as text. */
+function hasGap(message: Pick<SendUserEmailInput, 'subject' | 'htmlBody' | 'textBody'>): boolean {
+  const { subject, htmlBody, textBody } = message;
+  if (!htmlBody) return findUnfilledInPlainText(subject, textBody).length > 0;
+  return findUnfilledPlaceholders(subject, htmlBody, textBody).length > 0;
+}
+
 /** email.sendEmail: the send itself is unchanged; a sent reply drafted by Aurora is then linked. */
 export async function sendComposedEmail(
   c: EmailRouterCtx,
@@ -50,9 +91,17 @@ export async function sendComposedEmail(
   deps: EmailRuntimeDeps
 ): Promise<SendUserEmailResultDto> {
   // PG-084: leadId/contactId say whose page Compose was opened from; they are not part of the mail.
-  const { draftId, leadId, contactId, ...message } = input;
-  // Read before the send: Compose removes its draft once the send went out.
-  const replyDraftId = draftId ? await replyDraftIdOf(c, draftId).catch(() => null) : null;
+  const { draftId, forwardOfId, leadId, contactId, ...message } = input;
+  // Read before the send: Compose removes its draft once the send went out. A failed read stops the
+  // send: without it, nobody knows whether this is an Aurora draft that must be checked for gaps.
+  const source = draftId ? await composeDraftSource(c, draftId) : null;
+  const replyDraftId = source?.replyDraftId ?? null;
+  // Judged on the text being sent, never on the stored draft: a gap that was filled in is gone.
+  if (hasGap(message)) {
+    const gapRefusal =
+      source?.gapRefusal ?? (forwardOfId ? await forwardGapRefusal(c, forwardOfId) : null);
+    if (gapRefusal) throw emailSendError(gapRefusal);
+  }
   const result = await dispatchUserMail(c as never, message, deps);
   await linkSentToEntity(c, { leadId, contactId }, message, result);
   if (result.status !== 'SENT' || !replyDraftId) return result;

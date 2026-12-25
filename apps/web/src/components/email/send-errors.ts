@@ -69,6 +69,16 @@ function readSendError(error: unknown): SendErrorData | null {
   };
 }
 
+/** Not sent: the reply still has these gaps to fill (owner 25/12). */
+export function gapsError(gaps: readonly string[] = []): EmailSendErrorView {
+  return {
+    code: 'UNFILLED_PLACEHOLDERS',
+    title: 'Not sent: the reply has gaps to fill',
+    message: `Replace ${gaps.length > 0 ? gaps.join(', ') : 'each text in [square brackets]'} with the real detail, then send again. If the brackets are meant to stay, copy your text into a new email and send it from there.`,
+    action: null,
+  };
+}
+
 /** The message, title and follow-up link for a failed send. */
 export function getEmailSendError(error: unknown): EmailSendErrorView {
   const data = readSendError(error);
@@ -109,6 +119,16 @@ export function getEmailSendError(error: unknown): EmailSendErrorView {
         code: data.code,
         title: 'Is this email about their matter?',
         message: `Not sent. These recipients objected to marketing email: ${data.skipped.join(', ')}. Send it to them only if it is about their matter, such as a reply or a notice. If it is marketing, send it as marketing and they are left out.`,
+        action: null,
+      };
+    case 'UNFILLED_PLACEHOLDERS':
+      return gapsError();
+    case 'SOURCE_NOT_FOUND':
+      return {
+        code: data.code,
+        title: 'Not sent: the original draft or email is gone',
+        message:
+          'Your text is still here. Because the original is gone, we can’t tell whether Aurora wrote it, and it has text in [square brackets]. Replace that text and send again. If you meant the brackets, copy your text into a new email and send it from there.',
         action: null,
       };
     case 'SEND_FAILED': {

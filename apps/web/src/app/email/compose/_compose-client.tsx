@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 
+import { gapRuleFor } from '@/components/email/gap-rule';
 import { trpc } from '@/lib/trpc';
 import { EmailCompose, type ComposeDraft } from '@/components/email/EmailCompose';
 
@@ -164,6 +165,10 @@ export function ComposeClient() {
             prefillSignature ? (signatureQuery.data?.html ?? undefined) : undefined
           }
           initialDraft={initialDraft}
+          gapRule={
+            gapRuleFor(draftQuery.data, searchParams.get('aurora') === '1') ??
+            gapRuleFor(emailQuery.data)
+          }
           onDraftSaved={handleDraftSaved}
           onDraftChanged={refreshLists}
           onLeave={handleLeave}

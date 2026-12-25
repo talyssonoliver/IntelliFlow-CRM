@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createTestContext, prismaMock, TEST_UUIDS } from '../../../test/setup';
-import { inboundEmailRouter } from '../inbound.router';
+import { inboundEmailRouter, mapEmailRecord } from '../inbound.router';
 
 const ME = TEST_UUIDS.user1;
 const OTHER = TEST_UUIDS.user2;
@@ -113,6 +113,46 @@ describe('reopening a draft', () => {
 
     expect(email).not.toBeNull();
     expect(email).not.toHaveProperty('bcc');
+  });
+});
+
+describe('an email an agent drafted (owner 25/12)', () => {
+  it('is marked when it is saved; one a person writes is not', async () => {
+    (prismaMock.emailRecord.create as any).mockResolvedValue({ id: 'draft-9' });
+    await caller().saveDraft({ subject: 'x', aiDrafted: true });
+    await caller().saveDraft({ subject: 'x' });
+
+    const [agent, person] = (prismaMock.emailRecord.create as any).mock.calls.map(
+      (call: any) => call[0].data.metadata
+    );
+    expect(agent).toMatchObject({ isDraft: true, aiDrafted: true });
+    expect(person).not.toHaveProperty('aiDrafted');
+  });
+
+  it.each([{ aiDrafted: true }, { replyDraftId: 'reply-1' }])(
+    'keeps the mark %j when the person saves over it',
+    async (mark) => {
+      (prismaMock.emailRecord.findFirst as any).mockResolvedValue(
+        draftRow({ metadata: { isDraft: true, ...mark } })
+      );
+      await caller().saveDraft({ id: 'draft-1', subject: 'mine now', htmlBody: '<p>Edited</p>' });
+      const { data } = (prismaMock.emailRecord.update as any).mock.calls[0][0];
+      expect(data.metadata).toMatchObject(mark);
+    }
+  );
+
+  it.each([
+    ['an unsent reply Aurora drafted', { metadata: { isDraft: true, replyDraftId: 'r' } }, true],
+    ['an unsent email an agent drafted', { metadata: { isDraft: true, aiDrafted: true } }, true],
+    ['the same reply once it is sent', { status: 'SENT', metadata: { replyDraftId: 'r' } }, false],
+    [
+      'the enquiry it answers, stamped with the same id',
+      { status: 'DELIVERED', userId: null, metadata: { replyDraftId: 'r' } },
+      false,
+    ],
+    ['a draft of the person', {}, false],
+  ])('tells the page whose words they are: %s', (_case, over, isAuroraReply) => {
+    expect(mapEmailRecord(draftRow(over)).isAuroraReply).toBe(isAuroraReply);
   });
 });
 

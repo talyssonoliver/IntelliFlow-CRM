@@ -17,6 +17,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
+import { findUnfilledInPlainText } from '@intelliflow/domain';
 import type { SendUserEmailResultDto } from '@intelliflow/validators';
 import { createTRPCRouter, tenantProcedure, verifiedTenantProcedure } from '../../trpc';
 import { escapeHtml } from '../../security/html-escape';
@@ -24,7 +25,7 @@ import { createTenantWhereClause, getTenantContext } from '../../security/tenant
 import { emailRuntimeDeps, type EmailRouterCtx } from '../email/email-access';
 import { linkParty } from '../email/email-log.router';
 import { restrictionReader } from '../privacy/restriction-reader';
-import { emailSendErrorFromCause } from '../email/email-send-error';
+import { emailSendError, emailSendErrorFromCause } from '../email/email-send-error';
 import { dispatchUserMail } from '../email/mailbox-sender';
 
 const draftInput = z.object({ draftId: z.string().min(1).max(64) });
@@ -194,6 +195,11 @@ export async function linkSentReply(
   }
 }
 
+/** A reply Aurora drafted is never sent while it still holds a gap like "[COMPANY NUMBER]" (owner 25/12). */
+export function assertNoGaps(gaps: readonly string[]): void {
+  if (gaps.length > 0) throw emailSendError('UNFILLED_PLACEHOLDERS');
+}
+
 function recipientOf(draft: DraftRow): string {
   const email = (draft.contact?.email ?? draft.lead?.email)?.trim();
   if (!email) {
@@ -272,6 +278,9 @@ export const replyDraftRouter = createTRPCRouter({
       const deps = emailRuntimeDeps(c);
       const draft = await loadDraft(c, input.draftId);
       const to = recipientOf(draft);
+      if (draft.status === 'DRAFT') {
+        assertNoGaps(findUnfilledInPlainText(draft.draftSubject, draft.draftBody));
+      }
       await claim(c, draft, 'SENDING');
       const attempt = randomUUID();
       let result: SendUserEmailResultDto;

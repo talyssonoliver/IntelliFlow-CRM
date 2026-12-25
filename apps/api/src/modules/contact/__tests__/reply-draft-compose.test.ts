@@ -54,6 +54,128 @@ beforeEach(() => {
 });
 
 describe('sendComposedEmail (MVP-012)', () => {
+  it('refuses an edited Aurora reply that still has a gap, never an ordinary email (owner 25/12)', async () => {
+    const gap = { ...message, htmlBody: '<p>Our number is [COMPANY NUMBER].</p>' };
+    await expect(sendComposedEmail(ctx(), { ...gap, draftId: 'compose-1' }, deps)).rejects.toThrow(
+      'UNFILLED_PLACEHOLDERS'
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    await sendComposedEmail(ctx(), gap, deps);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('finds a gap between angle brackets in a mail sent as text alone', async () => {
+    const text = { to: message.to, subject: 'Hi', textBody: 'Write to <info@[YOUR DOMAIN]>.' };
+    await expect(
+      sendComposedEmail(ctx(), { ...text, draftId: 'compose-1' } as never, deps)
+    ).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('looks a forwarded email up only among the mail its sender may read', async () => {
+    (prismaMock.emailRecord.findFirst as any).mockResolvedValue(null);
+    const gap = { ...message, htmlBody: '<p>[COMPANY NUMBER]</p>' };
+    await expect(sendComposedEmail(ctx(), { ...gap, forwardOfId: 'e-1' }, deps)).rejects.toThrow(
+      'SOURCE_NOT_FOUND'
+    );
+    const { where } = (prismaMock.emailRecord.findFirst as any).mock.calls[0][0];
+    expect(where).toMatchObject({ id: 'e-1', tenantId: TEST_UUIDS.tenant });
+    expect(JSON.stringify(where.AND)).toContain(TEST_UUIDS.user1);
+  });
+
+  it.each([
+    ['a draft that is gone', { draftId: 'removed-1' }, null, 'SOURCE_NOT_FOUND'],
+    [
+      'an email an agent drafted',
+      { draftId: 'd-1' },
+      { metadata: { aiDrafted: true } },
+      'UNFILLED_PLACEHOLDERS',
+    ],
+    ['the user\u2019s own draft', { draftId: 'd-1' }, { metadata: { isDraft: true } }, null],
+    [
+      'a forward of an Aurora reply in the bin',
+      { forwardOfId: 'e-1' },
+      { status: 'PENDING', userId: 'u', metadata: { isTrashed: true, replyDraftId: 'draft-l1' } },
+      'UNFILLED_PLACEHOLDERS',
+    ],
+    [
+      'a forward of an email that cannot be found',
+      { forwardOfId: 'e-1' },
+      null,
+      'SOURCE_NOT_FOUND',
+    ],
+    [
+      'a forward of the enquiry itself, stamped with the reply drafted to it',
+      { forwardOfId: 'e-1' },
+      { status: 'DELIVERED', userId: null, metadata: { replyDraftId: 'draft-l1' } },
+      null,
+    ],
+    [
+      'a forward of a reply already sent',
+      { forwardOfId: 'e-1' },
+      { status: 'SENT', userId: 'u', metadata: { replyDraftId: 'draft-l1' } },
+      null,
+    ],
+  ])('with a gap still in the text: %s', async (_case, ref, record, refusal) => {
+    (prismaMock.emailRecord.findFirst as any).mockImplementation(async ({ where }: any) => {
+      expect(where.tenantId).toBe(TEST_UUIDS.tenant);
+      return record;
+    });
+    const gap = { ...message, htmlBody: '<p>Our number is [COMPANY NUMBER].</p>' };
+    const sending = sendComposedEmail(ctx(), { ...gap, ...ref }, deps);
+    if (refusal) {
+      await expect(sending).rejects.toThrow(refusal);
+      expect(dispatch).not.toHaveBeenCalled();
+      return;
+    }
+    await sending;
+    // The reference is ours: it is not part of the mail.
+    expect(dispatch.mock.calls[0]![1]).toEqual(gap);
+  });
+
+  it('judges the text being sent, not the stored draft: a filled gap goes out, a new one does not (owner 25/12)', async () => {
+    const stored = (body: string) =>
+      (prismaMock.emailRecord.findFirst as any).mockResolvedValue({
+        body,
+        contactId: null,
+        metadata: { isDraft: true, replyDraftId: 'draft-l1', textBody: body },
+      });
+    stored('Our number is [COMPANY NUMBER].');
+    const filled = { ...message, htmlBody: '<p>Our number is 020 7946 0000.</p>' };
+    await sendComposedEmail(ctx(), { ...filled, draftId: 'compose-1' }, deps);
+    expect(dispatch.mock.calls[0]![1]).toEqual(filled);
+
+    dispatch.mockClear();
+    stored('Our number is 020 7946 0000.');
+    const gap = { ...message, htmlBody: '<p>Our number is [COMPANY NUMBER].</p>' };
+    await expect(sendComposedEmail(ctx(), { ...gap, draftId: 'compose-1' }, deps)).rejects.toThrow(
+      'UNFILLED_PLACEHOLDERS'
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['draft', { draftId: 'removed-1' }],
+    ['forwarded email', { forwardOfId: 'removed-1' }],
+  ])(
+    'a %s that is gone traps nobody: filled in, or as a new email, it goes out',
+    async (_w, ref) => {
+      (prismaMock.emailRecord.findFirst as any).mockResolvedValue(null);
+      await sendComposedEmail(ctx(), { ...message, ...ref }, deps);
+      const brackets = { ...message, htmlBody: '<p>Bring the [blue] folder.</p>' };
+      await sendComposedEmail(ctx(), brackets, deps);
+      expect(dispatch.mock.calls.map((call) => call[1])).toEqual([message, brackets]);
+    }
+  );
+
+  it('sends nothing when it cannot tell whether the draft is Aurora’s', async () => {
+    (prismaMock.emailRecord.findFirst as any).mockRejectedValue(new Error('database unavailable'));
+    await expect(
+      sendComposedEmail(ctx(), { ...message, draftId: 'compose-1' }, deps)
+    ).rejects.toThrow('database unavailable');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('sends the message as before, without the draft id', async () => {
     await sendComposedEmail(ctx(), { ...message, draftId: 'compose-1' }, deps);
     expect(dispatch.mock.calls[0]![1]).toEqual(message);

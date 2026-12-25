@@ -15,6 +15,7 @@
  */
 
 import { Prisma, emailDraftRuleWhere } from '@intelliflow/db';
+import { findUnfilledPlaceholders } from '@intelliflow/domain';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { timingSafeEqual } from 'node:crypto';
@@ -47,6 +48,8 @@ import { sanitizeEmailHtml } from './email-html-sanitizer';
 import { dispatchUserMail } from './mailbox-sender';
 import { directionOf } from './email-direction';
 import { sendComposedEmail } from '../contact/reply-draft-compose';
+import { assertNoGaps } from '../contact/reply-draft.router';
+import { isUnsentAuroraDraft } from './aurora-draft';
 const InboundEmailParser = (adapters as any).InboundEmailParser;
 
 /**
@@ -164,6 +167,8 @@ export interface ParsedEmailResponse {
   isReply: boolean;
   isForward: boolean;
   isDraft: boolean;
+  /** Owner 25/12: a reply Aurora drafted, so Compose lets no gap in it go out. */
+  isAuroraReply: boolean;
   /** Only ever set for the owner's own draft, in `getEmail`. */
   bcc?: ReturnType<typeof parseRecipients>;
   spamScore?: number;
@@ -216,6 +221,7 @@ export function mapEmailRecord(record: any): ParsedEmailResponse {
     isReply: !!metadata.isReply,
     isForward: !!metadata.isForward,
     isDraft: !!metadata.isDraft,
+    isAuroraReply: isUnsentAuroraDraft(record),
     spamScore: metadata.spamScore,
     receivedAt: (record.sentAt ?? record.createdAt).toISOString(),
     status: record.status,
@@ -716,6 +722,10 @@ export const inboundEmailRouter = createTRPCRouter({
           // PG-207: a forward is user mail — verified sender, metered, sent from the
           // sender's own mailbox through the single send path (never the mock).
           assertEmailVerified(ctx as never);
+          // An unsent reply Aurora drafted: forwarding it is one more way to send it with gaps.
+          if (isUnsentAuroraDraft(existing)) {
+            assertNoGaps(findUnfilledPlaceholders(existing.subject, existing.body));
+          }
           await dispatchUserMail(
             ctx as unknown as EmailRouterCtx,
             sendUserEmailInputSchema.parse({
@@ -894,6 +904,8 @@ export const inboundEmailRouter = createTRPCRouter({
         htmlBody: z.string().optional(),
         textBody: z.string().optional(),
         threadId: z.string().optional(),
+        /** An agent wrote it, so its gaps must be filled before it is sent. Never taken off again. */
+        aiDrafted: z.literal(true).optional(),
       })
     )
     .mutation(async ({ input, ctx }): Promise<{ id: string; status: 'DRAFT' }> => {
@@ -948,6 +960,7 @@ export const inboundEmailRouter = createTRPCRouter({
             isHtml: true,
             textBody: input.textBody,
             threadId: input.threadId,
+            ...(input.aiDrafted ? { aiDrafted: true } : {}),
           },
         },
       });

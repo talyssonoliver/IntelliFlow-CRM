@@ -875,6 +875,37 @@ Hello World`;
       expect(options).toEqual({ metadata: { isForward: true, originalEmailId: 'test-email-123' } });
     });
 
+    it('refuses to forward an unsent Aurora reply with a gap; other mail with brackets goes out (owner 25/12)', async () => {
+      const body = '<p>Our number is [COMPANY NUMBER].</p>';
+      const forward = () =>
+        protectedCaller.processEmail({
+          emailId: 'test-email-123',
+          action: 'forward',
+          forwardTo: 'recipient@example.com',
+        });
+      dispatch.mockResolvedValue({ id: 'forward-record-id', status: 'SENT', skipped: [] });
+
+      (prismaMock.emailRecord.findFirst as any).mockResolvedValue({
+        ...mockExistingEmail,
+        body,
+        status: 'PENDING',
+        userId: TEST_UUIDS.user1,
+        metadata: { isDraft: true, replyDraftId: 'draft-1' },
+      });
+      await expect(forward()).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+      expect(dispatch).not.toHaveBeenCalled();
+
+      // The enquiry itself is stamped with the draft's id too: it is the customer's own text.
+      (prismaMock.emailRecord.findFirst as any).mockResolvedValue({
+        ...mockExistingEmail,
+        body,
+        userId: null,
+        metadata: { replyDraftId: 'draft-1' },
+      });
+      await forward();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+
     it('forwards as a service email, so a recipient who objected to marketing is not refused (IFC-315)', async () => {
       (prismaMock.emailRecord.findFirst as any).mockResolvedValue(mockExistingEmail);
       dispatch.mockResolvedValue({ id: 'forward-record-id', status: 'SENT', skipped: [] });

@@ -11,6 +11,7 @@
 import { useId, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@intelliflow/ui';
+import { findUnfilledInPlainText } from '@intelliflow/domain';
 import { trpc } from '@intelliflow/api-client';
 import { getEmailSendError } from '@/components/email/send-errors';
 
@@ -40,6 +41,35 @@ function errorText(error: unknown, fallback: string): string {
   return typeof message === 'string' && message ? message : fallback;
 }
 
+/** The draft's text with each gap to fill marked. */
+function DraftText({ text, gaps }: Readonly<{ text: string; gaps: readonly string[] }>) {
+  const parts: React.ReactNode[] = [];
+  let rest = text;
+  while (rest) {
+    const next = gaps
+      .map((gap) => ({ gap, at: rest.indexOf(gap) }))
+      .filter((g) => g.at >= 0)
+      .sort((a, b) => a.at - b.at)[0];
+    if (!next) break;
+    parts.push(
+      rest.slice(0, next.at),
+      <mark
+        key={parts.length}
+        className="rounded bg-amber-200 px-0.5 font-medium text-amber-950 dark:bg-amber-300"
+      >
+        {next.gap}
+      </mark>
+    );
+    rest = rest.slice(next.at + next.gap.length);
+  }
+  return (
+    <>
+      {parts}
+      {rest}
+    </>
+  );
+}
+
 function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () => void }>) {
   const router = useRouter();
   const titleId = useId();
@@ -50,6 +80,8 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
   const [notice, setNotice] = useState<string | null>(null);
   const busy = send.isPending || openInCompose.isPending || dismiss.isPending;
   const waiting = draft.status === 'DRAFT';
+  const gapsId = useId();
+  const gaps = waiting ? findUnfilledInPlainText(draft.draftSubject, draft.draftBody) : [];
 
   const onSend = async () => {
     setError(null);
@@ -68,7 +100,7 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
     setError(null);
     try {
       const { emailDraftId } = await openInCompose.mutateAsync({ draftId: draft.id });
-      router.push(`/email/compose?draftId=${encodeURIComponent(emailDraftId)}`);
+      router.push(`/email/compose?draftId=${encodeURIComponent(emailDraftId)}&aurora=1`);
     } catch (e) {
       setError(errorText(e, 'The draft could not be opened in Compose.'));
       onChanged();
@@ -99,25 +131,49 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
       </p>
       {waiting && (
         <p className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap text-foreground">
-          {draft.draftBody}
+          <DraftText text={draft.draftBody} gaps={gaps} />
         </p>
+      )}
+      {gaps.length > 0 && (
+        <div
+          id={gapsId}
+          role="note"
+          className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+          data-testid="reply-draft-gaps"
+        >
+          <p className="font-medium">Fill these in before sending</p>
+          <ul className="mt-1 list-disc pl-5">
+            {gaps.map((gap) => (
+              <li key={gap} className="break-words">
+                {gap.slice(1, -1).trim()}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {!waiting && SETTLED[draft.status] && (
         <p className="mt-1 text-xs text-muted-foreground">{SETTLED[draft.status]}</p>
       )}
       {waiting && (
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button type="button" size="sm" disabled={busy} onClick={() => void onSend()}>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy || gaps.length > 0}
+            aria-describedby={gaps.length > 0 ? gapsId : undefined}
+            onClick={() => void onSend()}
+          >
             {send.isPending ? 'Sending…' : 'Send'}
           </Button>
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant={gaps.length > 0 ? 'default' : 'outline'}
             disabled={busy}
+            aria-describedby={gaps.length > 0 ? gapsId : undefined}
             onClick={() => void onEdit()}
           >
-            Edit
+            {gaps.length > 0 ? 'Fill in and edit' : 'Edit'}
           </Button>
           <Button
             type="button"
