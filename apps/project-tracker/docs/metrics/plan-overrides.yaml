@@ -4268,3 +4268,41 @@ PG-081:
   override_deps_remove:
     - PG-080 # Activities (Sprint 38): the task list does not need the activity feed
   notes: 'CROSS-SPRINT FIX: PG-081 moved to Sprint 26 (owner 30/11); the PG-080 (Sprint 38) dependency is deferred.'
+
+IFC-340:
+  tier: A
+  gate_profile:
+    - typecheck
+    - lint
+    - unit
+    - build
+    - manual_review
+  acceptance_owner: 'Tech Lead'
+  debt_allowed: no
+  evidence_required:
+    - .specify/sprints/sprint-26/attestations/IFC-340/attestation.json
+    - artifacts/reports/first-customer-journey.md
+  acceptance_criteria:
+    - 'The first run lists every gap with the row that closes it'
+    - 'The final run passes all 5 steps at 390px and 1440px on a local production build, with no step needing help'
+    - 'Payment is proven in the payment provider test mode only; no real customer data is used'
+  notes: 'Runs twice: a first run to find the gaps, a final run after IFC-234, PG-067, PG-016 and the subscription payment work are merged. No hard dependency is set, so the first run can start.'
+
+IFC-341:
+  tier: A
+  gate_profile:
+    - typecheck
+    - lint
+    - unit
+    - build
+    - integration_test
+  acceptance_owner: 'Tech Lead'
+  debt_allowed: no
+  evidence_required:
+    - .specify/sprints/sprint-28/attestations/IFC-341/attestation.json
+  acceptance_criteria:
+    - 'Two workspaces with one form each: every enquiry arrives in the workspace it was sent for, proven on a real database'
+    - 'The same submission sent twice is stored once'
+    - 'The existing inbound route gives the same results as before'
+    - 'A form sent at 390px on a test website is in Aurora within 60 seconds'
+  notes: 'Approved by the owner on 24/12/2026. Starts after the first run of IFC-340.'
