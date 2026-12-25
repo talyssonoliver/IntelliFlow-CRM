@@ -41,6 +41,11 @@ import { normalizeSubjectEmail, requiresHumanReview } from '@intelliflow/domain'
 import { logAIAgentAction } from '../utils/audit-log';
 // H9/H10: circuit breaker + fallbacks
 import { getLLMBreaker } from '../lib/llm-factory';
+import {
+  outcomeOfAgentResult,
+  outcomeOfChurnResult,
+  outcomeOfError,
+} from '../lib/provider-outcome';
 import { runWithLogContext, getCurrentLogContext } from '@intelliflow/observability';
 import { isAiFeatureEnabled } from '../lib/feature-flags';
 // PG-203 #1002: erased and restricted people get no prediction
@@ -783,7 +788,10 @@ async function processChurnRisk(
     const churnBreaker = getLLMBreaker('scoring', 'free');
     await job.extendLock(job.token!, 300_000); // 5 minutes — prevent stall detection during LLM call
     const result = await Promise.race([
-      churnBreaker.execute(() => chain.predictChurnRisk(churnInput)),
+      churnBreaker.execute(() => chain.predictChurnRisk(churnInput), {
+        ofResult: outcomeOfChurnResult,
+        ofError: outcomeOfError,
+      }),
       new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error(`LLM churn risk timed out after ${PREDICTION_LLM_TIMEOUT_MS}ms`)),
@@ -934,13 +942,15 @@ async function processNextBestAction(
     const nbaBreaker = getLLMBreaker('reasoning', 'standard');
     await job.extendLock(job.token!, 300_000); // 5 minutes — prevent stall detection during agent execution
     const result = await Promise.race([
-      nbaBreaker.execute(() =>
-        agent.execute({
-          id: `nba-job-${entityId}`,
-          description: `Generate NBA for ${entityType} ${entityId}`,
-          input: nbaContext,
-          expectedOutput: z.any(), // Use the agent's internal schema
-        })
+      nbaBreaker.execute(
+        () =>
+          agent.execute({
+            id: `nba-job-${entityId}`,
+            description: `Generate NBA for ${entityType} ${entityId}`,
+            input: nbaContext,
+            expectedOutput: z.any(), // Use the agent's internal schema
+          }),
+        { ofResult: outcomeOfAgentResult, ofError: outcomeOfError }
       ),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -1034,7 +1044,10 @@ async function processQualification(
     const qualBreaker = getLLMBreaker('qualification', 'free');
     await job.extendLock(job.token!, 300_000); // 5 minutes — prevent stall detection during agent execution
     const result = await Promise.race([
-      qualBreaker.execute(() => qualificationAgent.execute(task)),
+      qualBreaker.execute(() => qualificationAgent.execute(task), {
+        ofResult: outcomeOfAgentResult,
+        ofError: outcomeOfError,
+      }),
       new Promise<never>((_, reject) =>
         setTimeout(
           () =>

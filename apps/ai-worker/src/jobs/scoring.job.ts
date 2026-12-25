@@ -16,9 +16,7 @@ import { classifyError } from '../monitoring/otel-ai-metrics';
 import type { LeadInput, ScoringResult } from '../chains/scoring.chain';
 import { logAIAgentAction } from '../utils/audit-log';
 import { getLLMBreaker, resolveFallbackProvider } from '../lib/llm-factory';
-import { isPurposeCeilingReached } from '../lib/purpose-ceiling';
-import { isMonthlyBudgetExceeded } from '../lib/monthly-budget';
-import { isAiActionsExhausted } from '../lib/ai-actions-allowance';
+import { isInconclusive, outcomeOfError } from '../lib/provider-outcome';
 import { formatLeadActivityContext, loadLeadActivityContext } from '../lib/lead-activity-context';
 import { requiresHumanReview } from '@intelliflow/domain';
 import type { CircuitBreaker } from '../utils/circuit-breaker';
@@ -205,7 +203,10 @@ async function generateScoringWithFallback(
   let fallbackOutcome: unknown;
   try {
     const scored = await Promise.race([
-      scoreThroughBreaker(breaker, () => chain.scoreLead(input, { leadId: job.data.leadId })),
+      // An inconclusive answer, a content refusal or a budget refusal is not a provider failure.
+      breaker.execute(() => chain.scoreLead(input, { leadId: job.data.leadId }), {
+        ofError: outcomeOfError,
+      }),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error(`LLM scoring timed out after ${timeoutMs}ms`)), timeoutMs)
       ),
@@ -279,54 +280,10 @@ async function generateScoringWithFallback(
  */
 export const SCORING_INCONCLUSIVE_CLASS = 'inconclusive';
 
-/**
- * Matched by name (ScoringInconclusiveError in chains/scoring.chain), so it holds across module
- * copies and test doubles.
- */
-function isInconclusive(error: unknown): boolean {
-  return (error as { name?: unknown } | null)?.name === 'ScoringInconclusiveError';
-}
-
-/** Claude declined this lead's content (stop_reason refusal): the provider itself is fine. */
-function isContentRefusal(error: unknown): boolean {
-  const e = error as { name?: unknown; stopReason?: unknown } | null;
-  return e?.name === 'AnthropicIncompleteResponseError' && e.stopReason === 'refusal';
-}
-
 /** Inconclusive when any provider that answered gave no usable score; else the primary's class. */
 function scoringErrorClass(primary: unknown, fallback?: unknown): string {
   if (isInconclusive(primary) || isInconclusive(fallback)) return SCORING_INCONCLUSIVE_CLASS;
   return classifyError(primary);
-}
-
-/**
- * Run a scoring call through the provider's circuit breaker. Some failures say nothing about the
- * provider, so they are not counted as breaker failures: an inconclusive answer or a content
- * refusal (the provider is up and answered about this lead), a tenant's monthly budget refusal
- * and the worker-wide monthly AI budget refusal (no provider was called). The breaker is shared by every tenant, so counting them
- * would block scoring for everyone. All are still rethrown for this lead (codex, #1218).
- */
-async function scoreThroughBreaker(
-  breaker: CircuitBreaker,
-  score: () => Promise<ScoringResult>
-): Promise<ScoringResult> {
-  const outcome = await breaker.execute(async () => {
-    try {
-      return { scored: await score() };
-    } catch (error) {
-      if (
-        isInconclusive(error) ||
-        isContentRefusal(error) ||
-        isPurposeCeilingReached(error) ||
-        isMonthlyBudgetExceeded(error) ||
-        isAiActionsExhausted(error)
-      )
-        return { notCounted: error };
-      throw error;
-    }
-  });
-  if ('notCounted' in outcome) throw outcome.notCounted;
-  return outcome.scored;
 }
 
 /** No provider produced a usable score. The job fails, so nothing is persisted as a score. */
