@@ -71,7 +71,7 @@ interface DealDetail {
   isLost: boolean;
   createdAt: Date | string;
   updatedAt: Date | string;
-  owner: { id: string; name: string | null; email: string } | null;
+  owner: { id: string; name: string | null; email: string; avatarUrl?: string | null } | null;
   account: { id: string; name: string; website: string | null } | null;
   contact: {
     id: string;
@@ -79,6 +79,7 @@ interface DealDetail {
     lastName: string;
     title: string | null;
     email: string;
+    avatarUrl?: string | null;
   } | null;
 }
 
@@ -120,7 +121,11 @@ function AboutDealCard({ deal }: Readonly<{ deal: DealDetail }>) {
           <div className="flex items-center gap-2">
             {deal.owner ? (
               <>
-                <AppAvatar name={deal.owner.name ?? 'Unknown'} className="w-6 h-6" />
+                <AppAvatar
+                  name={deal.owner.name ?? 'Unknown'}
+                  src={deal.owner.avatarUrl}
+                  className="w-6 h-6"
+                />
                 <span className="text-sm font-medium text-slate-900 dark:text-white">
                   {deal.owner.name ?? 'Unknown'}
                 </span>
@@ -193,7 +198,11 @@ function StakeholdersCard({ deal, onEdit }: Readonly<{ deal: DealDetail; onEdit:
 
         <div className="flex items-center gap-3">
           {contactName ? (
-            <AppAvatar name={contactName} className="size-10 shrink-0" />
+            <AppAvatar
+              name={contactName}
+              src={deal.contact?.avatarUrl}
+              className="size-10 shrink-0"
+            />
           ) : (
             <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted">
               <Icon name="person_off" className="text-xl text-muted-foreground" />
