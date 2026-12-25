@@ -36,7 +36,6 @@ export interface StripeCheckoutOptions {
 /** Client-side subscription type. Dates are ISO strings (no superjson transformer). */
 export interface StripeSubscription {
   id: string;
-  customerId: string;
   status:
     | 'incomplete'
     | 'incomplete_expired'

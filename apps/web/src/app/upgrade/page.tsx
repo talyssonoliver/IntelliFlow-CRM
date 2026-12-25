@@ -28,6 +28,8 @@ import {
 import { trpc } from '@/lib/trpc';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
 import { isPlanInUse, useIsPlanManager } from '@/components/billing/plan-managers';
+import { PlanPause } from '@/components/billing/plan-pause';
+import { isPauseSet } from '@/lib/billing/stripe-portal';
 import { useEnabledModules } from '@/hooks/useEnabledModules';
 import { getPlanOption } from '@/lib/billing/plan-changes';
 import { PublicFooter } from '@/components/public/PublicFooter';
@@ -237,6 +239,10 @@ function UpgradePageContent() {
           </div>
         </div>
 
+        <div className="mb-6 empty:hidden">
+          <PlanPause plan={subscription} />
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           {pricingData.tiers.map((tier) => {
             const planId = currentPlan?.toLowerCase() ?? null;
@@ -367,7 +373,7 @@ function UpgradePageContent() {
                 {/* CTA */}
                 <TierCta
                   isCurrentPlan={isCurrentPlan}
-                  isAdmin={isAdmin}
+                  isAdmin={isAdmin && !isPauseSet(subscription)}
                   isRequired={isRequired}
                   meetsRequirement={meetsRequirement}
                   label={option.isSwitch ? option.label : `Select ${tier.name}`}

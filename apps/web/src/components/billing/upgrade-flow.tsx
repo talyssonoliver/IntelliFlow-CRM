@@ -21,6 +21,7 @@ import {
   getPlanById,
   getPlanOfSubscription,
   getAnnualSavingsPercent,
+  isPauseSet,
   type Plan,
 } from '@/lib/billing/stripe-portal';
 import {
@@ -41,6 +42,7 @@ import {
 import pricingData from '@/data/pricing-data.json';
 import { PlanCard } from './plan-card';
 import { ErrorState, CardSkeleton } from './billing-shared';
+import { PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
   doneMessage,
@@ -77,6 +79,8 @@ interface PlanSelectionViewProps {
   subscriptionQuantity: number;
   /** The workspace has a plan, and this person may not change it. */
   locked: boolean;
+  /** Nobody changes a plan while a pause is planned or on. */
+  paused: boolean;
 }
 
 function PlanSelectionView({
@@ -84,6 +88,7 @@ function PlanSelectionView({
   currentCycle,
   subscriptionQuantity,
   locked,
+  paused,
 }: Readonly<PlanSelectionViewProps>) {
   const [interval, setInterval] = React.useState<'monthly' | 'annual'>('annual');
 
@@ -154,7 +159,7 @@ function PlanSelectionView({
               direction={option.direction}
               directionLabel={option.label}
               directionIcon={option.icon}
-              changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked}
+              changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked && !paused}
               changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
             />
@@ -443,7 +448,24 @@ function badgeOf(
 }
 
 /** Why this person cannot change this plan now, or null when they can. */
-function changeBlocker(status: string | undefined, locked: boolean) {
+function changeBlocker(
+  plan: ({ status: string } & Parameters<typeof PlanPause>[0]['plan']) | null,
+  locked: boolean,
+  change: PlanChangeInProgress
+) {
+  const status = plan?.status;
+  if (isPauseSet(plan) && plan?.pause?.until) {
+    return (
+      <div className="max-w-2xl mx-auto space-y-4">
+        <WaitingPlanChange change={change} />
+        <PlanPause plan={plan} change={change} />
+        <PlanChangeProblem change={change} />
+        <Button variant="outline" asChild>
+          <Link href="/billing/plans">Back to plans</Link>
+        </Button>
+      </div>
+    );
+  }
   if (locked) {
     return (
       <div className="max-w-2xl mx-auto space-y-4">
@@ -455,7 +477,7 @@ function changeBlocker(status: string | undefined, locked: boolean) {
     );
   }
   // A subscription whose last payment failed can't change plan until the payment is fixed.
-  if (status === 'paused') return <PlanChangeBlockedNotice paused />;
+  if (isPauseSet(plan)) return <PlanChangeBlockedNotice paused />;
   return (PAYMENT_ISSUE_SUBSCRIPTION_STATUSES as readonly (string | undefined)[]).includes(
     status
   ) ? (
@@ -468,6 +490,10 @@ const ENDED_SUBSCRIPTION_STATUSES = new Set(['canceled', 'incomplete_expired']);
 
 /** Only these can change plan: the others are ended, paused or have a payment to fix (#1239). */
 const CHANGEABLE_SUBSCRIPTION_STATUSES = new Set(['active', 'trialing']);
+
+const isChangeable = (
+  plan: ({ status: string } & Parameters<typeof isPauseSet>[0]) | null | undefined
+): boolean => !!plan && CHANGEABLE_SUBSCRIPTION_STATUSES.has(plan.status) && !isPauseSet(plan);
 
 export function UpgradeFlow() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
@@ -490,12 +516,11 @@ export function UpgradeFlow() {
 
   /** Set when the change is made and there is something to read before the customer leaves. */
   const [done, setDone] = React.useState<string | null>(null);
-  const canChange =
-    isPlanManager && !!subscription && CHANGEABLE_SUBSCRIPTION_STATUSES.has(subscription.status);
+  const canChange = isPlanManager && isChangeable(subscription);
   const change = usePlanChange(
     canChange && planId && getPlanById(planId) ? { planId, billingCycle: cycle } : null,
     (status, made, notice) => {
-      if (!notice) return router.push('/billing');
+      if (!notice && !made.resumes) return router.push('/billing');
       const before = getPlanOfSubscription(subscription)?.id;
       setDone(doneMessage(status, made, { before, notice }));
     }
@@ -542,12 +567,14 @@ export function UpgradeFlow() {
     return (
       <div className="space-y-8">
         <WaitingPlanChange change={change} />
+        <PlanPause plan={liveSubscription} change={change} />
         <PlanChangeProblem change={change} />
         <PlanSelectionView
           currentPlanId={currentPlanId}
           currentCycle={liveSubscription?.billingCycle}
           subscriptionQuantity={liveSubscription?.quantity ?? 0}
           locked={locked}
+          paused={isPauseSet(liveSubscription)}
         />
       </div>
     );
@@ -565,7 +592,7 @@ export function UpgradeFlow() {
     await change.confirm();
   }
 
-  const blocker = changeBlocker(liveSubscription?.status, locked);
+  const blocker = changeBlocker(liveSubscription, locked, change);
   if (blocker) return blocker;
 
   return (

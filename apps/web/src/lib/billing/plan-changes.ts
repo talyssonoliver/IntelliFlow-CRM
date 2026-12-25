@@ -422,8 +422,16 @@ export function getCancellationInfo(periodEnd: Date, subscriptionStatus: string)
 /**
  * Format cancellation date message
  */
-export function formatCancellationMessage(periodEnd: Date, atPeriodEnd: boolean): string {
+export function formatCancellationMessage(
+  periodEnd: Date,
+  atPeriodEnd: boolean,
+  isPaused = false
+): string {
   const formattedDate = formatBillingDate(periodEnd);
+
+  if (atPeriodEnd && isPaused) {
+    return `Your subscription is paused and will end on ${formattedDate}. It does not start again after that.`;
+  }
 
   if (atPeriodEnd) {
     return `Your subscription will remain active until ${formattedDate}. After that, you'll lose access to premium features.`;

@@ -15,15 +15,22 @@ import {
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
+  RESUME_CARD_REFUSED_MESSAGE,
   type BillingCycle,
 } from '@intelliflow/validators';
 import { Button } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { checkoutAnswer } from '@/lib/billing/checkout-answer';
 import { getStripePromise } from '@/lib/billing/stripe-client';
-import { formatBillingDate, formatCurrency, getPlanById } from '@/lib/billing/stripe-portal';
+import {
+  formatBillingDate,
+  formatCurrency,
+  formatPlanDay,
+  getPlanById,
+} from '@/lib/billing/stripe-portal';
 import { AddCardForm } from './payment-methods';
 import { useIsPlanManager } from './plan-managers';
+import { PlanPause } from './plan-pause';
 
 export interface PlanChoice {
   planId: string;
@@ -31,14 +38,24 @@ export interface PlanChoice {
 }
 
 /** What was changed to. The server may not know a plan of ours for it. */
-export type MadeChoice = Partial<PlanChoice>;
+export interface MadeChoice extends Partial<PlanChoice> {
+  /** It paid the month that ends a pause, and not another plan. */
+  resumes?: boolean;
+  nextBillAt?: Date | string;
+}
 
 /** How one step ended, as the server says. */
 interface StepEnd {
   status: 'changed' | 'planned' | 'cancelled' | 'needs_approval';
   /** The plan is on, and the other card that paid for it could not be taken off it yet. */
   cardNotBack?: boolean;
+  subscription?: { currentPeriodEnd?: Date | string } | null;
 }
+
+/** What the server says to a press that pays: the end, or the bank's question. */
+type Answer =
+  | (StepEnd & { status: Exclude<StepEnd['status'], 'needs_approval'> })
+  | (BankQuestion & { status: 'needs_approval' });
 
 type Phase = 'choosing' | 'charging' | 'bank';
 
@@ -72,6 +89,7 @@ const isRefusal = (message: string) =>
     PLAN_CHANGE_CARD_REFUSED_MESSAGE,
     PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
     PLAN_CHANGE_NOT_APPROVED_MESSAGE,
+    RESUME_CARD_REFUSED_MESSAGE,
   ].some((refusal) => message.startsWith(refusal));
 
 /** One change of plan, from its price to its end. Without a choice it asks for no price. */
@@ -96,7 +114,7 @@ export function usePlanChange(
   const finish = trpc.billing.finishPlanChange.useMutation();
   const [phase, setPhase] = useState<Phase>('choosing');
   const [error, setError] = useState<string | null>(null);
-  const [cancelled, setCancelled] = useState(false);
+  const [cancelled, setCancelled] = useState<'change' | 'resume' | null>(null);
   const [bankRefused, setBankRefused] = useState(false);
   const [ownRefused, setOwnRefused] = useState(false);
 
@@ -108,29 +126,36 @@ export function usePlanChange(
     return checkoutAnswer(finish.mutateAsync({ changeId, gaveUp: false }));
   }
 
-  async function change(offer: NonNullable<typeof preview.data>, card: Card): Promise<StepEnd> {
-    const { amount, currency, amountToday, prorationDate, replaces } = offer;
-    const expected = { amount, currency, amountToday, prorationDate, replaces };
-    const answer = await checkoutAnswer(update.mutateAsync({ ...choice, expected, ...card }));
+  /** Sends one press that pays, and goes to the bank when it asks. */
+  async function send(request: Promise<Answer>, made: MadeChoice): Promise<StepEnd> {
+    const answer = await checkoutAnswer(request);
     if (answer.status !== 'needs_approval') return answer;
     // The page knows from now on, also when the connection is lost at the bank.
     const { changeId } = answer;
-    const opened = { changeId, isMine: true, startedBy: null, ...choice };
+    const { resumes = false, planId, billingCycle } = made;
+    const opened = { changeId, isMine: true, startedBy: null, resumes, planId, billingCycle };
     utils.billing.getWaitingPlanChange.setData(undefined, opened);
     return atBank(answer);
+  }
+
+  function change(offer: NonNullable<typeof preview.data>, card: Card): Promise<StepEnd> {
+    const { amount, currency, amountToday, prorationDate, replaces } = offer;
+    const expected = { amount, currency, amountToday, prorationDate, replaces };
+    return send(update.mutateAsync({ ...choice, expected, ...card }), choice ?? {});
   }
 
   /** Runs one step to its end. A payment that still waits for the bank is no end, and no problem. */
   async function run(step: () => Promise<StepEnd>, made: MadeChoice): Promise<string | null> {
     setPhase('charging');
     setError(null);
-    setCancelled(false);
+    setCancelled(null);
     try {
-      const { status, cardNotBack } = await step();
+      const { status, cardNotBack, subscription } = await step();
       if (status !== 'needs_approval') utils.billing.getWaitingPlanChange.setData(undefined, null);
-      if (status === 'cancelled') setCancelled(true);
+      if (status === 'cancelled') setCancelled(made.resumes ? 'resume' : 'change');
       if (status === 'changed' || status === 'planned') {
-        onDone(status, made, cardNotBack ? PLAN_CARD_NOT_BACK_MESSAGE : null);
+        const nextBillAt = subscription?.currentPeriodEnd;
+        onDone(status, { ...made, nextBillAt }, cardNotBack ? PLAN_CARD_NOT_BACK_MESSAGE : null);
       }
       return null;
     } catch (problem) {
@@ -159,25 +184,32 @@ export function usePlanChange(
   /** Goes on with a payment that waits for the bank, or ends it. A colleague can only end it. */
   async function endWaiting(gaveUp: boolean) {
     if (!waiting || phase !== 'choosing' || (!waiting.isMine && !gaveUp)) return;
-    const { changeId, planId, billingCycle } = waiting;
+    const { changeId, planId, billingCycle, resumes } = waiting;
     await run(
       async () => {
         const answer = await checkoutAnswer(finish.mutateAsync({ changeId, gaveUp }));
         return answer.status === 'needs_approval' ? atBank(answer) : answer;
       },
-      { planId, billingCycle }
+      { planId, billingCycle, resumes }
     );
+  }
+
+  /** Any other press that pays, such as the month that ends a pause. */
+  async function pay(request: () => Promise<Answer>, made: MadeChoice) {
+    if (waiting || phase !== 'choosing') return;
+    await run(() => send(request(), made), made);
   }
 
   return {
     preview,
     confirm,
+    pay,
     phase,
     error: error ?? preview.error?.message ?? null,
     /** For a new choice: what came of the last one is read. */
     clear: () => {
       setError(null);
-      setCancelled(false);
+      setCancelled(null);
     },
     ready:
       !!preview.data &&
@@ -188,7 +220,7 @@ export function usePlanChange(
     /** A payment that waits for the bank. Nothing else is changed until it has ended. */
     waiting,
     endWaiting,
-    /** A waiting payment has just been ended here. */
+    /** What a waiting payment that has just been ended here was for. */
     cancelled,
     /** Another card may help: one was refused, or its payment was not confirmed at the bank. */
     cardRefused: !!error && isRefusal(error),
@@ -370,10 +402,27 @@ export function BankStep({ change }: Readonly<{ change: PlanChangeInProgress }>)
         progress_activity
       </span>
       <span>
-        Your bank asks you to approve this payment. Your plan changes once it is approved.
+        Your bank asks you to approve this payment.{' '}
+        {change.waiting?.resumes
+          ? 'Your plan is on again once it is approved.'
+          : 'Your plan changes once it is approved.'}
       </span>
     </output>
   );
+}
+
+/** Whose payment waits, what for, and what holds until the bank has answered. */
+function waitingText(waiting: NonNullable<PlanChangeInProgress['waiting']>): string {
+  const { isMine, startedBy, resumes, planId } = waiting;
+  if (resumes) {
+    return isMine
+      ? 'The payment to resume your plan still waits for your bank. Nothing is charged and your plan stays paused until your bank approves it.'
+      : `A payment to resume the plan, started by ${startedBy}, is waiting for the bank. End it first to change or cancel the plan.`;
+  }
+  const name = getPlanById(planId ?? '')?.name ?? 'another plan';
+  return isMine
+    ? `The payment for your change to ${name} still waits for your bank. Nothing is charged and your plan stays as it is until your bank approves it.`
+    : `A payment for ${name}, started by ${startedBy}, is waiting for the bank. End it first to change or cancel the plan.`;
 }
 
 /**
@@ -386,12 +435,14 @@ export function WaitingPlanChange({ change }: Readonly<{ change: PlanChangeInPro
   if (!waiting) {
     return cancelled ? (
       <output className="block rounded-lg border border-border p-4 text-sm">
-        The change was cancelled. Nothing was charged, and your plan has not changed.
+        {cancelled === 'resume'
+          ? 'The payment was cancelled. Nothing was charged, and your plan is still paused.'
+          : 'The change was cancelled. Nothing was charged, and your plan has not changed.'}
       </output>
     ) : null;
   }
-  const name = getPlanById(waiting.planId ?? '')?.name ?? 'another plan';
   const isBusy = phase !== 'choosing';
+  const cancelLabel = waiting.resumes ? 'Cancel this payment' : 'Cancel this change';
   return (
     <section
       aria-label="Payment waiting for the bank"
@@ -401,11 +452,7 @@ export function WaitingPlanChange({ change }: Readonly<{ change: PlanChangeInPro
         <span className="material-symbols-outlined shrink-0 text-lg" aria-hidden="true">
           account_balance
         </span>
-        <span>
-          {waiting.isMine
-            ? `The payment for your change to ${name} still waits for your bank. Nothing is charged and your plan stays as it is until your bank approves it.`
-            : `A payment for ${name}, started by ${waiting.startedBy}, is waiting for the bank. End it first to change or cancel the plan.`}
-        </span>
+        <span>{waitingText(waiting)}</span>
       </p>
       <div className="flex flex-col gap-2 sm:flex-row">
         {waiting.isMine && (
@@ -414,24 +461,31 @@ export function WaitingPlanChange({ change }: Readonly<{ change: PlanChangeInPro
           </Button>
         )}
         <Button variant="outline" size="sm" disabled={isBusy} onClick={() => endWaiting(true)}>
-          {waiting.isMine ? 'Cancel this change' : 'End this payment'}
+          {waiting.isMine ? cancelLabel : 'End this payment'}
         </Button>
       </div>
     </section>
   );
 }
 
-/** The same for a page where no plan is chosen: Billing, and the page that ends the plan. */
-export function PaymentAtBank() {
+/**
+ * The same for a page where no plan is chosen: Billing, and the page that ends the plan. Also the
+ * pause of that plan, because ending it is a payment of the same kind.
+ */
+export function PaymentAtBank({
+  plan,
+}: Readonly<{ plan?: Parameters<typeof PlanPause>[0]['plan'] }>) {
   const [approved, setApproved] = useState<string | null>(null);
-  const change = usePlanChange(null, (_status, _made, notice) =>
-    setApproved(
-      ['Your payment went through and your new plan is on.', notice].filter(Boolean).join(' ')
-    )
-  );
+  const change = usePlanChange(null, (_status, made, notice) => {
+    const text = made.resumes
+      ? resumedText(made)
+      : 'Your payment went through and your new plan is on.';
+    setApproved([text, notice].filter(Boolean).join(' '));
+  });
   return (
     <div className="space-y-3 empty:hidden">
       <WaitingPlanChange change={change} />
+      <PlanPause plan={plan} change={change} />
       <PlanChangeProblem change={change} />
       {approved && (
         <output className="block rounded-lg border border-green-300 p-3 text-sm text-green-800 dark:border-green-800 dark:text-green-200">
@@ -469,11 +523,18 @@ export function doneMessage(
   return [whatIsOn(status, made, before), notice].filter(Boolean).join(' ');
 }
 
+const resumedText = ({ nextBillAt }: MadeChoice): string =>
+  nextBillAt
+    ? `Your plan is on again. Your next bill is on ${formatPlanDay(nextBillAt)}.`
+    : 'Your plan is on again.';
+
 function whatIsOn(
   status: 'changed' | 'planned',
-  { planId, billingCycle }: MadeChoice,
+  made: MadeChoice,
   before: string | null | undefined
 ): string {
+  if (made.resumes) return resumedText(made);
+  const { planId, billingCycle } = made;
   const isOn = status === 'changed';
   // The same plan: only its period has changed.
   if (planId === before && billingCycle) {

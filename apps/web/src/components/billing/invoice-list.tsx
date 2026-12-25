@@ -51,6 +51,8 @@ type SerializedInvoice = Omit<Invoice, 'created' | 'paidAt' | 'dueDate'> & {
   created: DateOrString;
   paidAt?: DateOrString | null;
   dueDate?: DateOrString | null;
+  /** Why Stripe made it, such as `subscription_cycle` for a renewal. */
+  billingReason?: string;
 };
 
 export interface InvoiceListProps {
@@ -68,8 +70,8 @@ export interface InvoiceListProps {
 
 // NOTE (R-002): Status values use Stripe's lowercase convention (draft, open, paid, void, uncollectible)
 // rather than the domain's UPPERCASE constants. This is intentional — the UI operates on Stripe's surface.
-function StatusBadge({ status }: Readonly<{ status: string }>) {
-  const { label, variant } = getInvoiceStatusDisplay(status);
+function StatusBadge({ status, reason }: Readonly<{ status: string; reason?: string }>) {
+  const { label, variant } = getInvoiceStatusDisplay(status, reason);
 
   const variantClasses: Record<StatusVariant, string> = {
     success: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
@@ -208,7 +210,7 @@ function InvoiceRow({ invoice }: Readonly<{ invoice: SerializedInvoice }>) {
         {formatCurrency(invoice.amountDue, invoice.currency)}
       </TableCell>
       <TableCell>
-        <StatusBadge status={invoice.status} />
+        <StatusBadge status={invoice.status} reason={invoice.billingReason} />
       </TableCell>
       <TableCell>
         {invoice.paidAt ? (

@@ -125,6 +125,13 @@ export function formatBillingDate(date: Date | string): string {
   }).format(dateObj);
 }
 
+/** A day of the plan in a sentence. It is sold in the UK, so the day is the one there. */
+export function formatPlanDay(date: Date | string): string {
+  return new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'Europe/London' }).format(
+    new Date(date)
+  );
+}
+
 /**
  * Format date with time
  */
@@ -175,10 +182,44 @@ export function getSubscriptionStatusDisplay(status: string): StatusDisplay {
   }
 }
 
+/** The pause of a plan, as the server gives it. Without days it was made at Stripe by hand. */
+export interface ShownPause {
+  state: 'planned' | 'running' | 'ended';
+  from: Date | string | null;
+  until: Date | string | null;
+}
+
+interface PausablePlan {
+  pause?: ShownPause | null;
+}
+
+/** Whether the plan is paused now. The server decides: Stripe calls such a plan active. */
+export const isPlanPaused = (plan: PausablePlan | null | undefined): boolean =>
+  plan?.pause?.state === 'running';
+
+/** Whether a pause is planned or on, so that the plan cannot be changed before it has ended. */
+export const isPauseSet = (plan: PausablePlan | null | undefined): boolean =>
+  isPlanPaused(plan) || plan?.pause?.state === 'planned';
+
+/** How a page calls the state of the plan. */
+export const getPlanStatusDisplay = (plan: PausablePlan & { status: string }): StatusDisplay =>
+  getSubscriptionStatusDisplay(isPlanPaused(plan) ? 'paused' : plan.status);
+
+/** The day of the next bill, or null when there is none or nobody knows it. */
+export function getNextBillDay(
+  plan: PausablePlan & { currentPeriodEnd: Date | string; cancelAtPeriodEnd: boolean }
+): Date | string | null {
+  if (!isPauseSet(plan)) return plan.currentPeriodEnd;
+  return plan.cancelAtPeriodEnd ? null : (plan.pause?.until ?? null);
+}
+
 /**
- * Get display properties for invoice status
+ * Get display properties for invoice status. A renewal that was made void is one a pause skipped.
  */
-export function getInvoiceStatusDisplay(status: string): StatusDisplay {
+export function getInvoiceStatusDisplay(status: string, billingReason?: string): StatusDisplay {
+  if (status === 'void' && billingReason === 'subscription_cycle') {
+    return { label: 'Skipped (pause)', variant: 'default' };
+  }
   switch (status) {
     case 'paid':
       return { label: 'Paid', variant: 'success' };

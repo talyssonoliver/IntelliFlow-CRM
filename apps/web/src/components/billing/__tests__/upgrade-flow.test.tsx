@@ -335,7 +335,11 @@ describe('UpgradeFlow', () => {
       >
     );
     mockGetSubscription.mockReturnValue({
-      data: { ...mockSubscription, status: 'paused' } as typeof mockSubscription,
+      // Stripe calls it active: our server says that it is paused, and that nobody knows for how long.
+      data: {
+        ...mockSubscription,
+        pause: { state: 'running', from: null, until: null },
+      } as typeof mockSubscription,
       isLoading: false,
       error: null,
     });

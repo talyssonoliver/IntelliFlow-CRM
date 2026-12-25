@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-22T19:57:44.620Z",
+  "generated_at": "2026-12-25T22:13:47.733Z",
   "upstream_font_sha256": "b9a28e5c5328940ee287c3d7f6b626e32a9afa92f86b055295cdf6fd5d1c004b",
   "subsetter_version": "subset-font@^2.5.0",
   "variation_axes": {
@@ -125,6 +125,7 @@
     "event_available",
     "event_busy",
     "event_note",
+    "event_repeat",
     "event_upcoming",
     "expand_less",
     "expand_more",
@@ -198,7 +199,6 @@
     "list_alt",
     "local_activity",
     "local_fire_department",
-    "local_offer",
     "location_on",
     "lock",
     "lock_clock",
@@ -217,7 +217,6 @@
     "merge",
     "message",
     "military_tech",
-    "model_training",
     "monetization_on",
     "monitor_heart",
     "monitoring",
@@ -386,8 +385,8 @@
     "zoom_in",
     "zoom_out"
   ],
-  "icons_count": 376,
-  "scanned_files_count": 1534,
+  "icons_count": 375,
+  "scanned_files_count": 1539,
   "source_scan_patterns": [
     "apps/web/src",
     "packages/ui/src"

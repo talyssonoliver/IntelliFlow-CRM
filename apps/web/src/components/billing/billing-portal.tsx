@@ -32,8 +32,10 @@ import { useAuth } from '@/lib/auth/AuthContext';
 import {
   formatCurrency,
   formatBillingDate,
-  getSubscriptionStatusDisplay,
+  getPlanStatusDisplay,
   getInvoiceStatusDisplay,
+  getNextBillDay,
+  isPauseSet,
   getCardBrandDisplay,
   getPlanOfSubscription,
 } from '@/lib/billing/stripe-portal';
@@ -124,8 +126,9 @@ function SubscriptionOverviewCard() {
     );
   }
 
-  const status = getSubscriptionStatusDisplay(subscription.status);
+  const status = getPlanStatusDisplay(subscription);
   const plan = getPlanOfSubscription(subscription);
+  const nextBillDay = getNextBillDay(subscription);
 
   const planName = plan?.name ?? 'Current Plan';
 
@@ -167,14 +170,14 @@ function SubscriptionOverviewCard() {
           <div className="flex-1 sm:text-right">
             <p className="text-sm text-slate-500 dark:text-slate-400">Next Billing Date</p>
             <p className="text-lg font-semibold text-slate-900 dark:text-white">
-              {formatBillingDate(subscription.currentPeriodEnd)}
+              {nextBillDay ? formatBillingDate(nextBillDay) : '--'}
             </p>
             <NextBill />
           </div>
         </div>
 
         <div className="mt-6 space-y-3 empty:hidden">
-          <PaymentAtBank />
+          <PaymentAtBank plan={subscription.cancelAtPeriodEnd ? null : subscription} />
           <EndedPlanChange />
         </div>
 
@@ -205,9 +208,11 @@ function SubscriptionOverviewCard() {
       <CardFooter className="flex flex-wrap gap-3 pt-0">
         {isPlanManager ? (
           <>
-            <Button asChild>
-              <Link href="/upgrade">Upgrade Plan</Link>
-            </Button>
+            {!isPauseSet(subscription) && (
+              <Button asChild>
+                <Link href="/upgrade">Upgrade Plan</Link>
+              </Button>
+            )}
             <Button
               variant="outline"
               className="text-red-600 hover:text-red-700 border-red-200 hover:border-red-300 dark:text-red-400 dark:border-red-800"
@@ -506,7 +511,7 @@ function BillingHistoryTable() {
               </TableHeader>
               <TableBody>
                 {invoices.map((invoice) => {
-                  const status = getInvoiceStatusDisplay(invoice.status);
+                  const status = getInvoiceStatusDisplay(invoice.status, invoice.billingReason);
 
                   return (
                     <TableRow key={invoice.id}>

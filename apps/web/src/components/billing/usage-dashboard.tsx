@@ -22,8 +22,10 @@ import {
   isAtUsageLimit,
   formatStorageSize,
   getPlanOfSubscription,
+  isPauseSet,
 } from '@/lib/billing/stripe-portal';
 import { ErrorState, CardSkeleton } from './billing-shared';
+import { PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import { KpiCard } from '@/components/dashboard/KpiCard';
 
@@ -215,10 +217,12 @@ export function UsageDashboard() {
   const isMetricNearLimit = (current: number, limit: number) =>
     !isUnlimited(limit) && isNearUsageLimit(current, limit);
 
+  // A paused plan is not changed: the notice above says how the pause ends.
   const nearAnyLimit =
-    isMetricNearLimit(planLimits.activeUsers.current, planLimits.activeUsers.limit) ||
-    isMetricNearLimit(planLimits.contacts.current, planLimits.contacts.limit) ||
-    isMetricNearLimit(planLimits.aiPredictions.current, planLimits.aiPredictions.limit);
+    !isPauseSet(subscription) &&
+    (isMetricNearLimit(planLimits.activeUsers.current, planLimits.activeUsers.limit) ||
+      isMetricNearLimit(planLimits.contacts.current, planLimits.contacts.limit) ||
+      isMetricNearLimit(planLimits.aiPredictions.current, planLimits.aiPredictions.limit));
 
   return (
     <div className="space-y-8">
@@ -246,6 +250,8 @@ export function UsageDashboard() {
           No paid subscription on this workspace. {describeEffectivePlan(usage.effectivePlan)}
         </p>
       )}
+
+      <PlanPause plan={subscription} />
 
       {usage.isPlanSwitching && (
         <output className="block text-sm text-slate-600 dark:text-slate-400 rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-3">

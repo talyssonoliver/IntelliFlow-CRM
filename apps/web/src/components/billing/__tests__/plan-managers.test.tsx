@@ -57,6 +57,7 @@ vi.mock('@/lib/trpc', () => {
         getBillingInformation: query(() => null),
         updateSubscription: mutation,
         cancelSubscription: mutation,
+        previewPause: query(() => undefined),
         pauseSubscription: mutation,
       },
     },

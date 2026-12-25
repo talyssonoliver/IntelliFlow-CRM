@@ -14,7 +14,12 @@ import * as React from 'react';
 import { cn } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
-import { PLANS, getPlanOfSubscription, getAnnualSavingsPercent } from '@/lib/billing/stripe-portal';
+import {
+  PLANS,
+  getPlanOfSubscription,
+  getAnnualSavingsPercent,
+  isPauseSet,
+} from '@/lib/billing/stripe-portal';
 import {
   getPlanPriceForInterval,
   getPlanOption,
@@ -24,6 +29,7 @@ import pricingData from '@/data/pricing-data.json';
 import { PlanCard } from './plan-card';
 import { PlanComparisonTable, PlanFaq } from './plan-comparison-table';
 import { ErrorState, CardSkeleton } from './billing-shared';
+import { PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import { PLAN_MANAGERS_ONLY_MESSAGE } from '@intelliflow/validators';
 
@@ -59,6 +65,7 @@ export function PlanComparison() {
   const currentPlan = getPlanOfSubscription(subscription) ?? null;
   const currentPlanId = currentPlan?.id ?? null;
   const locked = isPlanInUse(subscription) && !isPlanManager;
+  const isPaused = isPauseSet(subscription);
 
   return (
     <div className="space-y-8">
@@ -93,6 +100,7 @@ export function PlanComparison() {
         </div>
       </div>
 
+      <PlanPause plan={subscription} />
       {locked && <PlanManagersNotice />}
 
       {/* Plan cards grid */}
@@ -125,7 +133,7 @@ export function PlanComparison() {
               direction={option.direction}
               directionLabel={option.label}
               directionIcon={option.icon}
-              changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked}
+              changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked && !isPaused}
               changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
               compact

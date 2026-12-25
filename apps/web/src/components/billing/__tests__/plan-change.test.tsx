@@ -82,6 +82,7 @@ vi.mock('@/lib/trpc', () => {
         getBillingInformation: { useQuery: () => answer(null) },
         getWaitingPlanChange: { useQuery: () => answer(api.waiting) },
         getEndedPlanChange: { useQuery: () => answer(api.ended) },
+        previewPause: { useQuery: () => answer(undefined) },
         pauseSubscription: { useMutation: () => ({ ...idle, mutate: vi.fn() }) },
         getUpcomingInvoice: { useQuery: () => api.bill() },
         previewPlanChange: {

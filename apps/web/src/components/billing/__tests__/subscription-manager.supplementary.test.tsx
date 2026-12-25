@@ -108,13 +108,14 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
-vi.mock('@/lib/billing/stripe-portal', () => ({
+vi.mock('@/lib/billing/stripe-portal', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/billing/stripe-portal')>()),
   formatCurrency: (amount: number) => `£${(amount / 100).toFixed(2)}`,
   formatBillingDate: (d: string | Date) => {
     const date = typeof d === 'string' ? new Date(d) : d;
     return date.toLocaleDateString('en-GB');
   },
-  getSubscriptionStatusDisplay: (status: string) => {
+  getPlanStatusDisplay: ({ status }: { status: string }) => {
     const map: Record<string, any> = {
       active: { label: 'Active', variant: 'success' },
       canceled: { label: 'Cancelled', variant: 'error' },

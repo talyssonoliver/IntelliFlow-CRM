@@ -78,6 +78,8 @@ export interface InvoiceDetailData {
   customerId: string;
   subscriptionId?: string;
   status: string;
+  /** Why Stripe made it, such as `subscription_cycle` for a renewal. */
+  billingReason?: string;
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;
@@ -124,8 +126,8 @@ export interface InvoiceDetailProps {
 // Status Badge Component
 // ============================================
 
-function StatusBadge({ status }: Readonly<{ status: string }>) {
-  const { label, variant } = getInvoiceStatusDisplay(status);
+function StatusBadge({ status, reason }: Readonly<{ status: string; reason?: string }>) {
+  const { label, variant } = getInvoiceStatusDisplay(status, reason);
 
   const variantClasses: Record<StatusVariant, string> = {
     success: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
@@ -589,7 +591,7 @@ export function InvoiceDetail({
                 Created on {formatBillingDateTime(invoice.created)}
               </CardDescription>
             </div>
-            <StatusBadge status={invoice.status} />
+            <StatusBadge status={invoice.status} reason={invoice.billingReason} />
           </div>
         </CardHeader>
         <CardContent>

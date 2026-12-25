@@ -42,11 +42,23 @@ const problem: { cancel: Error | null; reactivate: Error | null } = {
 };
 const mockReactivateMutate = vi.fn();
 const mockPauseMutate = vi.fn();
+const mockInvalidate = vi.fn(async () => undefined);
+const JANUARY = new Date('2027-01-20T10:00:00Z');
+const MARCH = new Date('2027-03-20T10:00:00Z');
+/** What the server offers instead of the end of the plan. */
+const mockPauseOffer = {
+  ...{ isOffered: true, reason: null, amountDue: 7_900, currency: 'GBP' },
+  choices: [
+    { months: 1, from: JANUARY, until: new Date('2027-02-20T10:00:00Z') },
+    { months: 2, from: JANUARY, until: MARCH },
+    { months: 3, from: JANUARY, until: new Date('2027-04-20T10:00:00Z') },
+  ],
+};
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({
-      billing: { invalidate: async () => undefined, getWaitingPlanChange: { setData: vi.fn() } },
+      billing: { invalidate: mockInvalidate, getWaitingPlanChange: { setData: vi.fn() } },
     }),
     billing: {
       getSubscription: { useQuery: () => mockGetSubscription() },
@@ -77,6 +89,7 @@ vi.mock('@/lib/trpc', () => ({
           error: problem.reactivate,
         }),
       },
+      previewPause: { useQuery: () => ({ data: mockPauseOffer }) },
       pauseSubscription: {
         useMutation: (opts?: Record<string, unknown>) => ({
           mutate: (...args: unknown[]) => {
@@ -119,6 +132,7 @@ describe('CancelFlow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRefetch.mockResolvedValue(undefined);
+    mockInvalidate.mockResolvedValue(undefined);
     mockCancelIsSuccess.value = false;
     Object.assign(problem, { cancel: null, reactivate: null });
     mockGetSubscription.mockReturnValue({
@@ -413,7 +427,7 @@ describe('CancelFlow', () => {
     fireEvent.click(screen.getByRole('button', { name: /confirm cancellation/i }));
     // Click "Pause Subscription" in modal
     fireEvent.click(screen.getByRole('button', { name: /pause subscription/i }));
-    expect(mockPauseMutate).toHaveBeenCalledWith({ durationMonths: 2 });
+    expect(mockPauseMutate).toHaveBeenCalledWith({ durationMonths: 2, until: MARCH });
   });
 
   function openPauseModalAndPause() {
@@ -428,14 +442,14 @@ describe('CancelFlow', () => {
   it('refreshes the subscription and shows the paused state after a successful pause', async () => {
     openPauseModalAndPause();
 
-    expect(mockRefetch).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText('Subscription Paused')).toBeInTheDocument();
+    expect(mockInvalidate).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Your pause is planned')).toBeInTheDocument();
   });
 
   it('logs the failure when refreshing the subscription after a pause rejects', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const failure = new Error('refetch failed');
-    mockRefetch.mockRejectedValue(failure);
+    mockInvalidate.mockRejectedValue(failure);
 
     openPauseModalAndPause();
 

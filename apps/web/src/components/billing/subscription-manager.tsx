@@ -34,7 +34,11 @@ import {
 import {
   type Plan,
   formatBillingDate,
-  getSubscriptionStatusDisplay,
+  getNextBillDay,
+  getPlanStatusDisplay,
+  isPauseSet,
+  isPlanPaused,
+  type ShownPause,
   getPlanById,
   getPlanOfSubscription,
   getAnnualSavingsPercent,
@@ -53,6 +57,7 @@ import {
   CANCELLATION_REASONS,
   CANCELLATION_REASON_LABELS,
 } from '@/lib/billing/plan-changes';
+import { PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
   doneMessage,
@@ -85,6 +90,7 @@ interface Subscription {
   planId?: string;
   billingCycle?: BillingInterval;
   plannedChange?: { planId?: string; billingCycle?: BillingInterval; at: string };
+  pause?: ShownPause | null;
   quantity: number;
   currency: string;
   currentPeriodStart: string;
@@ -137,7 +143,9 @@ function CurrentPlanCard({
   /** Why the plan could not be resumed. */
   problem?: string;
 }>) {
-  const statusDisplay = getSubscriptionStatusDisplay(subscription.status);
+  const statusDisplay = getPlanStatusDisplay(subscription);
+  const nextBillDay = getNextBillDay(subscription);
+  const nextInvoice = nextBillDay ? formatBillingDate(nextBillDay) : '--';
   const currentPlan = getPlanOfSubscription(subscription);
 
   const badgeVariantMap: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
@@ -177,9 +185,7 @@ function CurrentPlanCard({
           <div>
             <span className="text-slate-500 dark:text-slate-400">Next Invoice</span>
             <p className="font-medium text-slate-900 dark:text-white">
-              {subscription.cancelAtPeriodEnd
-                ? 'Cancelled'
-                : formatBillingDate(subscription.currentPeriodEnd)}
+              {subscription.cancelAtPeriodEnd ? 'Cancelled' : nextInvoice}
             </p>
           </div>
         </div>
@@ -195,7 +201,11 @@ function CurrentPlanCard({
                   Subscription Ending
                 </p>
                 <p className="text-amber-700 dark:text-amber-300">
-                  {formatCancellationMessage(new Date(subscription.currentPeriodEnd), true)}
+                  {formatCancellationMessage(
+                    new Date(subscription.currentPeriodEnd),
+                    true,
+                    isPlanPaused(subscription)
+                  )}
                 </p>
               </div>
             </div>
@@ -578,9 +588,13 @@ function CancelDialog({
         <div className="space-y-4 py-4">
           <div className="rounded-lg bg-amber-50 p-4 dark:bg-amber-900/20">
             <p className="text-sm text-amber-800 dark:text-amber-200">
-              Your subscription will remain active until{' '}
-              <strong>{formatBillingDate(cancellationInfo.effectiveDate)}</strong>. After that,
-              you'll lose access to premium features.
+              {isPlanPaused(subscription)
+                ? 'Your subscription is paused and will end on '
+                : 'Your subscription will remain active until '}
+              <strong>{formatBillingDate(cancellationInfo.effectiveDate)}</strong>.{' '}
+              {isPlanPaused(subscription)
+                ? 'It does not start again after that.'
+                : "After that, you'll lose access to premium features."}
             </p>
           </div>
 
@@ -589,8 +603,11 @@ function CancelDialog({
             <ul className="list-inside list-disc space-y-1">
               <li>AI-powered lead scoring</li>
               <li>Advanced analytics</li>
-              <li>Email support</li>
             </ul>
+            <p className="mt-2">
+              You can still write to us after that. We reply by email within one working day, UK
+              time.
+            </p>
           </div>
 
           <div className="space-y-2">
@@ -719,6 +736,7 @@ export function SubscriptionManager({
     | undefined;
 
   const planInUse = isPlanInUse(subscription);
+  const canChoosePlan = !isPauseSet(subscription) && (isPlanManager || !planInUse);
   // The period the workspace pays for now, until the customer chooses one.
   const interval = (chosenInterval ?? (planInUse && subscription?.billingCycle)) || 'monthly';
 
@@ -802,6 +820,7 @@ export function SubscriptionManager({
   return (
     <div className="space-y-8">
       <WaitingPlanChange change={change} />
+      <PlanPause plan={subscription?.cancelAtPeriodEnd ? null : subscription} change={change} />
       {!isDialogOpen && change.error && <Problem message={change.error} />}
       {done && <PlanChangeDone>{done}</PlanChangeDone>}
 
@@ -820,7 +839,7 @@ export function SubscriptionManager({
       )}
 
       {/* Plan Selection */}
-      {(subscription || showPlanSelector) && (isPlanManager || !planInUse) && (
+      {(subscription || showPlanSelector) && canChoosePlan && (
         <div className="space-y-6">
           <div className="flex flex-col items-center gap-4 sm:flex-row sm:justify-between">
             <div>

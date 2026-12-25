@@ -26,7 +26,11 @@ import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
 import {
   getPlanOfSubscription,
+  getPlanStatusDisplay,
   formatBillingDate,
+  isPauseSet,
+  isPlanPaused,
+  type StatusDisplay,
   type PlanFeature,
 } from '@/lib/billing/stripe-portal';
 import {
@@ -35,9 +39,14 @@ import {
   CANCELLATION_REASON_LABELS,
 } from '@/lib/billing/plan-changes';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
-import { PauseSubscriptionModal } from './pause-subscription-modal';
+import {
+  PauseSubscriptionModal,
+  pauseText,
+  type PauseChoice,
+  type PauseOffer,
+} from './pause-subscription-modal';
 import { PaymentAtBank } from './plan-change';
-import { PlanManagersNotice, useIsPlanManager } from './plan-managers';
+import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 
 // ============================================
 // Step configuration (leads/new pattern)
@@ -164,12 +173,20 @@ function StepIndicator({ steps, currentStepIndex, onStepClick }: Readonly<StepIn
 // ============================================
 
 interface PlanStepProps {
+  status: StatusDisplay;
+  isPaused: boolean;
   planName: string;
   periodEnd: string;
   includedFeatures: PlanFeature[];
 }
 
-function PlanStep({ planName, periodEnd, includedFeatures }: Readonly<PlanStepProps>) {
+function PlanStep({
+  status,
+  isPaused,
+  planName,
+  periodEnd,
+  includedFeatures,
+}: Readonly<PlanStepProps>) {
   // Everyone can write to us, with or without a plan.
   const lost = includedFeatures.filter(({ name }) => name !== 'Email support');
   return (
@@ -177,14 +194,21 @@ function PlanStep({ planName, periodEnd, includedFeatures }: Readonly<PlanStepPr
       <div className="flex flex-col gap-4">
         <div className="flex items-center justify-between">
           <h3 className="text-lg font-bold text-slate-900 dark:text-white">Your Current Plan</h3>
-          <Badge variant="outline" className="text-green-700 border-green-300">
-            Active
+          <Badge
+            variant="outline"
+            className={
+              status.variant === 'success'
+                ? 'text-green-700 border-green-300'
+                : 'text-amber-700 border-amber-300'
+            }
+          >
+            {status.label}
           </Badge>
         </div>
         <div>
           <p className="text-xl font-bold text-slate-900 dark:text-white">{planName}</p>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Active until {formatBillingDate(periodEnd)}
+            {isPaused ? 'If you cancel, it ends on' : 'Active until'} {formatBillingDate(periodEnd)}
           </p>
         </div>
       </div>
@@ -298,13 +322,23 @@ function ReasonStep({
 }
 
 interface ConfirmStepProps {
+  isPaused: boolean;
+  /** Why the plan cannot be paused instead, when it could be at another time. */
+  noPause?: string | null;
   planName: string;
   periodEnd: string;
   reason: string;
   feedback: string;
 }
 
-function ConfirmStep({ planName, periodEnd, reason, feedback }: Readonly<ConfirmStepProps>) {
+function ConfirmStep({
+  isPaused,
+  noPause,
+  planName,
+  periodEnd,
+  reason,
+  feedback,
+}: Readonly<ConfirmStepProps>) {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-start gap-4 p-5 rounded-xl border border-red-200 dark:border-red-800 bg-red-50/50 dark:bg-red-900/10">
@@ -317,11 +351,14 @@ function ConfirmStep({ planName, periodEnd, reason, feedback }: Readonly<Confirm
         <div className="flex flex-col gap-1">
           <p className="font-semibold text-red-800 dark:text-red-300">Confirm Cancellation</p>
           <p className="text-sm text-red-700 dark:text-red-400" aria-live="polite">
-            Your subscription will remain active until {formatBillingDate(periodEnd)}. After that,
-            you&apos;ll lose access to all {planName} features.
+            {isPaused
+              ? formatCancellationMessage(new Date(periodEnd), true, true)
+              : `Your subscription will remain active until ${formatBillingDate(periodEnd)}. After that, you'll lose access to all ${planName} features.`}
           </p>
         </div>
       </div>
+
+      {noPause && <p className="text-sm text-slate-600 dark:text-slate-400">{noPause}</p>}
 
       {reason && (
         <div className="text-sm text-slate-600 dark:text-slate-400">
@@ -457,11 +494,24 @@ function Problem({ message }: Readonly<{ message: string }>) {
   );
 }
 
+/** The pause instead of the end, when there is one to choose. */
+function usePauseOffer(isWanted: boolean): { offer: PauseOffer | null; noPause: string | null } {
+  const { data } = trpc.billing.previewPause.useQuery(undefined, {
+    enabled: isWanted,
+    staleTime: 0,
+    retry: 1,
+  });
+  if (!isWanted || !data) return { offer: null, noPause: null };
+  const offer = data.choices.length > 0 ? data : null;
+  return { offer, noPause: data.isOffered ? data.reason : null };
+}
+
 // ============================================
 // Component
 // ============================================
 
 export function CancelFlow() {
+  const utils = trpc.useUtils();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const isPlanManager = useIsPlanManager();
   const [currentStep, setCurrentStep] = React.useState<StepId>('plan');
@@ -469,7 +519,10 @@ export function CancelFlow() {
   const [feedback, setFeedback] = React.useState('');
   const [showPauseModal, setShowPauseModal] = React.useState(false);
   const [pauseModalDismissed, setPauseModalDismissed] = React.useState(false);
-  const [paused, setPaused] = React.useState(false);
+  /** What this person has just chosen in the pause window. After a reload the plan says it. */
+  const [paused, setPaused] = React.useState<{ choice: PauseChoice; offer: PauseOffer } | null>(
+    null
+  );
 
   const currentStepIndex = STEPS.findIndex((s) => s.id === currentStep);
 
@@ -483,6 +536,13 @@ export function CancelFlow() {
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
+
+  const { offer, noPause } = usePauseOffer(
+    isPlanManager &&
+      isPlanInUse(subscription) &&
+      !subscription?.cancelAtPeriodEnd &&
+      !isPauseSet(subscription)
+  );
 
   const cancelMutation = trpc.billing.cancelSubscription.useMutation({
     onSuccess: () => {
@@ -613,10 +673,9 @@ export function CancelFlow() {
               pause_circle
             </span>
           </div>
-          <h3 className="text-lg font-semibold mb-2">Subscription Paused</h3>
+          <h3 className="text-lg font-semibold mb-2">Your pause is planned</h3>
           <p className="text-sm text-slate-600 dark:text-slate-400 mb-6" aria-live="polite">
-            Your subscription has been paused. Your CRM data and AI model progress are safely
-            preserved. Billing will resume automatically at the end of your pause period.
+            {pauseText(paused.choice, paused.offer)}
           </p>
           <Button asChild variant="outline">
             <Link href="/billing">Return to Billing</Link>
@@ -641,7 +700,11 @@ export function CancelFlow() {
           </div>
           <h3 className="text-lg font-semibold mb-2">Subscription Cancelled</h3>
           <p className="text-sm text-slate-600 dark:text-slate-400 mb-6" aria-live="polite">
-            {formatCancellationMessage(new Date(subscription.currentPeriodEnd), true)}
+            {formatCancellationMessage(
+              new Date(subscription.currentPeriodEnd),
+              true,
+              isPlanPaused(subscription)
+            )}
           </p>
           <Button asChild variant="outline">
             <Link href="/billing">Return to Billing</Link>
@@ -653,7 +716,7 @@ export function CancelFlow() {
 
   // Handle "Confirm Cancellation" click — show pause modal first, or cancel directly
   const handleConfirmCancelClick = () => {
-    if (!pauseModalDismissed) {
+    if (offer && !pauseModalDismissed) {
       setShowPauseModal(true);
     } else {
       cancelMutation.mutate({ atPeriodEnd: true, reason } as Record<string, unknown>);
@@ -674,11 +737,13 @@ export function CancelFlow() {
       <div className="p-4 sm:p-8">
         <div className="flex flex-col gap-8">
           {/* It keeps the plan from being cancelled, so it comes before the steps. */}
-          <PaymentAtBank />
+          <PaymentAtBank plan={subscription} />
 
           {/* Step 1: Your Plan */}
           {currentStep === 'plan' && (
             <PlanStep
+              status={getPlanStatusDisplay(subscription)}
+              isPaused={isPlanPaused(subscription)}
               planName={planName}
               periodEnd={subscription.currentPeriodEnd}
               includedFeatures={includedFeatures}
@@ -698,6 +763,8 @@ export function CancelFlow() {
           {/* Step 3: Confirm */}
           {currentStep === 'confirm' && (
             <ConfirmStep
+              isPaused={isPlanPaused(subscription)}
+              noPause={noPause}
               planName={planName}
               periodEnd={subscription.currentPeriodEnd}
               reason={reason}
@@ -722,22 +789,26 @@ export function CancelFlow() {
       </div>
 
       {/* Pause subscription modal — intercepts first cancel attempt */}
-      <PauseSubscriptionModal
-        open={showPauseModal}
-        onOpenChange={setShowPauseModal}
-        onContinueCancel={() => {
-          setShowPauseModal(false);
-          setPauseModalDismissed(true);
-          cancelMutation.mutate({ atPeriodEnd: true, reason } as Record<string, unknown>);
-        }}
-        onPauseSuccess={() => {
-          setShowPauseModal(false);
-          setPaused(true);
-          refetch().catch((err: unknown) => {
-            console.error('[CancelFlow] Failed to refresh subscription after pause:', err);
-          });
-        }}
-      />
+      {offer && (
+        <PauseSubscriptionModal
+          open={showPauseModal}
+          onOpenChange={setShowPauseModal}
+          offer={offer}
+          onContinueCancel={() => {
+            setShowPauseModal(false);
+            setPauseModalDismissed(true);
+            cancelMutation.mutate({ atPeriodEnd: true, reason } as Record<string, unknown>);
+          }}
+          onPauseSuccess={(choice) => {
+            setShowPauseModal(false);
+            setPaused({ choice, offer });
+            // Everything that names the next bill, not only the plan.
+            utils.billing.invalidate().catch((err: unknown) => {
+              console.error('[CancelFlow] Failed to refresh subscription after pause:', err);
+            });
+          }}
+        />
+      )}
     </Card>
   );
 }
