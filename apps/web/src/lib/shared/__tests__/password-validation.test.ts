@@ -127,20 +127,30 @@ describe('validatePassword', () => {
     expect(result.errors[0]).toContain('at least 12 characters');
   });
 
-  it('fails for weak passwords', () => {
+  it('fails for weak passwords, naming what is missing', () => {
     const result = validatePassword('password');
     expect(result.valid).toBe(false);
-    expect(result.errors.some((e) => e.includes('too weak'))).toBe(true);
+    expect(result.errors).toContain('Password must contain at least one uppercase letter');
   });
 
-  it('passes for fair passwords (12+ chars mixed case)', () => {
+  // The API (strongPasswordSchema) refuses these, so the reset form must refuse them too.
+  it('fails for 12+ chars with mixed case only', () => {
     const result = validatePassword('PasswordPass');
-    expect(result.valid).toBe(true);
-    expect(result.errors).toHaveLength(0);
+    expect(result.valid).toBe(false);
+    expect(result.errors).toEqual([
+      'Password must contain at least one number',
+      'Password must contain at least one special character',
+    ]);
   });
 
-  it('passes for good passwords (12+ chars with number)', () => {
+  it('fails for 12+ chars with mixed case and a number but no special character', () => {
     const result = validatePassword('PasswordPass1');
+    expect(result.valid).toBe(false);
+    expect(result.errors).toEqual(['Password must contain at least one special character']);
+  });
+
+  it('passes for 12 chars with every rule met', () => {
+    const result = validatePassword('Passw0rdPas!');
     expect(result.valid).toBe(true);
     expect(result.errors).toHaveLength(0);
   });

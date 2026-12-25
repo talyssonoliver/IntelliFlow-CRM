@@ -17,7 +17,7 @@
  */
 
 import { takeSignupEmail } from '@/lib/signup-prefill';
-import { Suspense, useState, useCallback, useEffect } from 'react';
+import { Suspense, useState, useCallback, useEffect, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ErrorBoundary, type FallbackProps } from 'react-error-boundary';
@@ -48,6 +48,39 @@ type ToastData = {
   title: string;
   description: string;
 };
+
+interface SignupFailure {
+  message?: string;
+  data?: {
+    code?: string;
+    zodError?: { formErrors?: string[]; fieldErrors?: Record<string, string[] | undefined> } | null;
+  };
+}
+
+/**
+ * What the form says when the server refuses the sign-up. Only fixed text or the API's own
+ * field rule messages are shown, never a raw error.
+ */
+function signupFailureMessage(error: unknown): ReactNode {
+  const failure = (error ?? {}) as SignupFailure;
+  if (failure.data?.code === 'CONFLICT') {
+    return (
+      <>
+        An account with this email already exists.{' '}
+        <Link href="/login" className="font-semibold underline">
+          Sign in
+        </Link>{' '}
+        instead.
+      </>
+    );
+  }
+  const fieldErrors = failure.data?.zodError?.fieldErrors ?? {};
+  const fieldMessage =
+    fieldErrors.password?.[0] ??
+    Object.values(fieldErrors).find((messages) => messages?.length)?.[0];
+  if (failure.data?.code === 'BAD_REQUEST' && fieldMessage) return fieldMessage;
+  return 'We could not create your account. Please try again.';
+}
 
 interface UTMData {
   utm_source: string | null;
@@ -171,11 +204,13 @@ function SignUpPageContent() {
 
   // tRPC signup mutation
   const signupMutation = trpc.auth.signup.useMutation();
+  const [serverError, setServerError] = useState<ReactNode>(null);
 
   // Handle registration form submission
   const handleSubmit = useCallback(
     async (data: RegistrationFormData) => {
       setIsSubmitting(true);
+      setServerError(null);
 
       try {
         // Get UTM data for marketing attribution
@@ -221,7 +256,8 @@ function SignUpPageContent() {
           router.push('/signup/success?email=' + encodeURIComponent(data.email));
         }, 1500);
       } catch (error: unknown) {
-        const trpcError = error as { data?: { code?: string }; message?: string };
+        const trpcError = error as SignupFailure;
+        setServerError(signupFailureMessage(error));
         if (trpcError.data?.code === 'CONFLICT') {
           showToast(
             'destructive',
@@ -289,6 +325,7 @@ function SignUpPageContent() {
               onSubmit={handleSubmit}
               isLoading={isSubmitting}
               initialEmail={prefillEmail}
+              serverError={serverError}
             />
 
             {/* Sign in link */}

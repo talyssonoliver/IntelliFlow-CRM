@@ -344,21 +344,77 @@ export type RefreshTokenInput = z.infer<typeof refreshTokenSchema>;
 // ============================================
 
 /**
- * Password strength rules:
- * - At least 8 characters
- * - At least one uppercase letter
- * - At least one lowercase letter
- * - At least one number
- * - At least one special character
+ * Password rules. The API's strongPasswordSchema is built from this list, and the sign-up
+ * and reset screens show and check the same list, so a form can never accept a password the
+ * API refuses.
  */
-export const strongPasswordSchema = z
-  .string()
-  .min(12, 'Password must be at least 12 characters')
-  .max(128, 'Password is too long')
-  .check(z.regex(/[A-Z]/, 'Password must contain at least one uppercase letter'))
-  .check(z.regex(/[a-z]/, 'Password must contain at least one lowercase letter'))
-  .check(z.regex(/\d/, 'Password must contain at least one number'))
-  .check(z.regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character'));
+export const PASSWORD_MIN_LENGTH = 12;
+export const PASSWORD_MAX_LENGTH = 128;
+
+export type PasswordRuleId = 'length' | 'uppercase' | 'lowercase' | 'number' | 'special';
+
+export interface PasswordRule {
+  id: PasswordRuleId;
+  /** What the screens list before anything is typed. */
+  label: string;
+  /** The schema's message when the rule is not met. */
+  message: string;
+  /** Character rules only; the length rule has none. */
+  pattern?: RegExp;
+}
+
+export const PASSWORD_RULES: readonly PasswordRule[] = [
+  {
+    id: 'length',
+    label: `At least ${PASSWORD_MIN_LENGTH} characters`,
+    message: `Password must be at least ${PASSWORD_MIN_LENGTH} characters`,
+  },
+  {
+    id: 'uppercase',
+    label: 'An uppercase letter',
+    message: 'Password must contain at least one uppercase letter',
+    pattern: /[A-Z]/,
+  },
+  {
+    id: 'lowercase',
+    label: 'A lowercase letter',
+    message: 'Password must contain at least one lowercase letter',
+    pattern: /[a-z]/,
+  },
+  {
+    id: 'number',
+    label: 'A number',
+    message: 'Password must contain at least one number',
+    pattern: /\d/,
+  },
+  {
+    id: 'special',
+    label: 'A special character',
+    message: 'Password must contain at least one special character',
+    pattern: /[^A-Za-z0-9]/,
+  },
+];
+
+function meetsRule(rule: PasswordRule, value: string): boolean {
+  return rule.pattern ? rule.pattern.test(value) : value.length >= PASSWORD_MIN_LENGTH;
+}
+
+/** The rules `value` does not meet, in the order the screens list them. */
+export function passwordRuleFailures(value: string): PasswordRule[] {
+  return PASSWORD_RULES.filter((rule) => !meetsRule(rule, value));
+}
+
+/**
+ * Password strength rules (PASSWORD_RULES): at least 12 characters, an uppercase letter, a
+ * lowercase letter, a number and a special character; at most 128 characters.
+ */
+export const strongPasswordSchema = PASSWORD_RULES.reduce(
+  (schema, rule) => (rule.pattern ? schema.check(z.regex(rule.pattern, rule.message)) : schema),
+  z
+    .string()
+    .min(PASSWORD_MIN_LENGTH, PASSWORD_RULES[0]!.message)
+    .max(PASSWORD_MAX_LENGTH, 'Password is too long')
+);
 
 /**
  * Forgot password schema

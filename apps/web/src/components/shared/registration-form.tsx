@@ -16,10 +16,12 @@
  * - ARIA accessibility support
  */
 
-import { useState, useCallback, useId, useEffect, useRef } from 'react';
+import { useState, useCallback, useId, useEffect, useRef, type ReactNode } from 'react';
 import Link from 'next/link';
 import { cn } from '@intelliflow/ui';
+import { passwordRuleFailures } from '@intelliflow/validators';
 import { PasswordInput } from './password-input';
+import { PasswordRules } from './password-rules';
 import { isValidEmailAddress } from '@/lib/shared/email-address';
 import {
   checkPasswordBreach,
@@ -52,6 +54,8 @@ export interface RegistrationFormProps {
   isLoading?: boolean;
   className?: string;
   initialEmail?: string;
+  /** A refusal from the server, shown inside the form above the submit button. */
+  serverError?: ReactNode;
 }
 
 // ============================================
@@ -69,8 +73,8 @@ interface PasswordStrengthResult {
 type PasswordCheck = { test: (p: string) => boolean; label: string };
 
 const PASSWORD_CHECKS: PasswordCheck[] = [
-  { test: (p) => p.length >= 8, label: 'At least 8 characters' },
-  { test: (p) => p.length >= 12, label: '' }, // bonus point, no feedback label
+  { test: (p) => p.length >= 12, label: 'At least 12 characters' },
+  { test: (p) => p.length >= 16, label: '' }, // bonus point, no feedback label
   { test: (p) => /[a-z]/.test(p), label: 'Lowercase letter' },
   { test: (p) => /[A-Z]/.test(p), label: 'Uppercase letter' },
   { test: (p) => /\d/.test(p), label: 'Number' },
@@ -192,8 +196,8 @@ export function validateEmail(value: string | boolean): string | undefined {
 
 export function validatePassword(value: string | boolean): string | undefined {
   if (!value || typeof value !== 'string') return 'Password is required';
-  if (value.length < 8) return 'Password must be at least 8 characters';
-  return undefined;
+  // The API's own rule (12+ characters, upper, lower, number, special), first unmet one.
+  return passwordRuleFailures(value)[0]?.message;
 }
 
 export function validateConfirmPassword(
@@ -219,6 +223,7 @@ export function RegistrationForm({
   isLoading = false,
   className,
   initialEmail = '',
+  serverError,
 }: Readonly<RegistrationFormProps>) {
   const formId = useId();
 
@@ -256,7 +261,7 @@ export function RegistrationForm({
     }
 
     // Skip check for short passwords
-    if (!password || password.length < 8) {
+    if (!password || passwordRuleFailures(password).length > 0) {
       setBreachWarning(null);
       setIsCheckingBreach(false);
       return;
@@ -505,6 +510,7 @@ export function RegistrationForm({
           autoComplete="new-password"
           placeholder="Create a password"
         />
+        <PasswordRules password={formData.password} />
         <PasswordStrengthIndicator password={formData.password} />
 
         {/* Breach Warning (PG-016 security) */}
@@ -606,6 +612,21 @@ export function RegistrationForm({
           )}
         </div>
       </div>
+
+      {serverError && (
+        <div
+          role="alert"
+          className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 flex items-start gap-2 text-sm text-red-300"
+        >
+          <span
+            className="material-symbols-outlined text-base text-red-400 mt-0.5"
+            aria-hidden="true"
+          >
+            error
+          </span>
+          <div>{serverError}</div>
+        </div>
+      )}
 
       {/* Submit Button */}
       <button

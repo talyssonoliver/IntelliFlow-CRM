@@ -19,6 +19,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { cn } from '@intelliflow/ui';
 import { PasswordInput } from './password-input';
+import { PasswordRules } from './password-rules';
 import {
   calculatePasswordStrength,
   validatePassword,
@@ -386,8 +387,18 @@ export function PasswordResetForm({
           onSuccess();
         }
       } catch (err: unknown) {
-        const trpcError = err as { data?: { code?: string }; message?: string };
-        if (trpcError.data?.code === 'UNAUTHORIZED') {
+        const trpcError = err as {
+          data?: {
+            code?: string;
+            zodError?: { fieldErrors?: Record<string, string[] | undefined> };
+          };
+          message?: string;
+        };
+        const passwordRefusal = trpcError.data?.zodError?.fieldErrors?.password?.[0];
+        if (trpcError.data?.code === 'BAD_REQUEST' && passwordRefusal) {
+          // The API's own password rule message, shown where the visitor is looking.
+          setErrors({ general: passwordRefusal });
+        } else if (trpcError.data?.code === 'UNAUTHORIZED') {
           setErrors({
             general: 'This reset link has expired or is invalid. Please request a new one.',
           });
@@ -451,6 +462,7 @@ export function PasswordResetForm({
           autoComplete="new-password"
           placeholder="Enter new password"
         />
+        <PasswordRules password={password} />
         <PasswordStrengthIndicator password={password} />
       </div>
 
