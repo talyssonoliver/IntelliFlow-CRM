@@ -250,7 +250,31 @@ export interface Plan {
 /**
  * Stripe-specific plan overlay (fields not suitable for public pricing JSON)
  */
+import { QUOTA_PLAN_MAP } from '@intelliflow/domain';
 import pricingData from '@/data/pricing-data.json';
+
+// What the server enforces, so that a plan card cannot promise anything else (#1697).
+const LIMITS = {
+  starter: QUOTA_PLAN_MAP.STARTER,
+  professional: QUOTA_PLAN_MAP.PROFESSIONAL,
+  enterprise: QUOTA_PLAN_MAP.ENTERPRISE,
+} as const;
+
+/** The plan's users, contacts and AI predictions, as the cards list them. */
+function limitFeatures(planId: keyof typeof LIMITS, aiFeature: string): PlanFeature[] {
+  const { seats, contacts, aiActionsPerMonth } = LIMITS[planId];
+  const counted = (limit: number | null, what: string, per = ''): PlanFeature => {
+    if (limit === null) return { name: `Unlimited ${what}`, included: true };
+    const count = limit.toLocaleString('en-GB');
+    return { name: `${count} ${what}${per}`, included: true, limit: count };
+  };
+  return [
+    { name: seats === null ? 'Unlimited users' : `Up to ${seats} users`, included: true },
+    counted(contacts, 'contacts'),
+    { name: aiFeature, included: true },
+    counted(aiActionsPerMonth, 'AI predictions', '/month'),
+  ];
+}
 
 interface StripePlanOverlay {
   priceId: string;
@@ -261,12 +285,9 @@ interface StripePlanOverlay {
 const STRIPE_PLAN_OVERLAY: Record<string, StripePlanOverlay> = {
   starter: {
     priceId: 'price_starter_monthly',
-    maxUsers: 5,
+    maxUsers: LIMITS.starter.seats,
     features: [
-      { name: 'Up to 5 users', included: true },
-      { name: '1,000 contacts', included: true, limit: '1,000' },
-      { name: 'Basic AI lead scoring', included: true },
-      { name: '1,000 AI predictions/month', included: true, limit: '1,000' },
+      ...limitFeatures('starter', 'Basic AI lead scoring'),
       { name: 'Email support', included: true },
       { name: 'Workflow automation', included: false },
       { name: 'Custom integrations', included: false },
@@ -275,12 +296,9 @@ const STRIPE_PLAN_OVERLAY: Record<string, StripePlanOverlay> = {
   },
   professional: {
     priceId: 'price_professional_monthly',
-    maxUsers: 25,
+    maxUsers: LIMITS.professional.seats,
     features: [
-      { name: 'Up to 25 users', included: true },
-      { name: '10,000 contacts', included: true, limit: '10,000' },
-      { name: 'Advanced AI insights', included: true },
-      { name: '10,000 AI predictions/month', included: true, limit: '10,000' },
+      ...limitFeatures('professional', 'Advanced AI insights'),
       { name: 'Email support', included: true },
       { name: 'Workflow automation (planned)', included: false },
       { name: 'Custom integrations', included: false },
@@ -289,12 +307,9 @@ const STRIPE_PLAN_OVERLAY: Record<string, StripePlanOverlay> = {
   },
   enterprise: {
     priceId: 'price_enterprise_monthly',
-    maxUsers: null,
+    maxUsers: LIMITS.enterprise.seats,
     features: [
-      { name: 'Unlimited users', included: true },
-      { name: 'Unlimited contacts', included: true },
-      { name: 'Full AI suite', included: true },
-      { name: 'Unlimited AI predictions', included: true },
+      ...limitFeatures('enterprise', 'Full AI suite'),
       { name: 'Email support', included: true },
       { name: 'Workflow automation (planned)', included: false },
       { name: 'Custom integrations', included: false },

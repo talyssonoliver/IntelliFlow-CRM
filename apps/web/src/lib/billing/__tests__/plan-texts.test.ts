@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { QUOTA_PLAN_MAP } from '@intelliflow/domain';
 import pricingData from '@/data/pricing-data.json';
 import helpArticles from '@/data/help-articles.json';
 import { FEATURES_TOUR_CONFIG } from '@/lib/public/tour-config';
@@ -23,12 +24,40 @@ describe('the plan cards agree with the pricing data', () => {
     ]);
   });
 
-  it.each(PLANS.map(({ id }) => id))('%s: support is by email, with no promised times', (id) => {
+  // One source for the price list, the usage page and the server (QuotaRegistry).
+  it.each([
+    ['starter', 'STARTER'],
+    ['professional', 'PROFESSIONAL'],
+    ['enterprise', 'ENTERPRISE'],
+  ] as const)('%s: sells the users, contacts and predictions the server allows', (id, plan) => {
+    const { seats, contacts, aiActionsPerMonth } = QUOTA_PLAN_MAP[plan];
+    const shown = (limit: number | null) => limit?.toLocaleString('en-GB') ?? 'Unlimited';
+    const row = (name: string) => compared.find((feature) => feature.name === name);
+    expect(row('Users')).toMatchObject({ [id]: shown(seats) });
+    expect(row('Contacts')).toMatchObject({ [id]: shown(contacts) });
+
+    const tier = pricingData.tiers.find((candidate) => candidate.id === id);
+    const users = seats === null ? 'Unlimited users' : `Up to ${seats} users`;
+    const predictions =
+      aiActionsPerMonth === null
+        ? 'Unlimited AI predictions'
+        : `${shown(aiActionsPerMonth)} AI predictions/month`;
+    expect(tier?.features).toEqual(expect.arrayContaining([users, predictions]));
+
+    const card = PLANS.find((candidate) => candidate.id === id);
+    expect(card?.maxUsers).toBe(seats);
+    expect(card?.features.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([users, `${shown(contacts)} contacts`, predictions])
+    );
+    const help = new RegExp(`"${tier?.name} — ([^,]+), `).exec(JSON.stringify(helpArticles));
+    expect(help?.[1]).toBe(users);
+  });
+
+  it.each(PLANS.map(({ id }) => id))('%s: support is by email, the same on every plan', (id) => {
     expect(support).toMatchObject({ [id]: 'Email' });
     const included = named(id, /support/i).filter((feature) => feature.included);
     expect(included).toHaveLength(1);
-    expect(included[0]?.name).toMatch(/email support$/i);
-    expect(included[0]?.name).not.toMatch(/\d/);
+    expect(included[0]?.name).toBe('Email support');
   });
 
   it.each(PLANS.map(({ id }) => id))('%s: promises no named account contact', (id) => {
@@ -56,7 +85,7 @@ describe('the plan cards agree with the pricing data', () => {
       (name) => new RegExp(`"${name} — [^"]+`).exec(help)?.[0] ?? ''
     );
     expect(professional).toMatch(/ 5GB storage.*API access \(planned\)/);
-    expect(enterprise).toMatch(/priority email support/);
+    expect(enterprise).toMatch(/, email support/);
     expect(enterprise).not.toMatch(/dedicated|custom integrations/);
   });
 

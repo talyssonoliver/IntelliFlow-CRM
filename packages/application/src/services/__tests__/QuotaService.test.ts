@@ -105,7 +105,14 @@ describe('QuotaService', () => {
       const { service } = makeService('STARTER', repo);
       await service.getLimits(TENANT);
       const { service: other } = makeService('STARTER', makeRepo());
-      expect((await other.getLimits(TENANT)).seats).toBe(3);
+      expect((await other.getLimits(TENANT)).seats).toBe(5);
+    });
+
+    it('gives the limits of a plan that was just paid, with the overrides', async () => {
+      repo = makeRepo({ overrides: [{ key: 'seats', limit: 40 }] });
+      const { service } = makeService('PARTNER_FREE', repo);
+      const limits = await service.getLimits(TENANT, 'PROFESSIONAL');
+      expect(limits).toMatchObject({ seats: 40, contacts: 10000 });
     });
   });
 
@@ -382,7 +389,7 @@ describe('QuotaService', () => {
     });
 
     it('does not create when the quota is exhausted', async () => {
-      repo = makeRepo({ contacts: 2000 });
+      repo = makeRepo({ contacts: 1000 });
       const { service } = makeService('STARTER', repo);
       const create = vi.fn();
       await expect(service.withinQuota(TENANT, 'contacts', 1, create)).rejects.toBeInstanceOf(
@@ -392,7 +399,7 @@ describe('QuotaService', () => {
     });
 
     it('serializes count-and-create so two requests cannot both take the last slot', async () => {
-      let contacts = 1999;
+      let contacts = 999;
       repo = makeRepo();
       repo.countContacts.mockImplementation(async () => contacts);
       const { service } = makeService('STARTER', repo);
@@ -405,7 +412,7 @@ describe('QuotaService', () => {
         service.withinQuota(TENANT, 'contacts', 1, create),
       ]);
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-      expect(contacts).toBe(2000);
+      expect(contacts).toBe(1000);
     });
 
     it('an increment of 0 takes the lock without asserting', async () => {

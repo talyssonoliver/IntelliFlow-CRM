@@ -18,6 +18,7 @@ import {
   getQuotaPeriod,
   isMonthlyQuotaKey,
   isWithinQuota,
+  type PlanTier,
   type QuotaKey,
   type QuotaLimits,
 } from '@intelliflow/domain';
@@ -33,10 +34,13 @@ export class QuotaService {
     private readonly now: () => Date = () => new Date()
   ) {}
 
-  /** Plan defaults with per-tenant overrides applied. */
-  async getLimits(tenantId: string): Promise<QuotaLimits> {
+  /**
+   * Plan defaults with per-tenant overrides applied. The plan is the workspace's own, unless the
+   * caller knows a newer one: the usage page shows what the plan that was just paid gives.
+   */
+  async getLimits(tenantId: string, paidPlan?: PlanTier): Promise<QuotaLimits> {
     const [plan, overrides] = await Promise.all([
-      this.moduleAccess.getTenantPlan(tenantId),
+      paidPlan ?? this.moduleAccess.getTenantPlan(tenantId),
       this.repository.getOverrides(tenantId),
     ]);
     const limits = getQuotaLimitsForPlan(plan);
