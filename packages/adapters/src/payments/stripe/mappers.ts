@@ -127,6 +127,40 @@ function latestInvoiceOf(latestInvoice: unknown): StripeSubscription['latestInvo
   return { id, status, paymentStatus: typeof payment === 'string' ? payment : undefined };
 }
 
+export function billingCycleOf(price: Record<string, unknown> | undefined) {
+  const { interval, interval_count: count = 1 } =
+    (price?.recurring as { interval?: string; interval_count?: number } | null | undefined) ?? {};
+  if (count !== 1) return undefined;
+  if (interval === 'month') return 'monthly' as const;
+  return interval === 'year' ? ('annual' as const) : undefined;
+}
+
+interface SchedulePhase {
+  start_date?: number;
+  items?: { price?: string | { id?: string }; quantity?: number }[];
+}
+
+/** The next phase of a schedule that is still running: what the plan becomes, and when. */
+function plannedChangeOf(schedule: unknown): StripeSubscription['plannedChange'] {
+  if (typeof schedule !== 'object' || schedule === null) return undefined;
+  const { current_phase: current, phases = [] } = schedule as {
+    current_phase?: { end_date?: number } | null;
+    phases?: SchedulePhase[];
+  };
+  const end = current?.end_date;
+  if (!end) return undefined;
+  const next = phases.find(({ start_date: start = 0 }) => start >= end);
+  const item = next?.items?.[0];
+  const priceId = typeof item?.price === 'object' ? item.price.id : item?.price;
+  if (!priceId) return undefined;
+  return { priceId, quantity: item?.quantity ?? 1, at: new Date(end * 1000) };
+}
+
+function scheduleIdOf(schedule: unknown): string | undefined {
+  if (typeof schedule === 'string') return schedule;
+  return (schedule as { id?: string } | null | undefined)?.id;
+}
+
 export function mapToSubscription(data: Record<string, unknown>): StripeSubscription {
   const items = data.items as Record<string, unknown> | undefined;
   const itemsData = (items?.data as Array<Record<string, unknown>>) ?? [];
@@ -142,6 +176,10 @@ export function mapToSubscription(data: Record<string, unknown>): StripeSubscrip
     itemId: typeof firstItem.id === 'string' ? firstItem.id : undefined,
     defaultPaymentMethodId:
       typeof data.default_payment_method === 'string' ? data.default_payment_method : undefined,
+    billingCycle: billingCycleOf(price),
+    hasPendingUpdate: data.pending_update ? true : undefined,
+    scheduleId: scheduleIdOf(data.schedule),
+    plannedChange: plannedChangeOf(data.schedule),
     quantity: Number(firstItem.quantity ?? 1),
     currency: (data.currency as string | null | undefined) ?? 'GBP',
     currentPeriodStart: new Date(Number(data.current_period_start ?? 0) * 1000),

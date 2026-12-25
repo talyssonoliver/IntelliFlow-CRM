@@ -1,0 +1,230 @@
+/**
+ * What is sent to Stripe for a plan change, and what its answers become (#1697). Only the network is
+ * replaced.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StripeAdapter } from '../client';
+
+const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16), apiVersion: '2024-12-18.acacia' });
+const change = { itemId: 'si_1', priceId: 'price_pro', quantity: 3, prorationDate: 1_700_000_000 };
+
+type Reply = [status: number, body: unknown];
+let sent: { method: string; path: string; form: Record<string, string>; key?: string }[];
+let replies: Record<string, Reply>;
+
+beforeEach(() => {
+  sent = [];
+  replies = {};
+  vi.stubGlobal(
+    'fetch',
+    async (
+      input: string,
+      init: { method: string; body?: string; headers: Record<string, string> }
+    ) => {
+      const path = new URL(input).pathname.replace('/v1', '');
+      const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+      sent.push({ method: init.method, path, form, key: init.headers['Idempotency-Key'] });
+      const [status, body] = replies[`${init.method} ${path}`] ?? [200, {}];
+      return new Response(JSON.stringify(body), { status });
+    }
+  );
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('what a price costs', () => {
+  it.each([
+    [{ interval: 'month', interval_count: 1 }, 'monthly'],
+    [{ interval: 'year' }, 'annual'],
+    [{ interval: 'month', interval_count: 3 }, undefined],
+    [null, undefined],
+  ])('reads the amount, the currency and the period %j', async (recurring, billingCycle) => {
+    replies['GET /prices/price_pro'] = [
+      200,
+      { id: 'price_pro', unit_amount: 7900, currency: 'gbp', recurring },
+    ];
+    expect((await adapter.getPrice('price_pro')).value).toEqual({
+      id: 'price_pro',
+      unitAmount: 7900,
+      currency: 'GBP',
+      billingCycle,
+    });
+  });
+
+  it('has no amount for a price that is not one amount per seat', async () => {
+    replies['GET /prices/price_pro'] = [200, { id: 'price_pro', unit_amount: null }];
+    expect((await adapter.getPrice('price_pro')).value).toMatchObject({ unitAmount: null });
+  });
+
+  it('previews exactly the change that is charged later', async () => {
+    replies['POST /invoices/create_preview'] = [
+      200,
+      { amount_due: 0, total: -1200, currency: 'gbp' },
+    ];
+    const preview = await adapter.previewPlanChange('sub_1', change);
+    expect(preview.value).toEqual({ amountDue: 0, total: -1200, currency: 'GBP' });
+    expect(sent[0]!.form).toEqual({
+      subscription: 'sub_1',
+      'subscription_details[items][0][id]': 'si_1',
+      'subscription_details[items][0][price]': 'price_pro',
+      'subscription_details[items][0][quantity]': '3',
+      'subscription_details[proration_behavior]': 'always_invoice',
+      'subscription_details[proration_date]': '1700000000',
+    });
+  });
+});
+
+describe('a change that is charged now', () => {
+  it('keeps the old plan until the charge has gone through, once per key', async () => {
+    replies['POST /subscriptions/sub_1'] = [
+      200,
+      {
+        id: 'sub_1',
+        status: 'active',
+        items: { data: [{ id: 'si_1', quantity: 3, price: { id: 'price_starter' } }] },
+        pending_update: { expires_at: 1 },
+        latest_invoice: {
+          id: 'in_1',
+          status: 'open',
+          payment_intent: { status: 'requires_payment_method' },
+        },
+      },
+    ];
+    const answer = await adapter.chargePlanChange('sub_1', change, 'key_1');
+    expect(answer.value).toMatchObject({
+      priceId: 'price_starter',
+      hasPendingUpdate: true,
+      latestInvoice: { id: 'in_1', status: 'open', paymentStatus: 'requires_payment_method' },
+    });
+    expect(sent).toEqual([
+      {
+        method: 'POST',
+        path: '/subscriptions/sub_1',
+        key: 'key_1',
+        form: {
+          'items[0][id]': 'si_1',
+          'items[0][price]': 'price_pro',
+          'items[0][quantity]': '3',
+          proration_behavior: 'always_invoice',
+          proration_date: '1700000000',
+          payment_behavior: 'pending_if_incomplete',
+          'expand[0]': 'latest_invoice.payment_intent',
+        },
+      },
+    ]);
+  });
+
+  it('pays the same invoice with another card', async () => {
+    await adapter.payInvoiceWithCard('in_1', 'pm_2', 'key_2');
+    expect(sent).toEqual([
+      {
+        method: 'POST',
+        path: '/invoices/in_1/pay',
+        key: 'key_2',
+        form: { payment_method: 'pm_2' },
+      },
+    ]);
+  });
+
+  it.each([
+    ['getPrice', () => adapter.getPrice('price_pro')],
+    ['previewPlanChange', () => adapter.previewPlanChange('sub_1', change)],
+    ['chargePlanChange', () => adapter.chargePlanChange('sub_1', change, 'k')],
+    ['payInvoiceWithCard', () => adapter.payInvoiceWithCard('in_1', 'pm_2', 'k')],
+    ['schedulePlanChange', () => adapter.schedulePlanChange({ id: 'sub_1' }, change)],
+    ['releaseSchedule', () => adapter.releaseSchedule('sched_1')],
+  ])('%s answers a lost connection and a refusal as failures', async (_name, ask) => {
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('lost');
+    });
+    expect((await ask()).error).toMatchObject({ code: 'STRIPE_CONNECTION_ERROR' });
+    vi.stubGlobal('fetch', async () => new Response('{"error":{"message":"no"}}', { status: 402 }));
+    expect((await ask()).error).toMatchObject({ code: 'STRIPE_CARD_ERROR' });
+  });
+});
+
+describe('a change planned for the end of the period', () => {
+  const schedule = {
+    id: 'sched_1',
+    current_phase: { start_date: 100, end_date: 200 },
+    phases: [
+      { start_date: 1, end_date: 100, items: [{ price: 'price_before', quantity: 1 }] },
+      {
+        start_date: 100,
+        end_date: 200,
+        items: [{ price: 'price_pro', quantity: 3 }],
+        discounts: [{ discount: 'di_1', coupon: 'co_1' }, { coupon: 'co_2' }, {}],
+      },
+    ],
+  };
+  const target = { priceId: 'price_starter', quantity: 3 };
+
+  it('keeps the plan, the discounts and the card as they are until then', async () => {
+    replies['POST /subscription_schedules'] = [200, schedule];
+    const answer = await adapter.schedulePlanChange(
+      { id: 'sub_1', defaultPaymentMethodId: 'pm_1' },
+      target
+    );
+    expect(answer.value).toEqual({ id: 'sched_1' });
+    expect(sent.map(({ path, form }) => [path, form])).toEqual([
+      ['/subscription_schedules', { from_subscription: 'sub_1' }],
+      [
+        '/subscription_schedules/sched_1',
+        {
+          end_behavior: 'release',
+          proration_behavior: 'none',
+          'phases[0][start_date]': '100',
+          'phases[0][end_date]': '200',
+          'phases[0][items][0][price]': 'price_pro',
+          'phases[0][items][0][quantity]': '3',
+          'phases[0][discounts][0][discount]': 'di_1',
+          'phases[0][discounts][1][coupon]': 'co_2',
+          'phases[1][items][0][price]': 'price_starter',
+          'phases[1][items][0][quantity]': '3',
+          'phases[1][iterations]': '1',
+          'phases[1][proration_behavior]': 'none',
+          'phases[1][discounts][0][discount]': 'di_1',
+          'phases[1][discounts][1][coupon]': 'co_2',
+          'default_settings[default_payment_method]': 'pm_1',
+        },
+      ],
+    ]);
+  });
+
+  it('changes the schedule a plan has already, and makes no second one', async () => {
+    replies['GET /subscription_schedules/sched_1'] = [200, schedule];
+    await adapter.schedulePlanChange({ id: 'sub_1', scheduleId: 'sched_1' }, target);
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      'GET /subscription_schedules/sched_1',
+      'POST /subscription_schedules/sched_1',
+    ]);
+  });
+
+  it('leaves no empty schedule behind when the change is refused', async () => {
+    replies['POST /subscription_schedules'] = [200, schedule];
+    replies['POST /subscription_schedules/sched_1'] = [400, { error: { message: 'no' } }];
+    const answer = await adapter.schedulePlanChange({ id: 'sub_1' }, target);
+    expect(answer.isFailure).toBe(true);
+    expect(sent.at(-1)!.path).toBe('/subscription_schedules/sched_1/release');
+  });
+
+  it('is shown with the plan', async () => {
+    const plan = (value: unknown) => [200, { id: 'sub_1', schedule: value }] as Reply;
+    const read = async (value: unknown) => {
+      replies['GET /subscriptions/sub_1'] = plan(value);
+      const { scheduleId, plannedChange } = (await adapter.getSubscription('sub_1')).value!;
+      return { scheduleId, plannedChange };
+    };
+    const next = { start_date: 200, items: [{ price: { id: 'price_starter' } }] };
+    expect(await read({ ...schedule, phases: [...schedule.phases, next] })).toEqual({
+      scheduleId: 'sched_1',
+      plannedChange: { priceId: 'price_starter', quantity: 1, at: new Date(200_000) },
+    });
+    // A schedule that plans nothing, one that is not running, and none at all.
+    expect(await read(schedule)).toEqual({ scheduleId: 'sched_1', plannedChange: undefined });
+    expect(await read({ id: 'sched_2', current_phase: null })).toMatchObject({
+      plannedChange: undefined,
+    });
+    expect(await read('sched_3')).toMatchObject({ scheduleId: 'sched_3' });
+    expect(await read(null)).toEqual({ scheduleId: undefined, plannedChange: undefined });
+  });
+});

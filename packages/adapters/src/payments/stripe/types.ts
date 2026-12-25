@@ -87,6 +87,13 @@ export interface StripeRefund {
   created: Date;
 }
 
+/** The plan and seats a subscription changes to by itself, and when. */
+export interface PlannedChange {
+  priceId: string;
+  quantity: number;
+  at: Date;
+}
+
 export interface StripeSubscription {
   id: string;
   customerId: string;
@@ -104,6 +111,13 @@ export interface StripeSubscription {
   itemId?: string;
   /** The card this plan is charged to. Without one, the customer's default card pays. */
   defaultPaymentMethodId?: string;
+  /** How often the plan is billed; undefined for a period no plan of ours has. */
+  billingCycle?: 'monthly' | 'annual';
+  /** A change waits for its payment: until it is paid, the plan is the old one. */
+  hasPendingUpdate?: boolean;
+  /** What changes the plan later, when something does. */
+  scheduleId?: string;
+  plannedChange?: PlannedChange;
   quantity: number;
   currency: string;
   currentPeriodStart: Date;

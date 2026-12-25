@@ -161,6 +161,7 @@ export async function getSubscription(
   try {
     // With the first payment, or one that waits for the bank looks like a refused card.
     const params = new URLSearchParams({ 'expand[]': 'latest_invoice.payment_intent' });
+    params.append('expand[]', 'schedule');
     const response = await makeRequest(config, 'GET', `/subscriptions/${subscriptionId}?${params}`);
 
     if (response.isFailure) {
@@ -193,6 +194,7 @@ export async function listSubscriptions(
       const params = new URLSearchParams({ customer: customerId, limit: '100' });
       // Only checkout needs the first payment's state.
       if (options.withPayment) params.append('expand[]', 'data.latest_invoice.payment_intent');
+      params.append('expand[]', 'data.schedule');
       if (options.ended) params.append('status', 'all');
       if (after) params.append('starting_after', after);
       const response = await makeRequest(config, 'GET', `/subscriptions?${params}`);

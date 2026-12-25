@@ -45,6 +45,12 @@ import {
   listSubscriptions as listSubscriptionsHandler,
   findActivePromotionCode as findActivePromotionCodeHandler,
   getPriceProductId as getPriceProductIdHandler,
+  getPrice as getPriceHandler,
+  previewPlanChange as previewPlanChangeHandler,
+  chargePlanChange as chargePlanChangeHandler,
+  payInvoiceWithCard as payInvoiceWithCardHandler,
+  schedulePlanChange as schedulePlanChangeHandler,
+  releaseSchedule as releaseScheduleHandler,
   getInvoice as getInvoiceHandler,
   listInvoices as listInvoicesHandler,
   payInvoice as payInvoiceHandler,
@@ -56,7 +62,12 @@ import {
   constructWebhookEvent as constructWebhookEventHandler,
   checkConnection as checkConnectionHandler,
 } from './handlers';
-import type { CreateInvoiceItemParams, CreateInvoiceParams } from './handlers';
+import type {
+  ChargedPlanChange,
+  CreateInvoiceItemParams,
+  CreateInvoiceParams,
+  PlanTarget,
+} from './handlers';
 
 /**
  * Payment Service Port Interface
@@ -248,6 +259,33 @@ export class StripeAdapter implements PaymentServicePort {
 
   getPriceProductId(priceId: string) {
     return getPriceProductIdHandler(this.config, priceId);
+  }
+
+  getPrice(priceId: string) {
+    return getPriceHandler(this.config, priceId);
+  }
+
+  previewPlanChange(subscriptionId: string, change: ChargedPlanChange) {
+    return previewPlanChangeHandler(this.config, subscriptionId, change);
+  }
+
+  chargePlanChange(subscriptionId: string, change: ChargedPlanChange, idempotencyKey: string) {
+    return chargePlanChangeHandler(this.config, subscriptionId, change, idempotencyKey);
+  }
+
+  payInvoiceWithCard(invoiceId: string, paymentMethodId: string, idempotencyKey: string) {
+    return payInvoiceWithCardHandler(this.config, invoiceId, paymentMethodId, idempotencyKey);
+  }
+
+  schedulePlanChange(
+    plan: { id: string; scheduleId?: string; defaultPaymentMethodId?: string },
+    target: PlanTarget
+  ) {
+    return schedulePlanChangeHandler(this.config, plan, target);
+  }
+
+  releaseSchedule(scheduleId: string) {
+    return releaseScheduleHandler(this.config, scheduleId);
   }
 
   updateSubscription(subscriptionId: string, params: StripeUpdateSubscriptionParams) {

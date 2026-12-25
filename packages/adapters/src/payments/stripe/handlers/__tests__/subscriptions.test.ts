@@ -411,7 +411,7 @@ describe('Stripe Subscription Handlers', () => {
       expect(mockMakeRequest).toHaveBeenCalledWith(
         config,
         'GET',
-        '/subscriptions/sub_123?expand%5B%5D=latest_invoice.payment_intent'
+        '/subscriptions/sub_123?expand%5B%5D=latest_invoice.payment_intent&expand%5B%5D=schedule'
       );
     });
 

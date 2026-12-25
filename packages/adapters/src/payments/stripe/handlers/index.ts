@@ -42,6 +42,16 @@ export type { CreateInvoiceItemParams, CreateInvoiceParams } from './invoices';
 export { findActivePromotionCode, getPriceProductId } from './promotion-codes';
 export type { ActivePromotionCode } from './promotion-codes';
 
+export {
+  getPrice,
+  previewPlanChange,
+  chargePlanChange,
+  payInvoiceWithCard,
+  schedulePlanChange,
+  releaseSchedule,
+} from './plan-changes';
+export type { ChargedPlanChange, PlanTarget, StripePrice } from './plan-changes';
+
 export { constructWebhookEvent } from './webhooks';
 
 export { checkConnection } from './health';

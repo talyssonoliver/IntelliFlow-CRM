@@ -183,9 +183,9 @@ describe('StripeAdapter (global fetch stubbed, no network)', () => {
       const result = await adapter.listSubscriptions('cus_1', { withPayment: true });
       const asked = mockFetch.mock.calls.map(([url]) => new URL(url).searchParams);
       expect(asked.map((query) => query.get('limit'))).toEqual(['100', '100']);
-      expect(asked.map((query) => query.get('expand[]'))).toEqual([
-        null,
-        'data.latest_invoice.payment_intent',
+      expect(asked.map((query) => query.getAll('expand[]'))).toEqual([
+        ['data.schedule'],
+        ['data.latest_invoice.payment_intent', 'data.schedule'],
       ]);
       expect(result.value.map((sub) => sub.id)).toEqual(['sub_1']);
     });
