@@ -109,6 +109,15 @@ describe('Contact Page', () => {
       ).toBeInTheDocument();
     });
 
+    // Aurora has self-serve sign-up and CSV import; no onboarding service, migration or training.
+    it('promises no setup time, data migration or training it does not offer', () => {
+      render(<ContactPage />);
+
+      const text = document.body.textContent ?? '';
+      expect(text).not.toMatch(/48 hours|data migration|training/i);
+      expect(screen.getByText(/import them from a CSV file/)).toBeInTheDocument();
+    });
+
     it('should use Material Symbols icons', () => {
       render(<ContactPage />);
 

@@ -308,7 +308,7 @@ function Confirmation({
         {`${eventName} with ${firmName}, ${longDateLabel(booked.startsAt)} ${timeLabel(booked.startsAt)}–${timeLabel(booked.endsAt)} (your time) · ${timeLabel(booked.startsAt, booked.timezone)} ${booked.timezone}`}
       </p>
       <p className="mt-2 text-muted-foreground">
-        {`A confirmation is on its way to ${booked.email}. To change or cancel, reply to that email.`}
+        {`Your booking is saved. Keep a note of the time above. If a confirmation email reaches ${booked.email}, you can reply to it to change or cancel; otherwise, contact ${firmName} directly.`}
       </p>
     </main>
   );
