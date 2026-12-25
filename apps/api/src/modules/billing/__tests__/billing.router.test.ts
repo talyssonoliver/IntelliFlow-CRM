@@ -499,7 +499,8 @@ describe('billingRouter', () => {
       expect(result?.planLimits.activeUsers.limit).toBe(-1);
       expect(result?.planLimits.contacts.limit).toBe(-1);
       expect(result?.planLimits.aiPredictions.limit).toBe(-1);
-      expect(result?.planLimits.storage.limit).toBe(-1);
+      // An estimate: nothing refuses an upload for its size, so there is no limit to show.
+      expect(result?.planLimits.storage).toEqual({ current: 0 });
     });
 
     it.each([
@@ -639,7 +640,7 @@ describe('billingRouter', () => {
       );
     });
 
-    it('scopes every count to the caller tenant and gives SUPER_ADMIN without Stripe enterprise limits', async () => {
+    it('scopes every count to the caller tenant and gives SUPER_ADMIN the limits of that tenant', async () => {
       const countSpies: Array<ReturnType<typeof vi.fn>> = [];
       const prisma = new Proxy(
         {},
@@ -647,7 +648,8 @@ describe('billingRouter', () => {
           get: () => {
             const count = vi.fn().mockResolvedValue(3);
             countSpies.push(count);
-            return { count, findMany: vi.fn().mockResolvedValue([]) };
+            const findUnique = vi.fn().mockResolvedValue({ plan: 'STARTER' });
+            return { count, findUnique, findMany: vi.fn().mockResolvedValue([]) };
           },
         }
       );
@@ -664,7 +666,7 @@ describe('billingRouter', () => {
       } as unknown as Parameters<typeof billingRouter.createCaller>[0]);
 
       const result = await caller.getUsageMetrics();
-      expect(result?.planLimits.contacts.limit).toBe(-1);
+      expect(result?.planLimits.contacts.limit).toBe(1000);
       expect(result?.crm.contacts).toBe(3);
       expect(countSpies.length).toBeGreaterThan(0);
       for (const spy of countSpies.filter(({ mock }) => mock.calls.length > 0)) {
@@ -675,7 +677,7 @@ describe('billingRouter', () => {
     it.each([
       ['the person', 'cus_123'],
       ['a colleague', undefined],
-    ])("takes the plan from the price %s pays, not from the price's name", async (_who, own) => {
+    ])('says that the plan %s has just paid is being switched on', async (_who, own) => {
       vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_1AbC');
       const paid = { ...mockSubscription, priceId: 'price_1AbC' };
       mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
@@ -711,25 +713,28 @@ describe('billingRouter', () => {
           prisma,
         } as unknown as Parameters<typeof billingRouter.createCaller>[0])
         .getUsageMetrics();
-      expect(result?.effectivePlan).toBe('professional');
-      expect(result?.planLimits.contacts.limit).toBe(10_000);
+      // Until then the server refuses at the old limits, so these are the ones shown.
+      expect(result?.isPlanSwitching).toBe(true);
+      expect(result?.effectivePlan).toBe('free');
+      expect(result?.planLimits.contacts.limit).toBe(500);
     });
 
     it.each([
-      ['its own', { seats: 40, contacts: null, aiActionsPerMonth: 7 }, 40, -1, 7],
-      ['none of its own', undefined, 25, 10_000, 10_000],
-    ])('a paying workspace with %s limits sees what is enforced', async (_which, own, ...shown) => {
+      ['its own limits', 'PROFESSIONAL', { seats: 40, contacts: null }, false, 40, -1],
+      ['no limits of its own', 'PROFESSIONAL', {}, false, 25, 10_000],
+      ['a bigger plan on the way', 'STARTER', {}, true, 5, 1000],
+      ['a smaller plan on the way', 'ENTERPRISE', {}, true, -1, -1],
+      ['a contract', 'CUSTOM', {}, false, -1, -1],
+    ])('a paying workspace with %s sees what is enforced', async (_which, plan, own, ...shown) => {
       vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_1AbC');
       mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
         isSuccess: true,
         isFailure: false,
         value: [{ ...mockSubscription, priceId: 'price_1AbC' }],
       });
-      const getLimits = vi.fn(async (_tenantId: string, plan?: PlanTier) => ({
-        ...getQuotaLimitsForPlan(plan ?? 'PARTNER_FREE'),
-        ...own,
-      }));
-      const db = createUsageMetricsPrismaMock('PARTNER_FREE');
+      const enforced = { ...getQuotaLimitsForPlan(plan as PlanTier), ...own };
+      const getLimits = vi.fn().mockResolvedValue(enforced);
+      const db = createUsageMetricsPrismaMock(plan);
       const result = await billingRouter
         .createCaller({
           user: {
@@ -745,8 +750,11 @@ describe('billingRouter', () => {
           services: { quota: { getLimits, getKeyUsage: vi.fn().mockResolvedValue(3) } },
         } as unknown as Parameters<typeof billingRouter.createCaller>[0])
         .getUsageMetrics();
-      const { activeUsers, contacts, aiPredictions } = result.planLimits;
-      expect([activeUsers.limit, contacts.limit, aiPredictions.limit]).toEqual(shown);
+      const { activeUsers, contacts, storage } = result.planLimits;
+      expect([result.isPlanSwitching, activeUsers.limit, contacts.limit]).toEqual(shown);
+      expect(storage).toEqual({ current: 0 });
+      // The very call that refuses a new contact or a new person.
+      expect(getLimits).toHaveBeenCalledExactlyOnceWith('tenant_123');
     });
 
     it("takes the workspace's own plan when Stripe cannot be asked", async () => {

@@ -108,11 +108,10 @@ describe('QuotaService', () => {
       expect((await other.getLimits(TENANT)).seats).toBe(5);
     });
 
-    it('gives the limits of a plan that was just paid, with the overrides', async () => {
+    it('applies an override to any plan, and keeps the rest of its defaults', async () => {
       repo = makeRepo({ overrides: [{ key: 'seats', limit: 40 }] });
-      const { service } = makeService('PARTNER_FREE', repo);
-      const limits = await service.getLimits(TENANT, 'PROFESSIONAL');
-      expect(limits).toMatchObject({ seats: 40, contacts: 10000 });
+      const { service } = makeService('PROFESSIONAL', repo);
+      expect(await service.getLimits(TENANT)).toMatchObject({ seats: 40, contacts: 10000 });
     });
   });
 

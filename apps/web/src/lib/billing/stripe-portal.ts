@@ -57,7 +57,8 @@ export interface UsageMetrics {
     activeUsers: UsageLimitMetric;
     contacts: UsageLimitMetric;
     aiPredictions: UsageLimitMetric;
-    storage: UsageLimitMetric;
+    /** In GB, an estimate. Nothing enforces a limit, so there is none to show. */
+    storage: { current: number };
   };
   crm: {
     leads: number;

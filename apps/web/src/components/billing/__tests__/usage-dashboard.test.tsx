@@ -155,10 +155,34 @@ describe('UsageDashboard', () => {
 
   it('shows correct plan limit percentages', () => {
     render(<UsageDashboard />);
-    // Users: 12/25 = 48%, Storage: 2.4/5 = 48%
-    expect(screen.getAllByText('48%').length).toBe(2);
+    // Users: 12/25 = 48%
+    expect(screen.getAllByText('48%').length).toBe(1);
     // AI Predictions: 8500/10000 = 85%
     expect(screen.getByText('85%')).toBeInTheDocument();
+  });
+
+  it('shows storage as an estimate, without a limit', () => {
+    render(<UsageDashboard />);
+    expect(screen.getByText('Estimate')).toBeInTheDocument();
+    expect(screen.getByText('About 2.4 GB used')).toBeInTheDocument();
+    expect(screen.getAllByRole('progressbar')).toHaveLength(3);
+  });
+
+  it('says when a new plan is still being switched on', () => {
+    const { unmount } = render(<UsageDashboard />);
+    expect(screen.queryByText(/being switched on/i)).not.toBeInTheDocument();
+    unmount();
+    mockGetUsageMetrics.mockReturnValue({
+      data: createMockUsageMetrics({ isPlanSwitching: true }),
+      isLoading: false,
+      error: null,
+    });
+    render(<UsageDashboard />);
+    expect(
+      screen.getByText(
+        'Your new plan is being switched on. New limits appear here in a few minutes.'
+      )
+    ).toBeVisible();
   });
 
   it('shows plan name badge', () => {
@@ -173,14 +197,14 @@ describe('UsageDashboard', () => {
           activeUsers: { current: 50, limit: -1 },
           contacts: { current: 25000, limit: -1 },
           aiPredictions: { current: 50000, limit: -1 },
-          storage: { current: 10, limit: -1 },
+          storage: { current: 10 },
         },
       }),
       isLoading: false,
       error: null,
     });
     render(<UsageDashboard />);
-    expect(screen.getAllByText('Unlimited').length).toBe(4);
+    expect(screen.getAllByText('Unlimited').length).toBe(3);
   });
 
   // --- CRM Data section ---
@@ -249,7 +273,7 @@ describe('UsageDashboard', () => {
           activeUsers: { current: 50, limit: -1 },
           contacts: { current: 25000, limit: -1 },
           aiPredictions: { current: 50000, limit: -1 },
-          storage: { current: 10, limit: -1 },
+          storage: { current: 10 },
         },
       }),
       isLoading: false,

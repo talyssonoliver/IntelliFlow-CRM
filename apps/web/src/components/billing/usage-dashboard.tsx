@@ -4,7 +4,7 @@
  * Usage Dashboard Component
  *
  * Comprehensive usage overview showing:
- * - Plan limits with progress bars (Users, Contacts, AI Predictions, Storage)
+ * - Plan limits with progress bars (Users, Contacts, AI Predictions), and storage as an estimate
  * - CRM data totals (Leads, Contacts, Accounts, Deals, Tasks, Tickets, Cases)
  * - Activity this period (AI Predictions, Conversations, Audit Logs, Notifications)
  * - Content totals (Documents, Calendar Events)
@@ -79,10 +79,9 @@ interface LimitCardProps {
   icon: string;
   current: number;
   limit: number;
-  formatValue?: (val: number) => string;
 }
 
-function LimitCard({ title, icon, current, limit, formatValue }: Readonly<LimitCardProps>) {
+function LimitCard({ title, icon, current, limit }: Readonly<LimitCardProps>) {
   const unlimited = isUnlimited(limit);
   const percentage = unlimited ? Math.min(current, 100) : getUsagePercentage(current, limit);
   const colorClass = getProgressColor(current, limit);
@@ -118,10 +117,33 @@ function LimitCard({ title, icon, current, limit, formatValue }: Readonly<LimitC
         </div>
         {!unlimited && <Progress value={percentage} className={cn('h-2 mb-2', barClass)} />}
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          {formatValue ? formatValue(current) : current.toLocaleString('en-GB')}
-          {unlimited
-            ? ' used'
-            : ` of ${formatValue ? formatValue(limit) : limit.toLocaleString('en-GB')} used`}
+          {current.toLocaleString('en-GB')}
+          {unlimited ? ' used' : ` of ${limit.toLocaleString('en-GB')} used`}
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Worked out from the number of documents. No limit is enforced on it, so none is shown. */
+function StorageCard({ sizeInGB }: Readonly<{ sizeInGB: number }>) {
+  return (
+    <Card className="border border-slate-200 dark:border-slate-800">
+      <CardContent className="p-5">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <span
+              className="material-symbols-outlined text-lg text-slate-500 dark:text-slate-400"
+              aria-hidden="true"
+            >
+              cloud
+            </span>
+            <h3 className="text-sm font-medium text-slate-700 dark:text-slate-300">Storage</h3>
+          </div>
+          <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">Estimate</span>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          {`About ${formatStorageSize(sizeInGB)} used`}
         </p>
       </CardContent>
     </Card>
@@ -196,8 +218,7 @@ export function UsageDashboard() {
   const nearAnyLimit =
     isMetricNearLimit(planLimits.activeUsers.current, planLimits.activeUsers.limit) ||
     isMetricNearLimit(planLimits.contacts.current, planLimits.contacts.limit) ||
-    isMetricNearLimit(planLimits.aiPredictions.current, planLimits.aiPredictions.limit) ||
-    isMetricNearLimit(planLimits.storage.current, planLimits.storage.limit);
+    isMetricNearLimit(planLimits.aiPredictions.current, planLimits.aiPredictions.limit);
 
   return (
     <div className="space-y-8">
@@ -226,6 +247,12 @@ export function UsageDashboard() {
         </p>
       )}
 
+      {usage.isPlanSwitching && (
+        <output className="block text-sm text-slate-600 dark:text-slate-400 rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-3">
+          Your new plan is being switched on. New limits appear here in a few minutes.
+        </output>
+      )}
+
       {/* Plan limits (with progress bars) */}
       <div>
         <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-3">
@@ -250,13 +277,7 @@ export function UsageDashboard() {
             current={planLimits.aiPredictions.current}
             limit={planLimits.aiPredictions.limit}
           />
-          <LimitCard
-            title="Storage"
-            icon="cloud"
-            current={planLimits.storage.current}
-            limit={planLimits.storage.limit}
-            formatValue={formatStorageSize}
-          />
+          <StorageCard sizeInGB={planLimits.storage.current} />
         </div>
       </div>
 

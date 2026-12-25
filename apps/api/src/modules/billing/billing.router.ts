@@ -143,18 +143,18 @@ const QUOTA_PLAN_FOR_KEY: Record<string, PlanTier> = {
 type UsageQuota = Pick<QuotaService, 'getLimits' | 'getKeyUsage'> | undefined;
 
 /**
- * The limits the usage page shows, from QuotaService, which enforces them: the plan's defaults plus
- * what was agreed for this workspace. Without a quota service (only an unwired test context;
+ * The limits the usage page shows: the very ones QuotaService refuses at, which are the defaults of
+ * the workspace's own plan plus what was agreed for it. Without a quota service (only an unwired test context;
  * production fails closed without one), or when it cannot be read, the plan's own defaults.
  */
 async function usageLimits(
   quota: UsageQuota,
   tenantId: string,
-  { planKey, paidTier }: { planKey: string; paidTier?: PlanTier }
+  planKey: string
 ): Promise<QuotaLimits> {
   if (quota) {
     try {
-      return await (paidTier ? quota.getLimits(tenantId, paidTier) : quota.getLimits(tenantId));
+      return await quota.getLimits(tenantId);
     } catch (error) {
       // The usage view stays up; what the plan gives by default is still true for most.
       console.warn('[billing] could not read the limits of the workspace', { tenantId, error });
@@ -174,17 +174,9 @@ async function aiActionsUsed(quota: UsageQuota, tenantId: string): Promise<numbe
   }
 }
 
-/** Storage in GB, as the price list has it. -1 is unlimited, which the page shows as such. */
-const STORAGE_GB: Record<string, number> = {
-  free: 0.5,
-  starter: 1,
-  professional: 5,
-  enterprise: -1,
-};
-
 /**
  * The plan the workspace pays for, from its price, whoever pays (#1697). Undefined without one, and
- * when Stripe cannot be asked: the workspace's own plan then counts, which access is decided on.
+ * when Stripe cannot be asked. Limits and access never follow it: they follow the workspace's own plan.
  */
 async function paidPlanTier(
   ctx: { prisma: import('@intelliflow/db').PrismaClient },
@@ -1600,49 +1592,31 @@ export const billingRouter = createTRPCRouter({
    * - API calls: count of audit log entries this billing period
    * - Storage: estimated from document + attachment counts
    *
-   * Limits are derived from the subscription's plan tier. A tenant with no Stripe
-   * customer (contracted or free workspace) still gets its own real counts, measured
-   * against the free tier; only billing-specific data is absent (getSubscription
-   * returns null for it).
+   * Limits are the ones the server enforces, so they come from the workspace's own plan, also
+   * while a plan that was just paid for is not switched on yet (`isPlanSwitching`). A tenant with
+   * no Stripe customer gets its real counts too; only billing-specific data is absent
+   * (getSubscription returns null for it).
    */
   getUsageMetrics: tenantProcedure.query(async ({ ctx }) => {
     const user = ctx.user;
 
-    // Resolve plan tier from subscription (default to free if no subscription)
-    let planKey: string;
-    // Plan the limits actually come from, reported to the UI ('contract' = Tenant.plan CUSTOM)
-    let effectivePlan: string | undefined;
-
-    const paidTier = await paidPlanTier(ctx, user);
-
-    // Super admin (no stripeCustomerId, dev/seed environment) gets enterprise limits
-    if (paidTier) {
-      planKey = planKeyForTenantPlan(paidTier);
-    } else if (!user?.stripeCustomerId && user.role === 'SUPER_ADMIN') {
-      planKey = 'enterprise';
-    } else {
-      // Nothing paid in Stripe: a trial, or a contract plan billed outside Stripe
-      // (Tenant.plan = CUSTOM, unlimited quotas), so read the tenant's own plan.
-      const tenantRow = await ctx.prismaWithTenant.tenant.findUnique({
-        where: { id: user.tenantId },
-        select: { plan: true },
-      });
-      planKey = planKeyForTenantPlan(tenantRow?.plan);
-      if (tenantRow?.plan === 'CUSTOM') effectivePlan = 'contract';
-    }
-
-    effectivePlan ??= planKey;
     const tenantId = user.tenantId;
+    const [paidTier, tenantRow] = await Promise.all([
+      paidPlanTier(ctx, user),
+      ctx.prismaWithTenant.tenant.findUnique({ where: { id: tenantId }, select: { plan: true } }),
+    ]);
+    // The plan the limits come from. A contract (Tenant.plan CUSTOM) is billed outside Stripe.
+    const isContract = tenantRow?.plan === 'CUSTOM';
+    const planKey = planKeyForTenantPlan(tenantRow?.plan);
+    const effectivePlan = isContract ? 'contract' : planKey;
+    // Paid at Stripe, and our own record of the plan follows with Stripe's message.
+    const isPlanSwitching =
+      !isContract && paidTier !== undefined && planKeyForTenantPlan(paidTier) !== planKey;
+
     const quota = ctx.services?.quota;
-    // Seats, contacts and AI actions: the numbers the application enforces and the price list
-    // sells (QuotaRegistry plus what was agreed for this workspace). Unlimited is null there.
-    const enforced = await usageLimits(quota, tenantId, { planKey, paidTier });
-    const unlimited = !paidTier && user.role === 'SUPER_ADMIN';
-    const limits = {
-      maxUsers: unlimited ? -1 : (enforced.seats ?? -1),
-      contacts: unlimited ? -1 : (enforced.contacts ?? -1),
-      storageGB: STORAGE_GB[planKey] ?? 0,
-    };
+    // Unlimited is null there, and -1 for the page.
+    const enforced = await usageLimits(quota, tenantId, planKey);
+    const limits = { maxUsers: enforced.seats ?? -1, contacts: enforced.contacts ?? -1 };
     const aiActions = {
       current: await aiActionsUsed(quota, tenantId),
       limit: enforced.aiActionsPerMonth ?? -1,
@@ -1720,14 +1694,16 @@ export const billingRouter = createTRPCRouter({
     const estimatedStorageGB = Math.round(((documentCount * 50) / (1024 * 1024)) * 100) / 100;
 
     return {
-      // Plan the limits above come from: free | starter | professional | enterprise | contract
+      // Plan the limits below come from: free | starter | professional | enterprise | contract
       effectivePlan,
+      isPlanSwitching,
       // Plan-limited metrics (with progress bars)
       planLimits: {
         activeUsers: { current: userCount, limit: limits.maxUsers },
         contacts: { current: contactCount, limit: limits.contacts },
         aiPredictions: aiActions,
-        storage: { current: estimatedStorageGB, limit: limits.storageGB },
+        // No limit: nothing refuses an upload for its size, and the number is an estimate.
+        storage: { current: estimatedStorageGB },
       },
       // CRM data counts
       crm: {
