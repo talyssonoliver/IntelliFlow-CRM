@@ -979,6 +979,9 @@ export const appointmentsRouter = createTRPCRouter({
         reason: input.reason,
       });
       if (result.isFailure) throw mapDomainErrorToTRPC(result.error);
+      // Everything below runs for one cancel only: the use case stores the cancellation only
+      // while the appointment is not cancelled yet, so of two cancels sent together the second
+      // is refused above and sends no email, invite or reminder change.
 
       const appointment = await ctx.prismaWithTenant.appointment.findUnique({
         where: { id: input.id },
