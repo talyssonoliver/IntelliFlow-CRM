@@ -16,6 +16,7 @@
 import { TRPCError } from '@trpc/server';
 import { PrismaClient } from '@intelliflow/db';
 import { Context } from '../context';
+import { runInRequestScope } from './request-scope';
 import { scopeTenantArgs } from './tenant-filter';
 
 /**
@@ -97,6 +98,11 @@ export function serviceTenantContext(tenantId: string): TenantContext {
     role: 'SERVICE',
     canAccessAllTenantData: true,
   };
+}
+
+/** A UUID or a Prisma cuid: why only these two is explained in createTenantScopedPrisma. */
+export function isTenantIdFormat(tenantId: string): boolean {
+  return /^[0-9a-f-]{36}$/i.test(tenantId) || /^c[a-z0-9]{20,32}$/.test(tenantId);
 }
 
 /**
@@ -181,9 +187,7 @@ export function createTenantScopedPrisma(
   // means JIT-provisioned orgs get cuid ids; the prior UUID-only check rejected
   // them and broke every tenant-scoped query (incident 2026-06-16).
   const tid = tenantContext.tenantId;
-  const isUuid = /^[0-9a-f-]{36}$/i.test(tid);
-  const isCuid = /^c[a-z0-9]{20,32}$/.test(tid);
-  if (!isUuid && !isCuid) {
+  if (!isTenantIdFormat(tid)) {
     throw new Error(`createTenantScopedPrisma: invalid tenantId format: "${tid}"`);
   }
 
@@ -295,7 +299,7 @@ export function tenantContextMiddleware(options: TenantContextMiddlewareOptions 
       prismaWithTenant,
     };
 
-    return next({ ctx: tenantCtx });
+    return runInRequestScope(tenant.tenantId, () => next({ ctx: tenantCtx }));
   };
 }
 

@@ -10,7 +10,7 @@ import {
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE,
 } from '@intelliflow/validators';
-import { billingRouter, clearBillingCache } from '../billing.router';
+import { billingRouter, clearBillingCache, planTierForPriceId } from '../billing.router';
 import type { UserSession } from '../../../context';
 import { checkoutDb } from './checkout-db';
 
@@ -124,6 +124,15 @@ describe('updateSubscription — plan change (#1239)', () => {
       code: 'BAD_REQUEST',
     });
     expect(stripe.updateSubscription).not.toHaveBeenCalled();
+  });
+
+  it('refuses a raw price that is no longer sold, though its plan is still known', async () => {
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_OLD', 'price_pro_2024');
+    await expect(caller().updateSubscription({ priceId: 'price_pro_2024' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(stripe.updateSubscription).not.toHaveBeenCalled();
+    expect(planTierForPriceId('price_pro_2024')).toBe('PROFESSIONAL');
   });
 
   it('still accepts a raw price that is a configured plan price', async () => {

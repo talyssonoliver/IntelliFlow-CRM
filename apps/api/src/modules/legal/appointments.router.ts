@@ -1301,6 +1301,7 @@ export const appointmentsRouter = createTRPCRouter({
           message: `Appointment with ID ${input.appointmentId} not found`,
         });
       }
+      await assertAppointmentRefsInTenant(ctx, { attendeeIds: [input.userId] });
 
       // Check if already added
       const existingAttendee = await ctx.prismaWithTenant.appointmentAttendee.findUnique({

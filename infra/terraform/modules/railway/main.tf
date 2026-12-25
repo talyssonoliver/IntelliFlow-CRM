@@ -37,6 +37,13 @@ resource "railway_service" "services" {
   project_id   = railway_project.main.id
   name         = each.key
   source_image = each.value.image
+
+  # The image is used only to create a service. What runs is decided by the gated promotion
+  # (docs/operations/production-promotion.md): were it managed here too, an apply for anything else
+  # would put an older image back and restart the service.
+  lifecycle {
+    ignore_changes = [source_image]
+  }
 }
 
 # Shared Environment Variables (provider >=0.3: project-level shared vars use

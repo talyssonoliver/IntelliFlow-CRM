@@ -44,3 +44,8 @@ export const dealReleaseRecordSchema = z
 export const dealReleaseStartUnpaidSchema = z
   .object({ opportunityId: z.string().min(1), approvalId: reference })
   .strict();
+
+/** Names the approval it withdraws, so a newer one is never cleared by mistake. */
+export const dealReleaseWithdrawStartUnpaidSchema = dealReleaseStartUnpaidSchema
+  .extend({ reason: reference })
+  .strict();

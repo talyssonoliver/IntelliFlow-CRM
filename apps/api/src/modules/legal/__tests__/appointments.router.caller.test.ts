@@ -973,6 +973,21 @@ describe('Appointments Router - Caller Tests', () => {
   });
 
   describe('addAttendee', () => {
+    beforeEach(() => {
+      prismaMock.user.count.mockResolvedValue(1);
+    });
+
+    it('answers NOT_FOUND for an unknown user', async () => {
+      const caller = appointmentsRouter.createCaller(createTestContext());
+      prismaMock.appointment.findUnique.mockResolvedValue(mockAppointment as any);
+      prismaMock.user.count.mockResolvedValue(0);
+
+      await expect(
+        caller.addAttendee({ appointmentId: mockAppointment.id, userId: TEST_UUIDS.user2 })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(prismaMock.appointmentAttendee.create).not.toHaveBeenCalled();
+    });
+
     it('should add attendee to appointment', async () => {
       const ctx = createTestContext();
       const caller = appointmentsRouter.createCaller(ctx);

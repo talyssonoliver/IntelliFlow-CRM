@@ -23,6 +23,7 @@ import {
   stopApprovalSweep,
 } from './agent/approval-sweep-scheduler';
 import { runWithEgressJob } from '@intelliflow/db';
+import { runAsSystem } from './security/request-scope';
 import { createDefaultSweepDeps, runApprovalSweep } from './agent/approval-escalation-sweep';
 import {
   bounceScanIntervalFromEnv,
@@ -109,6 +110,12 @@ export interface StartedBackgroundJobs {
   keptLocations: boolean;
 }
 
+/** A timer has no session: it works for every tenant and passes each tenant itself. */
+const systemJob =
+  <T>(run: () => Promise<T>) =>
+  (): Promise<T> =>
+    runAsSystem('background job', run);
+
 async function defaultReady(): Promise<unknown> {
   const { containerReady } = await import('./container.js');
   return containerReady;
@@ -156,28 +163,28 @@ export function startBackgroundJobs({
   const approvalSweep = startApprovalSweep({
     intervalMs: approvalSweepIntervalFromEnv(env),
     log,
-    run: async () => {
+    run: systemJob(async () => {
       await ready();
       const report = await runWithEgressJob('api.approvalSweep', async () =>
         runApprovalSweep(await createDefaultSweepDeps())
       );
       await beat('approvalSweep');
       return report;
-    },
+    }),
   });
 
   // PG-207: bounce scanner — reads delivery reports from connected mailboxes.
   const bounceScan = startBounceScanner({
     intervalMs: bounceScanIntervalFromEnv(env),
     log,
-    run: async () => {
+    run: systemJob(async () => {
       await ready();
       const report = await runWithEgressJob('api.bounceScan', async () =>
         runBounceScan(await createBounceReaderDeps())
       );
       await beat('bounceScan');
       return report;
-    },
+    }),
   });
 
   // #1177: Outlook inbox sync, on its own timer so a slow Graph read never holds the bounce scan. MVP-013:
@@ -185,7 +192,7 @@ export function startBackgroundJobs({
   const inboxSync = startInboxSync({
     intervalMs: inboxSyncIntervalFromEnv(env),
     log,
-    run: async () => {
+    run: systemJob(async () => {
       await ready();
       try {
         return await runWithEgressJob('api.inboxSync', async () =>
@@ -195,7 +202,7 @@ export function startBackgroundJobs({
         // MVP-013: Google Calendar, both ways, in the same tick (it never throws; GOOGLE_CALENDAR_SYNC=off).
         await runWithEgressJob('api.calendarSync', () => runCalendarSyncTick(env, log));
       }
-    },
+    }),
   });
 
   // The calendar sync rides on the inbox timer: with that timer off (its interval 0) it does not run.
@@ -210,14 +217,14 @@ export function startBackgroundJobs({
   const dsarSla = startDsarSlaScheduler({
     intervalMs: dsarSlaIntervalFromEnv(env),
     log,
-    run: async () => {
+    run: systemJob(async () => {
       await ready();
       const report = await runWithEgressJob('api.dsarSla', async () =>
         runDsarSlaSweep(await createDsarSlaDeps())
       );
       await beat('dsarSla');
       return report;
-    },
+    }),
   });
 
   // PG-194: the daily compliance snapshots that feed the dashboard's trend. Not a heartbeat job:
@@ -225,10 +232,10 @@ export function startBackgroundJobs({
   const complianceSnapshot = startComplianceSnapshotScheduler({
     intervalMs: complianceSnapshotIntervalFromEnv(env),
     log,
-    run: async () => {
+    run: systemJob(async () => {
       await ready();
       return runComplianceSnapshots(await createComplianceSnapshotDb(), new Date(), log);
-    },
+    }),
   });
 
   // IFC-316: the (hourly, idempotent) clearing of the locations kept for files an erasure left outside the CRM's
@@ -236,10 +243,10 @@ export function startBackgroundJobs({
   const keptLocations = startKeptLocationsScheduler({
     intervalMs: keptLocationsIntervalFromEnv(env),
     log,
-    run: async () => {
+    run: systemJob(async () => {
       await ready();
       return runKeptLocationsSweep(await createKeptLocationsStore());
-    },
+    }),
   });
 
   markJobsRunningHere(approvalSweep || bounceScan || dsarSla);

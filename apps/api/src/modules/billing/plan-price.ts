@@ -39,18 +39,26 @@ export function resolvePriceId(planId: string, billingCycle: 'monthly' | 'annual
  * Reverse of resolvePriceId: the plan tier a configured Stripe price ID belongs to, or
  * undefined when the price is not one of the STRIPE_PRICE_<TIER>_<CYCLE> env prices.
  * A price that is no longer sold stays known through STRIPE_PRICE_<TIER>_OLD (ids, comma-separated):
- * customers keep paying it, and may approve a payment for it after it was replaced.
+ * customers keep paying it, and may approve a payment for it after it was replaced. So this only
+ * recognises a plan someone has: `isPriceSold` says whether a price may be chosen.
  */
 export function planTierForPriceId(priceId: string): PlanTier | undefined {
-  for (const tier of PLAN_TIERS) {
-    for (const cycle of ['MONTHLY', 'ANNUAL']) {
-      const configured = process.env[`STRIPE_PRICE_${tier}_${cycle}`];
-      if (configured && configured === priceId) return tier;
-    }
+  return PLAN_TIERS.find((tier) => {
     const old = process.env[`STRIPE_PRICE_${tier}_OLD`] ?? '';
-    if (old.split(',').some((id) => id.trim() === priceId)) return tier;
-  }
-  return undefined;
+    return isSoldAs(tier, priceId) || old.split(',').some((id) => id.trim() === priceId);
+  });
+}
+
+function isSoldAs(tier: PlanTier, priceId: string): boolean {
+  return ['MONTHLY', 'ANNUAL'].some((cycle) => {
+    const configured = process.env[`STRIPE_PRICE_${tier}_${cycle}`];
+    return !!configured && configured === priceId;
+  });
+}
+
+/** Whether a plan is sold at this price today. One that is no longer sold can be kept, not chosen. */
+export function isPriceSold(priceId: string): boolean {
+  return PLAN_TIERS.some((tier) => isSoldAs(tier, priceId));
 }
 
 /**

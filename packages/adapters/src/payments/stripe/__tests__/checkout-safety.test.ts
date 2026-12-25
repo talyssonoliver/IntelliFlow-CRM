@@ -69,14 +69,19 @@ describe('Stripe adapter, checkout safety', () => {
     expect(all.value.map((sub) => sub.id)).toEqual(['sub_1', 'sub_2']);
     expect(calls.url()).toContain('status=all');
     expect(calls.url(1)).toContain('starting_after=sub_1');
-    stripe(...Array.from({ length: 30 }, () => page('sub_1', true)));
-    expect((await adapter().listSubscriptions('cus_1')).isFailure).toBe(true);
+    // The list does end, on page 25: only the limit can make this fail.
+    const long = stripe(...Array.from({ length: 25 }, (_, n) => page(`sub_${n}`, n < 24)));
+    const refused = await adapter().listSubscriptions('cus_1');
+    expect(refused.error).toMatchObject({ message: expect.stringContaining('Too many') });
+    expect(long.count()).toBe(20);
   });
 
-  it('makes one customer when two checkouts ask with the same key', async () => {
-    const calls = stripe(new Response(JSON.stringify({ id: 'cus_1' })));
-    await adapter().createCustomer({ email: 'a@example.invalid' }, 'customer-1');
-    expect(calls.key(0)).toBe('customer-1');
+  it('sends the key it is given with each request for a customer, so Stripe makes one', async () => {
+    const answer = () => new Response(JSON.stringify({ id: 'cus_1' }));
+    const calls = stripe(answer(), answer(), answer());
+    const ask = (key?: string) => adapter().createCustomer({ email: 'a@example.invalid' }, key);
+    await Promise.all([ask('customer-1'), ask('customer-1'), ask()]);
+    expect([0, 1, 2].map(calls.key)).toEqual(['customer-1', 'customer-1', undefined]);
   });
 
   it('never waits for an answer without a limit', async () => {

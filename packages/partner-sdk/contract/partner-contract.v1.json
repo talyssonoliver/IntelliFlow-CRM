@@ -781,6 +781,10 @@
           "appointmentId": {
             "type": ["string", "null"]
           },
+          "noMeeting": {
+            "type": "string",
+            "enum": ["slot_taken", "late"]
+          },
           "taskId": {
             "type": ["string", "null"]
           }

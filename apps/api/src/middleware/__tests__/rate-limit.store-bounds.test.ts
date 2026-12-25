@@ -6,11 +6,12 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import type { Context } from '../../context';
 import {
   MAX_TRACKED_KEYS,
-  OVERFLOW_KEY,
+  OVERFLOW_WINDOWS,
   RATE_LIMIT_TIERS,
   createRateLimitMiddleware,
   createTieredRateLimitMiddleware,
   createWindowStore,
+  overflowKeyFor,
 } from '../rate-limit.js';
 
 const WINDOW = 60_000;
@@ -69,8 +70,8 @@ describe('createWindowStore', () => {
     limited.count = 99;
     for (let i = 0; i < MAX_TRACKED_KEYS + 50; i++) windows.windowFor(`ip:${i}`, Date.now());
 
-    // The cap, plus the one shared overflow window.
-    expect(windows.size()).toBeLessThanOrEqual(MAX_TRACKED_KEYS + 1);
+    // The cap, plus the shared overflow windows.
+    expect(windows.size()).toBeLessThanOrEqual(MAX_TRACKED_KEYS + OVERFLOW_WINDOWS);
     expect(windows.windowFor('ip:limited', Date.now())).toBe(limited);
     expect(windows.windowFor('ip:limited', Date.now()).count).toBe(99);
   });
@@ -97,18 +98,19 @@ describe('createWindowStore', () => {
     expect(fresh.count).toBe(0);
   });
 
-  it('counts new callers in one shared overflow window once the store is full of live ones', () => {
+  it('spreads new callers over a fixed number of shared windows once the store is full', () => {
     const windows = createWindowStore(WINDOW);
     for (let i = 0; i < MAX_TRACKED_KEYS; i++) windows.windowFor(`ip:${i}`, Date.now());
 
+    const late = Array.from({ length: OVERFLOW_WINDOWS * 20 }, (_, i) => `ip:late-${i}`);
+    const used = new Set(late.map((key) => windows.windowFor(key, Date.now())));
+
+    expect(windows.size()).toBeLessThanOrEqual(MAX_TRACKED_KEYS + OVERFLOW_WINDOWS);
+    expect(used.size).toBeGreaterThan(OVERFLOW_WINDOWS * 0.9);
     const first = windows.windowFor('ip:late-1', Date.now());
-    const second = windows.windowFor('ip:late-2', Date.now());
+    expect(windows.windowFor(overflowKeyFor('ip:late-1'), Date.now())).toBe(first);
 
-    expect(second).toBe(first);
-    expect(windows.size()).toBe(MAX_TRACKED_KEYS + 1);
-    expect(windows.windowFor(OVERFLOW_KEY, Date.now())).toBe(first);
-
-    // The overflow window ends like any other.
+    // An overflow window ends like any other.
     vi.advanceTimersByTime(WINDOW + 1);
     expect(windows.windowFor('ip:late-1', Date.now()).count).toBe(0);
   });
@@ -129,6 +131,40 @@ describe('the in-memory limiters stay bounded without forgetting anyone', () => 
     }
 
     await expect(mw({ ctx: abuser, next })).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+  });
+
+  it('counts all addresses of one IPv6 connection together, so it cannot fill the store', async () => {
+    const mw = createTieredRateLimitMiddleware(RATE_LIMIT_TIERS.AUTH);
+    const next = vi.fn(async () => ({ ok: true }));
+    const { limit } = RATE_LIMIT_TIERS.AUTH;
+
+    for (let i = 0; i < limit; i++) {
+      await mw({ ctx: anonymous(`2001:db8:0:1::${(i + 1).toString(16)}`), next });
+    }
+    await expect(mw({ ctx: anonymous('2001:db8:0:1:9::9'), next })).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+    });
+    await expect(mw({ ctx: anonymous('2001:db8:0:2::1'), next })).resolves.toEqual({ ok: true });
+  });
+
+  it('still lets most new visitors in after a flood has used up some shared windows', async () => {
+    const mw = createTieredRateLimitMiddleware(RATE_LIMIT_TIERS.PUBLIC);
+    const next = vi.fn(async () => ({ ok: true }));
+    // The flood: every place in the store taken, and then three times the public limit on top.
+    const flood = MAX_TRACKED_KEYS + RATE_LIMIT_TIERS.PUBLIC.limit * 3;
+    for (let i = 0; i < flood; i++) {
+      await mw({ ctx: anonymous(`10.${i >> 16}.${(i >> 8) & 255}.${i & 255}`), next }).catch(
+        () => undefined
+      );
+    }
+
+    let refused = 0;
+    for (let i = 0; i < 200; i++) {
+      await mw({ ctx: anonymous(`203.0.113.${i}`), next }).catch(() => {
+        refused += 1;
+      });
+    }
+    expect(refused).toBe(0);
   });
 
   it('lets an address back in once its window has passed, in both limiter kinds', async () => {

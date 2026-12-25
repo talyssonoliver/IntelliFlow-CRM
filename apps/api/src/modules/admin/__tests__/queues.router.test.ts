@@ -326,6 +326,27 @@ describe('queuesAdminRouter', () => {
       });
     });
 
+    it.each([
+      ['an unverified operator email', 'same', false],
+      ['an empty operator list', '', true],
+    ])('refuses %s', async (_case, list, emailVerified) => {
+      const context = createTestContext();
+      vi.stubEnv('PLATFORM_ADMIN_EMAILS', list === 'same' ? context.user!.email! : list);
+      const caller = queuesAdminRouter.createCaller({
+        ...context,
+        user: { ...context.user!, role: 'ADMIN', emailVerified },
+      });
+      await expect(caller.pause({ name: 'ai-scoring' })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(mockPause).not.toHaveBeenCalled();
+      expect(await caller.list()).toMatchObject({ canManage: false });
+    });
+
+    it('tells an operator they may change the queues', async () => {
+      expect(await caller.list()).toMatchObject({ canManage: true });
+    });
+
     it("refuses every change from a workspace's own admin, and touches no queue", async () => {
       const context = createTestContext();
       vi.stubEnv('PLATFORM_ADMIN_EMAILS', 'operator@example.invalid');

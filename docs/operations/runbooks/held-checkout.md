@@ -1,8 +1,13 @@
 # Held Checkout Runbook - IntelliFlow CRM
 
-A customer tried to buy a plan and Stripe answered with a failure of its own
-(5xx). Stripe may still finish such a request later, so nobody in that workspace
-can pay again for 24 hours: a second payment could be charged twice.
+A customer tried to buy a plan and we do not know how it ended:
+
+- Stripe answered with a failure of its own (5xx) and may still finish the
+  request later, or
+- our server or our database stopped while Stripe was being asked.
+
+Nobody in that workspace can pay again for 24 hours: a second payment could be
+charged twice.
 
 A plain timeout is not held. It clears by itself after five minutes.
 
@@ -13,14 +18,17 @@ All have the tag `area: billing-checkout` in Sentry, with the workspace
 Stripe customer (`stripeCustomerId`); the one about a late payment names the
 subscription (`stripeSubscriptionId`) instead.
 
-| Alert                                                           | What to do                              |
-| --------------------------------------------------------------- | --------------------------------------- |
-| Stripe failed on a payment: checkout is held until it is clear  | Follow "End a hold" below               |
-| A payment we had given up went through: check for a second plan | Follow "A payment that came late" below |
-| A checkout ended without a known result                         | Follow "End a hold" below, from step 1  |
+| Alert                                                             | What to do                              |
+| ----------------------------------------------------------------- | --------------------------------------- |
+| A payment has no clear result: checkout is held until it is clear | Follow "End a hold" below               |
+| A payment we had given up went through: check for a second plan   | Follow "A payment that came late" below |
+| A checkout ended without a known result                           | Follow "End a hold" below, from step 1  |
 
-The first alert comes once for each attempt, before the hold is written down.
-The next try, seconds later, may still go through. Then nothing is held.
+The first alert comes once for each attempt, and a second time only when our
+database failed at that moment. After a failure of Stripe it comes at once. The
+next try, seconds later, may still go through. Then nothing is held. After a
+stop of our own it comes when someone in that workspace next tries to pay: a
+customer who writes to us first may be held without an alert.
 
 ## End a hold
 
@@ -33,12 +41,20 @@ The next try, seconds later, may still go through. Then nothing is held.
 4. As a platform operator (a verified email on `PLATFORM_ADMIN_EMAILS`), call
    `billing.releaseHeldCheckout` with the `tenantId` and `attemptId`. It looks
    in Stripe once more by itself:
-   - `released: true`: the workspace can buy again. Without a
-     `stripeSubscriptionId`, or with `status` `incomplete` or
-     `incomplete_expired`, tell the customer that nothing was paid; the next
-     checkout closes what is left. With `status` `canceled` the customer may
-     have paid before it ended: check its payments in Stripe, and refund if
-     needed, before you say anything.
+   - `released: true`: the workspace can buy again. What to tell the customer
+     depends on what was found:
+     - No `stripeSubscriptionId`: we found no payment so far. Do not say that
+       nothing was paid: Stripe may still finish the old request, and then the
+       late-payment alert comes.
+     - `status` `incomplete`: we found no payment so far, but the customer can
+       still pay this subscription, for example by approving it at their bank.
+       The plan then comes on by itself and **no alert comes**. Before you tell
+       them later that nothing was paid, open the subscription in Stripe and
+       look at its status and its first invoice. If they buy again first, the
+       next checkout makes that invoice void.
+     - `status` `incomplete_expired`: it was not paid and can no longer be paid.
+     - `status` `canceled`: the customer may have paid before it ended. Check
+       its payments in Stripe, and refund if needed, before you say anything.
    - `released: false` with `planSwitchedOn: true`: the payment had gone through
      and the workspace has its plan. In Stripe, check that the subscription's
      latest event was delivered, and resend it if not: the billing table is
@@ -55,14 +71,23 @@ Do not change the row in the database by hand: that skips the last look.
 
 ## A payment that came late
 
-The workspace may now have two subscriptions. Open the subscription in Stripe,
-then its customer.
+The workspace may now have two subscriptions. Count them for the workspace, not
+for the Stripe customer: a colleague may have bought the other one as another
+customer, and one customer may pay for several workspaces.
 
-1. If there is only one active subscription, it is their plan and nothing is
-   needed.
-2. If there are two, agree with the customer which to keep. Cancel and refund
-   the other.
-3. The workspace now has the plan of whichever event came last, which may be the
+1. In Stripe, search the subscriptions for the workspace of the alert:
+   `metadata['tenantId']:'<tenantId>'`. The search can be some minutes behind,
+   so open the subscription of the alert by its id as well.
+2. Leave out those with a `tenantSlug` in their metadata: they are for a client
+   portal, not a plan of the workspace. Leave out `canceled`, `incomplete` and
+   `incomplete_expired` ones too.
+3. A subscription without a `tenantId` is not found this way. Look at the
+   customers of the workspace's members for one, and in `stripe_subscriptions`
+   for the workspace it belongs to.
+4. If one is left, it is their plan and nothing is needed.
+5. If there are two or more, agree with the customer which to keep. Cancel and
+   refund the others, but only those of this workspace.
+6. The workspace now has the plan of whichever event came last, which may be the
    cancelled one. Resend the latest event of the subscription you kept, and
    check that the workspace shows that plan.
 

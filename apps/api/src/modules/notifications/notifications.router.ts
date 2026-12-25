@@ -425,10 +425,13 @@ export const notificationsRouter = createTRPCRouter({
       let updatedCount: number;
 
       if (orchestrator) {
+        // The orchestrator works by id alone, so only the caller's own notifications reach it.
+        const own = await ctx.prismaWithTenant.notification.findMany({
+          where: { id: { in: notificationIds }, tenantId, recipientId: userId },
+          select: { id: true },
+        });
         // Use orchestrator — marks as read with audit logging + domain events
-        const results = await Promise.allSettled(
-          notificationIds.map((id) => orchestrator.markAsRead(id))
-        );
+        const results = await Promise.allSettled(own.map(({ id }) => orchestrator.markAsRead(id)));
         updatedCount = results.filter((r) => r.status === 'fulfilled').length;
       } else {
         // Fallback to direct Prisma for backward compat (tests, etc.)

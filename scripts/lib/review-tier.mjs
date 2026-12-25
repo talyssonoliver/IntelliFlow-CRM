@@ -71,7 +71,7 @@ const RISK_RULES = [
   ['migration', /(?:(?:^|\/)migrations?\/|\.sql$)/],
   [
     'auth',
-    /auth(?!or)|(^|[/._-])(session|jwt|oauth|rbac|permissions?|login|middleware|proxy)([/._-]|$)/i,
+    /auth(?!or)|(^|[/._-])(session|jwt|oauth|rbac|permissions?|login|middleware|proxy|admin|security|trpc)([/._-]|$)/i,
   ],
   ['tenancy', /tenan(t|cy)|(^|[/._-])rls([/._-]|$)|row-?level|policies/i],
   [

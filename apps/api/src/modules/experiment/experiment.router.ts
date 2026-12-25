@@ -12,7 +12,11 @@
 
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { createTRPCRouter, protectedProcedure, tenantProcedure } from '../../trpc';
+import {
+  createTRPCRouter,
+  protectedProcedure as baseProtectedProcedure,
+  tenantProcedure as baseTenantProcedure,
+} from '../../trpc';
 import {
   createExperimentSchema,
   updateExperimentSchema,
@@ -36,6 +40,21 @@ function getExperimentService(ctx: Context): any {
   }
   return ctx.services.experiment;
 }
+
+/** An experiment that is not in this workspace answers NOT_FOUND. */
+function missingIsNotFound<T extends { ok: boolean; error?: { message: string } }>(result: T): T {
+  if (!result.ok && /^Experiment \S+ not found$/.test(result.error?.message ?? '')) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Experiment not found' });
+  }
+  return result;
+}
+
+const tenantProcedure = baseTenantProcedure.use(async ({ next }) =>
+  missingIsNotFound(await next())
+);
+const protectedProcedure = baseProtectedProcedure.use(async ({ next }) =>
+  missingIsNotFound(await next())
+);
 
 export const experimentRouter = createTRPCRouter({
   // ===========================================================================
@@ -131,6 +150,11 @@ export const experimentRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const experimentService = getExperimentService(ctx);
+      const lead = await ctx.prismaWithTenant.lead.findUnique({
+        where: { id: input.leadId },
+        select: { id: true },
+      });
+      if (!lead) throw new TRPCError({ code: 'NOT_FOUND', message: 'Lead not found' });
       return experimentService.assignVariant(input.experimentId, input.leadId);
     }),
 

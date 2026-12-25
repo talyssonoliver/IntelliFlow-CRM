@@ -1,15 +1,25 @@
 /** Who may end a held checkout by hand. What it does is in one-subscription.test.ts. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { billingRouter } from '../billing.router';
+import { createTenantScopedPrisma } from '../../../security/tenant-context';
 import { checkoutDb } from './checkout-db';
 
+// The scoped client is the plain one in unit tests, so what is asked for is what can be checked.
+vi.mock('../../../security/tenant-context', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../security/tenant-context')>();
+  return { ...actual, createTenantScopedPrisma: vi.fn(actual.createTenantScopedPrisma) };
+});
+
 const OPERATOR = 'operator@example.invalid';
-const held = { tenantId: 't1', attemptId: 'attempt_1' };
+/** A workspace id of the right format. */
+const workspace = (n: number) => `c${String(n).repeat(24)}`;
+const held = { tenantId: workspace(1), attemptId: 'attempt_1' };
 
 const syncModulesToPlan = vi.fn();
 
-function caller(email: string, db: ReturnType<typeof checkoutDb>) {
-  const user = { userId: 'u9', email, role: 'ADMIN', tenantId: 't9', emailVerified: true };
+function caller(email: string, db: ReturnType<typeof checkoutDb>, more: object = {}) {
+  const own = { tenantId: workspace(9), emailVerified: true };
+  const user = { userId: 'u9', email, role: 'ADMIN', ...own, ...more };
   const container = { get: () => ({ syncModulesToPlan }) };
   return billingRouter.createCaller({ user, prisma: db, container } as never);
 }
@@ -80,7 +90,7 @@ describe('billing.releaseHeldCheckout', () => {
       status: 'active',
       planSwitchedOn: true,
     });
-    expect(syncModulesToPlan).toHaveBeenCalledWith('t1', 'PROFESSIONAL');
+    expect(syncModulesToPlan).toHaveBeenCalledWith(held.tenantId, 'PROFESSIONAL');
   });
 
   it('says so when the plan of a paid subscription could not be switched on', async () => {
@@ -104,10 +114,49 @@ describe('billing.releaseHeldCheckout', () => {
     expect(syncModulesToPlan).not.toHaveBeenCalled();
   });
 
-  it("refuses a workspace's own admin", async () => {
+  it('works in the workspace that is named, not in the one of the operator', async () => {
+    await caller(OPERATOR, db).releaseHeldCheckout(held);
+    expect(createTenantScopedPrisma).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ tenantId: held.tenantId })
+    );
+  });
+
+  it.each([workspace(9), workspace(2)])('finds nothing in workspace %s', async (other) => {
     await expect(
-      caller('admin@example.invalid', db).releaseHeldCheckout(held)
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      caller(OPERATOR, db).releaseHeldCheckout({ ...held, tenantId: other })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['acme', `${held.tenantId} `, `${held.tenantId}'`])(
+    'says so when "%s" is not a workspace id',
+    async (tenantId) => {
+      // The scoped client steps aside under Vitest; customers get the one that checks the id.
+      vi.stubEnv('VITEST', 'false');
+      vi.stubEnv('NODE_ENV', 'production');
+      await expect(
+        caller(OPERATOR, db).releaseHeldCheckout({ ...held, tenantId })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'This is not a workspace id. Copy the tenantId from the alert.',
+      });
+      expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ["the workspace's own admin", 'admin@example.invalid', { tenantId: held.tenantId }],
+    ['the admin of another workspace', 'admin@example.invalid', {}],
+    ['an operator whose email is not confirmed', OPERATOR, { emailVerified: false }],
+    ['an operator who acts in another workspace', OPERATOR, { homeTenantId: workspace(8) }],
+  ])('refuses %s', async (_who, email, more) => {
+    await expect(caller(email, db, more).releaseHeldCheckout(held)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

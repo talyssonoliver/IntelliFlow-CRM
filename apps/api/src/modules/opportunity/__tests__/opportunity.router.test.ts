@@ -626,6 +626,22 @@ describe('Opportunity Router', () => {
       );
     });
 
+    it('answers NOT_FOUND for a missing deal that the service reports as a validation error', async () => {
+      const missing = {
+        isSuccess: false,
+        isFailure: true,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Opportunity not found: ${TEST_UUIDS.nonExistent}`,
+        },
+      };
+      ctx.services!.opportunity!.deleteOpportunity = vi.fn().mockResolvedValue(missing);
+
+      await expect(caller.delete({ id: TEST_UUIDS.nonExistent })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+    });
+
     it('should throw PRECONDITION_FAILED for won opportunities', async () => {
       ctx.services!.opportunity!.deleteOpportunity = vi.fn().mockResolvedValue({
         isSuccess: false,

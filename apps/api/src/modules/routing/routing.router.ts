@@ -16,6 +16,7 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
+import { assertTenantUsers } from '../../security/tenant-users';
 import {
   createRoutingRuleSchema,
   updateRoutingRuleSchema,
@@ -417,6 +418,7 @@ export const routingRouter = createTRPCRouter({
         if (!lead) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Lead not found' });
         }
+        await assertTenantUsers(tx, tenantId, [input.userId]);
 
         // Update lead owner
         await tx.lead.update({
@@ -459,6 +461,11 @@ export const routingRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const service = getLeadRoutingService(ctx);
       const tenantId = ctx.tenant.tenantId;
+      const lead = await ctx.prismaWithTenant.lead.findUnique({
+        where: { id: input.leadId },
+        select: { id: true },
+      });
+      if (!lead) throw new TRPCError({ code: 'NOT_FOUND', message: 'Lead not found' });
 
       const result = await service.routeLead({
         leadId: input.leadId,

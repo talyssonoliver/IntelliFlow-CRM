@@ -63,6 +63,7 @@ import {
 import type { OllamaAIService } from '@intelliflow/adapters/external/OllamaAIService';
 import type { LiteLLMAIService } from '@intelliflow/adapters/external/LiteLLMAIService';
 import { InMemoryFeatureFlagProvider } from '@intelliflow/platform/feature-flags';
+import { createRequestScopedPrisma } from './security/request-scope';
 import { TicketService } from './services/TicketService';
 import { TicketRoutingService } from './services/TicketRoutingService';
 import { LeadRoutingService } from './services/LeadRoutingService';
@@ -317,8 +318,9 @@ function createNotificationServiceAdapter():
  * deployments that never use those providers (perf/container-lazy-wiring).
  *
  * @param prismaClient - Prisma client instance to use for repositories
+ * @param auditPrisma - Client for the audit adapter, whose entries name their own tenant
  */
-const createAdapters = async (prismaClient: PrismaClient) => {
+const createAdapters = async (prismaClient: PrismaClient, auditPrisma: PrismaClient) => {
   // Repositories (Prisma implementations)
   const leadRepository = new PrismaLeadRepository(prismaClient);
   const contactRepository = new PrismaContactRepository(prismaClient);
@@ -405,7 +407,7 @@ const createAdapters = async (prismaClient: PrismaClient) => {
 
   // Unit-of-Work boundary (ENG-OPS-002 DDD-001/002): lets use cases commit
   // multiple aggregate saves (+ the event outbox) in one real DB transaction.
-  const transactionManager = new PrismaTransactionManager();
+  const transactionManager = new PrismaTransactionManager(prismaClient);
 
   // AI provider selection (IFC-212):
   //   AI_PROVIDER=ollama                       → OllamaAIService (offline / local dev escape hatch)
@@ -484,7 +486,7 @@ const createAdapters = async (prismaClient: PrismaClient) => {
         })()
       : 'dev-only-signing-key-not-for-production');
   const auditSigningKey = Buffer.from(_resolvedSigningKey, 'utf-8');
-  const auditLogAdapter = new DurableAuditLogAdapter(prismaClient as any, auditSigningKey, {
+  const auditLogAdapter = new DurableAuditLogAdapter(auditPrisma as any, auditSigningKey, {
     encryptPII: !!process.env.AI_AUDIT_ENCRYPTION_KEY,
   });
   const aiService = new GuardrailsAIService(baseAIService, auditLogAdapter, {
@@ -573,11 +575,15 @@ const createSecurityServices = (prismaClient: PrismaClient) => {
  *
  * Async because createAdapters() is async (dynamic AI provider imports).
  *
- * @param prismaClient - Prisma client instance to use for all services
+ * @param basePrisma - Prisma client instance to build all services on
  */
-const createServices = async (prismaClient: PrismaClient) => {
-  const adapters = await createAdapters(prismaClient);
-  const security = createSecurityServices(prismaClient);
+const createServices = async (basePrisma: PrismaClient) => {
+  // Every service and repository below acts for the current request's tenant, or for marked
+  // system work; anything else is refused (security/request-scope.ts).
+  const prismaClient = createRequestScopedPrisma(basePrisma);
+  // Audit entries name their own tenant and must never be refused, so they use the base client.
+  const adapters = await createAdapters(prismaClient, basePrisma);
+  const security = createSecurityServices(basePrisma);
 
   const leadService = new LeadService(
     adapters.leadRepository,
@@ -810,9 +816,10 @@ const createServices = async (prismaClient: PrismaClient) => {
         }
         return result.value;
       },
-      findSimilarContacts: async (_prismaIgnored, _tenantId, embedding, opts) => {
+      findSimilarContacts: async (_prismaIgnored, tenantId, embedding, opts) => {
         const { findSimilarContacts } = await import('@intelliflow/db');
         const results = await findSimilarContacts(embedding, {
+          tenantId,
           limit: opts?.limit ?? 5,
           threshold: 1 - (opts?.threshold ?? 0.3),
         });

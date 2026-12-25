@@ -5,6 +5,8 @@
  * was between the two: the router passed the card and the adapter dropped it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { StripeAdapter } from '@intelliflow/adapters';
+import { PAYMENT_UNCONFIRMED_MESSAGE } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import type { UserSession } from '../../../context';
 import { checkoutDb } from './checkout-db';
@@ -58,7 +60,7 @@ function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
 }
 
 const syncModulesToPlan = vi.fn();
-const caller = () =>
+const caller = (prisma = checkoutDb()) =>
   billingRouter.createCaller({
     user: {
       userId: 'user_1',
@@ -70,10 +72,10 @@ const caller = () =>
       emailVerified: true,
     } as UserSession,
     container: { get: () => ({ syncModulesToPlan }) },
-    prisma: checkoutDb(),
+    prisma,
   } as never);
-const checkout = (planId = 'professional') =>
-  caller().createCheckoutSubscription({
+const checkout = (planId = 'professional', prisma = checkoutDb()) =>
+  caller(prisma).createCheckoutSubscription({
     planId,
     billingCycle: 'monthly',
     paymentMethodId: 'pm_card',
@@ -122,6 +124,63 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     fakeStripe();
     await checkout();
     expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
+  });
+
+  describe('when an earlier try turns out to have made the subscription', () => {
+    /** The professional plan was asked for a moment ago; Stripe has it as `now`. */
+    function madeBefore(now: { status: string; price: string }) {
+      const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16) } as never);
+      const metadata = {
+        userId: 'user_1',
+        tenantId: 'tenant_1',
+        planTier: 'PROFESSIONAL',
+        attemptId: 'attempt_1',
+      };
+      const db = checkoutDb();
+      const aMomentAgo = new Date(Date.now() - 1_000);
+      db.attempts.push({
+        id: 'attempt_1',
+        tenantId: 'tenant_1',
+        state: 'ASKING',
+        stripeCustomerId: 'cus_1',
+        request: adapter.subscriptionForm({
+          customerId: 'cus_1',
+          priceId: 'price_pro',
+          defaultPaymentMethodId: 'pm_card',
+          metadata,
+        }),
+        workedOnUntil: aMomentAgo,
+        askedAt: aMomentAgo,
+        stripeFailedAt: null,
+      });
+      const subscription = {
+        id: 'sub_1',
+        customer: 'cus_1',
+        status: now.status,
+        metadata,
+        items: { data: [{ id: 'si_1', quantity: 1, price: { id: now.price } }] },
+        current_period_end: 1_800_000_000,
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(JSON.stringify({ data: [subscription] })))
+      );
+      return db;
+    }
+
+    it('switches on the plan it has now, not the one that was asked for', async () => {
+      const db = madeBefore({ status: 'active', price: 'price_starter' });
+      await expect(checkout('professional', db)).resolves.toMatchObject({ status: 'active' });
+      expect(syncModulesToPlan.mock.calls).toEqual([['tenant_1', 'STARTER']]);
+    });
+
+    it('never says "not charged" about one that was paid and is overdue now', async () => {
+      const db = madeBefore({ status: 'past_due', price: 'price_pro' });
+      await expect(checkout('professional', db)).rejects.toMatchObject({
+        message: PAYMENT_UNCONFIRMED_MESSAGE,
+      });
+      expect(syncModulesToPlan).not.toHaveBeenCalled();
+    });
   });
 
   it('still reports the payment when switching the plan on fails: the webhook retries it', async () => {
