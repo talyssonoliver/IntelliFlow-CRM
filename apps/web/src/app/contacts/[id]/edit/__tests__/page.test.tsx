@@ -304,6 +304,21 @@ describe('Edit Contact page — clearing the last name (MVP-003, #28)', () => {
   });
 });
 
+describe('Edit Contact page — an old phone the rule cannot read', () => {
+  it('saves a new first name and sends no phone', async () => {
+    // Saved before the shared phone rule; the API would refuse it if it were sent.
+    h.record = { ...h.record, phone: '4155552671 ext 2' };
+    render(<EditContactPage />);
+    fireEvent.change(screen.getByLabelText(/First Name/i), { target: { value: 'Anna' } });
+    goToLastStep();
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+    await waitFor(() => expect(h.mutateAsync).toHaveBeenCalledTimes(1));
+    const sent = h.mutateAsync.mock.calls[0][0];
+    expect(sent).toMatchObject({ id: 'c1', firstName: 'Anna' });
+    expect(sent.phone).toBeUndefined();
+  });
+});
+
 describe('Edit Contact page — stable edit baseline (codex mutable-edit-baseline)', () => {
   it('a refetch that adds a phone the user never touched does not send the phone', async () => {
     const { rerender } = render(<EditContactPage />);

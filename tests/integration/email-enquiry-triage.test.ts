@@ -214,7 +214,7 @@ describeDb('enquiry triage on a database', () => {
       email: enquiry.fromEmail,
       source: 'EMAIL',
       ownerId: userA,
-      phone: '07700 900123',
+      phone: '+447700900123',
       location: '14 Mill Lane, SW1A 1AA',
       need: 'kitchen rewire',
       actorClass: 'likely_human',
@@ -307,6 +307,44 @@ describeDb('enquiry triage on a database', () => {
     const before = await prisma.lead.count({ where: { tenantId: tenantA } });
     await settle();
     expect(await prisma.lead.count({ where: { tenantId: tenantA } })).toBe(before);
+  });
+
+  it.each([
+    [
+      'leaves the phone empty when it cannot be read, and the note keeps it',
+      '7700 900123',
+      null,
+      null,
+    ],
+    [
+      'does not overwrite a phone that a person entered',
+      '07700 900123',
+      '+442079460000',
+      '+442079460000',
+    ],
+  ])('%s', async (_name, sent, entered, saved) => {
+    const from = `phone-${seq}-${run}@customer.example.invalid`;
+    const msg = message(from, 'Gate repair', `My gate is broken. Ring ${sent}.`);
+    await store(msg);
+    const own = await recordOf(msg);
+    await classify(own.id, {
+      triageClass: 'new_enquiry',
+      triageConfidence: 0.92,
+      triageReason: 'asks for a repair',
+      triageModel: 'enquiry-triage-v1',
+      triageExtracted: { work: 'gate repair', phone: sent },
+    });
+    if (entered) {
+      await prisma.lead.create({
+        data: { email: from, phone: entered, source: 'WEBSITE', ownerId: userA, tenantId: tenantA },
+      });
+    }
+    await settle();
+
+    const lead = await prisma.lead.findFirstOrThrow({ where: { tenantId: tenantA, email: from } });
+    expect(lead).toMatchObject({ phone: saved, need: 'gate repair' });
+    const notes = await prisma.leadNote.findMany({ where: { tenantId: tenantA, leadId: lead.id } });
+    expect(notes.map((n) => n.content).join('\n')).toContain(`Phone: ${sent}`);
   });
 
   it('keeps a metadata update made while the lead was being created (atomic merge)', async () => {

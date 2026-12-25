@@ -180,6 +180,68 @@ describe('Google to Aurora: an event changes or goes', () => {
     expect(h.google.log.some((l) => l.startsWith('deleteEvent'))).toBe(false);
   });
 
+  it('tells the booker of a public booking deleted in Google once, after the save', async () => {
+    const sync = await imported();
+    Object.assign(h.appointments()[0], {
+      bookedVia: 'PUBLIC_LINK',
+      bookerEmail: 'ada@example.invalid',
+    });
+    const seen: string[] = [];
+    sync.notifyCancelled = vi.fn(async () => {
+      seen.push(h.appointments()[0].status);
+      return 'sent';
+    });
+    h.google.remove('ev-1');
+
+    const report = await h.nextRound(sync);
+    await vi.waitFor(() => expect(sync.notifyCancelled).toHaveBeenCalledTimes(1));
+
+    expect(report.cancelled).toBe(1);
+    expect(sync.notifyCancelled).toHaveBeenCalledWith({
+      id: h.appointments()[0].id,
+      tenantId: TENANT,
+      bookedVia: 'PUBLIC_LINK',
+      bookerEmail: 'ada@example.invalid',
+    });
+    // Started after the cancellation was stored.
+    expect(seen).toEqual(['CANCELLED']);
+
+    // A later round, with Google still reporting the event gone, sends nothing more.
+    h.google.remove('ev-1');
+    await h.nextRound(sync);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sync.notifyCancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the sync going when the booker email fails, and tells nobody for other appointments', async () => {
+    const sync = await imported();
+    Object.assign(h.appointments()[0], {
+      bookedVia: 'PUBLIC_LINK',
+      bookerEmail: 'ada@example.invalid',
+    });
+    sync.notifyCancelled = vi.fn().mockRejectedValue(new Error('mail down'));
+    h.google.remove('ev-1');
+
+    const report = await h.nextRound(sync);
+    await vi.waitFor(() => expect(sync.notifyCancelled).toHaveBeenCalledTimes(1));
+    expect(report).toMatchObject({ cancelled: 1, failures: 0 });
+    await vi.waitFor(() =>
+      expect(console.warn).toHaveBeenCalledWith(
+        '[calendar-sync] Booking cancellation email failed',
+        {
+          reason: 'Error',
+        }
+      )
+    );
+
+    const other = await imported();
+    other.notifyCancelled = vi.fn();
+    h.google.remove('ev-1');
+    await h.nextRound(other);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(other.notifyCancelled).not.toHaveBeenCalled();
+  });
+
   it('does not bring back an appointment cancelled in Aurora, nor touch one that is gone', async () => {
     const sync = await imported();
     h.appointments()[0].status = 'CANCELLED';

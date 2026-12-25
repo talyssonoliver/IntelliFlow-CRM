@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 const ticks = vi.hoisted(() => ({ queryRaw: vi.fn() }));
 vi.mock('../../../container.js', () => ({
   container: { adapters: { mailboxTransports: {} } },
+  getApiPrisma: () => ({ $queryRaw: ticks.queryRaw }),
 }));
 vi.mock('@intelliflow/db', async (original) => ({
   ...(await original<object>()),
@@ -30,6 +31,7 @@ vi.mock('../../email/mailbox-transport', () => ({
 import {
   CALENDAR_SYNC_INTERVAL_MS,
   calendarSyncEnabled,
+  createCalendarSyncDeps,
   runCalendarSync,
   runCalendarSyncTick,
 } from '../google-calendar-sync';
@@ -446,5 +448,16 @@ describe('the ownership number (generation): a round that lost the connection wr
     expect((flagged.mock.calls[0] as any)[0].data).toEqual({ lastErrorCode: 'TOKEN_UNREADABLE' });
     expect(JSON.stringify(errors.mock.calls)).not.toContain('stored-refresh');
     errors.mockRestore();
+  });
+});
+
+describe('production wiring', () => {
+  it('hands the round the booking cancellation notice', async () => {
+    const deps = await createCalendarSyncDeps();
+    expect(typeof deps.notifyCancelled).toBe('function');
+    // An appointment that was not booked on the public page needs no read and no email.
+    await expect(
+      deps.notifyCancelled!({ id: 'a', tenantId: 't', bookedVia: 'IN_APP', bookerEmail: 'x' })
+    ).resolves.toBe('not-a-public-booking');
   });
 });

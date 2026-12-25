@@ -12,6 +12,7 @@ import {
   toast,
 } from '@intelliflow/ui';
 import { api } from '@/lib/api';
+import { phoneProblem } from '@/lib/shared/phone-number';
 
 export interface ContactAddSheetProps {
   readonly open: boolean;
@@ -94,8 +95,9 @@ export function ContactAddSheet({
     } else if (!isEmailLike(form.email)) {
       newErrors.email = 'Invalid email format';
     }
-    if (!form.phone.trim()) {
-      newErrors.phone = 'Phone is required';
+    const phone = form.phone.trim() ? phoneProblem(form.phone) : 'Phone is required';
+    if (phone) {
+      newErrors.phone = phone;
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -177,7 +179,7 @@ export function ContactAddSheet({
               onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
               aria-invalid={!!errors.phone}
               aria-describedby={errors.phone ? 'contact-phone-error' : undefined}
-              placeholder="+1 (555) 000-0000"
+              placeholder="e.g. 07700 900000"
             />
             {errors.phone && (
               <p id="contact-phone-error" className="text-sm text-destructive mt-1">

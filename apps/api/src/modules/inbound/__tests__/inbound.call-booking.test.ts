@@ -345,6 +345,51 @@ describe('inboundRouter — logCallBooking', () => {
     expect(prismaMock.leadActivity.createMany).not.toHaveBeenCalled();
   });
 
+  it('books the call when the phone cannot be read, and notes the phone on the lead', async () => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce(null);
+    vi.mocked(mockServices.lead.createLead).mockResolvedValueOnce({
+      isFailure: false,
+      value: { id: { value: LEAD_ID } },
+    } as never);
+    prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    const result = await caller.logCallBooking({ ...BASE_BOOKING_INPUT, phone: '7700900000' });
+
+    expect(result).toMatchObject({ leadId: LEAD_ID, appointmentId: BOOKED.meeting });
+    expect(vi.mocked(mockServices.lead.createLead).mock.calls[0][0].phone).toBeUndefined();
+    expect(prismaMock.leadActivity.createMany).toHaveBeenCalledWith({
+      skipDuplicates: true,
+      data: expect.objectContaining({
+        title: 'Phone number to check',
+        tenantId: TENANT_ID,
+        description: expect.stringContaining('7700900000'),
+      }),
+    });
+  });
+
+  it.each([
+    [
+      'a retry of the booking that made the lead',
+      [`booking:${BASE_BOOKING_INPUT.submissionId}`],
+      1,
+    ],
+    ['a lead that was there before', ['customer'], 0],
+  ])('with an unread phone, %s', async (_name, tags, notes) => {
+    prismaMock.lead.findFirst.mockResolvedValueOnce({ id: LEAD_ID, phone: null, tags } as never);
+    prismaMock.appointment.findFirst.mockResolvedValueOnce(null);
+
+    const caller = inboundRouter.createCaller(buildCtx(`Bearer ${SECRET}`) as never);
+    await caller.logCallBooking({ ...BASE_BOOKING_INPUT, phone: '7700900000' });
+    // The one lookup by email found the lead; nothing else read a lead.
+    expect(prismaMock.lead.findFirst).toHaveBeenCalledOnce();
+
+    const written = prismaMock.leadActivity.createMany.mock.calls.filter(
+      ([args]) => (args?.data as { title: string }).title === 'Phone number to check'
+    );
+    expect(written).toHaveLength(notes);
+  });
+
   // ── known email — dedupes lead, still attaches artifacts ──────────────────
 
   it('dedupes lead (leadCreated: false) but still creates appointment/task for known email', async () => {

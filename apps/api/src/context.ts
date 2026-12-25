@@ -16,6 +16,10 @@ import type { PrismaClient } from '@intelliflow/db';
 import { TRPCError } from '@trpc/server';
 import { container, containerReady, type Container, apiPrisma } from './container';
 import { isJwtShaped } from './lib/jwt-shape';
+import {
+  notifyOperatorOfNewWorkspace,
+  type NewWorkspaceFacts,
+} from './modules/auth/new-workspace-notice';
 import { supabaseAdmin, verifyToken } from './lib/supabase';
 import { verifiedTokenCache } from './lib/verified-token-cache';
 import { isAuthSessionAlive } from './security/auth-sessions';
@@ -475,6 +479,26 @@ async function resolveEmailVerified(supabaseUser: {
   }
 }
 
+/**
+ * Tells the operator about a new workspace without holding up the sign-up: started after the
+ * user row exists (a unique create, so once per account) and never awaited or rethrown.
+ */
+function announceNewWorkspace(facts: NewWorkspaceFacts): void {
+  Promise.resolve()
+    .then(() =>
+      notifyOperatorOfNewWorkspace(facts, {
+        env: process.env,
+        sender: container.adapters?.notificationService,
+      })
+    )
+    .catch((error: unknown) =>
+      console.error(
+        '[Auth] New workspace notice failed:',
+        error instanceof Error ? error.name : 'unknown'
+      )
+    );
+}
+
 async function provisionNewUserWith(
   prisma: UserProvisioningPrisma,
   supabaseUser: {
@@ -555,12 +579,19 @@ async function provisionNewUserWith(
       },
     });
 
+    announceNewWorkspace({
+      tenantId: newUser.tenantId,
+      createdAt: new Date(),
+      provider,
+      emailVerified: newUser.emailVerified,
+      email: newUser.email || undefined,
+    });
+
     await syncSupabaseUserRole(newUser.id, meta, newUser.role);
 
+    // Ids and role only: the person's email and name stay out of the logs.
     console.log('[Auth] Auto-provisioned new user:', {
       id: newUser.id,
-      email: newUser.email,
-      name: newUser.name,
       role: newUser.role,
       tenantId: newUser.tenantId,
     });

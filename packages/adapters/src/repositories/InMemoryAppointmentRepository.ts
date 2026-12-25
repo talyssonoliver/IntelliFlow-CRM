@@ -334,6 +334,15 @@ export class InMemoryAppointmentRepository implements AppointmentRepository {
   }
 
   /**
+   * Readers get the stored instance itself, so a second cancel is already refused by the
+   * entity before it gets here; storing it is the whole job.
+   */
+  async saveCancellation(appointment: Appointment): Promise<boolean> {
+    this.appointments.set(appointment.id.value, appointment);
+    return true;
+  }
+
+  /**
    * Batch update appointment status with explicit tenant guard.
    *
    * BUGFIX: the original implementation had an empty loop body.

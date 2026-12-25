@@ -317,6 +317,14 @@ describe('Contact360Page - AI null state', () => {
     mockUseActivityFeed.mockReturnValue({ items: [], isLoading: false });
   });
 
+  it('keeps the plus in the call link, so the phone dials the country', () => {
+    render(<Contact360Page />);
+    expect(screen.getByRole('link', { name: '+1 555-0100' })).toHaveAttribute(
+      'href',
+      'tel:+15550100'
+    );
+  });
+
   it('shows an honest pending AI state instead of fabricated fallback values', () => {
     render(<Contact360Page />);
 

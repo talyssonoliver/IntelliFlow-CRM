@@ -627,7 +627,8 @@ describe('book — the transaction (AC-012, AC-016, AC-018, AC-019, R5, R7)', ()
         firstName: 'Ada',
         lastName: 'Lovelace',
         company: undefined,
-        phone: '+44 20 7946 0000',
+        // As every path stores it.
+        phone: '+442079460000',
         source: 'BOOKING',
         ownerId: HOST,
         tenantId: TENANT,
@@ -939,6 +940,27 @@ describe('book — after commit (AC-016, AC-019)', () => {
       'ada@example.invalid',
       'host@firm.example.invalid',
     ]);
+  });
+
+  it('keeps a phone that cannot be read in a note on the new lead', async () => {
+    await caller().book({ ...bookInput, answers: { phone: '7700900000' } });
+    await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(2));
+    expect(prismaMock.leadActivity.createMany).toHaveBeenCalledExactlyOnceWith({
+      skipDuplicates: true,
+      data: expect.objectContaining({
+        title: 'Phone number to check',
+        leadId: 'clhlead000000000000',
+        tenantId: TENANT,
+        description: expect.stringContaining('7700900000'),
+      }),
+    });
+  });
+
+  it('writes no such note when the phone can be read', async () => {
+    await caller().book({ ...bookInput, answers: { phone: '020 7946 0000' } });
+    await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(2));
+    expect(leadService.createLeadInTransaction.mock.calls[0][0].phone).toBe('+442079460000');
+    expect(prismaMock.leadActivity.createMany).not.toHaveBeenCalled();
   });
 
   it('a scoring call that never settles (Redis down) does not hold up the emails', async () => {
