@@ -204,7 +204,7 @@ export function validateEmail(value: string | boolean): string | undefined {
 
 export function validatePassword(value: string | boolean): string | undefined {
   if (!value || typeof value !== 'string') return 'Password is required';
-  // The API's own rule (12+ characters, upper, lower, number, special, at most 128): first problem.
+  // The API's own rule (12+ characters, upper, lower, number, special, at most 72 bytes): first problem.
   return passwordProblems(value)[0];
 }
 

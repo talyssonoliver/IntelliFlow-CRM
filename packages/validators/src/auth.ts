@@ -345,11 +345,14 @@ export type RefreshTokenInput = z.infer<typeof refreshTokenSchema>;
 
 /**
  * Password rules. The API's strongPasswordSchema is built from this list plus a maximum of
- * PASSWORD_MAX_LENGTH characters. The sign-up and reset screens show the list and check it with
+ * PASSWORD_MAX_LENGTH bytes of UTF-8, which is what the sign-in service accepts when a password is
+ * set (it refuses longer ones). The sign-up and reset screens show the list and check it with
  * passwordProblems, which adds the maximum, so they refuse before sending what the API refuses.
+ * loginSchema does not use this maximum: signing in takes whatever password a person already has.
  */
 export const PASSWORD_MIN_LENGTH = 12;
-export const PASSWORD_MAX_LENGTH = 128;
+/** In UTF-8 bytes: a plain letter is one, an accented letter two, an emoji four. */
+export const PASSWORD_MAX_LENGTH = 72;
 
 export type PasswordRuleId = 'length' | 'uppercase' | 'lowercase' | 'number' | 'special';
 
@@ -404,12 +407,25 @@ export function passwordRuleFailures(value: string): PasswordRule[] {
   return PASSWORD_RULES.filter((rule) => !meetsRule(rule, value));
 }
 
-/** The screens' own sentence for a password over the maximum; the API says 'Password is too long'. */
+/** The screens' own sentence for a password with more than the maximum number of characters. */
 export const PASSWORD_TOO_LONG_MESSAGE = `Password must be ${PASSWORD_MAX_LENGTH} characters or fewer`;
 
-/** True when `value` is longer than the API accepts. */
+/** The screens' sentence when the characters fit but accented letters or emoji make it too long. */
+export const PASSWORD_TOO_LONG_BYTES_MESSAGE =
+  'Password is too long. Accented letters and emoji count as more than one character.';
+
+const utf8 = new TextEncoder();
+
+/** True when `value` is longer than the sign-in service accepts, counted in UTF-8 bytes as it does. */
 export function passwordIsTooLong(value: string): boolean {
-  return value.length > PASSWORD_MAX_LENGTH;
+  return utf8.encode(value).length > PASSWORD_MAX_LENGTH;
+}
+
+/** The sentence that is true for this too-long value. */
+function passwordTooLongMessage(value: string): string {
+  return Array.from(value).length > PASSWORD_MAX_LENGTH
+    ? PASSWORD_TOO_LONG_MESSAGE
+    : PASSWORD_TOO_LONG_BYTES_MESSAGE;
 }
 
 /**
@@ -418,20 +434,21 @@ export function passwordIsTooLong(value: string): boolean {
  */
 export function passwordProblems(value: string): string[] {
   const problems = passwordRuleFailures(value).map((rule) => rule.message);
-  if (passwordIsTooLong(value)) problems.push(PASSWORD_TOO_LONG_MESSAGE);
+  if (passwordIsTooLong(value)) problems.push(passwordTooLongMessage(value));
   return problems;
 }
 
 /**
  * Password strength rules (PASSWORD_RULES): at least 12 characters, an uppercase letter, a
- * lowercase letter, a number and a special character; at most 128 characters.
+ * lowercase letter, a number and a special character; at most PASSWORD_MAX_LENGTH bytes of UTF-8.
+ * Used where a password is set: signupSchema, resetPasswordSchema and changePasswordSchema.
  */
 export const strongPasswordSchema = PASSWORD_RULES.reduce(
   (schema, rule) => (rule.pattern ? schema.check(z.regex(rule.pattern, rule.message)) : schema),
   z
     .string()
     .min(PASSWORD_MIN_LENGTH, PASSWORD_RULES[0]!.message)
-    .max(PASSWORD_MAX_LENGTH, 'Password is too long')
+    .refine((value) => !passwordIsTooLong(value), { message: 'Password is too long' })
 );
 
 /**

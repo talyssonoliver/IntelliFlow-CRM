@@ -144,7 +144,7 @@ export function validatePassword(password: string): PasswordValidationResult {
     return { valid: false, errors: ['Password is required'] };
   }
 
-  // The API's own rule (12+ characters, upper, lower, number, special, at most 128).
+  // The API's own rule (12+ characters, upper, lower, number, special, at most 72 bytes).
   const errors = passwordProblems(password);
   return { valid: errors.length === 0, errors };
 }

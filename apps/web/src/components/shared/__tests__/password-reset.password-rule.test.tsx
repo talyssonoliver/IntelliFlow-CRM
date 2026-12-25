@@ -93,9 +93,9 @@ describe('PasswordResetForm password rule', () => {
     expect(screen.queryByText('Password must contain at least one number')).toBeNull();
   });
 
-  it('refuses a password over the 128-character maximum with its own sentence', async () => {
+  it('refuses a password over the 72-character maximum with its own sentence', async () => {
     render(<PasswordResetForm token={TOKEN} />);
-    const long = sample({ length: 130, upper: true, digit: true, symbol: true });
+    const long = sample({ length: 73, upper: true, digit: true, symbol: true });
     const user = userEvent.setup();
     await user.click(screen.getByPlaceholderText('Enter new password'));
     await user.paste(long);
@@ -103,7 +103,7 @@ describe('PasswordResetForm password rule', () => {
     await user.paste(long);
     await user.click(screen.getByRole('button', { name: /reset password/i }));
     expect(mutateAsync).not.toHaveBeenCalled();
-    expect(screen.getByText('Password must be 128 characters or fewer')).toBeInTheDocument();
+    expect(screen.getByText('Password must be 72 characters or fewer')).toBeInTheDocument();
   });
 
   it('never rates a password Good while a rule is missing, and lists nothing twice', async () => {

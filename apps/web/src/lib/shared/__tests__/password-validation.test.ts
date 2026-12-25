@@ -379,11 +379,11 @@ describe('strength and the API rule', () => {
     expect(calculatePasswordStrength('X7#' + 'q'.repeat(13)).strength).toBe('strong');
   });
 
-  it('refuses a password over the 128-character maximum with its own sentence', () => {
-    const long = 'X7#' + 'q'.repeat(127);
+  it('refuses a password over the 72-character maximum with its own sentence', () => {
+    const long = 'X7#' + 'q'.repeat(70);
     expect(validatePassword(long)).toEqual({
       valid: false,
-      errors: ['Password must be 128 characters or fewer'],
+      errors: ['Password must be 72 characters or fewer'],
     });
   });
 });

@@ -1,13 +1,15 @@
 /**
  * The password rules the sign-up and reset screens show come from the same list the API's
- * strongPasswordSchema is built from, and passwordProblems adds the 128-character maximum, so the
- * screens refuse before sending everything the schema refuses.
+ * strongPasswordSchema is built from, and passwordProblems adds the maximum of 72 UTF-8 bytes the
+ * sign-in service accepts, so the screens refuse before sending everything the schema refuses.
  */
 import { describe, it, expect } from 'vitest';
 import {
   PASSWORD_MAX_LENGTH,
   PASSWORD_RULES,
+  PASSWORD_TOO_LONG_BYTES_MESSAGE,
   PASSWORD_TOO_LONG_MESSAGE,
+  loginSchema,
   passwordIsTooLong,
   passwordProblems,
   passwordRuleFailures,
@@ -62,13 +64,22 @@ describe('PASSWORD_RULES', () => {
   });
 });
 
+/** Two bytes each in UTF-8, built at runtime. */
+const ACCENT = String.fromCodePoint(0xe9);
+/** Four bytes in UTF-8. */
+const EMOJI = String.fromCodePoint(0x1f600);
+
 describe('passwordProblems (what the screens check before sending)', () => {
-  it('adds the 128-character maximum, which is not one of the listed rules', () => {
-    const long = sample({ length: 130, upper: true, digit: true, symbol: true });
+  it('sets the maximum the sign-in service accepts: 72 bytes of UTF-8', () => {
+    expect(PASSWORD_MAX_LENGTH).toBe(72);
+  });
+
+  it('adds the 72-character maximum, which is not one of the listed rules', () => {
+    const long = sample({ length: 73, upper: true, digit: true, symbol: true });
     expect(passwordRuleFailures(long)).toEqual([]);
     expect(passwordIsTooLong(long)).toBe(true);
     expect(passwordProblems(long)).toEqual([PASSWORD_TOO_LONG_MESSAGE]);
-    expect(PASSWORD_TOO_LONG_MESSAGE).toBe('Password must be 128 characters or fewer');
+    expect(PASSWORD_TOO_LONG_MESSAGE).toBe('Password must be 72 characters or fewer');
     expect(strongPasswordSchema.safeParse(long).success).toBe(false);
   });
 
@@ -78,13 +89,36 @@ describe('passwordProblems (what the screens check before sending)', () => {
     expect(strongPasswordSchema.safeParse(atMax).success).toBe(true);
   });
 
+  it('counts bytes as the sign-in service does: accented letters and emoji count more than once', () => {
+    const accented = 'Aa1!' + ACCENT.repeat(36); // 40 characters, 76 bytes
+    expect(passwordIsTooLong(accented)).toBe(true);
+    expect(passwordProblems(accented)).toEqual([PASSWORD_TOO_LONG_BYTES_MESSAGE]);
+    expect(PASSWORD_TOO_LONG_BYTES_MESSAGE).toBe(
+      'Password is too long. Accented letters and emoji count as more than one character.'
+    );
+    expect(strongPasswordSchema.safeParse(accented).success).toBe(false);
+
+    const emoji = 'Aa1!' + 'q'.repeat(50) + EMOJI.repeat(5); // 59 characters, 74 bytes
+    expect(passwordProblems(emoji)).toEqual([PASSWORD_TOO_LONG_BYTES_MESSAGE]);
+    expect(strongPasswordSchema.safeParse(emoji).success).toBe(false);
+  });
+
+  it('accepts 72 bytes made of accented letters or emoji', () => {
+    const accented = 'Aa1!' + ACCENT.repeat(34); // 38 characters, 72 bytes
+    expect(passwordProblems(accented)).toEqual([]);
+    expect(strongPasswordSchema.safeParse(accented).success).toBe(true);
+    const emoji = 'Aa1!' + 'q'.repeat(56) + EMOJI.repeat(3); // 72 bytes
+    expect(passwordProblems(emoji)).toEqual([]);
+    expect(strongPasswordSchema.safeParse(emoji).success).toBe(true);
+  });
+
   it.each([
     { length: 8 },
     { length: 12, upper: true },
     { length: 12, upper: true, digit: true, symbol: true },
-    { length: 128, upper: true, digit: true, symbol: true },
-    { length: 129, upper: true, digit: true, symbol: true },
-    { length: 140, digit: true },
+    { length: 72, upper: true, digit: true, symbol: true },
+    { length: 73, upper: true, digit: true, symbol: true },
+    { length: 80, digit: true },
   ])('refuses before sending exactly what the schema refuses for %j', (spec) => {
     const value = sample(spec);
     expect(passwordProblems(value).length === 0).toBe(
@@ -92,8 +126,15 @@ describe('passwordProblems (what the screens check before sending)', () => {
     );
   });
 
+  it('leaves sign-in alone: loginSchema still takes any password the person already has', () => {
+    const email = 'person@example.invalid';
+    const long = sample({ length: 100, upper: true, digit: true, symbol: true });
+    expect(loginSchema.safeParse({ email, password: long }).success).toBe(true);
+  });
+
   it('is exported from the package root the web app imports', () => {
     expect(root.passwordProblems).toBe(passwordProblems);
     expect(root.PASSWORD_TOO_LONG_MESSAGE).toBe(PASSWORD_TOO_LONG_MESSAGE);
+    expect(root.PASSWORD_TOO_LONG_BYTES_MESSAGE).toBe(PASSWORD_TOO_LONG_BYTES_MESSAGE);
   });
 });

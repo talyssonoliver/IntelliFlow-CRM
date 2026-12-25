@@ -3,8 +3,9 @@
 /**
  * The password rules, listed before anything is typed and ticked off while the visitor types.
  * The list is the API's own (PASSWORD_RULES from @intelliflow/validators). The API also has a
- * maximum of PASSWORD_MAX_LENGTH characters: it gets a line of its own only while the password
- * is longer, and the form refuses such a password with its own sentence (passwordProblems).
+ * maximum of PASSWORD_MAX_LENGTH bytes (what the sign-in service accepts; accented letters and
+ * emoji count as more than one): it gets a line of its own only while the password is longer,
+ * and the form refuses such a password with its own sentence (passwordProblems).
  *
  * The password field points at the list with aria-describedby (pass `id`), so a screen reader
  * reads the rules when the field gets focus. The list is not a live region, so it is not read
@@ -26,13 +27,21 @@ export interface PasswordRulesProps {
   className?: string;
 }
 
-function RuleItem({ met, label }: Readonly<{ met: boolean; label: string }>) {
+function RuleItem({
+  met,
+  label,
+  className,
+}: Readonly<{ met: boolean; label: string; className?: string }>) {
   return (
     <li
       data-met={met ? 'true' : 'false'}
-      className={cn('flex items-center gap-1.5 text-xs', met ? 'text-green-400' : 'text-slate-400')}
+      className={cn(
+        'flex items-center gap-1.5 text-xs',
+        met ? 'text-green-400' : 'text-slate-400',
+        className
+      )}
     >
-      <span className="material-symbols-outlined text-sm" aria-hidden="true">
+      <span className="material-symbols-outlined shrink-0 text-sm" aria-hidden="true">
         {met ? 'check_circle' : 'radio_button_unchecked'}
       </span>
       <span>{label}</span>
@@ -55,7 +64,11 @@ export function PasswordRules({ password, id, className }: Readonly<PasswordRule
           <RuleItem key={rule.id} met={!failing.has(rule.id)} label={rule.label} />
         ))}
         {passwordIsTooLong(password) && (
-          <RuleItem met={false} label={`At most ${PASSWORD_MAX_LENGTH} characters`} />
+          <RuleItem
+            met={false}
+            className="sm:col-span-2"
+            label={`At most ${PASSWORD_MAX_LENGTH} characters (accented letters and emoji count as more)`}
+          />
         )}
       </ul>
     </div>

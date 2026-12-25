@@ -90,12 +90,16 @@ describe('RegistrationForm password rule', () => {
     expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
   });
 
-  it('refuses a password over the 128-character maximum with its own sentence', async () => {
+  it('refuses a password over the 72-character maximum with its own sentence', async () => {
     const onSubmit = vi.fn();
     const user = userEvent.setup();
     render(<RegistrationForm onSubmit={onSubmit} />);
-    const long = sample({ length: 130, upper: true, digit: true, symbol: true });
-    expect(validatePassword(long)).toBe('Password must be 128 characters or fewer');
+    const long = sample({ length: 73, upper: true, digit: true, symbol: true });
+    expect(validatePassword(long)).toBe('Password must be 72 characters or fewer');
+    const accented = 'Aa1!' + String.fromCodePoint(0xe9).repeat(36);
+    expect(validatePassword(accented)).toBe(
+      'Password is too long. Accented letters and emoji count as more than one character.'
+    );
     await user.type(screen.getByLabelText(/full name/i), 'Maya Okafor');
     await user.type(screen.getByLabelText(/email address/i), 'maya@example.invalid');
     await user.click(screen.getByPlaceholderText(/create a password/i));
@@ -105,12 +109,13 @@ describe('RegistrationForm password rule', () => {
     await user.click(screen.getByRole('checkbox'));
     await user.click(screen.getByRole('button', { name: /create account/i }));
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getByText('Password must be 128 characters or fewer')).toBeInTheDocument();
+    expect(screen.getByText('Password must be 72 characters or fewer')).toBeInTheDocument();
     const rules = screen.getByRole('list', { name: /password must have/i });
-    expect(within(rules).getByText('At most 128 characters').closest('li')).toHaveAttribute(
-      'data-met',
-      'false'
-    );
+    expect(
+      within(rules)
+        .getByText('At most 72 characters (accented letters and emoji count as more)')
+        .closest('li')
+    ).toHaveAttribute('data-met', 'false');
   });
 
   it('lists only the five rules while the password is short enough', async () => {

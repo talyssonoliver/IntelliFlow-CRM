@@ -338,6 +338,30 @@ describe('SignUpPage', () => {
       expect(within(form).queryByText(/already exists/i)).toBeNull();
     });
 
+    it('creates the account on a corrected second submit after a refusal', async () => {
+      mockSignupMutateAsync
+        .mockRejectedValueOnce({
+          message: 'An account with this email already exists.',
+          data: { code: 'CONFLICT' },
+        })
+        .mockResolvedValueOnce({ success: true, needsEmailVerification: true });
+      const user = await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(/already exists/i)
+      );
+      const email = screen.getByLabelText(/email address/i);
+      await user.clear(email);
+      await user.type(email, 'second@example.invalid');
+      await user.click(screen.getByRole('button', { name: /create account/i }));
+      await waitFor(() => expect(screen.getByText(/check your email/i)).toBeInTheDocument());
+      expect(mockSignupMutateAsync).toHaveBeenCalledTimes(2);
+      expect(mockSignupMutateAsync.mock.calls[1]?.[0]).toMatchObject({
+        email: 'second@example.invalid',
+      });
+      expect(within(form).queryByText(/already exists/i)).toBeNull();
+    });
+
     it("shows the server's password refusal inside the form, not only in a toast", async () => {
       mockSignupMutateAsync.mockRejectedValue({
         message: 'Validation failed',
