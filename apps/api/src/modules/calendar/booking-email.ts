@@ -203,18 +203,102 @@ function plainAnswerLine(label: string, value: string): string {
   return `${label}:\n${quoted}`;
 }
 
-async function sendOne(sender: EmailSender, message: EmailMessage, kind: string): Promise<void> {
+export interface BookingCancellationDetails {
+  firmName: string;
+  eventName: string;
+  startsAt: Date;
+  endsAt: Date;
+  timezone: string;
+  bookerEmail: string;
+  hostEmail: string | null;
+}
+
+/**
+ * The cancellation a public booker gets when the business cancels. Fixed text like the
+ * confirmation: no visitor-typed text and no cancellation reason (typed by staff for staff).
+ */
+export function buildBookerCancellation(d: BookingCancellationDetails): EmailMessage {
+  const when = formatBookingTime(d);
+  const eventName = stripLineBreaks(d.eventName);
+  const contact = d.hostEmail
+    ? `To book another time, contact ${d.firmName} by replying to this email.`
+    : `To book another time, contact ${d.firmName}.`;
+  return {
+    to: [d.bookerEmail],
+    ...(d.hostEmail ? { replyTo: d.hostEmail } : {}),
+    subject: `Booking cancelled: ${eventName}`,
+    textBody: [
+      'Hello,',
+      '',
+      `${d.firmName} has cancelled your ${eventName}.`,
+      `It was booked for: ${when}`,
+      '',
+      contact,
+    ].join('\n'),
+    htmlBody: paragraphs([
+      'Hello,',
+      `${escapeHtml(d.firmName)} has cancelled your ${escapeHtml(eventName)}.`,
+      `<strong>It was booked for:</strong> ${escapeHtml(when)}`,
+      escapeHtml(contact),
+    ]),
+  };
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  const message = (error as { message?: unknown } | null | undefined)?.message;
+  return typeof message === 'string' ? message : '';
+}
+
+export type SendFailureReason =
+  | 'no-recipient'
+  | 'invalid-sender-address'
+  | 'invalid-recipient-address'
+  | 'invalid-reply-to-address'
+  | 'invalid-message'
+  | 'provider-refused'
+  | 'rate-limited'
+  | 'timeout'
+  | 'network'
+  | 'unknown';
+
+/**
+ * Why a send failed, as a fixed category (plus the provider's HTTP status when there is one).
+ * Read from the error text, which is never logged itself: it can hold addresses or a provider
+ * response body.
+ */
+export function sendFailureReason(error: unknown): { reason: SendFailureReason; status?: number } {
+  const raw = errorText(error);
+  const text = raw.replace(/\s+/g, '');
+  if (text.includes('Recipientslistisempty')) return { reason: 'no-recipient' };
+  if (text.includes('"path":["from"')) return { reason: 'invalid-sender-address' };
+  if (text.includes('"path":["recipients"')) return { reason: 'invalid-recipient-address' };
+  if (text.includes('"path":["replyTo"')) return { reason: 'invalid-reply-to-address' };
+  if (text.includes('"path":[')) return { reason: 'invalid-message' };
+  const status = /provider error (\d{3})/.exec(raw);
+  if (status) return { reason: 'provider-refused', status: Number(status[1]) };
+  if (/rate limit/i.test(raw)) return { reason: 'rate-limited' };
+  if (/abort|timed? ?out/i.test(raw)) return { reason: 'timeout' };
+  if (/fetch failed|ECONNREFUSED|ENOTFOUND|ECONNRESET|network/i.test(raw)) {
+    return { reason: 'network' };
+  }
+  return { reason: 'unknown' };
+}
+
+async function sendOne(sender: EmailSender, message: EmailMessage, kind: string): Promise<boolean> {
+  let failure: unknown;
   try {
     const result = await sender.sendEmail(message);
-    if (result.isFailure) {
-      console.warn('[public-booking] Booking email was not sent', { kind });
-    }
+    if (!result.isFailure) return true;
+    failure = result.error;
   } catch (error) {
-    console.warn('[public-booking] Booking email failed', {
-      kind,
-      error: error instanceof Error ? error.name : 'unknown',
-    });
+    failure = error;
   }
+  console.warn('[public-booking] Booking email was not sent', {
+    kind,
+    ...sendFailureReason(failure),
+  });
+  return false;
 }
 
 export async function sendBookingEmails(
@@ -223,4 +307,12 @@ export async function sendBookingEmails(
 ): Promise<void> {
   await sendOne(sender, buildBookerConfirmation(d), 'booker-confirmation');
   await sendOne(sender, buildHostNotification(d), 'host-notification');
+}
+
+/** Sends the cancellation to a public booker; true when the provider accepted it. */
+export async function sendBookerCancellation(
+  sender: EmailSender,
+  d: BookingCancellationDetails
+): Promise<boolean> {
+  return sendOne(sender, buildBookerCancellation(d), 'booker-cancellation');
 }

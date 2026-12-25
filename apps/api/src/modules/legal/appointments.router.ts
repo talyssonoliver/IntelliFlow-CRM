@@ -44,6 +44,7 @@ import {
   findNextSlotWithinAvailability,
   loadTenantAvailability,
 } from '../calendar/availability-enforcement';
+import { notifyBookerOfCancellation } from '../calendar/booking-cancellation';
 
 // NOTE: appointments are NOT LEGAL-gated. This router is SHARED with the core
 // Calendar feature (CORE_CRM, all tiers): apps/web/.../calendar/(list)/page.tsx
@@ -997,6 +998,21 @@ export const appointmentsRouter = createTRPCRouter({
       onAppointmentCancelled(appointment, ctx.user.userId, input.reason).catch((err) =>
         console.error('[appointments.router] Side-effect failed:', err)
       );
+
+      // A public booking has no attendee users, so the invite cancellation reaches nobody:
+      // tell the booker by email. Runs once, after this cancel succeeded.
+      if (appointment.bookedVia === 'PUBLIC_LINK' && appointment.bookerEmail) {
+        notifyBookerOfCancellation(
+          ctx.prismaWithTenant,
+          appointment,
+          container.adapters.notificationService
+        ).catch((err: unknown) =>
+          console.error(
+            '[appointments.router] Booker cancellation notice failed:',
+            err instanceof Error ? err.name : 'unknown'
+          )
+        );
+      }
 
       return appointment;
     }),
