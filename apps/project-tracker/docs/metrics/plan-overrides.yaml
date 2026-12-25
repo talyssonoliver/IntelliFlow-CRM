@@ -198,11 +198,9 @@ IFC-084:
   acceptance_owner: 'PM'
   debt_allowed: yes
   waiver_expiry: '2026-06-30'
-  override_deps_remove:
-    - IFC-050 # Sprint 26 dependency removed from Sprint 25 task
   evidence_required:
     - docs/planning/release-plan.md
-  notes: 'CROSS-SPRINT FIX: IFC-050 (Sprint 26) dependency adjusted.'
+  notes: 'The IFC-050 dependency is removed in Sprint_plan.csv itself (25/12/2026), so no override is needed.'
 
 PG-049:
   tier: B
