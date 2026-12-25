@@ -29,7 +29,8 @@ describe('calculatePasswordStrength', () => {
     [{ length: 7 }, 'weak', 1],
     [{ length: 8, upper: true }, 'weak', 2],
     [{ length: 8, upper: true, digit: true }, 'fair', 3],
-    [{ length: 12, upper: true, digit: true }, 'good', 4],
+    // No special character: the API refuses it, so the meter stops at Fair.
+    [{ length: 12, upper: true, digit: true }, 'fair', 4],
     [{ length: 12, upper: true, digit: true, symbol: true }, 'good', 5],
     [{ length: 16, upper: true, digit: true, symbol: true }, 'strong', 6],
   ])('scores %j as %s', (spec, strength, score) => {

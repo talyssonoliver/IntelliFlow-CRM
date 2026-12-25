@@ -1,9 +1,18 @@
 /**
  * The password rules the sign-up and reset screens show come from the same list the API's
- * strongPasswordSchema is built from, so the form can never accept what the API refuses.
+ * strongPasswordSchema is built from, and passwordProblems adds the 128-character maximum, so the
+ * screens refuse before sending everything the schema refuses.
  */
 import { describe, it, expect } from 'vitest';
-import { PASSWORD_RULES, passwordRuleFailures, strongPasswordSchema } from '../auth';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_RULES,
+  PASSWORD_TOO_LONG_MESSAGE,
+  passwordIsTooLong,
+  passwordProblems,
+  passwordRuleFailures,
+  strongPasswordSchema,
+} from '../auth';
 import * as root from '../index';
 
 /** A password-shaped value built at runtime, so no literal reads as a credential. */
@@ -50,5 +59,41 @@ describe('PASSWORD_RULES', () => {
     const value = sample({ length: 12, upper: true, digit: true, symbol: true }).toUpperCase();
     expect(passwordRuleFailures(value).map((r) => r.id)).toEqual(['lowercase']);
     expect(strongPasswordSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('passwordProblems (what the screens check before sending)', () => {
+  it('adds the 128-character maximum, which is not one of the listed rules', () => {
+    const long = sample({ length: 130, upper: true, digit: true, symbol: true });
+    expect(passwordRuleFailures(long)).toEqual([]);
+    expect(passwordIsTooLong(long)).toBe(true);
+    expect(passwordProblems(long)).toEqual([PASSWORD_TOO_LONG_MESSAGE]);
+    expect(PASSWORD_TOO_LONG_MESSAGE).toBe('Password must be 128 characters or fewer');
+    expect(strongPasswordSchema.safeParse(long).success).toBe(false);
+  });
+
+  it('accepts exactly the maximum', () => {
+    const atMax = sample({ length: PASSWORD_MAX_LENGTH, upper: true, digit: true, symbol: true });
+    expect(passwordProblems(atMax)).toEqual([]);
+    expect(strongPasswordSchema.safeParse(atMax).success).toBe(true);
+  });
+
+  it.each([
+    { length: 8 },
+    { length: 12, upper: true },
+    { length: 12, upper: true, digit: true, symbol: true },
+    { length: 128, upper: true, digit: true, symbol: true },
+    { length: 129, upper: true, digit: true, symbol: true },
+    { length: 140, digit: true },
+  ])('refuses before sending exactly what the schema refuses for %j', (spec) => {
+    const value = sample(spec);
+    expect(passwordProblems(value).length === 0).toBe(
+      strongPasswordSchema.safeParse(value).success
+    );
+  });
+
+  it('is exported from the package root the web app imports', () => {
+    expect(root.passwordProblems).toBe(passwordProblems);
+    expect(root.PASSWORD_TOO_LONG_MESSAGE).toBe(PASSWORD_TOO_LONG_MESSAGE);
   });
 });

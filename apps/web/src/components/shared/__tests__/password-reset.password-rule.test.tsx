@@ -71,4 +71,59 @@ describe('PasswordResetForm password rule', () => {
     );
     expect(screen.queryByText('Failed to reset password. Please try again.')).toBeNull();
   });
+
+  it('takes the server message away as soon as the password changes', async () => {
+    mutateAsync.mockRejectedValue({
+      message: 'Validation failed',
+      data: {
+        code: 'BAD_REQUEST',
+        zodError: {
+          formErrors: [],
+          fieldErrors: { password: ['Password must contain at least one number'] },
+        },
+      },
+    });
+    render(<PasswordResetForm token={TOKEN} />);
+    await fillAndSubmit(sample({ length: 12, upper: true, digit: true, symbol: true }));
+    await waitFor(() =>
+      expect(screen.getByText('Password must contain at least one number')).toBeInTheDocument()
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByPlaceholderText('Enter new password'), 'x');
+    expect(screen.queryByText('Password must contain at least one number')).toBeNull();
+  });
+
+  it('refuses a password over the 128-character maximum with its own sentence', async () => {
+    render(<PasswordResetForm token={TOKEN} />);
+    const long = sample({ length: 130, upper: true, digit: true, symbol: true });
+    const user = userEvent.setup();
+    await user.click(screen.getByPlaceholderText('Enter new password'));
+    await user.paste(long);
+    await user.click(screen.getByPlaceholderText('Confirm new password'));
+    await user.paste(long);
+    await user.click(screen.getByRole('button', { name: /reset password/i }));
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText('Password must be 128 characters or fewer')).toBeInTheDocument();
+  });
+
+  it('never rates a password Good while a rule is missing, and lists nothing twice', async () => {
+    render(<PasswordResetForm token={TOKEN} />);
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByPlaceholderText('Enter new password'),
+      sample({ length: 16, upper: true, digit: true })
+    );
+    expect(screen.queryByText('Good')).toBeNull();
+    expect(screen.queryByText('Strong')).toBeNull();
+    expect(screen.queryByText(/^Add:/)).toBeNull();
+  });
+
+  it('points the password field at the rules list for screen readers', () => {
+    render(<PasswordResetForm token={TOKEN} />);
+    const rules = screen.getByRole('list', { name: /password must have/i });
+    expect(rules.id).not.toBe('');
+    expect(
+      screen.getByPlaceholderText('Enter new password').getAttribute('aria-describedby') ?? ''
+    ).toContain(rules.id);
+  });
 });

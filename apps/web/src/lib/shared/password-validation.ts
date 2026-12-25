@@ -7,7 +7,7 @@
  * for reuse across signup, reset-password, and change-password flows.
  */
 
-import { passwordRuleFailures } from '@intelliflow/validators';
+import { passwordProblems } from '@intelliflow/validators';
 
 // ============================================
 // Types
@@ -122,6 +122,10 @@ export function calculatePasswordStrength(password: string): PasswordStrengthRes
   } else {
     strength = 'strong';
   }
+  // A password the API would refuse is never rated above Fair.
+  if (passwordProblems(password).length > 0 && (strength === 'good' || strength === 'strong')) {
+    strength = 'fair';
+  }
 
   return {
     strength,
@@ -140,8 +144,8 @@ export function validatePassword(password: string): PasswordValidationResult {
     return { valid: false, errors: ['Password is required'] };
   }
 
-  // The API's own rule (12+ characters, upper, lower, number, special): every unmet item.
-  const errors = passwordRuleFailures(password).map((rule) => rule.message);
+  // The API's own rule (12+ characters, upper, lower, number, special, at most 128).
+  const errors = passwordProblems(password);
   return { valid: errors.length === 0, errors };
 }
 

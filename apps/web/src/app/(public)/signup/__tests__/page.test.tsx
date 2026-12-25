@@ -278,7 +278,65 @@ describe('SignUpPage', () => {
       await user.type(screen.getByPlaceholderText(/confirm your password/i), passwordValue);
       await user.click(screen.getByRole('checkbox'));
       await user.click(screen.getByRole('button', { name: /create account/i }));
+      return user;
     }
+
+    it('gives the toast the same words as the password refusal in the form', async () => {
+      mockSignupMutateAsync.mockRejectedValue({
+        message: 'Validation failed',
+        data: {
+          code: 'BAD_REQUEST',
+          zodError: {
+            formErrors: [],
+            fieldErrors: { password: ['Password must contain at least one special character'] },
+          },
+        },
+      });
+      await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() => expect(within(form).getByRole('alert')).toBeInTheDocument());
+      expect(await screen.findByText('Check your password')).toBeInTheDocument();
+      expect(
+        screen.getAllByText('Password must contain at least one special character').length
+      ).toBeGreaterThanOrEqual(2);
+      expect(screen.queryByText(/unexpected error/i)).toBeNull();
+    });
+
+    it("shows its own sentence for a refused name, never the server's text", async () => {
+      mockSignupMutateAsync.mockRejectedValue({
+        message: 'Validation failed',
+        data: {
+          code: 'BAD_REQUEST',
+          zodError: {
+            formErrors: [],
+            fieldErrors: { name: ['Too big: expected string to have <=100 characters'] },
+          },
+        },
+      });
+      await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(
+          'Please enter your full name in 100 characters or fewer.'
+        )
+      );
+      expect(screen.queryByText(/Too big/)).toBeNull();
+      expect(screen.queryByText(/unexpected error/i)).toBeNull();
+    });
+
+    it('takes the server message away as soon as a field changes', async () => {
+      mockSignupMutateAsync.mockRejectedValue({
+        message: 'An account with this email already exists.',
+        data: { code: 'CONFLICT' },
+      });
+      const user = await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(/already exists/i)
+      );
+      await user.type(screen.getByLabelText(/email address/i), 'x');
+      expect(within(form).queryByText(/already exists/i)).toBeNull();
+    });
 
     it("shows the server's password refusal inside the form, not only in a toast", async () => {
       mockSignupMutateAsync.mockRejectedValue({

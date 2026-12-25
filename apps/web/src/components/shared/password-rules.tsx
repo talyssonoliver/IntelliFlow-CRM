@@ -2,19 +2,46 @@
 
 /**
  * The password rules, listed before anything is typed and ticked off while the visitor types.
- * The list is the API's own (PASSWORD_RULES from @intelliflow/validators), so a password that
- * meets every item here is one the server accepts.
+ * The list is the API's own (PASSWORD_RULES from @intelliflow/validators). The API also has a
+ * maximum of PASSWORD_MAX_LENGTH characters: it gets a line of its own only while the password
+ * is longer, and the form refuses such a password with its own sentence (passwordProblems).
+ *
+ * The password field points at the list with aria-describedby (pass `id`), so a screen reader
+ * reads the rules when the field gets focus. The list is not a live region, so it is not read
+ * again at every key.
  */
 import { useId } from 'react';
 import { cn } from '@intelliflow/ui';
-import { PASSWORD_RULES, passwordRuleFailures } from '@intelliflow/validators';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_RULES,
+  passwordIsTooLong,
+  passwordRuleFailures,
+} from '@intelliflow/validators';
 
 export interface PasswordRulesProps {
   password: string;
+  /** The list's id, for the password field's aria-describedby. */
+  id?: string;
   className?: string;
 }
 
-export function PasswordRules({ password, className }: Readonly<PasswordRulesProps>) {
+function RuleItem({ met, label }: Readonly<{ met: boolean; label: string }>) {
+  return (
+    <li
+      data-met={met ? 'true' : 'false'}
+      className={cn('flex items-center gap-1.5 text-xs', met ? 'text-green-400' : 'text-slate-400')}
+    >
+      <span className="material-symbols-outlined text-sm" aria-hidden="true">
+        {met ? 'check_circle' : 'radio_button_unchecked'}
+      </span>
+      <span>{label}</span>
+      <span className="sr-only">{met ? '(done)' : '(not yet)'}</span>
+    </li>
+  );
+}
+
+export function PasswordRules({ password, id, className }: Readonly<PasswordRulesProps>) {
   const headingId = useId();
   const failing = new Set(passwordRuleFailures(password).map((rule) => rule.id));
 
@@ -23,26 +50,13 @@ export function PasswordRules({ password, className }: Readonly<PasswordRulesPro
       <p id={headingId} className="text-xs text-slate-400">
         Password must have:
       </p>
-      <ul aria-labelledby={headingId} className="mt-1 grid gap-x-4 gap-y-1 sm:grid-cols-2">
-        {PASSWORD_RULES.map((rule) => {
-          const met = !failing.has(rule.id);
-          return (
-            <li
-              key={rule.id}
-              data-met={met ? 'true' : 'false'}
-              className={cn(
-                'flex items-center gap-1.5 text-xs',
-                met ? 'text-green-400' : 'text-slate-400'
-              )}
-            >
-              <span className="material-symbols-outlined text-sm" aria-hidden="true">
-                {met ? 'check_circle' : 'radio_button_unchecked'}
-              </span>
-              <span>{rule.label}</span>
-              <span className="sr-only">{met ? '(done)' : '(not yet)'}</span>
-            </li>
-          );
-        })}
+      <ul id={id} aria-labelledby={headingId} className="mt-1 grid gap-x-4 gap-y-1 sm:grid-cols-2">
+        {PASSWORD_RULES.map((rule) => (
+          <RuleItem key={rule.id} met={!failing.has(rule.id)} label={rule.label} />
+        ))}
+        {passwordIsTooLong(password) && (
+          <RuleItem met={false} label={`At most ${PASSWORD_MAX_LENGTH} characters`} />
+        )}
       </ul>
     </div>
   );

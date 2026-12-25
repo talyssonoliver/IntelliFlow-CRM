@@ -300,6 +300,7 @@ export function PasswordResetForm({
   className,
 }: Readonly<PasswordResetFormProps>) {
   const formId = useId();
+  const rulesId = `${formId}-password-rules`;
   const resetPasswordMutation = trpc.auth.resetPassword.useMutation();
 
   // Form state
@@ -333,6 +334,27 @@ export function PasswordResetForm({
       }));
     }
   }, [password, confirmPassword, touched.confirmPassword]);
+
+  // A server refusal goes away as soon as the visitor edits a field.
+  const clearGeneralError = useCallback(() => {
+    setErrors((prev) => (prev.general ? { ...prev, general: undefined } : prev));
+  }, []);
+
+  const handlePasswordChange = useCallback(
+    (value: string) => {
+      setPassword(value);
+      clearGeneralError();
+    },
+    [clearGeneralError]
+  );
+
+  const handleConfirmPasswordChange = useCallback(
+    (value: string) => {
+      setConfirmPassword(value);
+      clearGeneralError();
+    },
+    [clearGeneralError]
+  );
 
   // Handle password blur
   const handlePasswordBlur = useCallback(() => {
@@ -439,7 +461,7 @@ export function PasswordResetForm({
         <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-lg">
           <div className="flex items-start gap-3">
             <span
-              className="material-symbols-outlined text-red-400 flex-shrink-0"
+              className="material-symbols-outlined inline-flex h-6 w-6 shrink-0 items-center justify-center overflow-visible text-[22px] leading-none text-red-400"
               aria-hidden="true"
             >
               error
@@ -455,15 +477,17 @@ export function PasswordResetForm({
           id={`${formId}-password`}
           label="New password"
           value={password}
-          onChange={setPassword}
+          onChange={handlePasswordChange}
           onBlur={handlePasswordBlur}
           error={errors.password}
           disabled={isSubmitting}
           autoComplete="new-password"
           placeholder="Enter new password"
+          describedBy={rulesId}
         />
-        <PasswordRules password={password} />
-        <PasswordStrengthIndicator password={password} />
+        <PasswordRules id={rulesId} password={password} />
+        {/* The rules list names every missing item, so the meter adds no list of its own. */}
+        <PasswordStrengthIndicator password={password} showRequirements={false} />
       </div>
 
       {/* Confirm Password Field */}
@@ -472,7 +496,7 @@ export function PasswordResetForm({
           id={`${formId}-confirmPassword`}
           label="Confirm new password"
           value={confirmPassword}
-          onChange={setConfirmPassword}
+          onChange={handleConfirmPasswordChange}
           onBlur={handleConfirmPasswordBlur}
           error={errors.confirmPassword}
           disabled={isSubmitting}

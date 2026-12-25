@@ -100,7 +100,7 @@ function UnusableLink({ expired }: Readonly<{ expired: boolean }>) {
       <AuthCard
         badge="Aurora"
         badgeIcon="lock_reset"
-        title={expired ? 'Link expired' : 'Invalid Reset Link'}
+        title={expired ? 'Link Expired' : 'Invalid Reset Link'}
         footer={<BackToSignIn />}
       >
         <div className="text-center space-y-4 py-4">
@@ -139,7 +139,10 @@ function ResetCallbackContent() {
 
   useEffect(() => {
     taken.current ??= takeRecoveryLink(searchParams);
-    setState(stateFor(taken.current));
+    const link = taken.current;
+    // Only the first check decides the screen; a later address change never puts the form back
+    // over the success screen or an error.
+    setState((current) => (current.view === 'checking' ? stateFor(link) : current));
   }, [searchParams]);
 
   const handleSuccess = useCallback(() => {

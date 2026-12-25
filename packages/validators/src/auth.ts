@@ -344,9 +344,9 @@ export type RefreshTokenInput = z.infer<typeof refreshTokenSchema>;
 // ============================================
 
 /**
- * Password rules. The API's strongPasswordSchema is built from this list, and the sign-up
- * and reset screens show and check the same list, so a form can never accept a password the
- * API refuses.
+ * Password rules. The API's strongPasswordSchema is built from this list plus a maximum of
+ * PASSWORD_MAX_LENGTH characters. The sign-up and reset screens show the list and check it with
+ * passwordProblems, which adds the maximum, so they refuse before sending what the API refuses.
  */
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 128;
@@ -402,6 +402,24 @@ function meetsRule(rule: PasswordRule, value: string): boolean {
 /** The rules `value` does not meet, in the order the screens list them. */
 export function passwordRuleFailures(value: string): PasswordRule[] {
   return PASSWORD_RULES.filter((rule) => !meetsRule(rule, value));
+}
+
+/** The screens' own sentence for a password over the maximum; the API says 'Password is too long'. */
+export const PASSWORD_TOO_LONG_MESSAGE = `Password must be ${PASSWORD_MAX_LENGTH} characters or fewer`;
+
+/** True when `value` is longer than the API accepts. */
+export function passwordIsTooLong(value: string): boolean {
+  return value.length > PASSWORD_MAX_LENGTH;
+}
+
+/**
+ * What the screens say about `value` before sending: the unmet rules in list order, then the
+ * maximum. An empty list means strongPasswordSchema accepts the value.
+ */
+export function passwordProblems(value: string): string[] {
+  const problems = passwordRuleFailures(value).map((rule) => rule.message);
+  if (passwordIsTooLong(value)) problems.push(PASSWORD_TOO_LONG_MESSAGE);
+  return problems;
 }
 
 /**

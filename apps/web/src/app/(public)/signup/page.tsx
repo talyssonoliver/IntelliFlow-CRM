@@ -57,29 +57,61 @@ interface SignupFailure {
   };
 }
 
+interface SignupFailureText {
+  /** Shown inside the form. */
+  form: ReactNode;
+  /** The toast says the same thing as the form. */
+  toastTitle: string;
+  toastText: string;
+}
+
+/** Our own sentence for a refused field other than the password. */
+const FIELD_REFUSAL_TEXT: Record<string, string> = {
+  name: 'Please enter your full name in 100 characters or fewer.',
+  email: 'Please enter a valid email address.',
+};
+
 /**
- * What the form says when the server refuses the sign-up. Only fixed text or the API's own
- * field rule messages are shown, never a raw error.
+ * What the form and the toast say when the server refuses the sign-up. Only the password
+ * field's message (the API's own rule text) is shown as sent; every other refusal gets our own
+ * sentence.
  */
-function signupFailureMessage(error: unknown): ReactNode {
+function signupFailureText(error: unknown): SignupFailureText {
   const failure = (error ?? {}) as SignupFailure;
   if (failure.data?.code === 'CONFLICT') {
-    return (
-      <>
-        An account with this email already exists.{' '}
-        <Link href="/login" className="font-semibold underline">
-          Sign in
-        </Link>{' '}
-        instead.
-      </>
-    );
+    return {
+      form: (
+        <>
+          An account with this email already exists.{' '}
+          <Link href="/login" className="font-semibold underline">
+            Sign in
+          </Link>{' '}
+          instead.
+        </>
+      ),
+      toastTitle: 'Email already registered',
+      toastText: 'An account with this email already exists. Please sign in instead.',
+    };
   }
-  const fieldErrors = failure.data?.zodError?.fieldErrors ?? {};
-  const fieldMessage =
-    fieldErrors.password?.[0] ??
-    Object.values(fieldErrors).find((messages) => messages?.length)?.[0];
-  if (failure.data?.code === 'BAD_REQUEST' && fieldMessage) return fieldMessage;
-  return 'We could not create your account. Please try again.';
+  if (failure.data?.code === 'BAD_REQUEST') {
+    const fieldErrors = failure.data.zodError?.fieldErrors ?? {};
+    const passwordMessage = fieldErrors.password?.[0];
+    if (passwordMessage) {
+      return {
+        form: passwordMessage,
+        toastTitle: 'Check your password',
+        toastText: passwordMessage,
+      };
+    }
+    const field = Object.keys(fieldErrors).find((key) => fieldErrors[key]?.length);
+    if (field) {
+      const text =
+        FIELD_REFUSAL_TEXT[field] ?? 'Please check the details in the form and try again.';
+      return { form: text, toastTitle: 'Check the form', toastText: text };
+    }
+  }
+  const text = 'We could not create your account. Please try again.';
+  return { form: text, toastTitle: 'Registration failed', toastText: text };
 }
 
 interface UTMData {
@@ -205,6 +237,7 @@ function SignUpPageContent() {
   // tRPC signup mutation
   const signupMutation = trpc.auth.signup.useMutation();
   const [serverError, setServerError] = useState<ReactNode>(null);
+  const clearServerError = useCallback(() => setServerError(null), []);
 
   // Handle registration form submission
   const handleSubmit = useCallback(
@@ -256,21 +289,9 @@ function SignUpPageContent() {
           router.push('/signup/success?email=' + encodeURIComponent(data.email));
         }, 1500);
       } catch (error: unknown) {
-        const trpcError = error as SignupFailure;
-        setServerError(signupFailureMessage(error));
-        if (trpcError.data?.code === 'CONFLICT') {
-          showToast(
-            'destructive',
-            'Email already registered',
-            'An account with this email already exists. Please sign in instead.'
-          );
-        } else {
-          showToast(
-            'destructive',
-            'Registration failed',
-            'An unexpected error occurred. Please try again.'
-          );
-        }
+        const failure = signupFailureText(error);
+        setServerError(failure.form);
+        showToast('destructive', failure.toastTitle, failure.toastText);
         setIsSubmitting(false);
       }
     },
@@ -326,6 +347,7 @@ function SignUpPageContent() {
               isLoading={isSubmitting}
               initialEmail={prefillEmail}
               serverError={serverError}
+              onFieldChange={clearServerError}
             />
 
             {/* Sign in link */}

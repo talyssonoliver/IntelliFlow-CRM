@@ -215,6 +215,17 @@ describe('ResetPasswordCallbackPage (IFC-120 AC-002)', () => {
 
       expect(screen.getByTestId('auth-card-title').textContent).toBe('Password Reset');
     });
+
+    it('keeps the success screen when the address changes afterwards', () => {
+      const { rerender } = render(<ResetPasswordCallbackPage />);
+      act(() => {
+        capturedFormProps.onSuccess();
+      });
+      mockSearchParams = new URLSearchParams('from=elsewhere');
+      rerender(<ResetPasswordCallbackPage />);
+      expect(screen.getByTestId('reset-success')).toBeTruthy();
+      expect(screen.queryByTestId('password-reset-form')).toBeNull();
+    });
   });
 
   // --- The recovery link as Supabase returns it: the outcome after the '#' ---
@@ -251,7 +262,7 @@ describe('ResetPasswordCallbackPage (IFC-120 AC-002)', () => {
         '#error=access_denied&error_code=otp_expired' +
         '&error_description=Email+link+is+invalid+or+has+expired&sb=';
       render(<ResetPasswordCallbackPage />);
-      expect(screen.getByTestId('auth-card-title').textContent).toBe('Link expired');
+      expect(screen.getByTestId('auth-card-title').textContent).toBe('Link Expired');
       expect(screen.queryByTestId('password-reset-form')).toBeNull();
       expect(mockReplaceState).toHaveBeenCalledWith({}, '', '/reset-password/callback');
     });
@@ -266,7 +277,7 @@ describe('ResetPasswordCallbackPage (IFC-120 AC-002)', () => {
       window.location.hash =
         '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired';
       render(<ResetPasswordCallbackPage />);
-      expect(screen.getByTestId('auth-card-title').textContent).toBe('Link expired');
+      expect(screen.getByTestId('auth-card-title').textContent).toBe('Link Expired');
       expect(screen.getByText(/expired or has already been used/i)).toBeTruthy();
       expect(screen.getByText('Request a new link').getAttribute('href')).toBe('/forgot-password');
       expect(screen.queryByTestId('password-reset-form')).toBeNull();

@@ -90,6 +90,80 @@ describe('RegistrationForm password rule', () => {
     expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
   });
 
+  it('refuses a password over the 128-character maximum with its own sentence', async () => {
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+    render(<RegistrationForm onSubmit={onSubmit} />);
+    const long = sample({ length: 130, upper: true, digit: true, symbol: true });
+    expect(validatePassword(long)).toBe('Password must be 128 characters or fewer');
+    await user.type(screen.getByLabelText(/full name/i), 'Maya Okafor');
+    await user.type(screen.getByLabelText(/email address/i), 'maya@example.invalid');
+    await user.click(screen.getByPlaceholderText(/create a password/i));
+    await user.paste(long);
+    await user.click(screen.getByPlaceholderText(/confirm your password/i));
+    await user.paste(long);
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: /create account/i }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText('Password must be 128 characters or fewer')).toBeInTheDocument();
+    const rules = screen.getByRole('list', { name: /password must have/i });
+    expect(within(rules).getByText('At most 128 characters').closest('li')).toHaveAttribute(
+      'data-met',
+      'false'
+    );
+  });
+
+  it('lists only the five rules while the password is short enough', async () => {
+    const user = userEvent.setup();
+    render(<RegistrationForm onSubmit={vi.fn()} />);
+    await user.type(
+      screen.getByPlaceholderText(/create a password/i),
+      sample({ length: 12, upper: true, digit: true, symbol: true })
+    );
+    const rules = screen.getByRole('list', { name: /password must have/i });
+    expect(within(rules).getAllByRole('listitem')).toHaveLength(5);
+  });
+
+  it('never rates a password Good while a rule is missing, and lists nothing twice', async () => {
+    const user = userEvent.setup();
+    render(<RegistrationForm onSubmit={vi.fn()} />);
+    await user.type(
+      screen.getByPlaceholderText(/create a password/i),
+      sample({ length: 16, upper: true, digit: true })
+    );
+    expect(screen.getByText('Fair')).toBeInTheDocument();
+    expect(screen.queryByText('Good')).toBeNull();
+    expect(screen.queryByText(/^Add:/)).toBeNull();
+  });
+
+  it('points the password field at the rules list for screen readers', () => {
+    render(<RegistrationForm onSubmit={vi.fn()} />);
+    const rules = screen.getByRole('list', { name: /password must have/i });
+    const input = screen.getByPlaceholderText(/create a password/i);
+    expect(rules.id).not.toBe('');
+    expect(input.getAttribute('aria-describedby') ?? '').toContain(rules.id);
+    expect(rules).not.toHaveAttribute('aria-live');
+  });
+
+  it('refuses a name over the 100-character limit before sending', async () => {
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+    render(<RegistrationForm onSubmit={onSubmit} />);
+    await user.click(screen.getByLabelText(/full name/i));
+    await user.paste('N'.repeat(101));
+    await user.tab();
+    expect(screen.getByText('Full name must be 100 characters or fewer')).toBeInTheDocument();
+  });
+
+  it('calls onFieldChange when the visitor edits a field', async () => {
+    const onFieldChange = vi.fn();
+    const user = userEvent.setup();
+    render(<RegistrationForm onSubmit={vi.fn()} onFieldChange={onFieldChange} />);
+    await user.type(screen.getByLabelText(/email address/i), 'm');
+    await user.type(screen.getByPlaceholderText(/create a password/i), 'p');
+    expect(onFieldChange).toHaveBeenCalledTimes(2);
+  });
+
   it('shows a server refusal inside the form', () => {
     render(
       <RegistrationForm
