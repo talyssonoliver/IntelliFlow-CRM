@@ -200,7 +200,7 @@ IFC-084:
   waiver_expiry: '2026-06-30'
   evidence_required:
     - docs/planning/release-plan.md
-  notes: 'The IFC-050 dependency is removed in Sprint_plan.csv itself (25/12/2026), so no override is needed.'
+  notes: "Starts 28/12/2026. Ten or more videos of what works today are ready by 08/01/2027. The row closes (24/01/2027) when the import and payment videos and the viewers' feedback are in; those need the features live. The IFC-050 dependency is removed in Sprint_plan.csv itself (25/12/2026), so no override is needed."
 
 PG-049:
   tier: B
