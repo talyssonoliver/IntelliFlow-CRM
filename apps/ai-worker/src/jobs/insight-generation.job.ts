@@ -724,6 +724,28 @@ async function generateInsightsWithFallback(
   }
 }
 
+/** A person gets one notice per record and kind of insight in this time. */
+const NOTICE_REPEAT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * The earlier notices that already say the same. The title is no guide for a record: the model
+ * words it differently at every run.
+ */
+function sameNotice(insight: { entityId?: string | null; type: string; title: string }) {
+  const { entityId } = insight;
+  const sameInsight = entityId
+    ? {
+        sourceType: 'ai_insight',
+        sourceId: entityId,
+        metadata: { path: ['insightType'], equals: insight.type },
+      }
+    : { subject: insight.title };
+  if (insight.type !== 'warning') return [sameInsight];
+
+  const alerts = { sourceType: { in: ['task_overdue', 'deal_at_risk'] } };
+  return [sameInsight, entityId ? { ...alerts, sourceId: entityId } : alerts];
+}
+
 async function persistInsightNotification(
   prisma: any,
   insight: {
@@ -735,20 +757,16 @@ async function persistInsightNotification(
     description: string;
   },
   tenantId: string,
-  userId: string
+  userId: string,
+  now: Date
 ): Promise<void> {
   const existingNotification = await prisma.notification.findFirst({
     where: {
       tenantId,
       recipientId: userId,
       status: { in: ['PENDING', 'SENT', 'DELIVERED', 'READ'] },
-      OR: [
-        ...(insight.entityId ? [{ sourceId: insight.entityId }] : []),
-        ...(insight.type === 'warning'
-          ? [{ sourceType: 'task_overdue' }, { sourceType: 'deal_at_risk' }]
-          : []),
-        { subject: insight.title },
-      ],
+      createdAt: { gte: new Date(now.getTime() - NOTICE_REPEAT_MS) },
+      OR: sameNotice(insight),
     },
   });
 
@@ -1137,7 +1155,7 @@ async function persistHighPriorityInsightSideEffects(
   if (!isHighPriority(insight)) return;
 
   try {
-    await persistInsightNotification(prisma, insight, tenantId, userId);
+    await persistInsightNotification(prisma, insight, tenantId, userId, now);
     await persistEntityActivity(prisma, insight, tenantId);
   } catch (notifError) {
     logger.warn(
