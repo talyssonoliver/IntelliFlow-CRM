@@ -177,7 +177,7 @@ describeDb('a plan change is charged once (real database)', () => {
     const theirs = await Promise.all([
       (await confirm({ quantity: 9 }, 1))(),
       tab(1)
-        .finishPlanChange({ changeId, gaveUp: true })
+        .finishPlanChange({ changeId })
         .catch((error: Error) => error.message),
     ]);
     expect(theirs).toContain(PLAN_CHANGE_AT_BANK_MESSAGE);
@@ -189,6 +189,24 @@ describeDb('a plan change is charged once (real database)', () => {
     expect(await tab().finishPlanChange({ changeId })).toMatchObject({ status: 'changed' });
     expect(stripe.paid).toHaveLength(1);
     expect(await states()).toEqual(['SETTLED']);
+  });
+
+  it('when two administrators end a waiting payment at once', async () => {
+    stripe.cards.pm_plan = 'asks the bank';
+    await (
+      await confirm(toPro)
+    )();
+    const { changeId } = (await tab(1).getWaitingPlanChange())!;
+    const end = (person: number) =>
+      tab(person)
+        .finishPlanChange({ changeId, gaveUp: true })
+        .catch((error: Error) => error.message);
+    const answers = await Promise.all([end(0), end(1)]);
+    expect(answers).toContainEqual(expect.objectContaining({ status: 'cancelled' }));
+    expect(stripe.invoice.status).toBe('void');
+    expect(stripe.paid).toEqual([]);
+    expect(await states()).toEqual(['FAILED']);
+    expect(await tab().getWaitingPlanChange()).toBeNull();
   });
 
   it('when a typed card could not be taken off, and two events try again at once', async () => {
