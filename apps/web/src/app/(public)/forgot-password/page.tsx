@@ -201,7 +201,7 @@ export default function ForgotPasswordPage() {
         {/* Help Link */}
         <div className="mt-4 text-center">
           <Link
-            href="/support"
+            href="/contact"
             className={cn(
               'text-sm text-slate-400 hover:text-white transition-colors',
               'inline-flex items-center gap-1'
