@@ -95,6 +95,12 @@ release.
 
 \*Required if email notifications are enabled
 
+| Variable                     | Required | Description                                                                                                                       |
+| ---------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `RESEND_FROM_EMAIL`          | No       | Sender for the Resend provider: a bare address or `Name <address>`                                                                |
+| `EMAIL_FROM_NAME`            | No       | Sender name shown to recipients; when set it replaces a name written inside `RESEND_FROM_EMAIL`                                   |
+| `NEW_WORKSPACE_NOTIFY_EMAIL` | No       | Operator address told about each new workspace (sign-up or partner). Unset: no email is sent and one log line says so per process |
+
 For the Leangency production tenant, use Zoho/Resend-verified operational
 addresses: `crm@leangency.com` for IntelliFlow CRM system/contact mail and
 `support@leangency.com` for support replies.
