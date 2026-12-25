@@ -3647,7 +3647,7 @@ _meta:
 # on production; the evidence is his screenshot of the step working for Leangency.
 MVP-001:
   tier: A
-  notes: 'Counted on 25/12/2026 against the DoD: connect, send, receive and thread code is on main (PR 1626, squash cde4b41b3). Missing: the end-to-end evidence, PR 1631 (open, review due 05/01/2027). About 24 h: fix and merge the PR, re-run on main, attestation (8 h of that is papers). Percentage left as it is.'
+  notes: "Counted on 25/12/2026 against the DoD: connect, send, receive and thread code is on main (PR 1626, squash cde4b41b3). Missing: the end-to-end evidence, PR 1631 (open, review due 05/01/2027). About 24 h (counted hours, not comparable with the plan's estimates): fix and merge the PR, re-run on main, attestation (8 h of that is papers). Percentage left as it is."
   gate_profile:
     - typecheck
     - lint
@@ -3775,7 +3775,7 @@ MVP-010:
 # Owner ruling 2026-11-18: Gmail inbound read for Workspace domains that trust Aurora.
 MVP-011:
   tier: A
-  notes: 'Counted on 25/12/2026: Gmail read, admin-trust card, check again, personal Gmail notice and the labelled-corpus match test are on main. Missing: the run on a local production build against the fake Gmail history API with screenshots (PR 1631 holds no MVP-011 evidence) and the attestation. About 40 h (12 h papers). Percentage left as it is.'
+  notes: "Counted on 25/12/2026: Gmail read, admin-trust card, check again, personal Gmail notice and the labelled-corpus match test are on main. Missing: the run on a local production build against the fake Gmail history API with screenshots (PR 1631 holds no MVP-011 evidence) and the attestation. About 40 h (12 h papers) (counted hours, not comparable with the plan's estimates). Percentage left as it is."
   gate_profile:
     - typecheck
     - lint
@@ -3788,7 +3788,7 @@ MVP-011:
 # Owner promise to Acme Handyman 2026-11-18: Aurora drafts replies for him to check.
 MVP-012:
   tier: A
-  notes: 'Counted on 25/12/2026: draft card with Send, Edit, Dismiss and the local run with screenshots are on main (attestation in sprint-26/attestations/MVP-012, a stub stood in for the model). Missing: drafts from the production model on 5 varied enquiries, judged, plus the attestation update. About 24 h (8 h papers); needs a production model key on the machine that runs it.'
+  notes: "Counted on 25/12/2026: draft card with Send, Edit, Dismiss and the local run with screenshots are on main (attestation in sprint-26/attestations/MVP-012, a stub stood in for the model). Missing: drafts from the production model on 5 varied enquiries, judged, plus the attestation update. About 24 h (8 h papers) (counted hours, not comparable with the plan's estimates); needs a production model key on the machine that runs it."
   gate_profile:
     - typecheck
     - lint
@@ -4287,7 +4287,7 @@ IFC-340:
     - 'The first run lists every gap with the row that closes it'
     - 'The final run passes all 5 steps at 390px and 1440px on a local production build, with no step needing help'
     - 'Payment is proven in the payment provider test mode only; no real customer data is used'
-  notes: 'Runs twice: a first run to find the gaps, a final run after IFC-234, PG-067, PG-016 and the subscription payment work are merged. No hard dependency is set, so the first run can start.'
+  notes: 'A first run on what is ready happens earlier (week of 04/01/2027); the final run closes the row after IFC-234. Runs twice: a first run to find the gaps, a final run after IFC-234, PG-067, PG-016 and the subscription payment work are merged. No hard dependency is set, so the first run can start.'
 
 IFC-341:
   tier: A
@@ -4313,10 +4313,10 @@ IFC-051:
   notes: 'Pilot criteria and a shortlist need no investment decision, so the IFC-049 dependency was removed on 25/12/2026. Root row on purpose. The first contact with any pilot customer goes through the owner. Outside people must say yes.'
 
 IFC-048:
-  notes: 'Starts 11/01/2027, after the final first-customer run (IFC-340, ends 10/01/2027). The scenarios and the tester list can be prepared before that date as part of this row, without a split row. That preparation is not a start date.'
+  notes: 'Starts 18/01/2027, after the final first-customer run (IFC-340, ends 17/01/2027). The scenarios and the tester list can be prepared before that date as part of this row, without a split row. That preparation is not a start date.'
 
 MVP-013:
-  notes: 'Counted on 25/12/2026: calendar connection table, own connect flow, two-way sync with idempotency, reconnect card, real-database suite against a fake Google Calendar with two tenants are on main. Missing: the local-stack run with screenshots and the attestation. About 28 h (8 h papers).'
+  notes: "Counted on 25/12/2026: calendar connection table, own connect flow, two-way sync with idempotency, reconnect card, real-database suite against a fake Google Calendar with two tenants are on main. Missing: the local-stack run with screenshots and the attestation. About 28 h (8 h papers) (counted hours, not comparable with the plan's estimates)."
 
 IFC-339:
-  notes: 'Counted on 25/12/2026: schema, Stripe invoice calls, subscription persistence, portal sync port, deal-won handler, daily sweep and webhook signature check are on main. Missing: PR 1668 (owner authorisation of setup-fee invoices) and PR 1670 (idempotency keys, recorded finalisation), both open and conflicting with main, plus spec, plan, attestation and coverage proof. About 100 h (24 h papers).'
+  notes: "Counted on 25/12/2026: schema, Stripe invoice calls, subscription persistence, portal sync port, deal-won handler, daily sweep and webhook signature check are on main. Missing: PR 1668 (owner authorisation of setup-fee invoices) and PR 1670 (idempotency keys, recorded finalisation), both open and conflicting with main, plus spec, plan, attestation and coverage proof. About 100 h (24 h papers) (counted hours, not comparable with the plan's estimates)."
