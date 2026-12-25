@@ -9,7 +9,7 @@
  * UTM tracking, and accessibility.
  */
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { metadata } from '../layout';
@@ -268,6 +268,146 @@ describe('SignUpPage', () => {
   // ============================================
 
   describe('Error Handling', () => {
+    async function submitValidForm() {
+      const user = userEvent.setup();
+      const passwordValue = ['Brightclean', '7', '!'].join('');
+      render(<SignUpPage />);
+      await user.type(screen.getByLabelText(/full name/i), 'Test User');
+      await user.type(screen.getByLabelText(/email address/i), 'test@example.invalid');
+      await user.type(screen.getByPlaceholderText(/create a password/i), passwordValue);
+      await user.type(screen.getByPlaceholderText(/confirm your password/i), passwordValue);
+      await user.click(screen.getByRole('checkbox'));
+      await user.click(screen.getByRole('button', { name: /create account/i }));
+      return user;
+    }
+
+    it('gives the toast the same words as the password refusal in the form', async () => {
+      mockSignupMutateAsync.mockRejectedValue({
+        message: 'Validation failed',
+        data: {
+          code: 'BAD_REQUEST',
+          zodError: {
+            formErrors: [],
+            fieldErrors: { password: ['Password must contain at least one special character'] },
+          },
+        },
+      });
+      await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() => expect(within(form).getByRole('alert')).toBeInTheDocument());
+      expect(await screen.findByText('Check your password')).toBeInTheDocument();
+      expect(
+        screen.getAllByText('Password must contain at least one special character').length
+      ).toBeGreaterThanOrEqual(2);
+      expect(screen.queryByText(/unexpected error/i)).toBeNull();
+    });
+
+    it("shows its own sentence for a refused name, never the server's text", async () => {
+      mockSignupMutateAsync.mockRejectedValue({
+        message: 'Validation failed',
+        data: {
+          code: 'BAD_REQUEST',
+          zodError: {
+            formErrors: [],
+            fieldErrors: { name: ['Too big: expected string to have <=100 characters'] },
+          },
+        },
+      });
+      await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(
+          'Please enter your full name in 100 characters or fewer.'
+        )
+      );
+      expect(screen.queryByText(/Too big/)).toBeNull();
+      expect(screen.queryByText(/unexpected error/i)).toBeNull();
+    });
+
+    it('takes the server message away as soon as a field changes', async () => {
+      mockSignupMutateAsync.mockRejectedValue({
+        message: 'An account with this email already exists.',
+        data: { code: 'CONFLICT' },
+      });
+      const user = await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(/already exists/i)
+      );
+      await user.type(screen.getByLabelText(/email address/i), 'x');
+      expect(within(form).queryByText(/already exists/i)).toBeNull();
+    });
+
+    it('creates the account on a corrected second submit after a refusal', async () => {
+      mockSignupMutateAsync
+        .mockRejectedValueOnce({
+          message: 'An account with this email already exists.',
+          data: { code: 'CONFLICT' },
+        })
+        .mockResolvedValueOnce({ success: true, needsEmailVerification: true });
+      const user = await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(/already exists/i)
+      );
+      const email = screen.getByLabelText(/email address/i);
+      await user.clear(email);
+      await user.type(email, 'second@example.invalid');
+      await user.click(screen.getByRole('button', { name: /create account/i }));
+      await waitFor(() => expect(screen.getByText(/check your email/i)).toBeInTheDocument());
+      expect(mockSignupMutateAsync).toHaveBeenCalledTimes(2);
+      expect(mockSignupMutateAsync.mock.calls[1]?.[0]).toMatchObject({
+        email: 'second@example.invalid',
+      });
+      expect(within(form).queryByText(/already exists/i)).toBeNull();
+    });
+
+    it("shows the server's password refusal inside the form, not only in a toast", async () => {
+      mockSignupMutateAsync.mockRejectedValue({
+        message: 'Validation failed',
+        data: {
+          code: 'BAD_REQUEST',
+          zodError: {
+            formErrors: [],
+            fieldErrors: { password: ['Password must contain at least one special character'] },
+          },
+        },
+      });
+      await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(
+          'Password must contain at least one special character'
+        )
+      );
+    });
+
+    it('says inside the form that the email is already registered, with a sign-in link', async () => {
+      mockSignupMutateAsync.mockRejectedValue({
+        message: 'An account with this email already exists.',
+        data: { code: 'CONFLICT' },
+      });
+      await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(/already exists/i)
+      );
+      expect(within(form).getByRole('link', { name: /sign in/i })).toHaveAttribute(
+        'href',
+        '/login'
+      );
+    });
+
+    it('shows a plain retry message inside the form for any other failure', async () => {
+      mockSignupMutateAsync.mockRejectedValue(new Error('network down'));
+      await submitValidForm();
+      const form = screen.getByRole('form', { name: /registration form/i });
+      await waitFor(() =>
+        expect(within(form).getByRole('alert')).toHaveTextContent(/could not create your account/i)
+      );
+      expect(within(form).queryByText(/network down/)).toBeNull();
+    });
+
     it('shows error toast when email API fails', async () => {
       // This is a simpler test that doesn't require filling out the form
       // It verifies the page renders error handling mechanisms

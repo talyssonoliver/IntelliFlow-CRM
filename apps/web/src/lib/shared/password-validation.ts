@@ -7,6 +7,8 @@
  * for reuse across signup, reset-password, and change-password flows.
  */
 
+import { passwordProblems } from '@intelliflow/validators';
+
 // ============================================
 // Types
 // ============================================
@@ -120,6 +122,10 @@ export function calculatePasswordStrength(password: string): PasswordStrengthRes
   } else {
     strength = 'strong';
   }
+  // A password the API would refuse is never rated above Fair.
+  if (passwordProblems(password).length > 0 && (strength === 'good' || strength === 'strong')) {
+    strength = 'fair';
+  }
 
   return {
     strength,
@@ -134,21 +140,12 @@ export function calculatePasswordStrength(password: string): PasswordStrengthRes
  * Validate a password meets minimum requirements
  */
 export function validatePassword(password: string): PasswordValidationResult {
-  const errors: string[] = [];
-
   if (!password) {
     return { valid: false, errors: ['Password is required'] };
   }
 
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    errors.push(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
-  }
-
-  const strength = calculatePasswordStrength(password);
-  if (!strength.meetsMinimum) {
-    errors.push('Password is too weak. Add uppercase, numbers, or special characters.');
-  }
-
+  // The API's own rule (12+ characters, upper, lower, number, special, at most 72 bytes).
+  const errors = passwordProblems(password);
   return { valid: errors.length === 0, errors };
 }
 
