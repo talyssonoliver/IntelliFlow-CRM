@@ -65,7 +65,8 @@ export class FeedbackSurveyAnalyticsService {
 
     return {
       hasData: true,
-      nps: { score: npsScore, distribution: npsDistribution },
+      // No NPS answers is "no score", not a score of 0 (the page would call that "Good").
+      nps: summary.npsScores.length > 0 ? { score: npsScore, distribution: npsDistribution } : null,
       csat:
         summary.csatScores.length > 0
           ? { score: csatScore, totalResponses: summary.csatScores.length }
