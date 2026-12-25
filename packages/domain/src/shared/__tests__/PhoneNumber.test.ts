@@ -43,6 +43,10 @@ describe('PhoneNumber', () => {
       ['0800 000000', '+44800000000'],
       ['0800 1111', '+448001111'],
       ['0845 46 47', '+448454647'],
+      ['0845 46 40', '+448454640'],
+      ['0842 123 4567', '+448421234567'],
+      // No 0987 number is in use, but Ofcom's plan has all of 098.
+      ['09876543210', '+449876543210'],
       ['0808 157 0000', '+448081570000'],
       ['0909 879 0000', '+449098790000'],
     ])('reads %s as %s', (typed, expected) => {
@@ -96,11 +100,12 @@ describe('PhoneNumber', () => {
     it.each([
       '0612 345 6789',
       '0212 345 6789',
-      '09876543210',
       '0970 123 4567',
       '0890 123 4567',
       '0820 123 4567',
-      '+44 9876 543210',
+      '0841 123 4567',
+      '0500 123 4567',
+      '+44 9712 345678',
     ])('does not save %s: it is long enough, but no UK number starts like that', (typed) => {
       const result = PhoneNumber.create(typed);
 
@@ -110,14 +115,14 @@ describe('PhoneNumber', () => {
       );
     });
 
-    it("reads only the 07, 08 and 09 numbers in Ofcom's numbering plan", () => {
+    it("reads only the 07, 08 and 09 numbers that Ofcom's plan or libphonenumber has", () => {
       const starts = Array.from({ length: 300 }, (_, i) => String(700 + i));
       const tens = (start: string): string[] => starts.filter((s) => s.startsWith(start));
 
       expect(starts.filter((s) => PhoneNumber.create(`0${s}0000000`).isSuccess)).toEqual([
         ...tens('7'),
         ...tens('80'),
-        ...['843', '844', '845', '870', '871', '872', '873'],
+        ...['842', '843', '844', '845', '870', '871', '872', '873'],
         ...tens('90'),
         ...tens('91'),
         ...tens('98'),

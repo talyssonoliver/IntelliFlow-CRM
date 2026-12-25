@@ -98,7 +98,7 @@ describe('fillLeadFromEnquiry', () => {
     }
   });
 
-  it.each(['7700 900123', '09876543210', '07700 900123 or 020 7946 0000'])(
+  it.each(['7700 900123', '0970 123 4567', '07700 900123 or 020 7946 0000'])(
     'leaves the phone empty when it says %s, and the note keeps those words',
     async (phone) => {
       const updateMany = vi.fn();
