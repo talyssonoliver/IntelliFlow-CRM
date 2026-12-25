@@ -4308,3 +4308,6 @@ IFC-341:
 IFC-051:
   tier: C
   notes: 'Pilot criteria and a shortlist need no investment decision, so the IFC-049 dependency was removed on 25/12/2026. Root row on purpose. The first contact with any pilot customer goes through the owner. Outside people must say yes.'
+
+IFC-048:
+  notes: 'Starts 18/01/2027, after the final first-customer run (IFC-340) and the tester sessions can be held. The scenarios and the tester list can be prepared before that date as part of this row, without a split row. That preparation is not a start date.'
