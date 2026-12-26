@@ -6,7 +6,7 @@
  * comes from the server and not from the visit in which the pause was made.
  */
 import type { ReactElement } from 'react';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -300,6 +300,26 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     expect(api.resume).not.toHaveBeenCalled();
   });
 
+  it('explains that before the button', () => {
+    plan({ pause: PLANNED });
+    render(page());
+    const text = screen.getByText(/your next bill then comes on/i);
+    const remove = screen.getByRole('button', { name: /remove the pause/i });
+    expect(text.compareDocumentPosition(remove)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(remove).toHaveAccessibleDescription(text.textContent!);
+  });
+
+  it('moves to the terms, reads the amount out, and comes back to the button', async () => {
+    plan({ pause: RUNNING });
+    render(page());
+    await press(/resume now/i);
+    const terms = screen.getByRole('region', { name: 'Resume your plan' });
+    expect(terms).toHaveFocus();
+    expect(within(terms).getByRole('status')).toHaveTextContent('You pay £79.00 today');
+    await press(/not now/i);
+    expect(button(/resume now/i)).toHaveFocus();
+  });
+
   it('says why a planned one is still there', () => {
     plan({ pause: PLANNED });
     api.removeError = { message: 'Your pause is about to start.' };
@@ -521,6 +541,34 @@ describe('what Billing and Subscriptions show of the plan', () => {
     const label = screen.getByText(name === 'Billing' ? 'Next Billing Date' : 'Next Invoice');
     expect(label.parentElement).toHaveTextContent('20 Feb 2027');
     expect(screen.getByText('Active')).toBeInTheDocument();
+  });
+
+  it.each(everyPage.filter(([name]) => /Plans|Upgrade$/.test(name)))(
+    '%s says on each plan why it cannot be chosen now',
+    (_name, page) => {
+      plan({ pause: PLANNED });
+      const { unmount } = render(page());
+      const onCards = () =>
+        screen.queryAllByText(/^(remove the pause|resume your plan) to change/i);
+      expect(onCards().length).toBeGreaterThan(1);
+      expect(onCards()[0]).toHaveTextContent('Remove the pause to change your plan.');
+      unmount();
+      plan({ pause: RUNNING });
+      render(page());
+      expect(onCards()[0]).toHaveTextContent('Resume your plan to change it.');
+      cleanup();
+      // There is no pause to remove any more: the plan ends before it.
+      plan({ pause: PLANNED, cancelAtPeriodEnd: true });
+      render(page());
+      expect(onCards()).toEqual([]);
+      const ending = screen.getAllByText('Your plan is set to end. Keep it first to change it.');
+      expect(ending.length).toBeGreaterThan(1);
+    }
+  );
+
+  it('gives no such reason without a pause', () => {
+    render(<PlanComparison />);
+    expect(screen.queryByText(/to change (your plan|it)\.$/i)).not.toBeInTheDocument();
   });
 
   it.each(both)('%s gives no day when nobody knows it', (name, page) => {

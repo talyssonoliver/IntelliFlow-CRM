@@ -6,11 +6,12 @@
  * getCardBrandIcon, getPlanById, getPlanByPriceId, getAnnualSavingsPercent,
  * isNearUsageLimit, isAtUsageLimit, PLANS configuration, and edge cases.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   formatCurrency,
   formatBillingDate,
   formatBillingDateTime,
+  formatPlanDay,
   getSubscriptionStatusDisplay,
   getInvoiceStatusDisplay,
   getCardBrandDisplay,
@@ -28,6 +29,19 @@ import {
 // ============================================================================
 // formatBillingDate
 // ============================================================================
+
+describe('the day of a bill', () => {
+  // Read late in the evening in Brazil, and in the morning in Japan.
+  it.each(['America/Sao_Paulo', 'Asia/Tokyo'])('is the one in the UK, also in %s', (zone) => {
+    vi.stubEnv('TZ', zone);
+    const night = '2027-02-20T00:30:00Z';
+    expect(formatBillingDate(night)).toBe('20 Feb 2027');
+    expect(formatPlanDay(night)).toBe('20 February 2027');
+    expect(formatBillingDateTime(night)).toBe('20 Feb 2027, 00:30');
+    expect(formatBillingDate('2027-06-30T23:30:00Z')).toBe('1 Jul 2027');
+    vi.unstubAllEnvs();
+  });
+});
 
 describe('formatBillingDate', () => {
   it('formats a Date object', () => {

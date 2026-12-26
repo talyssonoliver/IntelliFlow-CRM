@@ -112,6 +112,9 @@ export function formatCurrency(amount: number, currency: string): string {
   }).format(amount / 100);
 }
 
+/** The plan is sold in the UK, so every day and time of it is the one there, wherever it is read. */
+const PLAN_ZONE = { timeZone: 'Europe/London' };
+
 /**
  * Format date for billing display
  */
@@ -122,15 +125,16 @@ export function formatBillingDate(date: Date | string): string {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
+    ...PLAN_ZONE,
   }).format(dateObj);
 }
 
 /** Said of a bill after a pause whose amount depends on something only Stripe can work out. */
 export const NO_PRICE_YET = 'We cannot show the price of that bill yet.';
 
-/** A day of the plan in a sentence. It is sold in the UK, so the day is the one there. */
+/** A day of the plan in a sentence. */
 export function formatPlanDay(date: Date | string): string {
-  return new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'Europe/London' }).format(
+  return new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', ...PLAN_ZONE }).format(
     new Date(date)
   );
 }
@@ -147,6 +151,7 @@ export function formatBillingDateTime(date: Date | string): string {
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    ...PLAN_ZONE,
   }).format(dateObj);
 }
 

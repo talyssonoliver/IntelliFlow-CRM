@@ -64,6 +64,8 @@ interface BillingPlanCardProps {
   directionIcon?: string;
   changeAllowed?: boolean;
   changeBlockedReason?: string;
+  /** Said under the button, too, while no plan can be chosen. */
+  changeNote?: string;
   href?: string;
   compact?: boolean;
 }
@@ -183,6 +185,7 @@ function BillingPlanCard({
   directionIcon,
   changeAllowed = true,
   changeBlockedReason,
+  changeNote,
   href,
   compact = false,
 }: BillingPlanCardProps) {
@@ -262,7 +265,7 @@ function BillingPlanCard({
         )}
       </CardContent>
 
-      <CardFooter className="pt-4">
+      <CardFooter className={cn('pt-4', changeNote && 'flex-col gap-2')}>
         {(() => {
           if (isCurrent) {
             return (
@@ -293,6 +296,9 @@ function BillingPlanCard({
             </Button>
           );
         })()}
+        {changeNote && !isCurrent && (
+          <p className="text-center text-sm text-slate-600 dark:text-slate-400">{changeNote}</p>
+        )}
       </CardFooter>
     </Card>
   );

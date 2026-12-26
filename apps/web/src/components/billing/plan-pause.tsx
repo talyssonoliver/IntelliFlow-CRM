@@ -5,7 +5,7 @@
  * paid then, and the way out of it. All of it comes from the server, so it is there after a reload.
  */
 
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE } from '@intelliflow/validators';
 import { Button } from '@intelliflow/ui';
@@ -54,6 +54,7 @@ function PauseSentence({ plan }: Readonly<{ plan: PausedPlan & { pause: ShownPau
 
 /** Takes the pause off before it begins. */
 function RemovePause({ from }: Readonly<{ from: Date | string }>) {
+  const textId = useId();
   const utils = trpc.useUtils();
   const remove = trpc.billing.removePause.useMutation({
     onSettled: () => utils.billing.invalidate(),
@@ -61,7 +62,11 @@ function RemovePause({ from }: Readonly<{ from: Date | string }>) {
   return (
     <>
       {remove.error && <p role="alert">{remove.error.message}</p>}
+      <p id={textId}>
+        Nothing is charged today. Your next bill then comes on {formatPlanDay(from)} as usual.
+      </p>
       <Button
+        aria-describedby={textId}
         variant="outline"
         size="sm"
         disabled={remove.isPending}
@@ -69,7 +74,6 @@ function RemovePause({ from }: Readonly<{ from: Date | string }>) {
       >
         {remove.isPending ? 'Processing...' : 'Remove the pause'}
       </Button>
-      <p>Nothing is charged today. Your next bill then comes on {formatPlanDay(from)} as usual.</p>
     </>
   );
 }
@@ -113,7 +117,8 @@ interface OtherPrice {
 function ResumeTerms({
   change,
   onClose,
-}: Readonly<{ change: PlanChangeInProgress; onClose: () => void }>) {
+  focusOn,
+}: Readonly<{ change: PlanChangeInProgress; onClose: () => void; focusOn: FocusOn }>) {
   // An amount for today is good for this visit only.
   const preview = trpc.billing.previewResume.useQuery(undefined, {
     ...{ enabled: true, staleTime: 0, gcTime: 0, retry: 1, refetchOnWindowFocus: false },
@@ -140,20 +145,24 @@ function ResumeTerms({
   let payLabel = price ? `Pay ${price} and resume` : 'Show the price';
   if (month?.amount === 0) payLabel = 'Resume my plan';
   return (
-    <div className="space-y-3">
-      {!preview.data && !preview.error && <output className="block">Working out the price…</output>}
+    <section
+      ref={focusOn}
+      tabIndex={-1}
+      aria-label="Resume your plan"
+      className="space-y-3 focus:outline-none"
+    >
       {preview.error && <p role="alert">{preview.error.message}</p>}
-      {preview.data?.reason && <p>{preview.data.reason}</p>}
       {month && other?.before && (
         <p role="alert">
           {`The price for today is ${price}, not ${other.before}. Nothing was charged. Your plan is still paused.`}
         </p>
       )}
-      {month && (
-        <p>
-          <MonthTerms month={month} nextBillAt={shown.nextBillAt} />
-        </p>
-      )}
+      {/* One region from the start: what it says when the price is there is read out. */}
+      <output className="block empty:hidden">
+        {!preview.data && !preview.error && 'Working out the price…'}
+        {preview.data?.reason}
+        {month && <MonthTerms month={month} nextBillAt={shown.nextBillAt} />}
+      </output>
       {shown?.hasBackupCard && month?.amount !== 0 && <p>{BACKUP_CARD_TEXT}</p>}
       <div className="flex flex-col gap-2 sm:flex-row">
         {month && (
@@ -175,22 +184,39 @@ function ResumeTerms({
           typing={typing}
         />
       )}
-    </div>
+    </section>
   );
 }
+
+/** Moves the focus to a part of the page as it appears, when a press has brought it there. */
+type FocusOn = (element: HTMLElement | null) => void;
 
 /** Ends the pause while it runs. */
 function ResumeNow({ change }: Readonly<{ change: PlanChangeInProgress }>) {
   // After the bank's step this is a new part of the page. What did not go through is still open.
   const [isAsked, setIsAsked] = useState(change.cardRefused);
-  if (isAsked) return <ResumeTerms change={change} onClose={() => setIsAsked(false)} />;
+  // The button that was pressed goes away with the press, and the focus would be lost with it.
+  const isPressed = useRef(false);
+  const focusOn: FocusOn = (element) => {
+    if (!element || !isPressed.current) return;
+    isPressed.current = false;
+    element.focus();
+  };
+  const show = (terms: boolean) => {
+    isPressed.current = true;
+    setIsAsked(terms);
+  };
+  if (isAsked) {
+    return <ResumeTerms change={change} onClose={() => show(false)} focusOn={focusOn} />;
+  }
   return (
     <Button
+      ref={focusOn}
       variant="outline"
       size="sm"
       onClick={() => {
         change.clear();
-        setIsAsked(true);
+        show(true);
       }}
     >
       Resume now
@@ -221,6 +247,17 @@ function PauseAction({
   if (state === 'planned') return <RemovePause from={from} />;
   // The payment at the bank has its own buttons.
   return change.waiting || change.phase === 'bank' ? null : <ResumeNow change={change} />;
+}
+
+/** Why no other plan can be chosen now, for each plan that is shown. Undefined without a pause. */
+export function pauseBlocks(
+  plan: { pause?: ShownPause | null; cancelAtPeriodEnd?: boolean } | null | undefined
+): string | undefined {
+  if (!plan?.pause || !isPauseSet(plan)) return undefined;
+  if (plan.cancelAtPeriodEnd) return 'Your plan is set to end. Keep it first to change it.';
+  return plan.pause.state === 'planned'
+    ? 'Remove the pause to change your plan.'
+    : 'Resume your plan to change it.';
 }
 
 /**

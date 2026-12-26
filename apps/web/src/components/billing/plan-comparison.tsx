@@ -29,7 +29,7 @@ import pricingData from '@/data/pricing-data.json';
 import { PlanCard } from './plan-card';
 import { PlanComparisonTable, PlanFaq } from './plan-comparison-table';
 import { ErrorState, CardSkeleton } from './billing-shared';
-import { PlanPause } from './plan-pause';
+import { pauseBlocks, PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import { PLAN_MANAGERS_ONLY_MESSAGE } from '@intelliflow/validators';
 
@@ -66,6 +66,7 @@ export function PlanComparison() {
   const currentPlanId = currentPlan?.id ?? null;
   const locked = isPlanInUse(subscription) && !isPlanManager;
   const isPaused = isPauseSet(subscription);
+  const pauseNote = locked ? undefined : pauseBlocks(subscription);
 
   return (
     <div className="space-y-8">
@@ -135,6 +136,7 @@ export function PlanComparison() {
               directionIcon={option.icon}
               changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked && !isPaused}
               changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
+              changeNote={pauseNote}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
               compact
             />

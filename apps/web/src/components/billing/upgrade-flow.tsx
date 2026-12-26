@@ -42,7 +42,7 @@ import {
 import pricingData from '@/data/pricing-data.json';
 import { PlanCard } from './plan-card';
 import { ErrorState, CardSkeleton } from './billing-shared';
-import { PlanPause } from './plan-pause';
+import { pauseBlocks, PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
   doneMessage,
@@ -81,6 +81,8 @@ interface PlanSelectionViewProps {
   locked: boolean;
   /** Nobody changes a plan while a pause is planned or on. */
   paused: boolean;
+  /** What to do about that pause first. */
+  pauseNote?: string;
 }
 
 function PlanSelectionView({
@@ -89,6 +91,7 @@ function PlanSelectionView({
   subscriptionQuantity,
   locked,
   paused,
+  pauseNote,
 }: Readonly<PlanSelectionViewProps>) {
   const [interval, setInterval] = React.useState<'monthly' | 'annual'>('annual');
 
@@ -161,6 +164,7 @@ function PlanSelectionView({
               directionIcon={option.icon}
               changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked && !paused}
               changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
+              changeNote={locked ? undefined : pauseNote}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
             />
           );
@@ -575,6 +579,7 @@ export function UpgradeFlow() {
           subscriptionQuantity={liveSubscription?.quantity ?? 0}
           locked={locked}
           paused={isPauseSet(liveSubscription)}
+          pauseNote={pauseBlocks(liveSubscription)}
         />
       </div>
     );
