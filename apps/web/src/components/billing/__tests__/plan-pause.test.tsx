@@ -205,6 +205,12 @@ describe.each(everyPage)('a pause on %s, opened anew', (name, page) => {
     );
   });
 
+  it('says nothing of a pause that never comes, because the plan ends before it', () => {
+    plan({ pause: PLANNED, cancelAtPeriodEnd: true });
+    render(page());
+    expect(screen.queryByRole('region', { name: 'Pause of your plan' })).not.toBeInTheDocument();
+  });
+
   it('names no amount when nobody can say it yet', () => {
     plan({ pause: RUNNING });
     api.bill = { amountDue: null, currency: 'GBP', at: FEBRUARY };

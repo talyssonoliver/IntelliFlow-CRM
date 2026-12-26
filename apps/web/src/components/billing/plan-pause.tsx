@@ -225,6 +225,8 @@ export function PlanPause({
   const isPlanManager = useIsPlanManager();
   const { pause } = plan ?? {};
   if (!plan || !pause) return null;
+  // The plan ends on the day this pause was to begin.
+  if (plan.cancelAtPeriodEnd && pause.state === 'planned') return null;
   const paused = { ...plan, pause };
   return (
     <section

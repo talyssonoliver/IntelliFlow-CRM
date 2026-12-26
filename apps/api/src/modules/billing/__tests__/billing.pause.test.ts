@@ -421,6 +421,49 @@ describe('ending the plan', () => {
     expect(await t.pause()).toMatchObject({ pause: { state: 'planned' } });
   });
 
+  /** The pause stays, so that the month of the bill that is near, or being made, is not charged. */
+  const near: [string, () => void | Promise<unknown>][] = [
+    ['an hour before the bill', () => t.goTo(new Date(from.getTime() - HOUR))],
+    ['while the bill is made', () => t.goTo(new Date(from.getTime() + 10 * MINUTE))],
+    [
+      'when the bill is made after the first look',
+      async () => {
+        await t.goTo(new Date(from.getTime() - 2 * HOUR - MINUTE));
+        // The first look reads the list of plans, the one under the lock this plan.
+        t.stripe.before = (request) => {
+          if (request !== 'GET /subscriptions/sub_1' || Date.now() >= from.getTime()) return;
+          vi.setSystemTime(from.getTime() + 10 * MINUTE);
+        };
+      },
+    ],
+    [
+      'when the bill is made after the look under the lock',
+      async () => {
+        await t.goTo(new Date(from.getTime() - 2 * HOUR - MINUTE));
+        const { updateMany } = t.db.billingCheckoutAttempt;
+        const write = updateMany.getMockImplementation()!;
+        updateMany.mockImplementation(async (change) => {
+          const isAsking = 'askedAt' in change.data && Date.now() < from.getTime();
+          if (isAsking) vi.setSystemTime(from.getTime() + 10 * MINUTE);
+          return write(change);
+        });
+      },
+    ],
+  ];
+
+  it.each(near)('leaves the pause on %s, and charges nothing', async (_name, happens) => {
+    await t.pause(1);
+    await happens();
+    const ended = await t.run(t.api().cancelSubscription({ atPeriodEnd: true }));
+    expect(ended).toMatchObject({ cancelAtPeriodEnd: true });
+    expect(t.stripe.asked).toEqual(['PAUSE', 'POST /subscriptions/sub_1']);
+    await t.goTo(new Date(from.getTime() + DAY));
+    await t.goTo(new Date(on('2027-02-20').getTime() + DAY));
+    expect(t.stripe.paid).toEqual([]);
+    expect(t.stripe.status).toBe('canceled');
+    expect(t.states()).not.toContain('ASKING');
+  });
+
   it('works during a pause: no bill, and it goes on when the ending is taken back', async () => {
     await t.pause(2);
     await t.goTo(on('2027-02-01'));

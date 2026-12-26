@@ -31,6 +31,7 @@ import {
 import { hasEnded } from './plan-change-cards';
 import { NO_PAUSE_MARKS, pauseOf } from './pause-dates';
 import { planChangeIn, requestOf } from './plan-change-request';
+import { isTimeBefore } from './pause-refusals';
 import { askAboutPause, removalOf } from './plan-pause';
 
 const TRY_LATER_MESSAGE =
@@ -118,6 +119,19 @@ async function endBesidePayment(
 }
 
 /**
+ * Whether a pause has yet to begin, with time left for a request before the bill it skips first. The
+ * plan Stripe returns says whether that bill is made already. Without the pause it would be charged.
+ */
+function isPauseAhead(plan: PlanInStripe, now = new Date()): boolean {
+  const pause = pauseOf(plan, now);
+  if (pause?.state !== 'planned' || !pause.from) return false;
+  return isTimeBefore(pause.from, now) && plan.currentPeriodEnd <= pause.from;
+}
+
+/** The bill came too near while the request was made ready. Nothing was sent. */
+class PauseStaysError extends Error {}
+
+/**
  * Sets the plan to end together with a pause that was to begin then: one request, so that there is
  * no moment in which the next bill would be taken. That pause does not count as used.
  */
@@ -132,24 +146,36 @@ function endWithPause(
     askAboutPause(stripe, free, {
       send: (idempotencyKey) => stripe.endPause(free.plan.id, { ...options, idempotencyKey }),
       isDone,
+      check: () => {
+        if (!isPauseAhead(free.plan)) throw new PauseStaysError();
+      },
     });
   return underLock(db, stripe, order, { work, isDone, pause: removalOf(order.plan) });
 }
 
-/** Ends the plan, at the end of the paid period or at once. */
+/**
+ * Ends the plan, at the end of the paid period or at once. A pause that is about to begin, or has
+ * begun, stays on: it keeps the bill of that day from being charged.
+ */
 export async function endPlan(
   db: Db,
   stripe: PlanChangeStripe,
   order: PlanOrder,
-  { ask, atPeriodEnd }: { ask: Ending['ask']; atPeriodEnd: boolean }
+  how: { ask: Ending['ask']; atPeriodEnd: boolean }
 ): Promise<PlanInStripe> {
   const { plan, tenantId } = order;
+  const { ask, atPeriodEnd } = how;
   const isDone = (now: PlanInStripe) => hasEnded(now) || (atPeriodEnd && now.cancelAtPeriodEnd);
   const ending = { ask, isDone };
   const plannedBefore = plan.plannedChange && targetOf(plan.plannedChange);
   const work = (free: Free) => endAfterPlanned(stripe, ending, free);
-  if (atPeriodEnd && pauseOf(plan)?.state === 'planned') {
-    return endWithPause(db, stripe, order, isDone);
+  if (atPeriodEnd && isPauseAhead(plan)) {
+    try {
+      return await endWithPause(db, stripe, order, isDone);
+    } catch (error) {
+      if (!(error instanceof PauseStaysError)) throw error;
+      return endPlan(db, stripe, { ...order, plan: await readPlan(stripe, plan.id) }, how);
+    }
   }
   try {
     return await underLock(db, stripe, order, { work, isDone, plannedBefore });
