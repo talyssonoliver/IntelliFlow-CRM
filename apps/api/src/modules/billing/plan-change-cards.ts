@@ -16,7 +16,7 @@ import {
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
 } from '@intelliflow/validators';
 import { alarm, refuse, valueOf } from './one-subscription';
-import type { PlanChangeStripe, PlanInStripe } from './plan-change';
+import type { PlanChangeStripe, PlanInStripe } from './plan-change-stand';
 import { planChangeIn, type CardsOfChange, type PlanChange } from './plan-change-request';
 
 /** What of a change's payment is still to be taken back. */

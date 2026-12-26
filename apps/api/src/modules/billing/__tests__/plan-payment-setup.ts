@@ -1,0 +1,107 @@
+/**
+ * The set-up of the plan payment tests (#1697). The real router, attempt and Stripe adapter run. Only
+ * the network and the database are replaced.
+ */
+import { afterEach, beforeEach, vi } from 'vitest';
+import { billingRouter, clearBillingCache, followOpenPlanChange } from '../billing.router';
+import { lookAtOpenChanges } from '../open-changes-look';
+import { captureException } from '../../../tracing/sentry';
+import { checkoutDb } from './checkout-db';
+import { fakeStripePlan, PRICE_ENV } from './stripe-plan-fake';
+
+export const STARTER = { price: 'price_starter', quantity: 2 };
+export const PRO = { price: 'price_pro', quantity: 2 };
+/** Half of the difference between two Professional and two Starter seats. */
+export const TODAY = 5_000;
+export const CHARGE = 'POST /subscriptions/sub_1';
+export const PAY = 'POST /invoices/in_1/pay';
+export const VOID = 'POST /invoices/in_1/void';
+export const PLAN_LATER = 'POST /subscription_schedules';
+export const RELEASE = 'POST /subscription_schedules/sched_1/release';
+export const ATTACH = 'POST /payment_methods/pm_typed/attach';
+export const DETACH = 'POST /payment_methods/pm_typed/detach';
+export const MINUTE = 60_000;
+/** The alarm for a plan that does not have its own card yet. */
+export const CARD_BACK = 'The card of a plan could not be put back after a plan change';
+
+export let db: ReturnType<typeof checkoutDb>;
+export let stripe: ReturnType<typeof fakeStripePlan>;
+export let switchedTo: string[];
+type Choice = { planId?: string; billingCycle?: 'monthly' | 'annual'; quantity?: number };
+type Person = {
+  userId?: string;
+  role?: string;
+  stripeCustomerId?: string | null;
+  tenantId?: string;
+};
+
+export const api = (person: Person = {}) =>
+  billingRouter.createCaller({
+    user: {
+      ...{ userId: 'u1', email: 'a@example.invalid', role: 'ADMIN', tenantId: 't1' },
+      ...{ stripeCustomerId: 'cus_1', emailVerified: true },
+      ...person,
+    },
+    prisma: db,
+    container: {
+      get: () => ({
+        syncModulesToPlan: async (_tenant: string, plan: string) => void switchedTo.push(plan),
+      }),
+    },
+  } as never);
+
+/** Runs it to its end, however long it waits. A refusal is its message. */
+export async function run<T>(work: Promise<T>): Promise<T | string> {
+  const result = work.catch((error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(120_000);
+  return result;
+}
+export const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+/** What the page does: shows the offer, and sends back what it showed. */
+type More = { paymentMethodId?: string; otherCardFirst?: boolean; person?: Person };
+export async function confirm(choice: Choice, more: More = {}) {
+  const { person, ...input } = more;
+  const offer = await api(person).previewPlanChange(choice);
+  const { amount, currency, amountToday, prorationDate, replaces } = offer;
+  const expected = { amount, currency, amountToday, prorationDate, replaces };
+  return () => api(person).updateSubscription({ ...choice, ...input, expected });
+}
+export const change = async (...order: Parameters<typeof confirm>) =>
+  run((await confirm(...order))());
+export const toPro = { planId: 'professional', billingCycle: 'monthly' } as const;
+export const toStarter = { planId: 'starter', billingCycle: 'monthly' } as const;
+export const states = () => db.attempts.map(({ state }) => state);
+export const finish = (gaveUp = false) =>
+  run(api().finishPlanChange({ changeId: db.attempts.at(-1)!.id, gaveUp }));
+export const webhook = () => run(followOpenPlanChange(db as never, 't1'));
+/** The hourly look, when no event came. */
+export const look = () =>
+  run(lookAtOpenChanges(db as never, (tenantId) => followOpenPlanChange(db as never, tenantId)));
+export const alarms = () =>
+  vi.mocked(captureException).mock.calls.map(([error]) => (error as Error).message);
+
+/** Puts another plan in place of the one every test starts with. */
+export function startWith(plan: typeof STARTER): void {
+  stripe = fakeStripePlan(plan);
+}
+
+/** Called once by each test file, which also replaces the error reports: that is done per file. */
+export function usePlanPayments(): void {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(captureException).mockClear();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    clearBillingCache();
+    for (const [name, value] of Object.entries(PRICE_ENV)) vi.stubEnv(name, value);
+    db = checkoutDb();
+    stripe = fakeStripePlan(STARTER);
+    switchedTo = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+}

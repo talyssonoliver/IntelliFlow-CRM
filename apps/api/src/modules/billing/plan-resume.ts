@@ -34,25 +34,23 @@ import { turnPauseOff } from './pause-switch';
 import { cardsFor } from './plan-change-cards';
 import {
   changeOf,
-  charge,
   clearTheWay,
-  conclude,
-  endRefused,
   lock,
   planToChange,
   putCardOn,
-  readPlan,
-  refusal,
-  refusedMessageOf,
   refuseWithoutRefusal,
-  targetOf,
   whenFree,
   type CardChoice,
+} from './plan-change';
+import { charge, conclude, endRefused, refusal, refusedMessageOf } from './plan-change-payment';
+import {
+  readPlan,
+  targetOf,
   type ChangeOutcome,
   type PlanChangeStripe,
   type PlanInStripe,
   type PlanOrder,
-} from './plan-change';
+} from './plan-change-stand';
 import type { PlanChange, ResumeWork } from './plan-change-request';
 
 export const RESUME_ENDING_MESSAGE = 'Your plan is set to end. Keep it first, then resume it.';

@@ -13,7 +13,7 @@ import {
   type ShownPrice,
 } from '@intelliflow/validators';
 import type { Answer, StripeFailure } from './one-subscription';
-import type { PlanInStripe } from './plan-change';
+import type { PlanInStripe } from './plan-change-stand';
 import type { Target } from './plan-change-request';
 import { planTierForPriceId } from './plan-price';
 

@@ -76,14 +76,16 @@ import {
   finishPlanChange,
   followPlanChange,
   keepPlan,
-  putBack,
-  readPlan,
   waitingChange,
   type CardChoice,
+} from './plan-change';
+import { putBack } from './plan-change-payment';
+import {
+  readPlan,
   type ChangeOutcome,
   type PlanChangeStripe,
   type PlanInStripe,
-} from './plan-change';
+} from './plan-change-stand';
 import { endedForPerson } from './plan-change-people';
 import type { Target } from './plan-change-request';
 import { endPlan, keepGoing } from './plan-ending';

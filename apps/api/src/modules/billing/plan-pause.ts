@@ -26,15 +26,13 @@ import {
   type PauseDates,
 } from './pause-dates';
 import { cannot, isTimeBefore, whyNotPaused } from './pause-refusals';
+import { NotConfirmedError, underLock, type Free } from './plan-change';
 import {
-  NotConfirmedError,
   readPlan,
-  underLock,
-  type Free,
   type PlanChangeStripe,
   type PlanInStripe,
   type PlanOrder,
-} from './plan-change';
+} from './plan-change-stand';
 import { PAUSE_MARK, planChangeIn } from './plan-change-request';
 
 /** One pause in so many months, counted from the day it starts. */

@@ -14,7 +14,7 @@
  */
 
 import type { Answer } from './one-subscription';
-import type { PlanInStripe } from './plan-change';
+import type { PlanInStripe } from './plan-change-stand';
 import type { PriceInStripe } from './plan-offer';
 
 interface Discount {

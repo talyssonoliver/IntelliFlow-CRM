@@ -14,20 +14,16 @@ import {
   type Db,
   type OpenAttempt,
 } from './one-subscription';
+import { openRow, removePlanned, underLock, type Free } from './plan-change';
+import { refusal, restorePlanned } from './plan-change-payment';
 import {
-  openRow,
   readPlan,
-  refusal,
-  removePlanned,
-  restorePlanned,
   standOf,
   targetOf,
-  underLock,
-  type Free,
   type PlanChangeStripe,
   type PlanInStripe,
   type PlanOrder,
-} from './plan-change';
+} from './plan-change-stand';
 import { hasEnded } from './plan-change-cards';
 import { NO_PAUSE_MARKS, pauseOf } from './pause-dates';
 import { planChangeIn, requestOf } from './plan-change-request';

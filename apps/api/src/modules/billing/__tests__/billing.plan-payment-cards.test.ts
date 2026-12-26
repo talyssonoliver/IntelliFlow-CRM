@@ -1,0 +1,432 @@
+/**
+ * The other cards that may pay for a plan change (#1697): the administrator's own, and one typed for
+ * one payment. The set-up says what is real and what is replaced.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CARD_FOR_ONE_PAYMENT_MESSAGE,
+  OTHER_CARD_TOO_EARLY_MESSAGE,
+  PAYMENT_UNCONFIRMED_MESSAGE,
+  PLAN_BEING_CHANGED_MESSAGE,
+  PLAN_CARD_NOT_BACK_MESSAGE,
+  PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
+  PLAN_CHANGE_NOT_APPROVED_MESSAGE,
+  PLAN_CHANGE_NOT_CLOSED_MESSAGE,
+} from '@intelliflow/validators';
+import {
+  ATTACH,
+  CARD_BACK,
+  CHARGE,
+  DETACH,
+  MINUTE,
+  PAY,
+  STARTER,
+  TODAY,
+  VOID,
+  alarms,
+  api,
+  change,
+  confirm,
+  db,
+  finish,
+  later,
+  run,
+  states,
+  stripe,
+  toPro,
+  webhook,
+  usePlanPayments,
+} from './plan-payment-setup';
+
+vi.mock('../../../tracing/sentry', async (original) => ({
+  ...(await original<object>()),
+  captureException: vi.fn(),
+}));
+
+usePlanPayments();
+
+describe('the two cards', () => {
+  it("uses the administrator's own card on the same invoice when the plan's is refused", async () => {
+    stripe.cards.pm_plan = 'refused';
+    stripe.defaultCard = 'pm_admin';
+    expect(await api().previewPlanChange(toPro)).toMatchObject({ hasBackupCard: true });
+    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual([`pm_admin in_1 ${TODAY}`]);
+    expect(stripe.invoices).toBe(1);
+    // It paid this difference only: the plan renews from its own card.
+    expect(stripe.planCard).toBe('pm_plan');
+  });
+
+  it('leaves the second card alone when the first one pays', async () => {
+    stripe.defaultCard = 'pm_admin';
+    await change(toPro);
+    expect(stripe.paid).toEqual([`pm_plan in_1 ${TODAY}`]);
+  });
+
+  it('does not touch the card of a colleague', async () => {
+    stripe.cards.pm_plan = 'refused';
+    stripe.defaultCard = 'pm_admin';
+    db.stripeSubscription.findMany.mockResolvedValue([{ stripeCustomerId: 'cus_1' }] as never);
+    const person = { stripeCustomerId: null };
+    expect(await api(person).previewPlanChange(toPro)).toMatchObject({ hasBackupCard: false });
+    expect(await change(toPro, { person })).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(stripe.asked).not.toContain(PAY);
+  });
+
+  it('charges a card typed for this payment alone, and only after the first was refused', async () => {
+    const TYPED = { paymentMethodId: 'pm_typed', otherCardFirst: true };
+    expect(await change(toPro, TYPED)).toBe(OTHER_CARD_TOO_EARLY_MESSAGE);
+    expect(stripe.asked).toEqual([]);
+    stripe.cards.pm_plan = 'refused';
+    stripe.defaultCard = 'pm_admin';
+    stripe.cards.pm_admin = 'refused';
+    expect(await change(toPro)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    // Not for another change, and not hours later: the plan's own card goes first again.
+    expect(await change({ quantity: 5 }, TYPED)).toBe(OTHER_CARD_TOO_EARLY_MESSAGE);
+    stripe.asked = [];
+    expect(await change(toPro, { paymentMethodId: 'pm_typed' })).toMatchObject({
+      status: 'changed',
+    });
+    expect(stripe.paid).toEqual([`pm_typed in_2 ${TODAY}`]);
+    expect(stripe.asked).toEqual([ATTACH, 'CARD pm_typed', CHARGE, 'CARD pm_plan', DETACH]);
+  });
+
+  it('forgets a refusal after an hour', async () => {
+    stripe.cards.pm_plan = 'refused';
+    await change(toPro);
+    later(61 * MINUTE);
+    expect(await change(toPro, { paymentMethodId: 'pm_typed' })).toBe(OTHER_CARD_TOO_EARLY_MESSAGE);
+  });
+
+  it.each(['asks the bank', 'takes its time'] as const)(
+    'does not try the second card when the first %s',
+    async (answer) => {
+      stripe.cards.pm_plan = answer;
+      stripe.defaultCard = 'pm_admin';
+      await change(toPro);
+      expect(stripe.asked).toEqual([CHARGE]);
+    }
+  );
+
+  it('does not try the second card when nobody knows what the first did', async () => {
+    stripe.defaultCard = 'pm_admin';
+    stripe.loseRequest = (request) => request === CHARGE;
+    expect(await change(toPro)).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+    expect(stripe.asked).not.toContain(PAY);
+    expect(states()).toEqual(['ASKING']);
+  });
+
+  it('keeps the old plan when both are refused', async () => {
+    Object.assign(stripe.cards, { pm_plan: 'refused', pm_admin: 'refused' });
+    stripe.defaultCard = 'pm_admin';
+    expect(await change(toPro)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(stripe.asked).toEqual([CHARGE, PAY, VOID]);
+    expect(stripe.plan).toEqual(STARTER);
+  });
+
+  it('lets the bank approve the second card', async () => {
+    Object.assign(stripe.cards, { pm_plan: 'refused', pm_admin: 'asks the bank' });
+    stripe.defaultCard = 'pm_admin';
+    expect(await change(toPro)).toMatchObject({ status: 'needs_approval' });
+    stripe.approve();
+    expect(await finish()).toMatchObject({ status: 'changed' });
+  });
+
+  it('finds the payment of the second card when its answer was lost', async () => {
+    stripe.cards.pm_plan = 'refused';
+    stripe.defaultCard = 'pm_admin';
+    stripe.loseAnswerTo = (request) => request === PAY;
+    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual([`pm_admin in_1 ${TODAY}`]);
+  });
+
+  it('says nothing certain when the request for the second card was lost', async () => {
+    stripe.cards.pm_plan = 'refused';
+    stripe.defaultCard = 'pm_admin';
+    stripe.loseRequest = (request) => request === PAY;
+    expect(await change(toPro)).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+    expect(states()).toEqual(['ASKING']);
+  });
+});
+
+describe('the other card after the bank did not approve', () => {
+  const OWN = { otherCardFirst: true };
+  const TYPED = { otherCardFirst: true, paymentMethodId: 'pm_typed' };
+  beforeEach(async () => {
+    stripe.cards.pm_plan = 'asks the bank';
+    stripe.defaultCard = 'pm_admin';
+    await change(toPro);
+    stripe.leaveBank();
+    expect(await finish()).toBe(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+    expect(stripe.invoice.status).toBe('void');
+    stripe.asked = [];
+  });
+  /** A smaller plan is planned, and then every card there is was refused for the bigger one. */
+  const planSmallerAndBeRefused = async () => {
+    await change({ quantity: 1 });
+    Object.assign(stripe.cards, { pm_plan: 'refused', pm_admin: 'refused' });
+    expect(await change(toPro)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(stripe.schedule).toMatchObject({ next: { quantity: 1 } });
+    stripe.asked = [];
+  };
+
+  it.each([
+    ['pm_admin', OWN],
+    ['pm_typed', TYPED],
+  ])('%s pays a new invoice, the only one that is paid, and renewals stay', async (card, more) => {
+    expect(await change(toPro, more)).toMatchObject({
+      status: 'changed',
+      subscription: { planId: 'professional' },
+    });
+    expect(stripe.paid).toEqual([`${card} in_2 ${TODAY}`]);
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(stripe.asked.filter((request) => !/\/(at|de)tach$/.test(request))).toEqual([
+      `CARD ${card}`,
+      CHARGE,
+      'CARD pm_plan',
+    ]);
+    expect(states()).toEqual(['FAILED', 'SETTLED']);
+  });
+
+  it('leaves a plan without a card of its own without one', async () => {
+    stripe.planCard = null;
+    expect(await change(toPro, TYPED)).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual([`pm_typed in_2 ${TODAY}`]);
+    expect(stripe.planCard).toBeNull();
+  });
+
+  it('is charged once when it is pressed twice', async () => {
+    const pressed = await confirm(toPro, OWN);
+    const press = () => pressed().catch((error: Error) => error.message);
+    const both = await run(Promise.all([press(), press()]));
+    expect(both).toContainEqual(expect.objectContaining({ status: 'changed' }));
+    expect(stripe.paid).toHaveLength(1);
+    expect(stripe.invoices).toBe(2);
+    expect(stripe.planCard).toBe('pm_plan');
+  });
+
+  it('is the only one that is tried: a refusal does not go back to the first', async () => {
+    stripe.cards.pm_admin = 'refused';
+    expect(await change(toPro, OWN)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(stripe.asked).toEqual([
+      'CARD pm_admin',
+      CHARGE,
+      'POST /invoices/in_2/void',
+      'CARD pm_plan',
+    ]);
+    expect(stripe.plan).toEqual(STARTER);
+  });
+
+  it.each([true, false])('may ask its bank, too: approved %s', async (approved) => {
+    stripe.cards.pm_admin = 'asks the bank';
+    const pressed = await confirm(toPro, OWN);
+    const first = await run(pressed());
+    expect(first).toMatchObject({ status: 'needs_approval' });
+    // The same press again is the same payment.
+    expect(await run(pressed())).toEqual(first);
+    if (approved) stripe.approve();
+    expect(await finish(!approved)).toMatchObject({ status: approved ? 'changed' : 'cancelled' });
+    expect(stripe.paid).toHaveLength(approved ? 1 : 0);
+    expect(stripe.planCard).toBe('pm_plan');
+  });
+
+  it('is off the plan again when the customer never came back from the bank', async () => {
+    stripe.cards.pm_admin = 'asks the bank';
+    await change(toPro, OWN);
+    stripe.pending = null;
+    stripe.invoice.status = 'void';
+    later(24 * 60 * MINUTE);
+    await webhook();
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(states()).toEqual(['FAILED', 'FAILED']);
+  });
+
+  it('brings a smaller plan back with the card it had', async () => {
+    await planSmallerAndBeRefused();
+    expect(await change(toPro, OWN)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(stripe.asked).toContain('CARD pm_admin');
+    expect(stripe.schedule).toMatchObject({ next: { quantity: 1 }, card: 'pm_plan' });
+  });
+
+  it('charges nothing when there is no other card, or it cannot be used', async () => {
+    // No payment was tried, so nobody reads that one did not go through.
+    stripe.defaultCard = 'pm_plan';
+    expect(await change(toPro, OWN)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+    const unknown = { ...TYPED, paymentMethodId: 'pm_unknown' };
+    expect(await change(toPro, unknown)).not.toContain('did not go through');
+    stripe.loseRequest = (request) => request === 'CARD pm_typed';
+    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+    expect(stripe.asked).not.toContain(CHARGE);
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(states()).toEqual(['FAILED', 'FAILED', 'FAILED', 'FAILED']);
+  });
+
+  it('gives way to a card the customer chose for the plan meanwhile', async () => {
+    stripe.cards.pm_admin = 'asks the bank';
+    await change(toPro, OWN);
+    stripe.planCard = 'pm_typed';
+    await finish(true);
+    expect(stripe.planCard).toBe('pm_typed');
+  });
+
+  it('says so, and is tried again, when the card of the plan cannot be put back', async () => {
+    await planSmallerAndBeRefused();
+    stripe.loseRequest = (request) => request === 'CARD pm_plan';
+    expect(await change(toPro, OWN)).toBe(
+      `${PLAN_CHANGE_CARD_REFUSED_MESSAGE} ${PLAN_CARD_NOT_BACK_MESSAGE}`
+    );
+    expect(alarms()).toContain(CARD_BACK);
+    // The smaller plan is there again, and renews from the card the plan had before.
+    expect(stripe.schedule).toMatchObject({ next: { quantity: 1 }, card: 'pm_plan' });
+    // The change stays open: every event and every next step tries again, and none is made before.
+    expect(states().at(-1)).toBe('ASKING');
+    await webhook();
+    expect(await run(api().keepPlan())).toBe(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
+    expect(alarms().filter((alarm) => alarm === CARD_BACK)).toHaveLength(3);
+    stripe.loseRequest = () => false;
+    await webhook();
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(states().at(-1)).toBe('FAILED');
+    expect(stripe.schedule).toMatchObject({ next: { quantity: 1 }, card: 'pm_plan' });
+  });
+
+  it('is off a plan that had no card of its own, too, once Stripe answers', async () => {
+    stripe.planCard = null;
+    await planSmallerAndBeRefused();
+    stripe.cards.pm_typed = 'refused';
+    stripe.loseRequest = (request) => request === 'CARD ';
+    expect(await change(toPro, TYPED)).toContain(PLAN_CARD_NOT_BACK_MESSAGE);
+    // A plan that still names the typed card is not given a renewal that would copy it.
+    expect(stripe.schedule).toBeNull();
+    expect(stripe.asked).not.toContain(DETACH);
+    stripe.loseRequest = () => false;
+    await webhook();
+    expect(stripe.planCard).toBeNull();
+    expect(stripe.savedBy.pm_typed).toBeNull();
+    expect(stripe.schedule).toMatchObject({ next: { quantity: 1 } });
+    expect(stripe.schedule!.card).not.toBe('pm_typed');
+    expect(states().at(-1)).toBe('FAILED');
+  });
+
+  it('is not left on the plan by a change that stopped before Stripe was asked to charge', async () => {
+    stripe.loseRequest = (request) => request === 'CARD pm_plan';
+    stripe.loseAnswerTo = (request) => request === 'CARD pm_admin';
+    let reads = 0;
+    stripe.before = (request) => {
+      // The read that would have proven the card on the plan is lost, and the process with it.
+      if (request === 'CARD pm_admin') reads = 1;
+      else if (reads && request.startsWith('GET /subscriptions') && reads++ === 1) {
+        stripe.planCard = 'pm_admin';
+        throw new Error('lost');
+      }
+    };
+    expect(await change(toPro, OWN)).toContain(PLAN_CARD_NOT_BACK_MESSAGE);
+    expect(stripe.asked).not.toContain(CHARGE);
+    stripe.loseRequest = () => false;
+    await webhook();
+    expect(stripe.planCard).toBe('pm_plan');
+  });
+
+  it('cannot pay just before the renewal, which would be charged to it', async () => {
+    stripe.periodEnd = Date.parse('2027-01-20T09:00:00Z') / 1_000;
+    vi.setSystemTime(new Date('2027-01-19T08:00:00Z'));
+    // The refusal of the plan's own card was a moment ago.
+    db.attempts[0]!.settledAt = new Date();
+    expect(await change(toPro, OWN)).toBe(
+      'Your plan renews on 20 January 2027, so another card cannot pay for this change now. Nothing was charged. Try again after that day.'
+    );
+    expect(stripe.asked).toEqual([]);
+  });
+
+  it('is put right by the next event when the plan is on and its card was not put back', async () => {
+    stripe.loseRequest = (request) => request === 'CARD pm_plan';
+    expect(await change(toPro, OWN)).toMatchObject({ status: 'changed', cardNotBack: true });
+    expect(alarms()).toContain(CARD_BACK);
+    expect(states()).toEqual(['FAILED', 'ASKING']);
+    stripe.loseRequest = () => false;
+    await webhook();
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(states()).toEqual(['FAILED', 'SETTLED']);
+    expect(stripe.paid).toHaveLength(1);
+  });
+});
+
+describe('a card typed for one payment', () => {
+  const TYPED = { otherCardFirst: true, paymentMethodId: 'pm_typed' };
+  const TYPED_STAYS = 'A card typed for one payment could not be removed';
+  beforeEach(async () => {
+    stripe.cards.pm_plan = 'refused';
+    await change(toPro);
+    stripe.asked = [];
+  });
+
+  it.each(['pays', 'refused'] as const)('is nobody’s once the change is over: %s', async (does) => {
+    stripe.cards.pm_typed = does;
+    await change(toPro, TYPED);
+    expect(stripe.savedBy.pm_typed).toBeNull();
+    expect(stripe.planCard).toBe('pm_plan');
+    expect(stripe.asked.at(-1)).toBe(DETACH);
+  });
+
+  it('is not seen or used by the person who pays for the plan while the change is open', async () => {
+    stripe.cards.pm_typed = 'asks the bank';
+    await change(toPro, { ...TYPED, person: { userId: 'u2' } });
+    expect(stripe.savedBy.pm_typed).toBe('cus_1');
+    const cards = await api().getPaymentMethods();
+    expect(cards.map(({ id }) => id)).toEqual(['pm_plan', 'pm_admin']);
+    const paymentMethodId = 'pm_typed';
+    expect(await run(api().updatePaymentMethod({ paymentMethodId, setAsDefault: true }))).toBe(
+      CARD_FOR_ONE_PAYMENT_MESSAGE
+    );
+    // The change still needs both of them.
+    for (const inUse of ['pm_typed', 'pm_plan']) {
+      expect(await run(api().removePaymentMethod({ paymentMethodId: inUse }))).toBe(
+        PLAN_BEING_CHANGED_MESSAGE
+      );
+    }
+    expect(stripe.defaultCard).toBe('pm_plan');
+  });
+
+  it('is tried again when it could not be taken off', async () => {
+    stripe.loseRequest = (request) => request === DETACH;
+    expect(await change(toPro, TYPED)).toMatchObject({ status: 'changed' });
+    expect(alarms()).toContain(TYPED_STAYS);
+    expect(states()).toEqual(['FAILED', 'ASKING']);
+    expect((await api().getPaymentMethods()).map(({ id }) => id)).not.toContain('pm_typed');
+    expect(await change({ quantity: 5 })).toBe(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
+    stripe.loseRequest = () => false;
+    await webhook();
+    expect(stripe.savedBy.pm_typed).toBeNull();
+    expect(states()).toEqual(['FAILED', 'SETTLED']);
+    expect(stripe.paid).toHaveLength(1);
+  });
+
+  it('is written down before Stripe saves it, so a lost answer leaves nothing behind', async () => {
+    stripe.loseAnswerTo = (request) => request === ATTACH;
+    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+    expect(stripe.savedBy.pm_typed).toBeNull();
+    expect(stripe.asked).not.toContain(CHARGE);
+  });
+
+  it('may be followed by another one when it is refused, too', async () => {
+    stripe.cards.pm_typed = 'refused';
+    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    stripe.cards.pm_next = 'pays';
+    const paymentMethodId = 'pm_next';
+    expect(await change(toPro, { ...TYPED, paymentMethodId })).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual([`pm_next in_3 ${TODAY}`]);
+  });
+
+  it('is not one that somebody else has saved, and stays saved when it is their own', async () => {
+    const paymentMethodId = 'pm_admin';
+    db.stripeSubscription.findMany.mockResolvedValue([{ stripeCustomerId: 'cus_1' }] as never);
+    const person = { userId: 'u2', stripeCustomerId: null };
+    expect(await change(toPro, { paymentMethodId, person })).toBe(
+      PLAN_CHANGE_CARD_UNUSABLE_MESSAGE
+    );
+    expect(stripe.asked).toEqual([]);
+    expect(await change(toPro, { paymentMethodId })).toMatchObject({ status: 'changed' });
+    expect(stripe.savedBy.pm_admin).toBe('cus_1');
+  });
+});

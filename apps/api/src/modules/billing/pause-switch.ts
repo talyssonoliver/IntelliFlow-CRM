@@ -7,7 +7,7 @@
 import { TRPCError } from '@trpc/server';
 import { alarm, failureOf, valueOf } from './one-subscription';
 import { dateOf, marksOf, resumesAtFor } from './pause-dates';
-import type { PlanChangeStripe, PlanInStripe } from './plan-change';
+import type { PlanChangeStripe, PlanInStripe } from './plan-change-stand';
 import { hasEnded, type KeepHold } from './plan-change-cards';
 import type { PlanChange } from './plan-change-request';
 
