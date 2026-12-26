@@ -348,7 +348,7 @@ function NoPauseNote({ reason }: Readonly<{ reason: string }>) {
       <span className="material-symbols-outlined shrink-0 text-2xl" aria-hidden="true">
         pause_circle
       </span>
-      <div className="flex flex-col items-start gap-1">
+      <div className="flex min-w-0 flex-col items-start gap-1">
         <p id={titleId} className="text-base font-semibold text-slate-900 dark:text-white">
           Your plan cannot be paused now
         </p>
@@ -356,7 +356,14 @@ function NoPauseNote({ reason }: Readonly<{ reason: string }>) {
         {waiting && (
           <Button asChild variant="outline" size="sm" className="mt-2">
             <Link href="/billing">
-              {waiting.isMine ? 'Finish or cancel the plan change' : 'Go to the waiting change'}
+              {waiting.isMine ? (
+                <>
+                  <span className="max-[374px]:hidden">Finish or cancel the plan change</span>
+                  <span className="hidden max-[374px]:inline">Go to the plan change</span>
+                </>
+              ) : (
+                'Go to the waiting change'
+              )}
             </Link>
           </Button>
         )}

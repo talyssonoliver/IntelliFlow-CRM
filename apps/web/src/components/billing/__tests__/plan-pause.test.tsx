@@ -626,8 +626,16 @@ describe('why the plan cannot be paused, on the last step of Cancel', () => {
     const note = await lastStep();
     expect(note).toHaveTextContent(CHANGE_OPEN);
     expect(note).not.toHaveTextContent('Confirm Cancellation');
-    const link = within(note).getByRole('link', { name: 'Finish or cancel the plan change' });
+    const link = within(note).getByRole('link', { name: /^Finish or cancel the plan change/ });
     expect(link).toHaveAttribute('href', '/billing');
+    // On a narrow phone the long text would push the note out of its box.
+    expect(within(link).getByText('Finish or cancel the plan change')).toHaveClass(
+      'max-[374px]:hidden'
+    );
+    expect(within(link).getByText('Go to the plan change')).toHaveClass(
+      'hidden',
+      'max-[374px]:inline'
+    );
   });
 
   it('leads nowhere when no change waits', async () => {
