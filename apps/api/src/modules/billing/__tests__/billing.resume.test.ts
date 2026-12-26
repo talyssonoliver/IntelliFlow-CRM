@@ -349,12 +349,22 @@ describe('the bank', () => {
     await expectPausedAsBefore();
   });
 
-  it('says no', async () => {
-    t.stripe.invoice = { ...t.stripe.invoice, payment: 'requires_payment_method' };
+  it('says no, or its window was closed: nothing is charged', async () => {
+    t.stripe.leaveBank();
     const answer = await t.run(t.api().finishPlanChange({ changeId }));
     expect(answer).toBe(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
     t.stripe.cards.pm_plan = 'pays';
     await expectPausedAsBefore();
+  });
+
+  it('is asked again when the same card is tried once more', async () => {
+    t.stripe.leaveBank();
+    await t.run(t.api().finishPlanChange({ changeId }));
+    expect(await resume()).toMatchObject({ status: 'needs_approval' });
+    t.stripe.approve();
+    await t.webhook();
+    expect(t.stripe.paid).toEqual(['bank in_3 7900']);
+    expect(await isPaused()).toBe(false);
   });
 
   it('is never answered: Stripe gives up after 23 hours and the look puts the pause back in time', async () => {

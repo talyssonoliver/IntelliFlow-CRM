@@ -90,6 +90,7 @@ export interface PlanPause {
 
 export interface Pausable {
   status: string;
+  currentPeriodEnd: Date;
   metadata?: Record<string, string>;
   pauseCollection?: { resumesAt?: Date };
   latestInvoice?: { status: string };
@@ -122,8 +123,9 @@ export function pauseOf(plan: Pausable, now = new Date()): PlanPause | null {
     return isSkipping ? { state: 'planned', from, until } : null;
   }
   if (isSkipping) return WITHOUT_DATES;
-  const isDue = !!from && !!until && NOT_TAKEN_YET.has(plan.latestInvoice?.status ?? '');
-  return isDue ? { state: 'ended', from, until } : null;
+  if (!from || !until || !NOT_TAKEN_YET.has(plan.latestInvoice?.status ?? '')) return null;
+  // The dates stay on the plan. The month after the one this bill is for has nothing to do with them.
+  return plan.currentPeriodEnd < addMonths(until, 2) ? { state: 'ended', from, until } : null;
 }
 
 /** A pause that is set, whether or not it has begun. */

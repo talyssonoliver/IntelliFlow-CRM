@@ -328,10 +328,9 @@ describe('a payment the bank has to approve', () => {
     expect(await finish()).toMatchObject({ status: 'changed' });
   });
 
-  it('is over when the bank refused', async () => {
+  it('is over when its window was closed or it said no, and nobody is told which', async () => {
     await change(toPro);
-    stripe.invoice.payment = 'requires_payment_method';
-    // A closed window can look the same at Stripe, so nobody is told that the bank said no.
+    stripe.leaveBank();
     expect(await finish()).toBe(
       'The payment was not confirmed. Nothing was charged and your plan has not changed.'
     );
@@ -340,7 +339,17 @@ describe('a payment the bank has to approve', () => {
     expect(await finish()).toBe(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
   });
 
-  it('goes on waiting when the window was closed, also for a page opened later', async () => {
+  it('asks the bank again when the same card is tried once more', async () => {
+    await change(toPro);
+    stripe.leaveBank();
+    await finish();
+    expect(await change(toPro)).toMatchObject({ status: 'needs_approval' });
+    stripe.approve();
+    expect(await finish()).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual([`bank in_2 ${TODAY}`]);
+  });
+
+  it('goes on waiting when the browser was closed, also for a page opened later', async () => {
     const first = await change(toPro);
     expect(await finish()).toEqual(first);
     expect(stripe.invoice.status).toBe('open');
@@ -495,14 +504,14 @@ describe('a payment the bank has to approve', () => {
   });
 });
 
-describe('the other card after the bank said no', () => {
+describe('the other card after the bank did not approve', () => {
   const OWN = { otherCardFirst: true };
   const TYPED = { otherCardFirst: true, paymentMethodId: 'pm_typed' };
   beforeEach(async () => {
     stripe.cards.pm_plan = 'asks the bank';
     stripe.defaultCard = 'pm_admin';
     await change(toPro);
-    stripe.invoice.payment = 'requires_payment_method';
+    stripe.leaveBank();
     expect(await finish()).toBe(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
     expect(stripe.invoice.status).toBe('void');
     stripe.asked = [];

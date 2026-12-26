@@ -8,6 +8,7 @@ const from = new Date('2027-01-20T17:46:40Z');
 const until = new Date('2027-02-20T17:46:40Z');
 const paused = {
   ...{ id: 'sub_1', customerId: 'cus_1', status: 'active', pauseCollection: {} },
+  currentPeriodEnd: until,
   metadata: { tenantId: 't1', ...marksOf('row_1', { from, until }) } as Record<string, string>,
 };
 const nobody = { paused: false, from: null, until: null };

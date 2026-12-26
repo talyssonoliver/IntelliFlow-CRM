@@ -37,7 +37,6 @@ export function refusePaused(plan: Pausable, now = new Date()): void {
 }
 
 export interface ToPause extends Pausable {
-  currentPeriodEnd: Date;
   billingCycle?: 'monthly' | 'annual';
   cancelAtPeriodEnd: boolean;
   plannedChange?: { priceId: string; at: Date };

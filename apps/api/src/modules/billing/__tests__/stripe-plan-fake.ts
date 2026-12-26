@@ -112,6 +112,12 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     loseRequest: (_request: string): boolean => false,
     /** The bank approved the payment the customer was asked for. */
     approve: () => finishPayment('bank'),
+    /**
+     * The customer closed the bank's window with its own button, or the bank said no: Stripe shows
+     * the same for both. The bill stays open, and can be paid with this card or another. Only a
+     * browser that was closed leaves the bank's question open.
+     */
+    leaveBank: () => void (state.invoice.payment = 'requires_payment_method'),
   };
   const answers = new Map<string, { status: number; body: unknown; at: number }>();
 

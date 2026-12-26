@@ -75,6 +75,10 @@ describe('a pause', () => {
     expect(await t.goTo(new Date(on(day).getTime() + 2 * HOUR))).toMatchObject({ pause: null });
     expect(t.stripe.paid).toEqual([`pm_plan in_${months + 1} 7900`]);
     expect(t.stripe.skipped).toBe(months);
+    // The bill of the month after that one is a bill like any other.
+    const nextBill = new Date(t.stripe.periodEnd * 1_000 + 30 * MINUTE);
+    expect(await t.goTo(nextBill)).toMatchObject({ pause: null });
+    expect(t.stripe.invoice.status).toBe('draft');
   });
 
   it('is not set for other days than the page showed', async () => {

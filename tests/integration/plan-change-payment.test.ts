@@ -159,7 +159,7 @@ describeDb('a plan change is charged once (real database)', () => {
       await confirm(toPro)
     )();
     const [{ id: changeId }] = await attempts();
-    stripe.invoice.payment = 'requires_payment_method';
+    stripe.leaveBank();
     await expect(tab().finishPlanChange({ changeId: changeId! })).rejects.toThrow();
     const pressed = await confirm(toPro, 0, { otherCardFirst: true });
     const answers = await Promise.all([pressed(), pressed()]);

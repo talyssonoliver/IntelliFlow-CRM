@@ -217,13 +217,13 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     expectDone();
   });
 
-  it('is off when Stripe says that the bank refused', async () => {
+  it('is off when Stripe says that it was not approved', async () => {
     api.update.mockResolvedValue(needsBank);
     api.confirmCardPayment.mockResolvedValue({ error: { message: 'no' } });
     api.finish.mockRejectedValue(refusal(PLAN_CHANGE_NOT_APPROVED_MESSAGE));
     await open();
     await press(/confirm/i);
-    // The page never says that the customer gave up: Stripe knows what the bank answered.
+    // The page never says that the customer gave up: what came of it is read from Stripe.
     expect(api.finish).toHaveBeenCalledExactlyOnceWith({ changeId: 'att_1', gaveUp: false });
     expect(await screen.findByRole('alert')).toHaveTextContent(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
     expect(screen.queryByRole('button', { name: backToBank })).not.toBeInTheDocument();
@@ -242,7 +242,7 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     }
 
     it.each([
-      ['its window was closed', async () => ({ error: { message: 'closed' } })],
+      ['the connection was lost', async () => ({ error: { message: 'lost' } })],
       ['its window breaks', () => Promise.reject(new Error('no window'))],
     ])('the payment stays open: %s', async (_case, window) => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -344,9 +344,9 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     await waitFor(expectDone);
   });
 
-  describe('after the bank said no', () => {
+  describe('after the bank did not approve it, or its window was closed', () => {
     const otherCard = /pay with my other card/i;
-    /** Up to the page's answer to a customer whose bank refused. */
+    /** Up to the page's answer when Stripe has no approval. */
     async function bankSaysNo(hasBackupCard: boolean) {
       api.offer = { ...TODAY, hasBackupCard };
       api.update.mockResolvedValueOnce(needsBank);

@@ -61,10 +61,11 @@ describe('the dates of a pause', () => {
 describe('whether a plan is paused', () => {
   const [from, until] = [at('2027-01-20'), at('2027-02-20')];
   const plan = {
-    status: 'active',
+    ...{ status: 'active', currentPeriodEnd: at('2027-03-20') },
     metadata: { tenantId: 't1', ...marksOf('row_1', { from, until }) },
     pauseCollection: {},
   };
+  const bare = { status: 'active', currentPeriodEnd: at('2027-03-20') };
   const before = (date: Date) => new Date(date.getTime() - 1);
 
   it('is planned, then running, then over, each at its exact moment', () => {
@@ -85,20 +86,37 @@ describe('whether a plan is paused', () => {
     expect(withBill('paid')).toBeNull();
   });
 
+  it('says nothing of a pause that is long over when a later bill is made', () => {
+    const later = { ...plan, pauseCollection: undefined, currentPeriodEnd: at('2027-04-20') };
+    const withBill = (status: string) =>
+      pauseOf({ ...later, latestInvoice: { status } }, at('2027-03-20'));
+    expect(withBill('draft')).toBeNull();
+    expect(withBill('open')).toBeNull();
+  });
+
+  it('counts the month after the pause to its end in every month', () => {
+    const [start, end] = [at('2027-12-31'), at('2028-01-31')];
+    const metadata = { ...marksOf('row_1', { from: start, until: end }) };
+    const latestInvoice = { status: 'open' };
+    const first = { status: 'active', metadata, latestInvoice, currentPeriodEnd: at('2028-02-29') };
+    expect(pauseOf(first, end)).toMatchObject({ state: 'ended' });
+    expect(pauseOf({ ...first, currentPeriodEnd: at('2028-03-31') }, at('2028-02-29'))).toBeNull();
+  });
+
   it('knows a pause that was made at Stripe by hand, without dates', () => {
     const unknown = { state: 'running', from: null, until: null };
-    expect(pauseOf({ status: 'active', pauseCollection: {} }, from)).toEqual(unknown);
+    expect(pauseOf({ ...bare, pauseCollection: {} }, from)).toEqual(unknown);
     // Ours is over, and someone set another one.
     expect(pauseOf(plan, until)).toEqual(unknown);
     // Stripe's own status: a trial that ended without a card.
-    expect(pauseOf({ status: 'paused' }, from)).toEqual(unknown);
+    expect(pauseOf({ ...bare, status: 'paused' }, from)).toEqual(unknown);
   });
 
   it('is no pause when it was taken off before it began, or when the plan has ended', () => {
     expect(pauseOf({ ...plan, pauseCollection: undefined }, before(from))).toBeNull();
     expect(pauseOf({ ...plan, status: 'canceled' }, from)).toBeNull();
-    expect(pauseOf({ status: 'active' }, from)).toBeNull();
+    expect(pauseOf(bare, from)).toBeNull();
     const unreadable = { pauseFrom: 'soon', pauseUntil: 'later' };
-    expect(pauseOf({ status: 'active', metadata: unreadable }, from)).toBeNull();
+    expect(pauseOf({ ...bare, metadata: unreadable }, from)).toBeNull();
   });
 });

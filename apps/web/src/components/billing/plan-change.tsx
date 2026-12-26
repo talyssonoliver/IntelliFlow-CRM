@@ -74,7 +74,7 @@ interface BankQuestion {
 
 /**
  * Opens the bank's window and waits until it is closed. What came of it is asked of the server, which
- * reads it from Stripe: a closed window, a script that failed or a lost connection is no answer.
+ * reads it from Stripe: a closed window, a script that failed or a lost connection says nothing here.
  */
 async function askBank(clientSecret: string): Promise<void> {
   try {

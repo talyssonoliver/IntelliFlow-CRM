@@ -224,8 +224,9 @@ export const previewPlanChangeInputSchema = z
   });
 
 /**
- * After the bank's step, however it ended: what the bank said is read from Stripe. A closed window or
- * a lost connection is no answer, and the payment then goes on waiting.
+ * After the bank's step, however it ended: what came of it is read from Stripe. After a closed
+ * browser or a lost connection the payment goes on waiting. A window closed with its own button ends
+ * it, as the bank's no does, and nobody can tell the two apart.
  */
 export const finishPlanChangeInputSchema = z.object({
   changeId: z.string().min(1),
@@ -286,7 +287,10 @@ export const RESUME_CARD_REFUSED_MESSAGE =
 export const PLAN_CHANGE_CARD_UNUSABLE_MESSAGE =
   'This card cannot be used for your plan, so nothing was charged and your plan has not changed. Choose another card.';
 
-/** The bank's step ended without a payment: it said no, or the customer closed its window. */
+/**
+ * The bank's step ended without a payment: it said no, or the customer closed its window. Stripe says
+ * the same for both, so this never says that the bank refused.
+ */
 export const PLAN_CHANGE_NOT_APPROVED_MESSAGE =
   'The payment was not confirmed. Nothing was charged and your plan has not changed.';
 

@@ -1091,7 +1091,7 @@ async function closedAlready(
 
 /**
  * Goes on with a change that waits for the customer's bank: finishes it when Stripe has the bank's
- * answer, and otherwise gives the bank's question once more. A closed window or a lost connection is
+ * answer, and otherwise gives the bank's question once more. A closed browser or a lost connection is
  * no answer. Only `gaveUp` ends the payment, and any administrator may say so.
  */
 export async function finishPlanChange(
