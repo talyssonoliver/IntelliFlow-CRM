@@ -154,6 +154,19 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
     expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
   });
 
+  it('says why Send is off while an email already shown is checked again', () => {
+    api.preview.mockReturnValue({
+      data: { html: '<div>Designed</div>' },
+      isError: false,
+      isFetching: true,
+    });
+    renderPanel();
+    expect(screen.getByTitle('The email as it will arrive')).toBeInTheDocument();
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAccessibleDescription(/Checking that this is still how it will arrive/);
+  });
+
   it('says when only the text could be loaded, but not on a server without the design', () => {
     const refetch = vi.fn();
     api.preview.mockReturnValue({

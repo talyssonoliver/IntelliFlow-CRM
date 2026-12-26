@@ -6,6 +6,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import { DESIGN_HEADER_RULE, DESIGN_PAPER_STYLE } from '@intelliflow/domain';
 import { createMockEmail } from './email-test-utils';
 import { DeliveryStatusBadge, deliveryStatusOf } from '../DeliveryStatusBadge';
 import { EmailListItem } from '../EmailListItem';
@@ -25,6 +26,25 @@ describe('the sender card', () => {
     const row = screen.getByRole('listitem');
     expect(row).not.toHaveAttribute('data-state');
     expect(row.querySelectorAll('[data-state]')).toHaveLength(2);
+  });
+});
+
+describe('the first words of a designed reply', () => {
+  it('are the message, not the workspace name above it', () => {
+    const htmlBody =
+      `<table style="${DESIGN_PAPER_STYLE};"><tr><td style="${DESIGN_HEADER_RULE};">Fences Ltd</td></tr>` +
+      '<tr><td><p>Thursday works.</p></td></tr></table>';
+    render(
+      <ul>
+        <EmailListItem
+          email={{ ...createMockEmail({}), textBody: undefined, htmlBody, labels: [] } as never}
+          isSelected={false}
+          onSelect={vi.fn()}
+        />
+      </ul>
+    );
+    expect(screen.getByRole('listitem')).toHaveTextContent('Thursday works.');
+    expect(screen.getByRole('listitem')).not.toHaveTextContent('Fences Ltd');
   });
 });
 

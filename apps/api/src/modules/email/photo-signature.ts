@@ -75,10 +75,21 @@ export function cleanSignatureHtml(html: string): string {
   return readPhotoSignature(html) ? html : sanitizeSignatureHtml(html);
 }
 
+/** Stands before a block until the lines are made: a new line there, unless it already starts one. */
+const BLOCK_START_MARK = '\u001e';
+const BLOCK_START = /<(?:p|div|ul|ol|li|tr|h[1-6]|blockquote|table)\b/gi;
 const BLOCK_END = /<\/(?:div|li|tr|h[1-6]|blockquote|table)>|<br\s*\/?>/gi;
 const PARAGRAPH_END = /<\/p>/gi;
 const CELL_END = /<\/t[dh]>/gi;
 const LINK_START = '<a href="';
+
+/** The address a link shows in a text: the page, the mail address or the number; '' for others. */
+function addressOf(href: string): string {
+  if (/^https?:/i.test(href)) return href;
+  return /^(?:mailto|tel):/i.test(href)
+    ? (href.slice(href.indexOf(':') + 1).split('?')[0] ?? '')
+    : '';
+}
 
 /** Links as "text (address)"; a link whose text is its address is written once. */
 function spellOutLinks(html: string): string {
@@ -89,9 +100,17 @@ function spellOutLinks(html: string): string {
     if (labelEnd === -1) return text + link.slice(hrefEnd + 2);
     const href = link.slice(0, hrefEnd);
     const label = link.slice(hrefEnd + 2, labelEnd).trim();
-    const address = /^https?:/i.test(href) && label !== href ? ` (${href})` : '';
-    return `${text}${label}${address}${link.slice(labelEnd)}`;
+    const address = addressOf(href);
+    const isLabel = address === '' || label.replaceAll(' ', '') === address;
+    const shown = isLabel ? '' : ` (${address})`;
+    return `${text}${label}${shown}${link.slice(labelEnd)}`;
   }, before);
+}
+
+/** One line, cut where a block started after other words. */
+function linesAtMarks(line: string): string {
+  const pieces = line.split(BLOCK_START_MARK).map((piece) => piece.trim());
+  return pieces.filter(Boolean).join('\n');
 }
 
 /**
@@ -100,6 +119,8 @@ function spellOutLinks(html: string): string {
  */
 export function htmlToText(html: string, { tight = false } = {}): string {
   const lines = html
+    .replaceAll(BLOCK_START_MARK, '')
+    .replaceAll(BLOCK_START, (tag) => `${BLOCK_START_MARK}${tag}`)
     .replaceAll(PARAGRAPH_END, tight ? '</p>\n' : '</p>\n\n')
     .replaceAll(CELL_END, (tag) => `${tag} `)
     .replaceAll(BLOCK_END, (tag) => `${tag}\n`);
@@ -109,7 +130,7 @@ export function htmlToText(html: string, { tight = false } = {}): string {
   return unescapeHtml(text)
     .replaceAll('\u00a0', ' ')
     .split('\n')
-    .map((line) => line.trim())
+    .map(linesAtMarks)
     .join('\n')
     .replaceAll(/\n{3,}/g, '\n\n')
     .trim();

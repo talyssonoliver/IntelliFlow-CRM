@@ -19,15 +19,19 @@ import {
 import { trpc } from '@/lib/trpc';
 import { DesignedMailFrame } from './DesignedMailFrame';
 
+/**
+ * How the reply goes out, as the person knows it. The look only: gaps stop the send in any of them.
+ * `none`: nothing was said (an ordinary draft, or an API from before the design). `undecided`:
+ * nobody knows and the person has not chosen, so Send waits.
+ */
+export type ReplyLook = 'none' | 'undecided' | 'designed' | 'ordinary';
+
 export interface ReplyDesignPreviewProps {
   /** The email draft open in Compose. */
   draftId: string;
   getBodyHtml: () => string;
-  /** The person chose to send it without the design. The look only: gaps still stop the send. */
-  ordinary: boolean;
-  onOrdinaryChange: (ordinary: boolean) => void;
-  /** True while nobody knows how the mail will look and the person has not chosen: Send waits. */
-  onUndecided: (undecided: boolean) => void;
+  /** What the person was told about the look; must keep its identity. */
+  onLook: (look: ReplyLook) => void;
   /** The mail is being sent: too late to change how it looks. */
   disabled: boolean;
 }
@@ -38,7 +42,6 @@ type Look = 'checking' | 'plain' | 'gone' | 'designed' | 'failed';
 const isOldApi = (error: unknown) => error instanceof Error && /no procedure/i.test(error.message);
 
 function noteFor(look: Look, ordinary: boolean, signed: boolean | undefined): string {
-  if (look === 'gone') return 'This draft can no longer be found, so there is nothing to preview.';
   if (ordinary) return 'Sent as an ordinary email, as written. No design or signature is added.';
   if (look === 'checking') return 'Checking how this email will look\u2026';
   if (signed) return 'Sent in your workspace\u2019s design, with the default signature.';
@@ -47,44 +50,65 @@ function noteFor(look: Look, ordinary: boolean, signed: boolean | undefined): st
   return 'Sent in your workspace\u2019s design. No default signature is set, so none is added.';
 }
 
+const PROBLEMS: Partial<Record<Look, string>> = {
+  failed: 'The finished email could not be loaded. Try again, or choose how to send it.',
+  gone: 'This draft was removed, so the design and signature can\u2019t be added. It can only be sent as an ordinary email.',
+};
+
+function lookFor(look: Look, ordinary: boolean): ReplyLook {
+  if (look === 'plain') return 'none';
+  if (ordinary) return 'ordinary';
+  return look === 'designed' ? 'designed' : 'undecided';
+}
+
 export function ReplyDesignPreview({
   draftId,
   getBodyHtml,
-  ordinary,
-  onOrdinaryChange,
-  onUndecided,
+  onLook,
   disabled,
 }: Readonly<ReplyDesignPreviewProps>) {
   const { mutateAsync } = trpc.replyDraft.previewComposed.useMutation();
   const [look, setLook] = useState<Look>('checking');
+  const [ordinary, setOrdinary] = useState(false);
   const [signed, setSigned] = useState<boolean>();
   const [loading, setLoading] = useState(false);
   const [html, setHtml] = useState<string | null>(null);
   const previewRef = useRef<HTMLButtonElement>(null);
 
-  const buildRef = useRef(() => mutateAsync({ emailDraftId: draftId, htmlBody: getBodyHtml() }));
-  buildRef.current = () => mutateAsync({ emailDraftId: draftId, htmlBody: getBodyHtml() });
+  const build = {
+    text: getBodyHtml,
+    ask: (htmlBody: string) => mutateAsync({ emailDraftId: draftId, htmlBody }),
+  };
+  const buildRef = useRef(build);
+  buildRef.current = build;
   // Only the newest answer counts: an older one says how another text, or another draft, looked.
   const askedRef = useRef(0);
 
   const ask = useCallback(async (show: boolean) => {
     askedRef.current += 1;
     const asked = askedRef.current;
+    const isCurrent = () => asked === askedRef.current;
     setLoading(true);
     try {
-      const built = await buildRef.current();
-      if (asked !== askedRef.current) return;
+      let text: string;
+      let built: { html: string | null; signed: boolean };
+      do {
+        text = buildRef.current.text();
+        built = await buildRef.current.ask(text);
+        // Changed while the server was building it: what is shown must be what is sent.
+      } while (show && isCurrent() && built.html !== null && text !== buildRef.current.text());
+      if (!isCurrent()) return;
       if (built.html === null) {
         setLook(show ? 'gone' : 'plain');
-      } else {
-        setSigned(built.signed);
-        setLook('designed');
-        if (show) setHtml(built.html);
+        return;
       }
+      setSigned(built.signed);
+      setLook('designed');
+      if (show) setHtml(built.html);
     } catch (error) {
-      if (asked === askedRef.current) setLook(isOldApi(error) ? 'plain' : 'failed');
+      if (isCurrent()) setLook(isOldApi(error) ? 'plain' : 'failed');
     } finally {
-      if (asked === askedRef.current) setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, []);
 
@@ -96,60 +120,75 @@ export function ReplyDesignPreview({
     };
   }, [draftId, ask]);
 
-  const undecided = !ordinary && (look === 'checking' || look === 'failed');
+  const said = lookFor(look, ordinary);
   useEffect(() => {
-    onUndecided(undecided);
-    return () => onUndecided(false);
-  }, [undecided, onUndecided]);
+    onLook(said);
+    return () => onLook('none');
+  }, [said, onLook]);
 
   if (look === 'plain') return null;
 
-  const failed = look === 'failed' && !ordinary;
-  const off = disabled || loading;
+  const problem = ordinary ? undefined : PROBLEMS[look];
+  const canPreview = !ordinary && (look === 'designed' || look === 'failed');
+  // A choice stands: an answer still on its way no longer changes it. The first check goes on,
+  // because it says whether there is a design at all.
+  const settle = () => {
+    if (look === 'checking') return;
+    askedRef.current += 1;
+    setLoading(false);
+  };
   const chooseDesign = () => {
-    setLook('designed');
+    settle();
+    // Also when it could not be shown.
+    if (look === 'failed') setLook('designed');
+    setOrdinary(false);
     previewRef.current?.focus();
+  };
+  const chooseOrdinary = () => {
+    settle();
+    setOrdinary(true);
   };
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-4 py-2 text-xs text-muted-foreground">
-      {failed ? (
+      {problem ? (
         <span role="alert" className="text-red-700 dark:text-red-300">
-          The finished email could not be loaded. Try again, or choose how to send it.
+          {problem}
         </span>
       ) : (
         <output>{noteFor(look, ordinary, signed)}</output>
       )}
-      {!ordinary && (look === 'designed' || failed) && (
+      {canPreview && (
         <Button
           ref={previewRef}
           type="button"
           size="sm"
           variant="outline"
-          disabled={off}
-          onClick={() => void ask(true)}
+          disabled={disabled}
+          // Not `disabled` while it loads: that would take the keyboard's place on the page away.
+          aria-disabled={loading}
+          className="aria-disabled:cursor-progress aria-disabled:opacity-50"
+          onClick={() => {
+            if (!loading) ask(true).catch(() => setLook('failed'));
+          }}
         >
-          {failed ? 'Try again' : 'Preview email'}
+          {look === 'failed' ? 'Try again' : 'Preview email'}
         </Button>
       )}
-      {look !== 'gone' && (
+      {/* Never off while something loads: a server that does not answer must not hold the person. */}
+      {!(ordinary && look === 'gone') && (
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          // While the first check runs, this is the way to send without waiting for it.
-          disabled={disabled || (loading && look !== 'checking')}
-          onClick={() => {
-            // Going back to the design is a choice too, also when it could not be shown.
-            if (ordinary && look === 'failed') setLook('designed');
-            onOrdinaryChange(!ordinary);
-          }}
+          disabled={disabled}
+          onClick={ordinary ? chooseDesign : chooseOrdinary}
         >
           {ordinary ? 'Use the design' : 'Send as ordinary email'}
         </Button>
       )}
-      {failed && (
-        <Button type="button" size="sm" variant="ghost" disabled={off} onClick={chooseDesign}>
+      {look === 'failed' && !ordinary && (
+        <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={chooseDesign}>
           Use the design
         </Button>
       )}

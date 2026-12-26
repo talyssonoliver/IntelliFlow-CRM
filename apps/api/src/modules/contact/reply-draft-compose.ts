@@ -98,6 +98,18 @@ function replyBodyHtml(message: Pick<SendUserEmailInput, 'htmlBody' | 'textBody'
 }
 
 /**
+ * Judged on the text being sent, never on the stored draft: a gap that was filled in is gone. An
+ * Aurora reply is judged once more as cleaned for its design: what is read is what is judged.
+ */
+function hasGapAsSent(
+  message: Pick<SendUserEmailInput, 'subject' | 'htmlBody' | 'textBody'>,
+  isAuroraReply: boolean
+): boolean {
+  if (hasGap(message)) return true;
+  return isAuroraReply && hasGap({ subject: message.subject, htmlBody: replyBodyHtml(message) });
+}
+
+/**
  * A reply Aurora drafted goes out in the same design as with Send, with the sender's signature. The
  * text part is made from the message being sent, so both parts say the same.
  */
@@ -124,26 +136,36 @@ export async function sendComposedEmail(
   // send: without it, nobody knows whether this is an Aurora draft that must be checked for gaps.
   const source = draftId ? await composeDraftSource(c, draftId) : null;
   const replyDraftId = source?.replyDraftId ?? null;
-  // Judged on the text being sent, never on the stored draft: a gap that was filled in is gone.
-  // An Aurora reply is judged once more as cleaned for its design: what is read is what is judged.
-  const cleaned = replyDraftId
-    ? { subject: message.subject, htmlBody: replyBodyHtml(message) }
-    : null;
-  if (hasGap(message) || (cleaned && hasGap(cleaned))) {
+  if (hasGapAsSent(message, replyDraftId !== null)) {
     const gapRefusal =
       source?.gapRefusal ?? (forwardOfId ? await forwardGapRefusal(c, forwardOfId) : null);
     if (gapRefusal) throw emailSendError(gapRefusal);
   }
+  // The sender was shown the design (`false`, not absent) and its draft is gone since: never sent
+  // plain in silence. Choosing an ordinary email sends it.
+  if (asOrdinaryEmail === false && !replyDraftId) throw emailSendError('REPLY_DRAFT_GONE');
   // After the gap check: brackets in the person's own signature are not a gap in the message.
   // The sender's choice of an ordinary email changes the look, never the gap check above.
   const outgoing = replyDraftId && !asOrdinaryEmail ? await inReplyDesign(c, message) : message;
   const result = await dispatchUserMail(c as never, outgoing, deps);
   await linkSentToEntity(c, { leadId, contactId }, message, result);
-  if (result.status !== 'SENT' || !replyDraftId) return result;
+  if (result.status === 'SENT' && replyDraftId) {
+    await linkComposedReply(c, replyDraftId, message, result);
+  }
+  return result;
+}
+
+/** Links a sent reply to its AI draft and timeline. Never fails: the mail has gone. */
+async function linkComposedReply(
+  c: EmailRouterCtx,
+  replyDraftId: string,
+  message: Pick<SendUserEmailInput, 'to' | 'cc' | 'bcc' | 'subject'>,
+  result: SendUserEmailResultDto
+): Promise<void> {
   try {
     const draft = await loadDraft(c, replyDraftId);
     // Only when it went to that person: Compose may have changed the recipient (codex).
-    if (!sentTo(draft, message, result)) return result;
+    if (!sentTo(draft, message, result)) return;
     await linkSentReply(c, draft, result.id, message.subject);
   } catch (error) {
     // The mail has gone: a draft no longer in the user's scope, or any failure here, only logs.
@@ -153,5 +175,4 @@ export async function sendComposedEmail(
       error: error instanceof Error ? error.message : 'unknown',
     });
   }
-  return result;
 }

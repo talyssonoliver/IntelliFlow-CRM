@@ -101,7 +101,16 @@ interface WaitingReplyProps {
 /** The whole reply: as it will arrive, or its text while it has gaps or the design is not there. */
 function WaitingReply({ draft, gaps, finished, noteId }: Readonly<WaitingReplyProps>) {
   if (finished.html !== undefined) {
-    return <DesignedMailFrame html={finished.html} className="mt-3 h-[26rem]" />;
+    return (
+      <>
+        <DesignedMailFrame html={finished.html} className="mt-3 h-[26rem]" />
+        {finished.loading && (
+          <p id={noteId} className="mt-2 text-xs text-muted-foreground">
+            Checking that this is still how it will arrive…
+          </p>
+        )}
+      </>
+    );
   }
   return (
     <>
@@ -118,8 +127,12 @@ function WaitingReply({ draft, gaps, finished, noteId }: Readonly<WaitingReplyPr
             type="button"
             size="sm"
             variant="outline"
-            disabled={finished.loading}
-            onClick={finished.retry}
+            // Not `disabled`: that would take the keyboard's place on the page away.
+            aria-disabled={finished.loading}
+            className="aria-disabled:cursor-progress aria-disabled:opacity-50"
+            onClick={() => {
+              if (!finished.loading) finished.retry();
+            }}
           >
             Try again
           </Button>

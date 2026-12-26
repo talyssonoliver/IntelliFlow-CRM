@@ -174,6 +174,23 @@ describe('sendComposedEmail (MVP-012)', () => {
     }
   );
 
+  it.each([
+    ['is gone', null],
+    ['no longer says Aurora wrote it', { metadata: { isDraft: true } }],
+  ])(
+    'never sends plain in silence what its sender was shown designed: the draft %s',
+    async (_w, record) => {
+      (prismaMock.emailRecord.findFirst as any).mockResolvedValue(record);
+      const sending = { ...message, draftId: 'removed-1' };
+      await expect(
+        sendComposedEmail(ctx(), { ...sending, asOrdinaryEmail: false }, deps)
+      ).rejects.toThrow('REPLY_DRAFT_GONE');
+      expect(dispatch).not.toHaveBeenCalled();
+      await sendComposedEmail(ctx(), { ...sending, asOrdinaryEmail: true }, deps);
+      expect(dispatch.mock.calls[0]![1]).toEqual(message);
+    }
+  );
+
   it('sends nothing when it cannot tell whether the draft is Aurora’s', async () => {
     (prismaMock.emailRecord.findFirst as any).mockRejectedValue(new Error('database unavailable'));
     await expect(

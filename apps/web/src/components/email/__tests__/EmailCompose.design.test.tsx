@@ -57,12 +57,11 @@ const sent = async () => {
 };
 
 describe('EmailCompose: the look of a reply Aurora drafted', () => {
-  it('names the draft and says nothing about the look by default', async () => {
+  it('names the draft and the look its sender was told', async () => {
     open(true);
     await screen.findByRole('button', { name: 'Preview email' });
     const input = await sent();
-    expect(input).toMatchObject({ draftId: 'em-1' });
-    expect(input).not.toHaveProperty('asOrdinaryEmail');
+    expect(input).toMatchObject({ draftId: 'em-1', asOrdinaryEmail: false });
   });
 
   it('asks for an ordinary email when the person picked it', async () => {
@@ -80,7 +79,31 @@ describe('EmailCompose: the look of a reply Aurora drafted', () => {
     fireEvent.submit(button.closest('form')!);
     expect(send).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Use the design' }));
-    expect(await sent()).not.toHaveProperty('asOrdinaryEmail');
+    expect(await sent()).toMatchObject({ asOrdinaryEmail: false });
+  });
+
+  it('offers no way to send as service or marketing while the look is unknown', async () => {
+    send.mockRejectedValueOnce(
+      Object.assign(new Error('refused'), {
+        data: {
+          emailSendError: {
+            code: 'PURPOSE_REQUIRED',
+            mailboxErrorCode: null,
+            skipped: ['ada@example.invalid'],
+          },
+        },
+      })
+    );
+    open(true);
+    await screen.findByRole('button', { name: 'Preview email' });
+    await sent();
+    const service = await screen.findByRole('button', { name: 'Send as a service email' });
+    expect(service).toBeEnabled();
+    build.mockResolvedValue({ html: null, signed: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview email' }));
+    await waitFor(() => expect(service).toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Send as ordinary email' }));
+    expect(service).toBeEnabled();
   });
 
   it('keeps the look as chosen while the mail is on its way', async () => {
@@ -93,7 +116,7 @@ describe('EmailCompose: the look of a reply Aurora drafted', () => {
 
   it('offers no choice for the person’s own drafts', async () => {
     open(false);
-    await sent();
+    expect(await sent()).not.toHaveProperty('asOrdinaryEmail');
     expect(build).not.toHaveBeenCalled();
   });
 });

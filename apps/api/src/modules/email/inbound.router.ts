@@ -15,7 +15,7 @@
  */
 
 import { Prisma, emailDraftRuleWhere } from '@intelliflow/db';
-import { findUnfilledPlaceholders } from '@intelliflow/domain';
+import { findUnfilledPlaceholders, withoutDesignHeader } from '@intelliflow/domain';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { timingSafeEqual } from 'node:crypto';
@@ -47,7 +47,7 @@ import { createTenantWhereClause } from '../../security/tenant-context';
 import { sanitizeEmailHtml } from './email-html-sanitizer';
 import { dispatchUserMail } from './mailbox-sender';
 import { directionOf } from './email-direction';
-import { withoutDesignHeader } from './designed-reply';
+import { htmlToText } from './photo-signature';
 import { sendComposedEmail } from '../contact/reply-draft-compose';
 import { assertNoGaps } from '../contact/reply-draft.router';
 import { isUnsentAuroraDraft } from './aurora-draft';
@@ -62,6 +62,8 @@ const InboundEmailParser = (adapters as any).InboundEmailParser;
 const SENT_FOLDER_STATUSES = ['SENT', 'DELIVERED', 'OPENED', 'CLICKED', 'BOUNCED', 'FAILED'];
 /** Lifetime of a signed attachment download link. */
 const ATTACHMENT_LINK_SECONDS = 300;
+/** How much of a stored mail is read for the few words a list shows. */
+const PREVIEW_SOURCE_LENGTH = 20_000;
 
 // ============================================================================
 // Input Schemas
@@ -1363,13 +1365,11 @@ export const inboundEmailRouter = createTRPCRouter({
         });
 
         return emails.map((e: any) => {
-          // Strip HTML tags for a plain-text preview. Use a bounded quantifier
-          // {0,500} to avoid S5852 (sonarjs/slow-regex): the hard cap prevents
-          // polynomial backtracking on crafted input with no closing >.
+          // The first words as text, read from the start of the body only: a mail can be 2 MB.
           const bodyText =
             typeof e.body === 'string'
-              ? withoutDesignHeader(e.body)
-                  .replace(/<[^>]{0,500}>/g, '')
+              ? htmlToText(withoutDesignHeader(e.body).slice(0, PREVIEW_SOURCE_LENGTH))
+                  .replaceAll(/\n+/g, ' ')
                   .slice(0, 60)
               : '';
           return {

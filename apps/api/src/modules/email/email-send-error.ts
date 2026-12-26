@@ -37,6 +37,8 @@ const MESSAGES: Record<EmailSendErrorCode, string> = {
   UNFILLED_PLACEHOLDERS: 'Replace the text in square brackets, then send.',
   SOURCE_NOT_FOUND:
     'The draft or email this came from can no longer be found. Replace the text in square brackets, or send it as a new email.',
+  REPLY_DRAFT_GONE:
+    'The draft Aurora wrote was removed, so its design cannot be added. Send it as an ordinary email.',
   SEND_FAILED: 'Your mailbox could not send this email.',
 };
 

@@ -131,6 +131,14 @@ export function getEmailSendError(error: unknown): EmailSendErrorView {
           'Your text is still here. Because the original is gone, we can’t tell whether Aurora wrote it, and it has text in [square brackets]. Replace that text and send again. If you meant the brackets, copy your text into a new email and send it from there.',
         action: null,
       };
+    case 'REPLY_DRAFT_GONE':
+      return {
+        code: data.code,
+        title: 'Not sent: the draft was removed',
+        message:
+          'Your text is still here. The draft Aurora wrote was removed, so its design and signature can’t be added. Choose “Send as ordinary email”, then send again.',
+        action: null,
+      };
     case 'SEND_FAILED': {
       const reason = data.mailboxErrorCode ? FAILURE_REASONS[data.mailboxErrorCode] : null;
       const needsSettings =

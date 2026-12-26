@@ -23,7 +23,7 @@ import { SendErrorAlert } from './SendErrorAlert';
 import { GapsDialog } from './GapsDialog';
 import { openGaps, type GapRule } from './gap-rule';
 import { ComposeFrom } from './ComposeFrom';
-import { ReplyDesignPreview } from './ReplyDesignPreview';
+import { ReplyDesignPreview, type ReplyLook } from './ReplyDesignPreview';
 
 type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 
@@ -145,10 +145,10 @@ const hasText = (html: string) => html.replaceAll(/<[^<>]*>/g, '').trim().length
 const fieldsKeyOf = (to: Recipient[], cc: Recipient[], bcc: Recipient[], subject: string) =>
   JSON.stringify([emailsOf(to), emailsOf(cc), emailsOf(bcc), subject]);
 
-/** Which draft is being sent (MVP-012) and whether the person chose to send it without its design. */
-const draftFields = (draftId: string | undefined, asOrdinaryEmail: boolean) => ({
+/** Which draft is being sent (MVP-012) and, for a reply Aurora drafted, the look its sender was told. */
+const draftFields = (draftId: string | undefined, look: ReplyLook) => ({
   ...(draftId ? { draftId } : {}),
-  ...(asOrdinaryEmail ? { asOrdinaryEmail } : {}),
+  ...(look === 'ordinary' || look === 'designed' ? { asOrdinaryEmail: look === 'ordinary' } : {}),
 });
 
 const TRACKED_COMMANDS = [
@@ -249,10 +249,12 @@ export function EmailCompose({
   // send the latest recipients and subject. Once the message is sent, none may run,
   // or a late autosave would bring the draft back.
   const draftIdRef = useRef(initialDraft?.id);
-  // A reply Aurora drafted, sent without its design because the person chose so.
-  const [asOrdinaryEmail, setAsOrdinaryEmail] = useState(false);
-  // Nobody knows yet how that reply will look, and the person has not chosen: nothing is sent.
-  const [lookUndecided, setLookUndecided] = useState(false);
+  // Kept as it was when Compose opened: a later refresh that finds the draft removed must not take
+  // the note about its look away.
+  const [auroraDraftId] = useState(isAuroraReply ? initialDraft?.id : undefined);
+  const [replyLook, setReplyLook] = useState<ReplyLook>('none');
+  // Nobody knows how that reply will look, and the person has not chosen: nothing is sent.
+  const lookUndecided = replyLook === 'undecided';
   const sentRef = useRef(false);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const latestDraftRef = useRef({ toRecipients, ccRecipients, bccRecipients, subject, threadId });
@@ -469,7 +471,7 @@ export function EmailCompose({
           threadId,
           attachments: uploaded.length > 0 ? uploaded : undefined,
           ...purposeField(isMarketing ? 'MARKETING' : chosen),
-          ...draftFields(draftIdRef.current, asOrdinaryEmail),
+          ...draftFields(draftIdRef.current, replyLook),
           ...(mode === 'forward' && originalEmail ? { forwardOfId: originalEmail.id } : {}),
           ...(link?.leadId ? { leadId: link.leadId } : {}), // PG-084
           ...(link?.contactId && !link.leadId ? { contactId: link.contactId } : {}),
@@ -497,7 +499,7 @@ export function EmailCompose({
       bccRecipients,
       subject,
       getBodyHtml,
-      asOrdinaryEmail,
+      replyLook,
       threadId,
       isMarketing,
       removeSentDraft,
@@ -912,13 +914,11 @@ export function EmailCompose({
         ) : null}
       </div>
 
-      {isAuroraReply && initialDraft && (
+      {auroraDraftId && (
         <ReplyDesignPreview
-          draftId={initialDraft.id}
+          draftId={auroraDraftId}
           getBodyHtml={getBodyHtml}
-          ordinary={asOrdinaryEmail}
-          onOrdinaryChange={setAsOrdinaryEmail}
-          onUndecided={setLookUndecided}
+          onLook={setReplyLook}
           disabled={sending}
         />
       )}
@@ -936,6 +936,7 @@ export function EmailCompose({
           className="mx-4 my-2 text-sm"
           onAction={leaveFor}
           onChoosePurpose={choosePurpose}
+          purposeDisabled={lookUndecided}
         />
       ) : null}
 

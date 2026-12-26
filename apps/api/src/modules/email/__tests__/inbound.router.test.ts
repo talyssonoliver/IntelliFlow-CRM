@@ -60,6 +60,7 @@ vi.mock('../email-access', async (importOriginal) => ({
 }));
 
 // Import after mock is set up
+import { buildDesignedEmail } from '../designed-reply';
 import { inboundEmailRouter, computeInboundEmailWebhookSignature } from '../inbound.router';
 
 // Mail in these tests is addressed to a connected mailbox, so the webhook stores it.
@@ -1207,6 +1208,19 @@ describe('getRelatedMessages', () => {
     expect(result[0].preview).toBe('Hello world');
     expect(result[0].subject).toBe('Hello');
     expect(result[0].receivedAt).toBe('2025-01-01T00:00:00.000Z');
+  });
+
+  it('starts a preview with the message: no design, no picture code, words kept apart', async () => {
+    const { html } = buildDesignedEmail(
+      `<img alt="${'x'.repeat(600)}" src="https://images.example.com/a.png"><p>Hi Sam,</p><p>Friday works.</p>`,
+      { workspaceName: 'Fences Ltd', signatureHtml: '<p>Taly</p>' }
+    );
+    (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+      { id: 'e-1', subject: 'Re', body: html, createdAt: new Date('2025-01-01T00:00:00Z') },
+    ]);
+    const caller = inboundEmailRouter.createCaller(createTestContext());
+    const [mail] = await caller.getRelatedMessages({ email: 'test@example.com' });
+    expect(mail!.preview.replace(/ +/g, ' ')).toBe('Hi Sam, Friday works. Taly');
   });
 
   it('returns "(No preview)" when body is absent', async () => {

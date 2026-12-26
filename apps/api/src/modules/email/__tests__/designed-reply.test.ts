@@ -3,7 +3,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { photoSignatureSchema, type PhotoSignature } from '@intelliflow/validators';
-import { buildDesignedEmail, cleanMessageHtml, withoutDesignHeader } from '../designed-reply';
+import { withoutDesignHeader } from '@intelliflow/domain';
+import { buildDesignedEmail, cleanMessageHtml } from '../designed-reply';
 import {
   buildPhotoSignature,
   cleanSignatureHtml,
@@ -60,12 +61,68 @@ describe('buildDesignedEmail', () => {
 
   it.each([
     ['is followed by more text', `${MESSAGE}<blockquote>Quoted</blockquote><p>And one more.</p>`],
-    ['sits inside something else', `<div>${MESSAGE}<blockquote>Quoted</blockquote></div>`],
+    [
+      'sits inside a table',
+      `${MESSAGE}<table><tbody><tr><td><blockquote>Quoted</blockquote></td></tr></tbody></table>`,
+    ],
+    [
+      'is followed by a picture',
+      `${MESSAGE}<blockquote>Quoted</blockquote><img src="https://images.example.com/a.png" />`,
+    ],
     ['is all there is', '<blockquote>Quoted</blockquote>'],
   ])('leaves a quote where it is when it %s', (_when, message) => {
     const { html } = buildDesignedEmail(cleanMessageHtml(message), design);
     expect(html).toContain(message);
     expect(html.indexOf(signatureHtml)).toBeGreaterThan(html.indexOf(message));
+  });
+
+  const WROTE = 'On Mon, 21 Dec 2026 at 10:00, Robert &lt;robert@example.invalid&gt; wrote:';
+  it.each([
+    [
+      'with empty lines after it',
+      `${MESSAGE}<blockquote>Quoted</blockquote><p><br /></p><div><br /></div><br />`,
+    ],
+    [
+      'with the line a mail program writes above it',
+      `${MESSAGE}<p>${WROTE}</p><blockquote>Quoted</blockquote>`,
+    ],
+    [
+      'as Gmail wraps it',
+      `${MESSAGE}<br /><div><div>${WROTE}<br /></div><blockquote>Quoted</blockquote></div>`,
+    ],
+    ['when that line is loose text', `${MESSAGE}${WROTE}<br /><blockquote>Quoted</blockquote>`],
+    [
+      'when the words and the quote share one wrapper',
+      `<div>${MESSAGE}<div>${WROTE}</div><blockquote>Quoted</blockquote></div>`,
+    ],
+  ])('signs above the quote %s', (_how, message) => {
+    const { html, text } = buildDesignedEmail(cleanMessageHtml(message), design);
+    const signed = html.indexOf(signatureHtml);
+    expect(signed).toBeGreaterThan(html.indexOf('Thursday at 10'));
+    expect(html.indexOf('Quoted')).toBeGreaterThan(signed);
+    if (message.includes('wrote:')) expect(html.indexOf('wrote:')).toBeGreaterThan(signed);
+    for (const tag of ['div', 'p', 'blockquote']) {
+      expect(html.split(`<${tag}`).length).toBe(html.split(`</${tag}>`).length);
+    }
+    expect(text.indexOf('Founder')).toBeLessThan(text.indexOf('Quoted'));
+  });
+
+  it('keeps the person\u2019s own last line, though it stands right above the quote', () => {
+    const { html } = buildDesignedEmail(
+      `${MESSAGE}<p>As you wrote, it is fine.</p><blockquote>Quoted</blockquote>`,
+      design
+    );
+    expect(html.indexOf('it is fine.')).toBeLessThan(html.indexOf(signatureHtml));
+  });
+
+  it('leaves a design that is quoted or forwarded in the list preview', () => {
+    const { html } = buildDesignedEmail(MESSAGE, design);
+    for (const mail of [`<p>See below.</p>${html}`, `<blockquote>Hello</blockquote>${html}`]) {
+      expect(withoutDesignHeader(mail)).toBe(mail);
+    }
+    const ordinary =
+      '<table><tr><td style="border-bottom:1px solid #e2e5e9">Price</td></tr></table>';
+    expect(withoutDesignHeader(ordinary)).toBe(ordinary);
   });
 
   it('starts a list preview with the message, also once stored', () => {
@@ -176,8 +233,18 @@ describe('photo signature', () => {
       'See our work (https://fences.example.com/?a=1&b=2).'
     );
     expect(htmlToText(link(site, site))).toBe('See https://fences.example.com/?a=1&b=2.');
-    expect(htmlToText(link('mailto:sam@fences.example.com', 'Sam'))).toBe('See Sam.');
+    expect(htmlToText(link('mailto:sam@fences.example.com?subject=Hi', 'Sam'))).toBe(
+      'See Sam (sam@fences.example.com).'
+    );
+    expect(htmlToText(link('tel:02079460000', '020 7946 0000'))).toBe('See 020 7946 0000.');
+    expect(htmlToText(link('#top', 'the top'))).toBe('See the top.');
     expect(htmlToText('<p>No <a>address</a></p>')).toBe('No address');
+  });
+
+  it('starts a line where a block starts, though the words before it have no block', () => {
+    expect(htmlToText('Hi Sam,<div>Thursday works.</div>')).toBe('Hi Sam,\nThursday works.');
+    expect(htmlToText('Bring:<ul><li>keys</li><li>plans</li></ul>')).toBe('Bring:\nkeys\nplans');
+    expect(htmlToText('Hi<p>there</p>')).toBe('Hi\nthere');
   });
 
   it('writes any signature as text, a line per block', () => {

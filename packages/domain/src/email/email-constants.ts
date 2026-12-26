@@ -62,6 +62,7 @@ export const EMAIL_SEND_ERROR_CODES = [
   'PURPOSE_REQUIRED',
   'UNFILLED_PLACEHOLDERS',
   'SOURCE_NOT_FOUND',
+  'REPLY_DRAFT_GONE',
   'SEND_FAILED',
 ] as const;
 export type EmailSendErrorCode = (typeof EMAIL_SEND_ERROR_CODES)[number];
