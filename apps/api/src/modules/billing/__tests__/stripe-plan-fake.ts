@@ -8,7 +8,9 @@ interface Invoice {
   id: string;
   status: 'draft' | 'open' | 'paid' | 'void';
   payment: string;
+  /** What the card pays. The rest came from the customer's credit, and goes back with a void bill. */
   amount: number;
+  fromCredit?: number;
 }
 interface Target {
   price: string;
@@ -85,6 +87,12 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     skipped: 0,
     /** What the subscription's discount takes off every bill, in per cent. */
     discount: 0,
+    /** Unix seconds: the first moment without that discount. */
+    discountUntil: Infinity,
+    /** What the customer has left with us. A bill takes it when it is no draft any more. */
+    credit: 0,
+    /** What every bill has on top that nothing on the plan explains. */
+    extra: 0,
     planCard: 'pm_plan' as string | null,
     /** Who has each card saved. A card that was taken off a customer can never be saved again. */
     savedBy: { pm_plan: 'cus_1', pm_admin: 'cus_1' } as Record<string, string | null>,
@@ -150,9 +158,11 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   const amountFor = (target: Target) => {
     return Math.round((periodOf(target) - periodOf(state.plan)) / 2);
   };
-  /** One whole period, as Stripe bills it: after the discount. */
-  function periodOf({ price, quantity }: Target) {
-    return Math.round((state.prices[price]!.amount * quantity * (100 - state.discount)) / 100);
+  /** One whole period, as Stripe bills it on a day: with the discount of that day. */
+  function periodOf({ price, quantity }: Target, at = nowS()) {
+    const discount = at < state.discountUntil ? state.discount : 0;
+    const amount = state.prices[price]!.amount * quantity;
+    return Math.round((amount * (100 - discount)) / 100) + state.extra;
   }
   const price = (id: string) => {
     const known = state.prices[id];
@@ -161,8 +171,20 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     return { id, unit_amount: known.amount, currency: 'gbp', recurring };
   };
   const voidBill = () => {
-    state.invoice = { ...state.invoice, status: 'void', payment: 'canceled' };
+    state.credit += state.invoice.fromCredit ?? 0;
+    // A void bill asks for nothing, as if the credit had paid it.
+    state.invoice = { id: state.invoice.id, status: 'void', payment: 'canceled', amount: 0 };
   };
+  const dueOf = (total: number) => ({ amount_due: Math.max(0, total - state.credit), total });
+  /** The bill is no draft any more: the credit goes first, and the card pays the rest. */
+  function collect() {
+    const { amount } = state.invoice;
+    const fromCredit = Math.min(state.credit, amount);
+    state.credit -= fromCredit;
+    state.invoice = { ...state.invoice, status: 'open', amount: amount - fromCredit, fromCredit };
+    if (fromCredit === amount && fromCredit > 0) finishPayment('credit');
+    else pay(state.planCard ?? state.defaultCard);
+  }
   /** The paid period is over: the next one starts, and its bill is a draft for an hour. */
   function renew() {
     if (state.cancelAtPeriodEnd) {
@@ -175,7 +197,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     state.anchor ??= state.periodEnd;
     const id = `in_${++state.invoices}`;
     state.invoice = { id, status: 'draft', payment: 'requires_payment_method', amount: 0 };
-    state.invoice.amount = periodOf(state.plan);
+    state.invoice.amount = periodOf(state.plan, state.periodEnd);
     state.draftUntil = state.periodEnd + DRAFT_FOR_S;
     state.periodStart = state.periodEnd;
     state.periodEnd = nextPeriodEnd();
@@ -186,8 +208,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       state.skipped++;
       return voidBill();
     }
-    state.invoice.status = 'open';
-    pay(state.planCard ?? state.defaultCard);
+    collect();
     if (state.invoice.payment === 'requires_payment_method') state.status = 'past_due';
   }
   /** What Stripe does on its own as time goes by, in the order it happens. */
@@ -218,8 +239,13 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
         : []),
     ],
   });
+  const discount = () => ({
+    ...{ id: 'di_1', coupon: { percent_off: state.discount, duration: 'repeating' } },
+    end: Number.isFinite(state.discountUntil) ? state.discountUntil : null,
+  });
   const subscription = () => ({
     id: 'sub_1',
+    discounts: state.discount > 0 ? ['di_1'] : [],
     customer: 'cus_1',
     status: state.status,
     cancel_at_period_end: state.cancelAtPeriodEnd,
@@ -269,7 +295,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     state.pendingUntil = Math.min(Date.now() / 1_000 + PENDING_FOR_S, state.periodEnd);
     const id = `in_${++state.invoices}`;
     state.invoice = { id, status: 'open', payment: 'requires_payment_method', amount };
-    pay(state.planCard ?? state.defaultCard);
+    collect();
     return subscription();
   }
   function startNewMonth(form: Form) {
@@ -342,14 +368,15 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     if (state.cancelAtPeriodEnd) {
       throw new Refused(404, 'No upcoming invoice', 'invoice_upcoming_none');
     }
-    const total = periodOf((form.schedule && state.schedule?.next) || state.plan);
-    return { amount_due: total, total, currency: 'gbp' };
+    const next = (form.schedule && state.schedule?.next) || state.plan;
+    const total = periodOf(next, state.periodEnd);
+    return { ...dueOf(total), currency: 'gbp' };
   }
   function preview(form: Form) {
     if (form['subscription_details[billing_cycle_anchor]'] === 'now') {
       if (state.pausedUntil !== null) throw new Refused(400, PAUSED);
       const month = periodOf(state.plan);
-      return { amount_due: month, total: month, currency: 'gbp' };
+      return { ...dueOf(month), currency: 'gbp' };
     }
     if (!form['subscription_details[items][0][price]']) return nextBill(form);
     const at = (field: string) => form[`subscription_details[items][0][${field}]`]!;
@@ -381,7 +408,11 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   }
   function customer(form: Form) {
     state.defaultCard = form['invoice_settings[default_payment_method]'] ?? state.defaultCard;
-    return { id: 'cus_1', invoice_settings: { default_payment_method: state.defaultCard } };
+    return {
+      id: 'cus_1',
+      balance: -state.credit,
+      invoice_settings: { default_payment_method: state.defaultCard },
+    };
   }
 
   function answer(method: string, path: string, form: Form): unknown {
@@ -393,7 +424,9 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     if (kind === 'payment_methods') return paymentMethods(id, action, form);
     if (kind === 'customers') return customer(form);
     if (!id) return { data: [subscription()] };
-    return method === 'POST' ? updateSubscription(form) : subscription();
+    if (method === 'POST') return updateSubscription(form);
+    if (form['expand[]'] !== 'discounts') return subscription();
+    return { ...subscription(), discounts: state.discount > 0 ? [discount()] : [] };
   }
   /** Stripe does the work once per key, and repeats its answer. */
   function answerOnce(key: string | undefined, work: () => unknown) {
@@ -415,6 +448,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   /** What a request is called in `asked`: those on the plan by what they are for. */
   function nameOf(method: string, path: string, form: Form): string {
     if (!path.startsWith('/subscriptions/')) return `${method} ${path}`;
+    if (form['expand[]'] === 'discounts') return 'DISCOUNTS';
     if (form.default_payment_method !== undefined) return `CARD ${form.default_payment_method}`;
     if (form.billing_cycle_anchor) return 'NEW MONTH';
     if (form['pause_collection[behavior]']) return 'PAUSE';
@@ -429,8 +463,9 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       input: string,
       init: { method: string; body?: string; headers: Record<string, string> }
     ) => {
-      const path = new URL(input).pathname.replace('/v1', '');
-      const form = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+      const { pathname, search } = new URL(input);
+      const path = pathname.replace('/v1', '');
+      const form = Object.fromEntries(new URLSearchParams(init.body ?? search));
       const request = nameOf(init.method, path, form);
       await state.before(request);
       passTime();

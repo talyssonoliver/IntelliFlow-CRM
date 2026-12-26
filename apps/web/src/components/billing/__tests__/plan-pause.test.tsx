@@ -12,7 +12,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
   PLAN_MANAGERS_ONLY_MESSAGE,
-  PRICE_CHANGED_MESSAGE,
   RESUME_CARD_REFUSED_MESSAGE,
 } from '@intelliflow/validators';
 import { createMockSubscription, createMockUsageMetrics } from '@/test/fixtures/billing-data';
@@ -133,11 +132,20 @@ const RUNNING = { ...PLANNED, state: 'running' };
 const BY_HAND = { state: 'running', from: null, until: null };
 const MONTH = {
   reason: null,
-  month: { amount: 7_900, currency: 'GBP', nextBillAt: new Date('2027-03-05T10:00:00Z') },
+  month: {
+    amount: 7_900,
+    fromCredit: 0,
+    currency: 'GBP',
+    nextBillAt: new Date('2027-03-05T10:00:00Z'),
+  },
 };
 const RESUMED = {
   status: 'changed',
   subscription: { currentPeriodEnd: new Date('2027-03-05T10:00:00Z') },
+};
+const OTHER_PRICE = {
+  status: 'price_changed',
+  month: { amount: 6_320, fromCredit: 0, currency: 'GBP' },
 };
 const refusal = (message: string) => Object.assign(new Error(message), { data: { code: 'X' } });
 
@@ -195,6 +203,16 @@ describe.each(everyPage)('a pause on %s, opened anew', (name, page) => {
     expect(notice()).toHaveTextContent(
       'Your plan is paused until 20 February 2027. Then it starts again for £79.00.'
     );
+  });
+
+  it('names no amount when nobody can say it yet', () => {
+    plan({ pause: RUNNING });
+    api.bill = { amountDue: null, currency: 'GBP', at: FEBRUARY };
+    render(page());
+    expect(notice()).toHaveTextContent(
+      'Your plan is paused until 20 February 2027. Then it starts again.'
+    );
+    if (name === 'Billing') expect(screen.getByText('Amount due: --')).toBeInTheDocument();
   });
 
   it('sends the customer to us when nobody here knows how the pause ends', () => {
@@ -315,14 +333,51 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     );
   });
 
-  it('says that the price has changed and asks again', async () => {
+  it('shows the new price when it is another one today, and charges that after a second yes', async () => {
     plan({ pause: RUNNING });
-    api.resume.mockRejectedValue(refusal(PRICE_CHANGED_MESSAGE));
+    api.resume.mockResolvedValueOnce(OTHER_PRICE);
     render(page());
     await press(/resume now/i);
-    await press(/and resume/i);
-    expect(await screen.findByRole('alert')).toHaveTextContent(PRICE_CHANGED_MESSAGE);
-    expect(screen.queryByRole('link', { name: 'Use another card' })).not.toBeInTheDocument();
+    await press(/pay £79.00 and resume/i);
+    expect(await screen.findByText(/the price for today is £63.20/i)).toHaveTextContent(
+      'The price for today is £63.20, not £79.00. Nothing was charged. Your plan is still paused.'
+    );
+    expect(notice()).toHaveTextContent('You pay £63.20 today for a full month');
+    expect(notice()).not.toHaveTextContent('You pay £79.00');
+    expect(screen.queryByText(/your plan is on again\./i)).not.toBeInTheDocument();
+    await press(/pay £63.20 and resume/i);
+    expect(api.resume).toHaveBeenLastCalledWith({
+      expected: { amount: 6_320, currency: 'GBP' },
+    });
+    expect(await screen.findByText(/your plan is on again\./i)).toBeInTheDocument();
+  });
+
+  it.each([
+    [5_900, 2_000, 'Your credit pays £20.00 and your card pays £59.00.', /pay £59.00 and resume/i],
+    [0, 7_900, 'Your credit pays £79.00 and your card is not charged.', /^resume my plan/i],
+  ])('says what the card pays: %d', async (amount, fromCredit, text, label) => {
+    plan({ pause: RUNNING });
+    api.previewResume = { reason: null, month: { ...MONTH.month, amount, fromCredit } };
+    render(page());
+    await press(/resume now/i);
+    expect(notice()).toHaveTextContent(text);
+    await press(label);
+    expect(api.resume).toHaveBeenCalledExactlyOnceWith({ expected: { amount, currency: 'GBP' } });
+  });
+
+  it('asks for a price when there is none to show, and charges nothing for that', async () => {
+    plan({ pause: RUNNING });
+    api.previewResume = { reason: null, month: { ...MONTH.month, amount: null } };
+    api.resume.mockResolvedValueOnce(OTHER_PRICE);
+    render(page());
+    await press(/resume now/i);
+    expect(notice()).toHaveTextContent('Nothing is charged before you have seen it.');
+    expect(button(/^pay/i)).not.toBeInTheDocument();
+    await press(/show the price/i);
+    expect(api.resume).toHaveBeenCalledExactlyOnceWith({ expected: null });
+    expect(await screen.findByRole('button', { name: /pay £63.20 and resume/i })).toBeEnabled();
+    expect(notice()).toHaveTextContent('You pay £63.20 today for a full month');
+    expect(notice()).not.toHaveTextContent(', not £');
   });
 
   it('is over only after the bank approved the payment', async () => {
@@ -436,14 +491,14 @@ describe('what Billing and Subscriptions show of the plan', () => {
 });
 
 describe('pausing instead of cancelling', () => {
-  const choice = (months: number, until: string) => ({
-    ...{ months, from: JANUARY, until: new Date(until) },
+  const choice = (months: number, until: string, amountDue: number | null = 7_900) => ({
+    ...{ months, from: JANUARY, until: new Date(until), amountDue },
   });
   const CHOICES = {
-    ...{ isOffered: true, reason: null, amountDue: 7_900, currency: 'GBP' },
+    ...{ isOffered: true, reason: null, currency: 'GBP' },
     choices: [
-      choice(1, '2027-02-20T10:00:00Z'),
-      choice(2, '2027-03-20T10:00:00Z'),
+      choice(1, '2027-02-20T10:00:00Z', 6_320),
+      choice(2, '2027-03-20T10:00:00Z', null),
       choice(3, '2027-04-20T10:00:00Z'),
     ],
   };
@@ -460,7 +515,10 @@ describe('pausing instead of cancelling', () => {
     await press(/confirm cancellation/i);
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('button', { name: /^1 month/i })).toHaveTextContent(
-      'No bill on 20 January 2027. Your plan starts again on 20 February 2027 for £79.00.'
+      'No bill on 20 January 2027. Your plan starts again on 20 February 2027 for £63.20.'
+    );
+    expect(within(dialog).getByRole('button', { name: /^recommended/i })).toHaveTextContent(
+      /Your plan starts again on 20 March 2027\.$/
     );
     expect(within(dialog).getByRole('button', { name: /^3 months/i })).toHaveTextContent(
       'No bills for 3 months from 20 January 2027. Your plan starts again on 20 April 2027 for £79.00.'
@@ -516,7 +574,7 @@ describe('pausing instead of cancelling', () => {
     ['a yearly plan', { isOffered: false, reason: 'Only monthly plans can be paused.' }, false],
     ['a second pause', { isOffered: true, reason: 'The next one is possible from May.' }, true],
   ])('cancels at once for %s', async (_name, answer, isSaid) => {
-    api.previewPause = { ...answer, choices: [], amountDue: null, currency: null };
+    api.previewPause = { ...answer, choices: [], currency: null };
     await toTheEnd();
     expect(!!screen.queryByText(answer.reason)).toBe(isSaid);
     await press(/confirm cancellation/i);

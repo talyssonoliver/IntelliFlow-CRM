@@ -387,8 +387,11 @@ export const pauseSubscriptionInputSchema = z.object({
 export type PauseSubscriptionInput = z.infer<typeof pauseSubscriptionInputSchema>;
 
 /** Ending a pause while it runs: the amount for the new month, as the page showed it. */
+/** The amount the page showed. Null when it had none: then nothing is charged, and it gets one. */
 export const resumePlanInputSchema = z.object({
-  expected: z.object({ amount: z.number().int().min(0), currency: z.string().length(3) }),
+  expected: z
+    .object({ amount: z.number().int().min(0), currency: z.string().length(3) })
+    .nullable(),
 });
 
 /**

@@ -9,7 +9,6 @@ import {
   PLAN_CHANGE_AT_BANK_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLAN_MANAGERS_ONLY_MESSAGE,
-  PRICE_CHANGED_MESSAGE,
 } from '@intelliflow/validators';
 import { IN_FLIGHT_MS } from '../one-subscription';
 import { BEFORE_RENEWAL_MS } from '../before-renewal';
@@ -70,7 +69,12 @@ describe('ending a pause while it runs', () => {
   it('says what it costs and when the next bill comes before anyone confirms', async () => {
     expect(await t.api().previewResume()).toEqual({
       reason: null,
-      month: { amount: 7_900, currency: 'GBP', nextBillAt: on('2027-03-05', '09:00:00') },
+      month: {
+        amount: 7_900,
+        fromCredit: 0,
+        currency: 'GBP',
+        nextBillAt: on('2027-03-05', '09:00:00'),
+      },
     });
     expect(t.stripe.asked).toEqual([]);
   });
@@ -156,7 +160,9 @@ describe('it is refused, with the pause as it was', () => {
 
   it('for another amount than the page showed: the pause goes back on and nothing is charged', async () => {
     const other = { expected: { ...month.expected, amount: 2_900 } };
-    expect(await t.run(t.api().resumePlan(other))).toBe(PRICE_CHANGED_MESSAGE);
+    expect(await t.run(t.api().resumePlan(other))).toEqual({
+      ...{ status: 'price_changed', month: { ...month.expected, fromCredit: 0 } },
+    });
     expect(t.stripe.asked).toEqual(['UNPAUSE', 'PAUSE']);
     await expectPausedAsBefore();
   });

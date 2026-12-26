@@ -88,6 +88,7 @@ import type { Target } from './plan-change-request';
 import { endPlan, keepGoing } from './plan-ending';
 import { pauseChoices, pausePlan, removePause, whyNoPause } from './plan-pause';
 import { addMonths, pauseOf } from './pause-dates';
+import { monthPrices, type MonthPriceStripe, type NextBill } from './pause-price';
 import { refusePaused, whyNeverPaused } from './pause-refusals';
 import { resumePlan, whyNoResume } from './plan-resume';
 import { isWorkspacePaused, type WorkspacePause } from './workspace-paused';
@@ -362,6 +363,7 @@ interface IStripeAdapter
       | 'previewNewPeriod'
       | 'startNewPeriod'
     >,
+    Pick<MonthPriceStripe, 'getDiscounts'>,
     OfferStripe {
   createCustomer(
     params: { email?: string; name?: string; metadata?: Record<string, string> },
@@ -417,7 +419,7 @@ interface IStripeAdapter
   previewNextBill(plan: {
     id: string;
     scheduleId?: string;
-  }): Promise<StripeResult<{ amountDue: number; currency: string } | null>>;
+  }): Promise<StripeResult<NextBill | null>>;
   /** #1220: the product a price belongs to. */
   getPriceProductId(priceId: string): Promise<StripeResult<string | null>>;
 }
@@ -1517,17 +1519,18 @@ export const billingRouter = createTRPCRouter({
     const plan = await readPlan(stripe, id);
     const reason = await whyNoPause(ctx.prismaWithTenant, ctx.user.tenantId, plan);
     if (reason) {
-      const nothing = { choices: [], amountDue: null, currency: null };
-      return { isOffered: !whyNeverPaused(plan), reason, ...nothing };
+      return { isOffered: !whyNeverPaused(plan), reason, choices: [], currency: null };
     }
     const bill = await nextBill(stripe, plan);
-    return {
-      isOffered: true,
-      reason: null,
-      choices: pauseChoices(plan, PAUSE_DURATIONS),
-      amountDue: bill?.amountDue ?? null,
-      currency: bill?.currency ?? null,
-    };
+    const lengths = pauseChoices(plan, PAUSE_DURATIONS);
+    const days = lengths.map(({ until }) => until);
+    const amounts = bill ? await monthPrices(stripe, plan, bill, days) : [];
+    /** Each length with the first bill after it, or null when nobody can say that amount. */
+    const choices = lengths.map((length, at) => ({
+      ...length,
+      amountDue: amounts[at]?.amount ?? null,
+    }));
+    return { isOffered: true, reason: null, choices, currency: bill?.currency ?? null };
   }),
 
   /** Skips the next one, two or three monthly bills. The paid period is used to its end first. */
@@ -1557,15 +1560,20 @@ export const billingRouter = createTRPCRouter({
     const plan = await readPlan(stripe, id);
     const reason = whyNoResume(plan);
     if (reason) return { reason, month: null };
-    // Stripe does not work a new month out while the plan is paused. The next bill is a full month
-    // with the same discounts, and the payment is refused when it would come to anything else.
     const bill = await nextBill(stripe, plan);
     if (!bill) return { reason: PRICE_UNREADABLE_MESSAGE, month: null };
-    const { amountDue: amount, currency } = bill;
-    return { reason: null, month: { amount, currency, nextBillAt: addMonths(new Date(), 1) } };
+    // Without an amount the page asks for one with `resumePlan`, which charges only what was shown.
+    const now = new Date();
+    const [price] = await monthPrices(stripe, plan, bill, [now]);
+    const { amount, fromCredit } = price ?? { amount: null, fromCredit: 0 };
+    const month = { amount, fromCredit, currency: bill.currency, nextBillAt: addMonths(now, 1) };
+    return { reason: null, month };
   }),
 
-  /** Ends the pause while it runs: a full month is paid today, and the plan is on once it is. */
+  /**
+   * Ends the pause while it runs: a full month is paid today, and the plan is on once it is. When it
+   * costs another amount than the page showed, nothing is charged and the page gets that amount.
+   */
   resumePlan: planManagerProcedure.input(resumePlanInputSchema).mutation(async ({ ctx, input }) => {
     const { userId, tenantId } = ctx.user;
     const stripe = await getStripeAdapter();
@@ -1574,6 +1582,7 @@ export const billingRouter = createTRPCRouter({
     const outcome = await resumePlan(ctx.prismaWithTenant, stripe, order, input.expected).finally(
       () => invalidateBillingCache(customerId)
     );
+    if (outcome.status === 'price_changed') return outcome;
     return changeAnswer(ctx, tenantId, outcome);
   }),
 
@@ -1590,7 +1599,8 @@ export const billingRouter = createTRPCRouter({
   }),
   /**
    * What the workspace's next bill comes to, whoever pays it: Stripe's own preview, with the seats,
-   * the discounts and what is planned for that day, and its day: after a pause, not one it skips.
+   * the discounts and what is planned for that day, and its day. After a pause it is the first bill
+   * that is taken, and its amount is null when nobody can say it yet.
    * Null when there is no next bill, or when nobody can say its day.
    */
   getUpcomingInvoice: tenantProcedure
@@ -1601,10 +1611,15 @@ export const billingRouter = createTRPCRouter({
       const plan = (await workspacePlans(ctx, stripe, ctx.user)).find(isLive);
       if (!plan || plan.cancelAtPeriodEnd) return null;
       const pause = pauseOf(plan);
-      const at = pause && pause.state !== 'ended' ? pause.until : plan.currentPeriodEnd;
+      const isPaused = !!pause && pause.state !== 'ended';
+      const at = isPaused ? pause.until : plan.currentPeriodEnd;
       if (!at) return null;
       const bill = await nextBill(stripe, plan);
-      return bill && { amountDue: bill.amountDue, currency: bill.currency, at };
+      if (!bill) return null;
+      const [first] = isPaused
+        ? await monthPrices(stripe, plan, bill, [at])
+        : [{ amount: bill.amountDue }];
+      return { amountDue: first?.amount ?? null, currency: bill.currency, at };
     }),
 
   /**

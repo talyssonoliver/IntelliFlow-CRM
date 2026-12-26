@@ -9,6 +9,8 @@
  *   tab, second administrator and restart; the id is the key at Stripe and the name the plan gets with
  *   the payment. Its plan and bills are read before anything is sent again.
  * - Without a payment the pause is put back, by the one who asked or by the next look.
+ * - Only now does Stripe say what the month costs. When the customer was shown another amount, they are
+ *   told this one and asked again.
  * - It does not begin shortly before a bill that the pause skips: the payment may wait at the bank for
  *   nearly a day, and by then the pause has to be on again.
  */
@@ -23,6 +25,7 @@ import {
 import { BEFORE_RENEWAL_MS, dayOf } from './before-renewal';
 import { hold, mayHaveCharged, namesOf, refuse, valueOf, type Db } from './one-subscription';
 import { pauseOf, secondsOf } from './pause-dates';
+import type { MonthPrice } from './pause-price';
 import { cannot } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
 import {
@@ -52,6 +55,15 @@ export const RESUME_CLOSING_MESSAGE =
 export interface MonthShown {
   amount: number;
   currency: string;
+}
+
+/** The page had no amount to show. Stripe has no such currency, so it is the price of nothing. */
+const NONE_SHOWN: MonthShown = { amount: 0, currency: '' };
+
+/** Nothing was charged and the plan is still paused: this is what the month costs. */
+export interface PriceChanged {
+  status: 'price_changed';
+  month: MonthPrice & { currency: string };
 }
 
 /** Why the pause cannot be ended now, or null. */
@@ -94,9 +106,10 @@ export async function resumePlan(
   db: Db,
   stripe: PlanChangeStripe,
   order: PlanOrder,
-  expected: MonthShown
-): Promise<ChangeOutcome> {
+  shown: MonthShown | null
+): Promise<ChangeOutcome | PriceChanged> {
   if (!pauseOf(order.plan)) refuse(PLAN_CHANGED_MEANWHILE_MESSAGE);
+  const expected = shown ?? NONE_SHOWN;
   const id = randomUUID();
   const changeFrom = (plan: PlanInStripe): PlanChange & { pause: ResumeWork } => ({
     ...changeOf(plan, targetOf(plan), secondsOf(new Date())),
@@ -116,6 +129,7 @@ export async function resumePlan(
 
   const { plan, change, held } = started;
   const keepHold = () => hold(db, held);
+  let other: PriceChanged['month'] | undefined;
   try {
     const now = await planToChange(db, stripe, held, plan);
     refuseResume(now);
@@ -124,11 +138,15 @@ export async function resumePlan(
     await turnPauseOff(stripe, plan.id, keepHold);
     await keepHold();
     const month = valueOf(await stripe.previewNewPeriod(plan.id));
-    const isShown = month.amountDue === expected.amount && month.currency === expected.currency;
-    if (!isShown) refuse(PRICE_CHANGED_MESSAGE);
+    const { amountDue: amount, total, currency } = month;
+    if (amount !== expected.amount || currency !== expected.currency) {
+      other = { amount, fromCredit: Math.max(0, total - amount), currency };
+      refuse(PRICE_CHANGED_MESSAGE);
+    }
   } catch (error) {
     // Stripe was not asked to charge anything yet.
     const ended = await endRefused(db, stripe, held, change);
+    if (other && !ended.pauseLeft) return { status: 'price_changed', month: other };
     if (!ended.pauseLeft) throw error;
     return refusal(ended, error instanceof Error ? error.message : '');
   }

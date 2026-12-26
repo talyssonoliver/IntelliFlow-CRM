@@ -29,31 +29,34 @@ export interface PauseChoice {
   months: number;
   from: Date | string;
   until: Date | string;
+  /** The first bill after it. Null when nobody can say that amount yet. */
+  amountDue: number | null;
 }
 
-/** What the server offers: each length, and the amount of the first bill after the pause. */
+/** What the server offers: each length, and what its first bill is paid in. */
 export interface PauseOffer {
   choices: PauseChoice[];
-  amountDue: number | null;
   currency: string | null;
 }
 
 const RECOMMENDED = 2;
 
-const priceOf = ({ amountDue, currency }: PauseOffer): string =>
+const priceOf = ({ amountDue }: PauseChoice, { currency }: PauseOffer): string =>
   amountDue !== null && currency ? ` for ${formatCurrency(amountDue, currency)}` : '';
 
 /** What a pause does, in the customer's words. */
-export function pauseText({ from, until }: PauseChoice, offer: PauseOffer): string {
+export function pauseText(choice: PauseChoice, offer: PauseOffer): string {
+  const { from, until } = choice;
   const start = formatPlanDay(from);
-  return `Your plan pauses on ${start} and starts again on ${formatPlanDay(until)}${priceOf(offer)}. You keep full access until ${start}.`;
+  return `Your plan pauses on ${start} and starts again on ${formatPlanDay(until)}${priceOf(choice, offer)}. You keep full access until ${start}.`;
 }
 
-function choiceText({ months, from, until }: PauseChoice, offer: PauseOffer): string {
+function choiceText(choice: PauseChoice, offer: PauseOffer): string {
+  const { months, from, until } = choice;
   const start = formatPlanDay(from);
   const skipped =
     months === 1 ? `No bill on ${start}.` : `No bills for ${months} months from ${start}.`;
-  return `${skipped} Your plan starts again on ${formatPlanDay(until)}${priceOf(offer)}.`;
+  return `${skipped} Your plan starts again on ${formatPlanDay(until)}${priceOf(choice, offer)}.`;
 }
 
 interface PauseSubscriptionModalProps {

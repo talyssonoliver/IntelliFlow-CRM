@@ -151,7 +151,7 @@ export interface PlanChangeStripe extends Pick<
   /** What a full new month costs today. Stripe says it only while the plan is not paused. */
   previewNewPeriod(
     subscriptionId: string
-  ): Promise<Answer<{ amountDue: number; currency: string }>>;
+  ): Promise<Answer<{ amountDue: number; total: number; currency: string }>>;
   /** Charges it. The plan has the new month, and these names, only once that is paid. */
   startNewPeriod(
     subscriptionId: string,
@@ -682,7 +682,7 @@ async function resume(
   }
 }
 
-export const openRow = (db: Db, tenantId: string) =>
+export const openRow = async (db: Db, tenantId: string): Promise<OpenAttempt | null> =>
   db.billingCheckoutAttempt.findFirst({ where: { tenantId, state: 'ASKING' } });
 
 /**

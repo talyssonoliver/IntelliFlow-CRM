@@ -47,11 +47,11 @@ const JANUARY = new Date('2027-01-20T10:00:00Z');
 const MARCH = new Date('2027-03-20T10:00:00Z');
 /** What the server offers instead of the end of the plan. */
 const mockPauseOffer = {
-  ...{ isOffered: true, reason: null, amountDue: 7_900, currency: 'GBP' },
+  ...{ isOffered: true, reason: null, currency: 'GBP' },
   choices: [
-    { months: 1, from: JANUARY, until: new Date('2027-02-20T10:00:00Z') },
-    { months: 2, from: JANUARY, until: MARCH },
-    { months: 3, from: JANUARY, until: new Date('2027-04-20T10:00:00Z') },
+    { months: 1, from: JANUARY, until: new Date('2027-02-20T10:00:00Z'), amountDue: 7_900 },
+    { months: 2, from: JANUARY, until: MARCH, amountDue: 7_900 },
+    { months: 3, from: JANUARY, until: new Date('2027-04-20T10:00:00Z'), amountDue: 7_900 },
   ],
 };
 

@@ -52,6 +52,7 @@ import {
   previewPlanChange as previewPlanChangeHandler,
   previewNextPeriod as previewNextPeriodHandler,
   previewNextBill as previewNextBillHandler,
+  getDiscounts as getDiscountsHandler,
   previewNewPeriod as previewNewPeriodHandler,
   startNewPeriod as startNewPeriodHandler,
   chargePlanChange as chargePlanChangeHandler,
@@ -291,6 +292,10 @@ export class StripeAdapter implements PaymentServicePort {
 
   previewNextBill(plan: { id: string; scheduleId?: string }) {
     return previewNextBillHandler(this.config, plan);
+  }
+
+  getDiscounts(subscriptionId: string) {
+    return getDiscountsHandler(this.config, subscriptionId);
   }
 
   previewNewPeriod(subscriptionId: string) {

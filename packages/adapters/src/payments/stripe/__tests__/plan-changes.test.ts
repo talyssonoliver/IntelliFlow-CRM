@@ -116,6 +116,36 @@ describe('what the bills to come are', () => {
   });
 });
 
+describe('the discounts of a plan', () => {
+  const given = (discounts: unknown) => {
+    replies['GET /subscriptions/sub_1'] = [200, { id: 'sub_1', discounts }];
+    return adapter.getDiscounts('sub_1');
+  };
+
+  it('says what each takes off, and when it ends', async () => {
+    const percent = { percent_off: 20, amount_off: null, duration: 'repeating' };
+    const amount = { percent_off: null, amount_off: 500, currency: 'gbp', duration: 'once' };
+    const { value } = await given([
+      { id: 'di_1', end: 1_700_000_000, coupon: percent },
+      { id: 'di_2', end: null, coupon: amount },
+    ]);
+    expect(value).toEqual([
+      { percentOff: 20, isOnce: false, endsAt: new Date(1_700_000_000_000) },
+      { amountOff: 500, currency: 'GBP', isOnce: true },
+    ]);
+  });
+
+  it('are none for a plan without any', async () => {
+    expect((await given(null)).value).toEqual([]);
+    expect((await given([])).value).toEqual([]);
+  });
+
+  it('are a failure when Stripe does not write one out, never left out', async () => {
+    expect((await given(['di_1'])).isFailure).toBe(true);
+    expect((await given([{ id: 'di_1', end: null }])).isFailure).toBe(true);
+  });
+});
+
 describe('who has a card', () => {
   it('reads the card and its customer', async () => {
     replies['GET /payment_methods/pm_1'] = [
@@ -205,6 +235,7 @@ describe('a change that is charged now', () => {
     ['payInvoiceWithCard', () => adapter.payInvoiceWithCard('in_1', 'pm_2', 'k')],
     ['previewNextPeriod', () => adapter.previewNextPeriod('sub_1', change)],
     ['previewNextBill', () => adapter.previewNextBill({ id: 'sub_1' })],
+    ['getDiscounts', () => adapter.getDiscounts('sub_1')],
     ['getPaymentMethod', () => adapter.getPaymentMethod('pm_1')],
     ['schedulePlanChange', () => adapter.schedulePlanChange({ id: 'sub_1' }, change)],
     ['releaseSchedule', () => adapter.releaseSchedule('sched_1')],

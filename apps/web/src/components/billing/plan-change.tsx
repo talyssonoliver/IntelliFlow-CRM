@@ -46,7 +46,8 @@ export interface MadeChoice extends Partial<PlanChoice> {
 
 /** How one step ended, as the server says. */
 interface StepEnd {
-  status: 'changed' | 'planned' | 'cancelled' | 'needs_approval';
+  /** `price_changed`: nothing was charged, and the page that asked shows the new price. */
+  status: 'changed' | 'planned' | 'cancelled' | 'needs_approval' | 'price_changed';
   /** The plan is on, and the other card that paid for it could not be taken off it yet. */
   cardNotBack?: boolean;
   subscription?: { currentPeriodEnd?: Date | string } | null;

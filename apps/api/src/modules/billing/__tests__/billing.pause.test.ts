@@ -42,11 +42,10 @@ describe('a pause', () => {
       isOffered: true,
       reason: null,
       choices: [
-        { months: 1, from, until: on('2027-02-20') },
-        { months: 2, from, until: on('2027-03-20') },
-        { months: 3, from, until: on('2027-04-20') },
+        { months: 1, from, until: on('2027-02-20'), amountDue: 7_900 },
+        { months: 2, from, until: on('2027-03-20'), amountDue: 7_900 },
+        { months: 3, from, until: on('2027-04-20'), amountDue: 7_900 },
       ],
-      amountDue: 7_900,
       currency: 'GBP',
     });
     const until = on('2027-02-20');

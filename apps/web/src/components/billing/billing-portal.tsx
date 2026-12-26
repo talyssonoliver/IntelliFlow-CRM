@@ -63,8 +63,9 @@ function NextBill() {
   );
   let amount = 'working it out…';
   if (error) amount = 'we could not read it. Try again in a moment.';
-  else if (bill) amount = formatCurrency(bill.amountDue, bill.currency);
-  else if (bill === null) amount = '--';
+  else if (typeof bill?.amountDue === 'number') {
+    amount = formatCurrency(bill.amountDue, bill.currency);
+  } else if (bill !== undefined) amount = '--';
   return (
     <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
       {'Amount due: '}

@@ -45,7 +45,8 @@ function PauseSentence({ plan }: Readonly<{ plan: PausedPlan & { pause: ShownPau
     const day = formatPlanDay(plan.currentPeriodEnd);
     return `Your plan is paused and ends on ${day}. Keep it first, then resume it.`;
   }
-  const price = bill ? ` for ${formatCurrency(bill.amountDue, bill.currency)}` : '';
+  const amount = bill?.amountDue ?? null;
+  const price = bill && amount !== null ? ` for ${formatCurrency(amount, bill.currency)}` : '';
   return state === 'planned'
     ? `Your plan pauses on ${formatPlanDay(from)} and starts again on ${end}${price}.`
     : `Your plan is paused until ${end}. Then it starts again${price}.`;
@@ -73,6 +74,33 @@ function RemovePause({ from }: Readonly<{ from: Date | string }>) {
   );
 }
 
+interface Month {
+  /** Null when only Stripe can say it. */
+  amount: number | null;
+  /** What the customer's credit pays before the card. */
+  fromCredit: number;
+  currency: string;
+}
+
+const priceOf = ({ amount, currency }: Month) =>
+  amount === null ? null : formatCurrency(amount, currency);
+
+/** What a press on the button does, and what is paid when it pays. */
+function MonthTerms({ month, nextBillAt }: Readonly<{ month: Month; nextBillAt: Date | string }>) {
+  const price = priceOf(month);
+  const { fromCredit, amount, currency } = month;
+  const next = `next bill on ${formatPlanDay(nextBillAt)}`;
+  if (fromCredit > 0) {
+    const credit = formatCurrency(fromCredit, currency);
+    const card = amount === 0 ? 'your card is not charged' : `your card pays ${price}`;
+    return `A full month starts today. Your credit pays ${credit} and ${card}. Your billing day moves to today (${next}), and your plan is on again at once.`;
+  }
+  if (!price) {
+    return `We work out the price of a full month from today when you press the button. Nothing is charged before you have seen it.`;
+  }
+  return `You pay ${price} today for a full month, your billing day moves to today (${next}), and your plan is on again as soon as this is paid.`;
+}
+
 /** What is paid today and what changes, before the press that pays it. */
 function ResumeTerms({
   change,
@@ -84,27 +112,42 @@ function ResumeTerms({
   });
   const resume = trpc.billing.resumePlan.useMutation();
   const isBusy = change.phase !== 'choosing';
-  const month = preview.data?.month;
-  const price = month ? formatCurrency(month.amount, month.currency) : '';
-  const pay = () => {
-    if (!month) return undefined;
-    const expected = { amount: month.amount, currency: month.currency };
-    return change.pay(() => resume.mutateAsync({ expected }), { resumes: true });
+  /** The price at which nothing was charged, and what Stripe asks instead. That one counts now. */
+  const [other, setOther] = useState<{ before: string | null; month: Month } | null>(null);
+  const shown = preview.data?.month;
+  const month = shown && (other?.month ?? shown);
+  const price = month ? priceOf(month) : null;
+  const ask = async ({ amount, currency }: Month) => {
+    const expected = amount === null ? null : { amount, currency };
+    const answer = await resume.mutateAsync({ expected });
+    if (answer.status === 'price_changed') setOther({ before: price, month: answer.month });
+    return answer;
   };
+  let payLabel = price ? `Pay ${price} and resume` : 'Show the price';
+  if (month?.amount === 0) payLabel = 'Resume my plan';
   return (
     <div className="space-y-3">
       {!preview.data && !preview.error && <output className="block">Working out the price…</output>}
       {preview.error && <p role="alert">{preview.error.message}</p>}
       {preview.data?.reason && <p>{preview.data.reason}</p>}
+      {month && other?.before && (
+        <p role="alert">
+          {`The price for today is ${price}, not ${other.before}. Nothing was charged. Your plan is still paused.`}
+        </p>
+      )}
       {month && (
         <p>
-          {`You pay ${price} today for a full month, your billing day moves to today (next bill on ${formatPlanDay(month.nextBillAt)}), and your plan is on again as soon as this is paid.`}
+          <MonthTerms month={month} nextBillAt={shown.nextBillAt} />
         </p>
       )}
       <div className="flex flex-col gap-2 sm:flex-row">
         {month && (
-          <Button size="sm" disabled={isBusy || preview.isFetching} onClick={pay}>
-            {isBusy ? 'Processing...' : `Pay ${price} and resume`}
+          <Button
+            size="sm"
+            disabled={isBusy || preview.isFetching}
+            onClick={() => change.pay(() => ask(month), { resumes: true })}
+          >
+            {isBusy ? 'Processing...' : payLabel}
           </Button>
         )}
         <Button variant="outline" size="sm" disabled={isBusy} onClick={onClose}>
