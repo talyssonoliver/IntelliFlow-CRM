@@ -8,7 +8,6 @@
  */
 
 import { useState } from 'react';
-import { Elements } from '@stripe/react-stripe-js';
 import {
   ENDING_BLOCKS_PLAN_CHANGE_MESSAGE,
   PLAN_CARD_NOT_BACK_MESSAGE,
@@ -28,7 +27,7 @@ import {
   formatPlanDay,
   getPlanById,
 } from '@/lib/billing/stripe-portal';
-import { AddCardForm } from './payment-methods';
+import { BACKUP_CARD_TEXT, OtherCard, type Card } from './other-card';
 import { useIsPlanManager } from './plan-managers';
 import { PlanPause } from './plan-pause';
 
@@ -59,12 +58,6 @@ type Answer =
   | (BankQuestion & { status: 'needs_approval' });
 
 type Phase = 'choosing' | 'charging' | 'bank';
-
-/** Another card for this payment, after one was refused. It alone is charged. */
-interface Card {
-  paymentMethodId?: string;
-  otherCardFirst?: boolean;
-}
 
 /** The bank's question, as the server gives it. */
 interface BankQuestion {
@@ -172,14 +165,19 @@ export function usePlanChange(
     }
   }
 
-  async function confirm(card: Card = {}) {
-    const offer = preview.data;
-    if (!offer || waiting || phase !== 'choosing') return;
+  /** Runs one press that pays, and remembers which cards it tried. */
+  async function payWith(card: Card, step: () => Promise<StepEnd>, made: MadeChoice) {
+    if (waiting || phase !== 'choosing') return;
     setBankRefused(!!card.otherCardFirst);
     const isOwn = !!card.otherCardFirst && !card.paymentMethodId;
     if (!card.otherCardFirst) setOwnRefused(false);
-    const problem = await run(() => change(offer, card), choice ?? {});
+    const problem = await run(step, made);
     if (isOwn && problem && isRefusal(problem)) setOwnRefused(true);
+  }
+
+  async function confirm(card: Card = {}) {
+    const offer = preview.data;
+    if (offer) await payWith(card, () => change(offer, card), choice ?? {});
   }
 
   /** Goes on with a payment that waits for the bank, or ends it. A colleague can only end it. */
@@ -196,9 +194,8 @@ export function usePlanChange(
   }
 
   /** Any other press that pays, such as the month that ends a pause. */
-  async function pay(request: () => Promise<Answer>, made: MadeChoice) {
-    if (waiting || phase !== 'choosing') return;
-    await run(() => send(request(), made), made);
+  async function pay(request: () => Promise<Answer>, made: MadeChoice, card: Card = {}) {
+    await payWith(card, () => send(request(), made), made);
   }
 
   return {
@@ -290,96 +287,34 @@ export function PlanChangeTerms({
       {offer.credit > 0 && (
         <p>{money(offer.credit)} is left from your current plan and pays for your next bills.</p>
       )}
-      {offer.hasBackupCard && (
-        <p>
-          We charge the card on your plan. If it is refused, we charge your own default card for
-          today&apos;s payment only. The card on your plan stays for renewals.
-        </p>
-      )}
+      {offer.hasBackupCard && <p>{BACKUP_CARD_TEXT}</p>}
       {offer.replacesPlanned && <p>This replaces the change you had planned.</p>}
-    </div>
-  );
-}
-
-/** The ways to pay after a refusal. After the bank's step, one press charges the customer's own. */
-function OtherCardButtons({
-  change: { bankRefused, ownRefused, preview, confirm, phase },
-  onType,
-}: Readonly<{ change: PlanChangeInProgress; onType: () => void }>) {
-  const { amountToday = 0, currency = '' } = preview.data ?? {};
-  const hasBackupCard = !!preview.data?.hasBackupCard && !ownRefused;
-  if (!bankRefused) {
-    return (
-      <Button variant="outline" size="sm" onClick={onType}>
-        Pay with another card
-      </Button>
-    );
-  }
-  const today = formatCurrency(amountToday, currency);
-  return (
-    <div className="space-y-3 text-sm text-muted-foreground">
-      <p>
-        {hasBackupCard
-          ? `You can pay the ${today} for today with your other card, the default one in your payment methods.`
-          : `You can pay the ${today} for today with another card.`}{' '}
-        The card on your plan stays for renewals. To try the card on your plan again, confirm once
-        more.
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          disabled={phase !== 'choosing'}
-          onClick={hasBackupCard ? () => confirm({ otherCardFirst: true }) : onType}
-        >
-          {ownRefused ? 'Type another card' : 'Pay with my other card'}
-        </Button>
-        {hasBackupCard && (
-          <Button variant="outline" size="sm" onClick={onType}>
-            Type another card
-          </Button>
-        )}
-      </div>
     </div>
   );
 }
 
 /** Says why the change was not made, and offers another card when that may help. */
 export function PlanChangeProblem({ change }: Readonly<{ change: PlanChangeInProgress }>) {
-  const [typing, setTyping] = useState(false);
-  const [adding, setAdding] = useState(false);
+  const typing = useState(false);
   if (!change.error) return null;
-  const { amountToday = 0, currency = '' } = change.preview.data ?? {};
-  const canPay = change.ready && amountToday > 0;
-  const stripe = change.cardRefused && canPay ? getStripePromise() : null;
+  const { amountToday = 0, currency = '', hasBackupCard = false } = change.preview.data ?? {};
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 text-muted-foreground">
       <p
         role="alert"
         className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
       >
         {change.error}
       </p>
-      {stripe && !typing && <OtherCardButtons change={change} onType={() => setTyping(true)} />}
-      {stripe && typing && (
-        <div className="rounded-lg border border-border px-4">
-          <p className="pt-4 text-sm text-muted-foreground">
-            This card pays today&apos;s amount only: {formatCurrency(amountToday, currency)}. The
-            card on your plan stays for renewals.
-          </p>
-          <Elements stripe={stripe}>
-            <AddCardForm
-              submitLabel="Pay with this card"
-              busyLabel="Paying..."
-              isAdding={adding || change.phase !== 'choosing'}
-              setIsAdding={setAdding}
-              onClose={() => setTyping(false)}
-              onSuccess={async (paymentMethodId) => {
-                await change.confirm({ paymentMethodId, otherCardFirst: true });
-                setAdding(false);
-              }}
-            />
-          </Elements>
-        </div>
+      {change.cardRefused && change.ready && (
+        <OtherCard
+          price={{ amount: amountToday, currency }}
+          hasBackupCard={hasBackupCard}
+          again="confirm once more"
+          change={change}
+          onPay={change.confirm}
+          typing={typing}
+        />
       )}
     </div>
   );

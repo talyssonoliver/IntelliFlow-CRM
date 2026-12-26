@@ -79,6 +79,7 @@ import {
   putBack,
   readPlan,
   waitingChange,
+  type CardChoice,
   type ChangeOutcome,
   type PlanChangeStripe,
   type PlanInStripe,
@@ -922,6 +923,19 @@ async function ownBackupCard(
   return own === (await cardOfPlan(stripe, plan)) ? undefined : own;
 }
 
+/** The cards that may pay for a change besides the plan's own, for the person who asks. */
+const cardChoiceOf = (
+  stripe: IStripeAdapter,
+  plan: { customerId: string },
+  stripeCustomerId: string | null | undefined,
+  input: { paymentMethodId?: string; otherCardFirst?: boolean }
+): CardChoice => ({
+  own: (current) => ownBackupCard(stripe, current, stripeCustomerId),
+  // A card the customer typed is the one they want to pay with, and no other.
+  otherCard: input.paymentMethodId ?? (input.otherCardFirst ? 'own' : undefined),
+  isPayer: plan.customerId === stripeCustomerId,
+});
+
 /** The end of a change, for the page. The new plan goes on only when it is paid. */
 async function changeAnswer(
   ctx: Parameters<typeof switchPlanOn>[0],
@@ -1411,15 +1425,8 @@ export const billingRouter = createTRPCRouter({
       const change = (): Promise<ChangeOutcome> => {
         if (kind === 'none') return Promise.resolve({ status: 'changed', plan });
         if (kind === 'later') return changePlanLater(prismaWithTenant, stripe, order);
-        // A card the customer typed is the one they want to pay with, and no other.
-        const { paymentMethodId, otherCardFirst } = input;
-        return changePlanNow(prismaWithTenant, stripe, {
-          ...order,
-          prorationDate,
-          own: (current) => ownBackupCard(stripe, current, user.stripeCustomerId),
-          otherCard: paymentMethodId ?? (otherCardFirst ? 'own' : undefined),
-          isPayer: plan.customerId === user.stripeCustomerId,
-        });
+        const cards = cardChoiceOf(stripe, plan, user.stripeCustomerId, input);
+        return changePlanNow(prismaWithTenant, stripe, { ...order, prorationDate, ...cards });
       };
       const outcome = await change().finally(() => invalidateBillingCache(plan.customerId));
       return changeAnswer(ctx, user.tenantId, outcome);
@@ -1566,8 +1573,14 @@ export const billingRouter = createTRPCRouter({
     const now = new Date();
     const [price] = await monthPrices(stripe, plan, bill, [now]);
     const { amount, fromCredit } = price ?? { amount: null, fromCredit: 0 };
-    const month = { amount, fromCredit, currency: bill.currency, nextBillAt: addMonths(now, 1) };
-    return { reason: null, month };
+    const backup =
+      amount === 0 ? undefined : await ownBackupCard(stripe, plan, ctx.user.stripeCustomerId);
+    const { currency } = bill;
+    const days = { nextBillAt: addMonths(now, 1) };
+    return {
+      reason: null,
+      month: { amount, fromCredit, currency, ...days, hasBackupCard: !!backup },
+    };
   }),
 
   /**
@@ -1575,10 +1588,11 @@ export const billingRouter = createTRPCRouter({
    * costs another amount than the page showed, nothing is charged and the page gets that amount.
    */
   resumePlan: planManagerProcedure.input(resumePlanInputSchema).mutation(async ({ ctx, input }) => {
-    const { userId, tenantId } = ctx.user;
+    const { userId, tenantId, stripeCustomerId } = ctx.user;
     const stripe = await getStripeAdapter();
     const { id, customerId } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
-    const order = { userId, tenantId, plan: await readPlan(stripe, id) };
+    const cards = cardChoiceOf(stripe, { customerId }, stripeCustomerId, input);
+    const order = { userId, tenantId, plan: await readPlan(stripe, id), ...cards };
     const outcome = await resumePlan(ctx.prismaWithTenant, stripe, order, input.expected).finally(
       () => invalidateBillingCache(customerId)
     );

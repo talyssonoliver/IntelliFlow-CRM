@@ -234,9 +234,17 @@ export const finishPlanChangeInputSchema = z.object({
   gaveUp: z.boolean().default(false),
 });
 
-/**
- * Update subscription (change plan or quantity)
- */
+/** The customer's choice after a card was refused. The plan still renews from its own card. */
+const otherCardChoice = {
+  /** A card typed for this one payment. It alone is charged. */
+  paymentMethodId: z
+    .string()
+    .regex(/^pm_[a-zA-Z0-9]+$/, 'Invalid payment method ID format')
+    .optional(),
+  /** Only the other card is charged: the one typed, or else their own default. */
+  otherCardFirst: z.boolean().optional(),
+};
+
 /**
  * A subscription change. A plan change names the plan and billing period, and the server
  * resolves the Stripe price itself, as checkout does (#1239). A raw priceId is still accepted,
@@ -248,16 +256,7 @@ export const updateSubscriptionInputSchema = z
     cancelAtPeriodEnd: z.boolean().optional(),
     /** Needed for a change of plan or seats: see previewPlanChange. */
     expected: shownPlanChangeSchema.optional(),
-    /** A card typed for this one payment, after another was refused. It alone is charged. */
-    paymentMethodId: z
-      .string()
-      .regex(/^pm_[a-zA-Z0-9]+$/, 'Invalid payment method ID format')
-      .optional(),
-    /**
-     * The customer's choice after a card was refused: only the other card is charged, the one typed
-     * or else their own default. The plan still renews from its own card.
-     */
-    otherCardFirst: z.boolean().optional(),
+    ...otherCardChoice,
   })
   .refine(
     (data) => data.planId || data.priceId || data.quantity || data.cancelAtPeriodEnd !== undefined,
@@ -398,6 +397,7 @@ export const resumePlanInputSchema = z.object({
   expected: z
     .object({ amount: z.number().int().min(0), currency: z.string().length(3) })
     .nullable(),
+  ...otherCardChoice,
 });
 
 /**

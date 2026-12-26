@@ -6,11 +6,12 @@
  * comes from the server and not from the visit in which the pause was made.
  */
 import type { ReactElement } from 'react';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
+  PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLAN_MANAGERS_ONLY_MESSAGE,
   RESUME_CARD_REFUSED_MESSAGE,
 } from '@intelliflow/validators';
@@ -36,6 +37,7 @@ const api = vi.hoisted(() => ({
   invalidate: vi.fn(async () => undefined),
   push: vi.fn(),
   confirmCardPayment: vi.fn(),
+  createPaymentMethod: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/AuthContext', () => {
@@ -50,6 +52,14 @@ vi.mock('@/hooks/useEnabledModules', () => ({ useEnabledModules: () => ({ plan: 
 vi.mock('@/components/public/PublicFooter', () => ({ PublicFooter: () => null }));
 vi.mock('@/lib/billing/stripe-client', () => ({
   getStripePromise: () => Promise.resolve({ confirmCardPayment: api.confirmCardPayment }),
+}));
+vi.mock('@stripe/react-stripe-js', () => ({
+  Elements: ({ children }: { children: ReactElement }) => children,
+  CardNumberElement: () => null,
+  CardExpiryElement: () => null,
+  CardCvcElement: () => null,
+  useStripe: () => ({ createPaymentMethod: api.createPaymentMethod }),
+  useElements: () => ({ getElement: () => ({}) }),
 }));
 vi.mock('@/lib/trpc', () => {
   const idle = { isPending: false, isSuccess: false, error: null, reset: vi.fn() };
@@ -137,7 +147,13 @@ const MONTH = {
     fromCredit: 0,
     currency: 'GBP',
     nextBillAt: new Date('2027-03-05T10:00:00Z'),
+    hasBackupCard: false,
   },
+};
+const WITH_BACKUP = { ...MONTH, month: { ...MONTH.month, hasBackupCard: true } };
+const TYPED = {
+  ...{ expected: { amount: 7_900, currency: 'GBP' } },
+  ...{ paymentMethodId: 'pm_typed', otherCardFirst: true },
 };
 const RESUMED = {
   status: 'changed',
@@ -179,6 +195,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   api.invalidate.mockResolvedValue(undefined);
   api.confirmCardPayment.mockResolvedValue({ paymentIntent: { status: 'succeeded' } });
+  api.createPaymentMethod.mockResolvedValue({ paymentMethod: { id: 'pm_typed' } });
   api.resume.mockResolvedValue(RESUMED);
   api.finish.mockResolvedValue(RESUMED);
   Object.assign(api, { role: 'ADMIN', search: '', waiting: null, previewed: [], invoices: [] });
@@ -326,16 +343,75 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     expect(button(/and resume/i)).not.toBeInTheDocument();
   });
 
-  it('is still paused after a refused card, and leads to another one', async () => {
+  it('is still paused after a refused card, and takes another one for this payment', async () => {
     plan({ pause: RUNNING });
-    api.resume.mockRejectedValue(refusal(RESUME_CARD_REFUSED_MESSAGE));
+    api.resume.mockRejectedValueOnce(refusal(RESUME_CARD_REFUSED_MESSAGE));
+    render(page());
+    await press(/resume now/i);
+    expect(button(/another card/i)).not.toBeInTheDocument();
+    await press(/and resume/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(RESUME_CARD_REFUSED_MESSAGE);
+    await press(/pay with another card/i);
+    expect(notice()).toHaveTextContent(
+      `This card pays today's amount only: £79.00. The card on your plan stays for renewals.`
+    );
+    await press(/pay with this card/i);
+    await waitFor(() => expect(api.resume).toHaveBeenLastCalledWith(TYPED));
+    expect(await screen.findByText(/your plan is on again\./i)).toBeInTheDocument();
+  });
+
+  it('says that their default card is charged when the card on the plan is refused', async () => {
+    plan({ pause: RUNNING });
+    api.previewResume = WITH_BACKUP;
+    render(page());
+    await press(/resume now/i);
+    expect(notice()).toHaveTextContent(
+      `If it is refused, we charge your own default card for today's payment only.`
+    );
+  });
+
+  it('offers the other cards after the bank did not approve, with the terms still open', async () => {
+    plan({ pause: RUNNING });
+    api.previewResume = WITH_BACKUP;
+    api.resume.mockResolvedValueOnce({
+      ...{ status: 'needs_approval', changeId: 'att_1', clientSecret: 'pi_1_secret' },
+    });
+    api.finish.mockRejectedValue(refusal(PLAN_CHANGE_NOT_APPROVED_MESSAGE));
     render(page());
     await press(/resume now/i);
     await press(/and resume/i);
-    expect(await screen.findByRole('alert')).toHaveTextContent(RESUME_CARD_REFUSED_MESSAGE);
-    expect(screen.getByRole('link', { name: 'Use another card' })).toHaveAttribute(
-      'href',
-      '/billing/payment-methods'
+    expect(await screen.findByRole('alert')).toHaveTextContent(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+    expect(notice()).toHaveTextContent('You can pay the £79.00 for today with your other card');
+    // The window may only have been closed, so the same card can be tried again, too.
+    expect(notice()).toHaveTextContent(
+      'To try the card on your plan again, press Pay £79.00 and resume.'
+    );
+    expect(button(/pay £79.00 and resume/i)).toBeEnabled();
+    await press(/pay with my other card/i);
+    expect(api.resume).toHaveBeenLastCalledWith({
+      ...{ expected: TYPED.expected, otherCardFirst: true },
+    });
+    expect(await screen.findByText(/your plan is on again\./i)).toBeInTheDocument();
+  });
+
+  it('asks for the card again when the price was another one', async () => {
+    plan({ pause: RUNNING });
+    api.resume.mockRejectedValueOnce(refusal(RESUME_CARD_REFUSED_MESSAGE));
+    api.resume.mockResolvedValueOnce(OTHER_PRICE);
+    render(page());
+    await press(/resume now/i);
+    await press(/and resume/i);
+    await press(/pay with another card/i);
+    await press(/pay with this card/i);
+    expect(await screen.findByText(/the price for today is £63.20/i)).toBeInTheDocument();
+    expect(notice()).toHaveTextContent(`This card pays today's amount only: £63.20.`);
+    api.createPaymentMethod.mockResolvedValue({ paymentMethod: { id: 'pm_again' } });
+    await press(/pay with this card/i);
+    await waitFor(() =>
+      expect(api.resume).toHaveBeenLastCalledWith({
+        ...TYPED,
+        ...{ expected: { amount: 6_320, currency: 'GBP' }, paymentMethodId: 'pm_again' },
+      })
     );
   });
 

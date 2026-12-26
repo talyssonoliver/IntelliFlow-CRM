@@ -576,7 +576,7 @@ async function resumeUnseen(
 ): Promise<Ended> {
   if (change.pause?.kind === 'resume') {
     const month = { ...change, pause: change.pause };
-    return resumeUnseenMonth(db, stripe, held, month, { row, plan, isWanted });
+    return resumeUnseenMonth(db, stripe, held, month, { row, plan, backup, isWanted });
   }
   // The request may still be on its way, or be finished later.
   if (isWithin(IN_FLIGHT_MS, row.askedAt)) {
@@ -601,7 +601,7 @@ async function resumeUnseenMonth(
   stripe: PlanChangeStripe,
   held: Held,
   change: PlanChange & { pause: ResumeWork },
-  { row, plan, isWanted }: Unseen
+  { row, plan, backup, isWanted }: Unseen
 ): Promise<Ended> {
   const { pause: work, subscriptionId } = change;
   const { id: bill, status = '' } = plan.latestInvoice ?? {};
@@ -617,7 +617,7 @@ async function resumeUnseenMonth(
   if (isWanted && isYoung) {
     await turnPauseOff(stripe, subscriptionId, () => hold(db, held));
     await charge(db, stripe, held, change);
-    return conclude(db, stripe, held, change);
+    return conclude(db, stripe, held, change, backup);
   }
   const mayCome = isWithin(IN_FLIGHT_MS, row.askedAt) || (isYoung && !!row.stripeFailedAt);
   return mayCome ? endUnclear(db, held) : endRefused(db, stripe, held, change);
@@ -830,8 +830,8 @@ export async function whenFree<T>(
   });
 }
 
-export interface OrderNow extends Order {
-  prorationDate: number;
+/** Which card pays besides the plan's own. */
+export interface CardChoice {
   /** The administrator's own card, tried when the plan's is refused. */
   own: OwnCard;
   /** The customer chose to pay with another card alone: their `own` default, or the one they typed. */
@@ -840,27 +840,68 @@ export interface OrderNow extends Order {
   isPayer: boolean;
 }
 
+export interface OrderNow extends Order, CardChoice {
+  prorationDate: number;
+}
+
 /** How long a page's offer of another card is good after the refusal. */
 const REFUSED_FOR_MS = 60 * 60_000;
+
+/** Both are for the same thing. The price of a month may have changed since the refusal. */
+const isRetryOf = (a: PlanChange, b: PlanChange) =>
+  a.subscriptionId === b.subscriptionId &&
+  (a.pause?.kind === 'resume' && b.pause?.kind === 'resume'
+    ? a.pause.of === b.pause.of
+    : !a.pause && !b.pause && sameTarget(a, b));
 
 /**
  * The plan's own card goes first. Another one may only after Stripe has said no to a card for this
  * very change, which was written down when it did.
  */
-async function refuseWithoutRefusal(db: Db, { tenantId, plan, target }: Order): Promise<void> {
+export async function refuseWithoutRefusal(
+  db: Db,
+  { tenantId }: PlanOrder,
+  wanted: PlanChange
+): Promise<void> {
   const last = await db.billingCheckoutAttempt.findFirst({
     where: { tenantId },
     orderBy: { createdAt: 'desc' },
   });
   if (last?.state === 'ASKING') throw running();
   const change = last?.state === 'FAILED' ? planChangeIn(last.request) : undefined;
-  const isSame = change?.subscriptionId === plan.id && sameTarget(change, target);
   const wasRefused = change?.refused || change?.refusedBefore;
-  if (isSame && wasRefused && isWithin(REFUSED_FOR_MS, last?.settledAt ?? null)) return;
+  if (
+    change &&
+    isRetryOf(change, wanted) &&
+    wasRefused &&
+    isWithin(REFUSED_FOR_MS, last?.settledAt ?? null)
+  )
+    return;
   throw new TRPCError({ code: 'BAD_REQUEST', message: OTHER_CARD_TOO_EARLY_MESSAGE });
 }
 
-/** Clears what stands in the way of the charge. Whatever it touches is written down before that. */
+/**
+ * Puts the card that pays on the plan, and takes away what is planned for it. Whatever it touches is
+ * written down before that.
+ */
+export async function putCardOn(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  { plan, change }: { plan: PlanInStripe; change: PlanChange }
+): Promise<void> {
+  const keepHold = () => hold(db, held);
+  held.request = requestOf(change);
+  if (!(await writeDown(db, held, { request: held.request }))) throw running();
+  await keepHold();
+  await saveTypedCard(stripe, plan.customerId, change);
+  await keepHold();
+  await removePlanned(stripe, plan);
+  await keepHold();
+  await useOtherCard(stripe, change);
+}
+
+/** Clears what stands in the way of the charge. */
 async function prepare(
   db: Db,
   stripe: PlanChangeStripe,
@@ -879,15 +920,8 @@ async function prepare(
   const cards = otherCard ? await cardsFor(stripe, plan, { ...order, otherCard }) : undefined;
   const planned = plan.plannedChange && targetOf(plan.plannedChange);
   const change = { ...wanted, cards, planned };
-  held.request = requestOf(change);
-  if (!(await writeDown(db, held, { request: held.request }))) throw running();
   note(change);
-  await keepHold();
-  await saveTypedCard(stripe, plan.customerId, change);
-  await keepHold();
-  await removePlanned(stripe, plan);
-  await keepHold();
-  await useOtherCard(stripe, change);
+  await putCardOn(db, stripe, held, { plan, change });
 }
 
 /**
@@ -910,7 +944,7 @@ export async function changePlanNow(
   const { earlier, held } = await whenFree(db, order, async () => {
     const ended = await clearTheWay(db, stripe, order, { wanted, backup });
     if (ended) return { earlier: ended };
-    if (otherCard) await refuseWithoutRefusal(db, order);
+    if (otherCard) await refuseWithoutRefusal(db, order, wanted);
     return { held: await lock(db, order, wanted) };
   });
   if (earlier) return earlier;

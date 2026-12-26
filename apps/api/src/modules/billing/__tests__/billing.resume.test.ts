@@ -5,6 +5,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  OTHER_CARD_TOO_EARLY_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
+  RESUME_CARD_REFUSED_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
   PLAN_CHANGE_AT_BANK_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
@@ -65,6 +68,33 @@ async function expectPausedAsBefore() {
   expect(t.stripe.paid).toHaveLength(1);
 }
 
+/** Nothing of ours is written or sent from this request on. */
+async function stopAt(
+  request: string,
+  when: 'before' | 'after',
+  asks: () => Promise<unknown> = () => resume()
+) {
+  let isStopped = false;
+  const stop = (asked: string) => (isStopped ||= asked === request);
+  if (when === 'before') t.stripe.loseRequest = stop;
+  else {
+    t.stripe.loseAnswerTo = stop;
+    t.stripe.loseRequest = () => isStopped;
+  }
+  const { updateMany } = t.db.billingCheckoutAttempt;
+  const works = updateMany.getMockImplementation()!;
+  updateMany.mockImplementation(async (args) => {
+    if (isStopped) throw new Error('The server is gone');
+    return works(args);
+  });
+  await asks();
+  t.stripe.loseRequest = () => false;
+  t.stripe.loseAnswerTo = () => false;
+  updateMany.mockImplementation(works);
+  // Its claim runs out, and the server is back.
+  later(2 * MINUTE);
+}
+
 describe('ending a pause while it runs', () => {
   it('says what it costs and when the next bill comes before anyone confirms', async () => {
     expect(await t.api().previewResume()).toEqual({
@@ -74,6 +104,7 @@ describe('ending a pause while it runs', () => {
         fromCredit: 0,
         currency: 'GBP',
         nextBillAt: on('2027-03-05', '09:00:00'),
+        hasBackupCard: false,
       },
     });
     expect(t.stripe.asked).toEqual([]);
@@ -289,6 +320,116 @@ describe('the card', () => {
   });
 });
 
+describe('another card, after the one on the plan was refused', () => {
+  const ATTACH = 'POST /payment_methods/pm_typed/attach';
+  const DETACH = 'POST /payment_methods/pm_typed/detach';
+  const TYPED = { paymentMethodId: 'pm_typed', otherCardFirst: true };
+  /** An administrator who is not the one whose card the plan is paid with. */
+  const admin = { userId: 'u2', stripeCustomerId: null };
+  const resumeWith = (more: object, person?: Person) =>
+    t.run(t.api(person).resumePlan({ ...month, ...more }));
+  /** The plan has its own card again, and nobody has the typed one. */
+  function expectCardsBack() {
+    expect(t.stripe.planCard).toBe('pm_plan');
+    expect(t.stripe.savedBy.pm_typed ?? null).toBeNull();
+  }
+  beforeEach(() => {
+    t.stripe.cards.pm_plan = 'refused';
+    t.db.stripeSubscription.findMany.mockResolvedValue([{ stripeCustomerId: 'cus_1' }] as never);
+  });
+
+  it('is the default one of the person who pays: it pays the same bill at once', async () => {
+    t.stripe.defaultCard = 'pm_admin';
+    expect(await t.api().previewResume()).toMatchObject({ month: { hasBackupCard: true } });
+    expect(await resume()).toMatchObject({ status: 'changed', subscription: { pause: null } });
+    expect(t.stripe.paid).toEqual(['pm_admin in_2 7900']);
+    expect(t.stripe.asked).not.toContain('PAUSE');
+    expectCardsBack();
+  });
+
+  it('is typed by an administrator who does not pay for the plan', async () => {
+    t.stripe.defaultCard = 'pm_admin';
+    expect(await t.api(admin).previewResume()).toMatchObject({ month: { hasBackupCard: false } });
+    expect(await resume(admin)).toBe(RESUME_CARD_REFUSED_MESSAGE);
+    t.stripe.asked.length = 0;
+    expect(await resumeWith(TYPED, admin)).toMatchObject({
+      ...{ status: 'changed', cardNotBack: false, subscription: { pause: null } },
+    });
+    expect(t.stripe.paid).toEqual(['pm_typed in_3 7900']);
+    expect(t.stripe.asked).toEqual([ATTACH, 'CARD pm_typed', ...PAYS, 'CARD pm_plan', DETACH]);
+    expectCardsBack();
+    // It paid this month only.
+    t.stripe.cards.pm_plan = 'pays';
+    await t.goTo(on('2027-03-05', '12:00:00'));
+    expect(t.stripe.paid[1]).toMatch(/^pm_plan /);
+  });
+
+  it.each([
+    ['refused', 'refused', TYPED, RESUME_CARD_REFUSED_MESSAGE],
+    ['none that we have', 'pays', { otherCardFirst: true }, PLAN_CHANGE_CARD_UNUSABLE_MESSAGE],
+  ] as const)('is %s: the pause and the card of the plan are back', async (_n, does, card, why) => {
+    t.stripe.cards.pm_typed = does;
+    await resume(admin);
+    expect(await resumeWith(card, admin)).toBe(why);
+    expectCardsBack();
+    t.stripe.cards.pm_plan = 'pays';
+    await expectPausedAsBefore();
+  });
+
+  it('pays nothing before one was refused for this pause', async () => {
+    expect(await resumeWith(TYPED, admin)).toBe(OTHER_CARD_TOO_EARLY_MESSAGE);
+    expect(t.stripe.asked).toEqual([]);
+  });
+
+  it('is not charged at a price that nobody saw, and can be typed again for the new one', async () => {
+    await resume(admin);
+    const seen = { expected: { ...month.expected, amount: 2_900 } };
+    expect(await resumeWith({ ...seen, ...TYPED }, admin)).toMatchObject({
+      status: 'price_changed',
+    });
+    expect(t.stripe.paid).toEqual([]);
+    expectCardsBack();
+    // Stripe takes no card back that was removed, so the page asks for it anew.
+    t.stripe.cards.pm_again = 'pays';
+    const again = { ...TYPED, paymentMethodId: 'pm_again' };
+    expect(await resumeWith(again, admin)).toMatchObject({ status: 'changed' });
+    expect(t.stripe.paid).toEqual(['pm_again in_3 7900']);
+  });
+
+  it.each([true, false])('asks its bank: approved %s', async (isApproved) => {
+    t.stripe.cards.pm_typed = 'asks the bank';
+    await resume(admin);
+    const waiting = await resumeWith(TYPED, admin);
+    expect(waiting).toMatchObject({ status: 'needs_approval' });
+    // The same press again is the same payment.
+    expect(await resumeWith(TYPED, admin)).toEqual(waiting);
+    if (isApproved) t.stripe.approve();
+    const { changeId } = waiting as { changeId: string };
+    const ended = t.api(admin).finishPlanChange({ changeId, gaveUp: !isApproved });
+    expect(await t.run(ended)).toMatchObject({ status: isApproved ? 'changed' : 'cancelled' });
+    expect(t.stripe.paid).toHaveLength(isApproved ? 1 : 0);
+    expectCardsBack();
+    if (isApproved) return;
+    t.stripe.cards.pm_plan = 'pays';
+    await expectPausedAsBefore();
+  });
+
+  it.each([
+    ['the card is put on the plan', 'CARD pm_typed', 'after'],
+    ['the pause is off', 'UNPAUSE', 'after'],
+    ['the payment is asked for', 'NEW MONTH', 'before'],
+  ] as const)('is taken off by the look when the server stops as %s', async (_n, request, when) => {
+    await resume(admin);
+    await stopAt(request, when, () => resumeWith(TYPED, admin));
+    later(DAY);
+    await t.look();
+    expect(t.states().at(-1)).toBe('FAILED');
+    expectCardsBack();
+    t.stripe.cards.pm_plan = 'pays';
+    await expectPausedAsBefore();
+  });
+});
+
 describe('the bank', () => {
   let changeId: string;
   beforeEach(async () => {
@@ -399,29 +540,6 @@ describe('the bank', () => {
 });
 
 describe('the server stops on the way', () => {
-  /** Nothing of ours is written or sent from this request on. */
-  async function stopAt(request: string, when: 'before' | 'after') {
-    let isStopped = false;
-    const stop = (asked: string) => (isStopped ||= asked === request);
-    if (when === 'before') t.stripe.loseRequest = stop;
-    else {
-      t.stripe.loseAnswerTo = stop;
-      t.stripe.loseRequest = () => isStopped;
-    }
-    const { updateMany } = t.db.billingCheckoutAttempt;
-    const works = updateMany.getMockImplementation()!;
-    updateMany.mockImplementation(async (args) => {
-      if (isStopped) throw new Error('The server is gone');
-      return works(args);
-    });
-    await resume();
-    t.stripe.loseRequest = () => false;
-    t.stripe.loseAnswerTo = () => false;
-    updateMany.mockImplementation(works);
-    // Its claim runs out, and the server is back.
-    later(2 * MINUTE);
-  }
-
   it.each([
     ['before the pause is off', 'UNPAUSE', 'before'],
     ['after the pause is off, before any payment', 'UNPAUSE', 'after'],

@@ -11,6 +11,8 @@
  * - Without a payment the pause is put back, by the one who asked or by the next look.
  * - Only now does Stripe say what the month costs. When the customer was shown another amount, they are
  *   told this one and asked again.
+ * - The plan's own card goes first. After a refusal another one may pay, as for a change of plan: it is
+ *   on the plan only until this payment is over.
  * - It does not begin shortly before a bill that the pause skips: the payment may wait at the bank for
  *   nearly a day, and by then the pause has to be on again.
  */
@@ -28,6 +30,7 @@ import { pauseOf, secondsOf } from './pause-dates';
 import type { MonthPrice } from './pause-price';
 import { cannot } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
+import { cardsFor } from './plan-change-cards';
 import {
   changeOf,
   charge,
@@ -36,11 +39,14 @@ import {
   endRefused,
   lock,
   planToChange,
+  putCardOn,
   readPlan,
   refusal,
   refusedMessageOf,
+  refuseWithoutRefusal,
   targetOf,
   whenFree,
+  type CardChoice,
   type ChangeOutcome,
   type PlanChangeStripe,
   type PlanInStripe,
@@ -101,24 +107,30 @@ function workOf(
   };
 }
 
+type ResumeChange = PlanChange & { pause: ResumeWork };
+
 /** Pays the new month the customer confirmed, at that amount or not at all. */
 export async function resumePlan(
   db: Db,
   stripe: PlanChangeStripe,
-  order: PlanOrder,
+  order: PlanOrder & CardChoice,
   shown: MonthShown | null
 ): Promise<ChangeOutcome | PriceChanged> {
   if (!pauseOf(order.plan)) refuse(PLAN_CHANGED_MEANWHILE_MESSAGE);
   const expected = shown ?? NONE_SHOWN;
+  const { otherCard } = order;
+  const backup = otherCard ? undefined : order.own;
   const id = randomUUID();
-  const changeFrom = (plan: PlanInStripe): PlanChange & { pause: ResumeWork } => ({
+  const changeFrom = (plan: PlanInStripe): ResumeChange => ({
     ...changeOf(plan, targetOf(plan), secondsOf(new Date())),
+    ...(otherCard && { otherCard, refusedBefore: true }),
     pause: workOf(plan, id, expected),
   });
   const { earlier, started } = await whenFree(db, order, async () => {
     const wanted = changeFrom(order.plan);
-    const ended = await clearTheWay(db, stripe, order, { wanted });
+    const ended = await clearTheWay(db, stripe, order, { wanted, backup });
     if (ended) return { earlier: ended };
+    if (otherCard) await refuseWithoutRefusal(db, order, wanted);
     // An attempt that was open until now has left a bill of its own.
     const plan = await readPlan(stripe, order.plan.id);
     refuseResume(plan);
@@ -127,7 +139,8 @@ export async function resumePlan(
   });
   if (earlier) return earlier;
 
-  const { plan, change, held } = started;
+  const { plan, held } = started;
+  let { change } = started;
   const keepHold = () => hold(db, held);
   let other: PriceChanged['month'] | undefined;
   try {
@@ -135,6 +148,11 @@ export async function resumePlan(
     refuseResume(now);
     if (now.latestInvoice?.id !== change.pause.billBefore) refuse(PLAN_CHANGED_MEANWHILE_MESSAGE);
     await keepHold();
+    if (otherCard) {
+      change = { ...change, cards: await cardsFor(stripe, now, { ...order, otherCard }) };
+      await putCardOn(db, stripe, held, { plan: now, change });
+      await keepHold();
+    }
     await turnPauseOff(stripe, plan.id, keepHold);
     await keepHold();
     const month = valueOf(await stripe.previewNewPeriod(plan.id));
@@ -146,13 +164,14 @@ export async function resumePlan(
   } catch (error) {
     // Stripe was not asked to charge anything yet.
     const ended = await endRefused(db, stripe, held, change);
-    if (other && !ended.pauseLeft) return { status: 'price_changed', month: other };
-    if (!ended.pauseLeft) throw error;
+    const isLeft = ended.pauseLeft || ended.cardStays;
+    if (other && !isLeft) return { status: 'price_changed', month: other };
+    if (!isLeft) throw error;
     return refusal(ended, error instanceof Error ? error.message : '');
   }
   const ended = await mayHaveCharged(namesOf(held), async () => {
     await charge(db, stripe, held, change);
-    return conclude(db, stripe, held, change);
+    return conclude(db, stripe, held, change, backup);
   });
   return ended.status === 'refused' ? refusal(ended, refusedMessageOf(change)) : ended;
 }

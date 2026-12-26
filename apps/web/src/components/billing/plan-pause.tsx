@@ -7,10 +7,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import {
-  PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
-  RESUME_CARD_REFUSED_MESSAGE,
-} from '@intelliflow/validators';
+import { PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE } from '@intelliflow/validators';
 import { Button } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import {
@@ -20,6 +17,7 @@ import {
   NO_PRICE_YET,
   type ShownPause,
 } from '@/lib/billing/stripe-portal';
+import { BACKUP_CARD_TEXT, OtherCard, type Card } from './other-card';
 import type { PlanChangeInProgress } from './plan-change';
 import { useIsPlanManager } from './plan-managers';
 
@@ -103,6 +101,14 @@ function MonthTerms({ month, nextBillAt }: Readonly<{ month: Month; nextBillAt: 
   return `You pay ${price} today for a full month, your billing day moves to today (${next}), and your plan is on again as soon as this is paid.`;
 }
 
+/** The price at which nothing was charged, and what Stripe asks instead. */
+interface OtherPrice {
+  before: string | null;
+  month: Month;
+  /** Another card was to pay it. That one is asked for again: it was not kept. */
+  byCard: boolean;
+}
+
 /** What is paid today and what changes, before the press that pays it. */
 function ResumeTerms({
   change,
@@ -114,16 +120,22 @@ function ResumeTerms({
   });
   const resume = trpc.billing.resumePlan.useMutation();
   const isBusy = change.phase !== 'choosing';
-  /** The price at which nothing was charged, and what Stripe asks instead. That one counts now. */
-  const [other, setOther] = useState<{ before: string | null; month: Month } | null>(null);
+  // That price counts from then on.
+  const [other, setOther] = useState<OtherPrice | null>(null);
+  const typing = useState(false);
   const shown = preview.data?.month;
   const month = shown && (other?.month ?? shown);
   const price = month ? priceOf(month) : null;
-  const ask = async ({ amount, currency }: Month) => {
+  const ask = async ({ amount, currency }: Month, card: Card) => {
     const expected = amount === null ? null : { amount, currency };
-    const answer = await resume.mutateAsync({ expected });
-    if (answer.status === 'price_changed') setOther({ before: price, month: answer.month });
+    const answer = await resume.mutateAsync({ expected, ...card });
+    if (answer.status === 'price_changed') {
+      setOther({ before: price, month: answer.month, byCard: !!card.otherCardFirst });
+    }
     return answer;
+  };
+  const pay = async (card: Card = {}) => {
+    if (month) await change.pay(() => ask(month, card), { resumes: true }, card);
   };
   let payLabel = price ? `Pay ${price} and resume` : 'Show the price';
   if (month?.amount === 0) payLabel = 'Resume my plan';
@@ -142,13 +154,10 @@ function ResumeTerms({
           <MonthTerms month={month} nextBillAt={shown.nextBillAt} />
         </p>
       )}
+      {shown?.hasBackupCard && month?.amount !== 0 && <p>{BACKUP_CARD_TEXT}</p>}
       <div className="flex flex-col gap-2 sm:flex-row">
         {month && (
-          <Button
-            size="sm"
-            disabled={isBusy || preview.isFetching}
-            onClick={() => change.pay(() => ask(month), { resumes: true })}
-          >
+          <Button size="sm" disabled={isBusy || preview.isFetching} onClick={() => pay()}>
             {isBusy ? 'Processing...' : payLabel}
           </Button>
         )}
@@ -156,38 +165,36 @@ function ResumeTerms({
           Not now
         </Button>
       </div>
+      {month && !isBusy && (change.cardRefused || other?.byCard) && (
+        <OtherCard
+          price={{ amount: month.amount ?? 0, currency: month.currency }}
+          hasBackupCard={shown.hasBackupCard}
+          again={`press ${payLabel}`}
+          change={change}
+          onPay={pay}
+          typing={typing}
+        />
+      )}
     </div>
   );
 }
 
 /** Ends the pause while it runs. */
 function ResumeNow({ change }: Readonly<{ change: PlanChangeInProgress }>) {
-  const [isAsked, setIsAsked] = useState(false);
-  const isRefused = !!change.error?.startsWith(RESUME_CARD_REFUSED_MESSAGE);
+  // After the bank's step this is a new part of the page. What did not go through is still open.
+  const [isAsked, setIsAsked] = useState(change.cardRefused);
+  if (isAsked) return <ResumeTerms change={change} onClose={() => setIsAsked(false)} />;
   return (
-    <>
-      {isAsked ? (
-        <ResumeTerms change={change} onClose={() => setIsAsked(false)} />
-      ) : (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            change.clear();
-            setIsAsked(true);
-          }}
-        >
-          Resume now
-        </Button>
-      )}
-      {isRefused && (
-        <p>
-          <Link href="/billing/payment-methods" className="font-medium underline">
-            Use another card
-          </Link>
-        </p>
-      )}
-    </>
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        change.clear();
+        setIsAsked(true);
+      }}
+    >
+      Resume now
+    </Button>
   );
 }
 

@@ -13,7 +13,12 @@ export const DAY = 24 * HOUR;
 export const on = (day: string, time = '17:46:40') => new Date(`${day}T${time}Z`);
 export const seconds = (date: Date) => date.getTime() / 1_000;
 
-export type Person = { userId?: string; role?: string; tenantId?: string };
+export type Person = {
+  userId?: string;
+  role?: string;
+  tenantId?: string;
+  stripeCustomerId?: string | null;
+};
 
 export function pauseSetup() {
   vi.useFakeTimers();
