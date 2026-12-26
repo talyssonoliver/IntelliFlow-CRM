@@ -49,6 +49,7 @@ import {
   PlanChangeDone,
   PlanChangeProblem,
   PlanChangeTerms,
+  isTypingCard,
   usePlanChange,
   WaitingPlanChange,
   type PlanChangeInProgress,
@@ -386,19 +387,21 @@ function ConfirmView({
       {change && <PlanChangeProblem change={change} />}
 
       {/* Confirm buttons */}
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <Button variant="outline" className="w-full sm:flex-1" asChild>
-          <Link href="/billing/plans">Cancel</Link>
-        </Button>
-        <Button
-          className="w-full sm:flex-1"
-          onClick={onConfirm}
-          disabled={isPending || (!!change && !change.ready)}
-          aria-label="Confirm plan change"
-        >
-          {confirmLabel}
-        </Button>
-      </div>
+      {!isTypingCard(change) && (
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <Button variant="outline" className="w-full sm:flex-1" asChild>
+            <Link href="/billing/plans">Cancel</Link>
+          </Button>
+          <Button
+            className="w-full sm:flex-1"
+            onClick={onConfirm}
+            disabled={isPending || (!!change && !change.ready)}
+            aria-label="Confirm plan change"
+          >
+            {confirmLabel}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -463,7 +466,7 @@ function changeBlocker(
       <div className="max-w-2xl mx-auto space-y-4">
         <WaitingPlanChange change={change} />
         <PlanPause plan={plan} change={change} />
-        <PlanChangeProblem change={change} />
+        <PlanChangeProblem change={change} plan={plan} />
         <Button variant="outline" asChild>
           <Link href="/billing/plans">Back to plans</Link>
         </Button>
@@ -572,7 +575,7 @@ export function UpgradeFlow() {
       <div className="space-y-8">
         <WaitingPlanChange change={change} />
         <PlanPause plan={liveSubscription} change={change} />
-        <PlanChangeProblem change={change} />
+        <PlanChangeProblem change={change} plan={liveSubscription} />
         <PlanSelectionView
           currentPlanId={currentPlanId}
           currentCycle={liveSubscription?.billingCycle}

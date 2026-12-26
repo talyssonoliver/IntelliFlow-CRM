@@ -168,6 +168,7 @@ const OTHER_PRICE = {
 const refusal = (message: string) => Object.assign(new Error(message), { data: { code: 'X' } });
 
 const user = userEvent.setup();
+const shown = vi.fn();
 const button = (name: RegExp) => screen.queryByRole('button', { name });
 const press = async (name: RegExp) => user.click(await screen.findByRole('button', { name }));
 const notice = () => screen.getByRole('region', { name: 'Pause of your plan' });
@@ -195,6 +196,7 @@ function plan(changes: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  Element.prototype.scrollIntoView = shown;
   api.invalidate.mockResolvedValue(undefined);
   api.confirmCardPayment.mockResolvedValue({ paymentIntent: { status: 'succeeded' } });
   api.createPaymentMethod.mockResolvedValue({ paymentMethod: { id: 'pm_typed' } });
@@ -372,7 +374,16 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     await press(/resume now/i);
     expect(button(/another card/i)).not.toBeInTheDocument();
     await press(/and resume/i);
-    expect(await screen.findByRole('alert')).toHaveTextContent(RESUME_CARD_REFUSED_MESSAGE);
+    const reason = await screen.findByRole('alert');
+    expect(reason).toHaveTextContent(RESUME_CARD_REFUSED_MESSAGE);
+    // The reason comes first, in view, and before every way to pay.
+    expect(notice().firstElementChild).toBe(reason);
+    expect(shown.mock.contexts).toContain(reason);
+    await press(/pay with another card/i);
+    // One way to pay at a time.
+    expect(button(/and resume/i)).not.toBeInTheDocument();
+    await press(/^cancel$/i);
+    expect(button(/pay £79.00 and resume/i)).toBeEnabled();
     await press(/pay with another card/i);
     expect(notice()).toHaveTextContent(
       `This card pays today's amount only: £79.00. The card on your plan stays for renewals.`
@@ -392,6 +403,20 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     );
   });
 
+  it('says after two refused cards that a new try charges the same two', async () => {
+    plan({ pause: RUNNING });
+    api.previewResume = WITH_BACKUP;
+    api.resume.mockRejectedValueOnce(refusal(RESUME_CARD_REFUSED_MESSAGE));
+    render(page());
+    await press(/resume now/i);
+    await press(/and resume/i);
+    await screen.findByRole('alert');
+    expect(notice()).not.toHaveTextContent('We charge the card on your plan.');
+    expect(notice()).toHaveTextContent(
+      'To try the card on your plan again, press Pay £79.00 and resume. If it is refused, we charge your other card.'
+    );
+  });
+
   it('offers the other cards after the bank did not approve, with the terms still open', async () => {
     plan({ pause: RUNNING });
     api.previewResume = WITH_BACKUP;
@@ -403,6 +428,10 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     await press(/resume now/i);
     await press(/and resume/i);
     expect(await screen.findByRole('alert')).toHaveTextContent(RESUME_NOT_APPROVED_MESSAGE);
+    expect(screen.getAllByText(RESUME_NOT_APPROVED_MESSAGE)).toHaveLength(1);
+    // What was said before the press is over. What another press does is said instead.
+    expect(notice()).not.toHaveTextContent('We charge the card on your plan.');
+    expect(notice()).toHaveTextContent('If it is refused, we charge your other card.');
     expect(notice()).toHaveTextContent('You can pay the £79.00 for today with your other card');
     // The window may only have been closed, so the same card can be tried again, too.
     expect(notice()).toHaveTextContent(
@@ -425,7 +454,9 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     await press(/and resume/i);
     await press(/pay with another card/i);
     await press(/pay with this card/i);
-    expect(await screen.findByText(/the price for today is £63.20/i)).toBeInTheDocument();
+    const news = await screen.findByText(/the price for today is £63.20/i);
+    // The form has closed above the button, so the page brings the reason back into view.
+    expect(shown.mock.contexts).toContain(news);
     expect(notice()).toHaveTextContent(
       'The card you typed pays this. The card on your plan stays for renewals.'
     );
@@ -568,6 +599,34 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
         'The payment was cancelled. Nothing was charged, and your plan is still paused.'
       )
     ).toBeInTheDocument();
+  });
+});
+
+describe('why the plan cannot be paused, on the last step of Cancel', () => {
+  const CHANGE_OPEN = 'A change to your plan is still waiting for its payment.';
+  async function lastStep() {
+    api.previewPause = { isOffered: true, reason: CHANGE_OPEN, choices: [], currency: null };
+    render(<CancelFlow />);
+    await press(/continue cancellation/i);
+    await user.click(screen.getAllByRole('radio')[0]!);
+    await press(/next step/i);
+    return screen.getByRole('note', { name: 'Your plan cannot be paused now' });
+  }
+
+  it('stands apart from the cancellation, and leads to the change that waits', async () => {
+    api.waiting = {
+      ...{ changeId: 'att_1', isMine: true, startedBy: null, resumes: false },
+      ...{ planId: 'enterprise', billingCycle: 'monthly' },
+    };
+    const note = await lastStep();
+    expect(note).toHaveTextContent(CHANGE_OPEN);
+    expect(note).not.toHaveTextContent('Confirm Cancellation');
+    const link = within(note).getByRole('link', { name: 'Go to the waiting change' });
+    expect(link).toHaveAttribute('href', '/billing');
+  });
+
+  it('leads nowhere when no change waits', async () => {
+    expect(within(await lastStep()).queryByRole('link')).not.toBeInTheDocument();
   });
 });
 

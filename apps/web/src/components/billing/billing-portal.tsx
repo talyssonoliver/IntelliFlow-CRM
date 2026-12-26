@@ -357,7 +357,11 @@ function BillingInformationCard() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <EmptyState icon="info" entity="invoices" message="No billing information on file" />
+          <EmptyState
+            icon="info"
+            title="No billing information on file"
+            message="We have no name or address for your bills yet."
+          />
         </CardContent>
       </Card>
     );

@@ -20,7 +20,15 @@ import {
   NO_PRICE_YET,
   type ShownPause,
 } from '@/lib/billing/stripe-portal';
-import { BACKUP_CARD_TEXT, CARD_AGAIN_TEXT, OtherCard, type Card } from './other-card';
+import {
+  BACKUP_CARD_TEXT,
+  CARD_AGAIN_TEXT,
+  intoView,
+  isCardFormOpen,
+  OtherCard,
+  PaymentProblem,
+  type Card,
+} from './other-card';
 import type { PlanChangeInProgress } from './plan-change';
 import { useIsPlanManager } from './plan-managers';
 
@@ -140,7 +148,6 @@ function ResumeTerms({
   const isBusy = change.phase !== 'choosing';
   // That price counts from then on.
   const [other, setOther] = useState<OtherPrice | null>(null);
-  const typing = useState(false);
   const shown = preview.data?.month;
   const month = shown && (other?.month ?? shown);
   const price = month ? priceOf(month) : null;
@@ -162,6 +169,8 @@ function ResumeTerms({
   const pay = async (card: Card = kept ?? {}) => {
     if (month) await change.pay(() => ask(month, card), { resumes: true }, card);
   };
+  // Before the first press. After a refusal the offer of the other cards says what comes next.
+  const isBackupNews = shown?.hasBackupCard && !kept && !change.cardRefused && month?.amount !== 0;
   let payLabel = price ? `Pay ${price} and resume` : 'Show the price';
   if (month?.amount === 0) payLabel = 'Resume my plan';
   return (
@@ -173,7 +182,7 @@ function ResumeTerms({
     >
       {preview.error && <p role="alert">{preview.error.message}</p>}
       {month && other?.before && (
-        <p role="alert">
+        <p key={price} ref={intoView} role="alert">
           {`The price for today is ${price}, not ${other.before}. Nothing was charged. Your plan is still paused.`}
         </p>
       )}
@@ -189,17 +198,19 @@ function ResumeTerms({
           card on your plan stays for renewals.
         </p>
       )}
-      {shown?.hasBackupCard && !kept && month?.amount !== 0 && <p>{BACKUP_CARD_TEXT}</p>}
-      <div className="flex flex-col gap-2 sm:flex-row">
-        {month && (
-          <Button size="sm" disabled={isBusy || preview.isFetching} onClick={() => pay()}>
-            {isBusy ? 'Processing...' : payLabel}
+      {isBackupNews && <p>{BACKUP_CARD_TEXT}</p>}
+      {!isCardFormOpen(change, month?.amount ?? 0) && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          {month && (
+            <Button size="sm" disabled={isBusy || preview.isFetching} onClick={() => pay()}>
+              {isBusy ? 'Processing...' : payLabel}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" disabled={isBusy} onClick={onClose}>
+            Not now
           </Button>
-        )}
-        <Button variant="outline" size="sm" disabled={isBusy} onClick={onClose}>
-          Not now
-        </Button>
-      </div>
+        </div>
+      )}
       {month && !isBusy && change.cardRefused && (
         <OtherCard
           price={{ amount: month.amount ?? 0, currency: month.currency }}
@@ -207,7 +218,6 @@ function ResumeTerms({
           again={`press ${payLabel}`}
           change={change}
           onPay={pay}
-          typing={typing}
         />
       )}
     </section>
@@ -286,6 +296,11 @@ export function pauseBlocks(
     : 'Resume your plan to change it.';
 }
 
+/** Whether the page has a part about a pause. The plan may end on the day the pause was to begin. */
+export const isPauseShown = (
+  plan: { pause?: ShownPause | null; cancelAtPeriodEnd?: boolean } | null | undefined
+): boolean => !!plan?.pause && !(plan.cancelAtPeriodEnd && plan.pause.state === 'planned');
+
 /**
  * The pause of the plan, and the button that ends it. A page without a `change` of its own leads to
  * Billing instead.
@@ -296,15 +311,14 @@ export function PlanPause({
 }: Readonly<{ plan: PausedPlan | null | undefined; change?: PlanChangeInProgress }>) {
   const isPlanManager = useIsPlanManager();
   const { pause } = plan ?? {};
-  if (!plan || !pause) return null;
-  // The plan ends on the day this pause was to begin.
-  if (plan.cancelAtPeriodEnd && pause.state === 'planned') return null;
+  if (!plan || !pause || !isPauseShown(plan)) return null;
   const paused = { ...plan, pause };
   return (
     <section
       aria-label="Pause of your plan"
       className="space-y-3 rounded-lg bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200"
     >
+      {change && <PaymentProblem change={change} />}
       <p className="flex items-start gap-2">
         <span className="material-symbols-outlined shrink-0 text-lg" aria-hidden="true">
           pause_circle

@@ -28,9 +28,17 @@ import {
   formatPlanDay,
   getPlanById,
 } from '@/lib/billing/stripe-portal';
-import { BACKUP_CARD_TEXT, CARD_AGAIN_TEXT, OtherCard, type Card } from './other-card';
+import {
+  BACKUP_CARD_TEXT,
+  CARD_AGAIN_TEXT,
+  intoView,
+  isCardFormOpen,
+  OtherCard,
+  PaymentProblem,
+  type Card,
+} from './other-card';
 import { useIsPlanManager } from './plan-managers';
-import { PlanPause } from './plan-pause';
+import { isPauseShown, PlanPause } from './plan-pause';
 
 export interface PlanChoice {
   planId: string;
@@ -117,6 +125,8 @@ export function usePlanChange(
   const [cancelled, setCancelled] = useState<'change' | 'resume' | null>(null);
   const [bankRefused, setBankRefused] = useState(false);
   const [ownRefused, setOwnRefused] = useState(false);
+  // Kept here, so that the form for another card is open again after a refusal.
+  const typing = useState(false);
 
   /** The bank's step, and what Stripe says after it. The payment may still be waiting then. */
   async function atBank({ changeId, clientSecret }: BankQuestion) {
@@ -210,8 +220,12 @@ export function usePlanChange(
     pay,
     phase,
     error: error ?? preview.error?.message ?? null,
+    /** A press failed, and not only the question for the price. */
+    hasFailed: !!error,
+    typing,
     /** For a new choice: what came of the last one is read. */
     clear: () => {
+      typing[1](false);
       setError(null);
       setCancelled(null);
     },
@@ -259,7 +273,7 @@ function ChangeStart({
 
 /** What the customer agrees to with Confirm: what is charged now, what comes later, on which card. */
 export function PlanChangeTerms({
-  change: { preview },
+  change: { preview, cardRefused },
   billingCycle,
 }: Readonly<{ change: PlanChangeInProgress; billingCycle: BillingCycle }>) {
   const offer = preview.data;
@@ -293,25 +307,29 @@ export function PlanChangeTerms({
       {offer.credit > 0 && (
         <p>{money(offer.credit)} is left from your current plan and pays for your next bills.</p>
       )}
-      {offer.hasBackupCard && <p>{BACKUP_CARD_TEXT}</p>}
+      {offer.hasBackupCard && !cardRefused && <p>{BACKUP_CARD_TEXT}</p>}
       {offer.replacesPlanned && <p>This replaces the change you had planned.</p>}
     </div>
   );
 }
 
-/** Says why the change was not made, and offers another card when that may help. */
-export function PlanChangeProblem({ change }: Readonly<{ change: PlanChangeInProgress }>) {
-  const typing = useState(false);
-  if (!change.error) return null;
+/** Whether the form for another card pays for this change, so that Confirm is not shown beside it. */
+export const isTypingCard = (change: PlanChangeInProgress | null): boolean =>
+  !!change?.ready && isCardFormOpen(change, change.preview.data?.amountToday ?? 0);
+
+/**
+ * Says why the change was not made, and offers another card when that may help. With a pause, the
+ * part about the pause says it.
+ */
+export function PlanChangeProblem({
+  change,
+  plan,
+}: Readonly<{ change: PlanChangeInProgress; plan?: Parameters<typeof isPauseShown>[0] }>) {
+  if (!change.error || isPauseShown(plan)) return null;
   const { amountToday = 0, currency = '', hasBackupCard = false } = change.preview.data ?? {};
   return (
     <div className="space-y-3 text-muted-foreground">
-      <p
-        role="alert"
-        className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
-      >
-        {change.error}
-      </p>
+      <PaymentProblem change={change} />
       {change.cardRefused && change.ready && (
         <OtherCard
           price={{ amount: amountToday, currency }}
@@ -319,18 +337,11 @@ export function PlanChangeProblem({ change }: Readonly<{ change: PlanChangeInPro
           again="confirm once more"
           change={change}
           onPay={change.confirm}
-          typing={typing}
         />
       )}
     </div>
   );
 }
-
-/** Brings a message into view: the customer chose the plan further down the page. */
-export const intoView = (element: HTMLElement | null) => {
-  // Not every browser environment has it (jsdom).
-  element?.scrollIntoView?.({ block: 'center' });
-};
 
 /** Shown in the page while the bank has its own window open over it. */
 export function BankStep({ change }: Readonly<{ change: PlanChangeInProgress }>) {
@@ -428,7 +439,7 @@ export function PaymentAtBank({
     <div className="space-y-3 empty:hidden">
       <WaitingPlanChange change={change} />
       <PlanPause plan={plan} change={change} />
-      <PlanChangeProblem change={change} />
+      <PlanChangeProblem change={change} plan={plan} />
       {approved && (
         <output className="block rounded-lg border border-green-300 p-3 text-sm text-green-800 dark:border-green-800 dark:text-green-200">
           {approved}

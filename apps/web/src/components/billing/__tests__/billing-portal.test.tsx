@@ -369,6 +369,8 @@ describe('BillingPortal', () => {
       mockGetBillingInformation.mockReturnValue({ data: null, isLoading: false, error: null });
       render(<BillingPortal />);
       expect(screen.getByText('No billing information on file')).toBeInTheDocument();
+      // It says nothing of invoices, which are listed beside it.
+      expect(screen.queryByText('No invoices yet')).not.toBeInTheDocument();
     });
   });
 

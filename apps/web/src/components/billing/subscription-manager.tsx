@@ -57,13 +57,14 @@ import {
   CANCELLATION_REASONS,
   CANCELLATION_REASON_LABELS,
 } from '@/lib/billing/plan-changes';
-import { PlanPause } from './plan-pause';
+import { isPauseShown, PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
   doneMessage,
   PlanChangeDone,
   PlanChangeProblem,
   PlanChangeTerms,
+  isTypingCard,
   PlannedChange,
   usePlanChange,
   WaitingPlanChange,
@@ -517,31 +518,33 @@ function ChangePlanDialog({
           )}
         </div>
 
-        <DialogFooter className="gap-2 sm:gap-0">
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading}>
-            Cancel
-          </Button>
-          <Button
-            onClick={onConfirm}
-            disabled={isLoading || (!!change && !change.ready)}
-            className={
-              comparison.direction === 'upgrade'
-                ? 'bg-[#2a78f6] hover:bg-[#1f63d4]'
-                : 'bg-amber-500 hover:bg-amber-600'
-            }
-          >
-            {isLoading ? (
-              <>
-                <span className="material-symbols-outlined mr-2 animate-spin">
-                  progress_activity
-                </span>{' '}
-                Processing...
-              </>
-            ) : (
-              <>Confirm {isSwitch ? 'Switch' : directionDisplay.label}</>
-            )}
-          </Button>
-        </DialogFooter>
+        {!isTypingCard(change) && (
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading}>
+              Cancel
+            </Button>
+            <Button
+              onClick={onConfirm}
+              disabled={isLoading || (!!change && !change.ready)}
+              className={
+                comparison.direction === 'upgrade'
+                  ? 'bg-[#2a78f6] hover:bg-[#1f63d4]'
+                  : 'bg-amber-500 hover:bg-amber-600'
+              }
+            >
+              {isLoading ? (
+                <>
+                  <span className="material-symbols-outlined mr-2 animate-spin">
+                    progress_activity
+                  </span>{' '}
+                  Processing...
+                </>
+              ) : (
+                <>Confirm {isSwitch ? 'Switch' : directionDisplay.label}</>
+              )}
+            </Button>
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -774,6 +777,7 @@ export function SubscriptionManager({
     },
   });
 
+  const notEnding = subscription?.cancelAtPeriodEnd ? null : subscription;
   // Closed while the payment is at the bank: a modal dialog would keep the customer from its window.
   // Also once they have taken the change back.
   const isDialogOpen =
@@ -820,8 +824,10 @@ export function SubscriptionManager({
   return (
     <div className="space-y-8">
       <WaitingPlanChange change={change} />
-      <PlanPause plan={subscription?.cancelAtPeriodEnd ? null : subscription} change={change} />
-      {!isDialogOpen && change.error && <Problem message={change.error} />}
+      <PlanPause plan={notEnding} change={change} />
+      {!isDialogOpen && !isPauseShown(notEnding) && change.error && (
+        <Problem message={change.error} />
+      )}
       {done && <PlanChangeDone>{done}</PlanChangeDone>}
 
       {/* Current Plan */}

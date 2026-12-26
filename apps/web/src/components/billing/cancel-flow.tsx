@@ -331,6 +331,37 @@ interface ConfirmStepProps {
   feedback: string;
 }
 
+/** Why there is no pause to choose instead, and the way to a change that has to end before one. */
+function NoPauseNote({ reason }: Readonly<{ reason: string }>) {
+  const titleId = React.useId();
+  const { data: waiting } = trpc.billing.getWaitingPlanChange.useQuery(undefined, {
+    staleTime: 0,
+    retry: 1,
+  });
+  return (
+    <div
+      role="note"
+      aria-labelledby={titleId}
+      className="flex items-start gap-4 p-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-600 dark:text-slate-300"
+    >
+      <span className="material-symbols-outlined shrink-0 text-2xl" aria-hidden="true">
+        pause_circle
+      </span>
+      <div className="flex flex-col items-start gap-1">
+        <p id={titleId} className="text-base font-semibold text-slate-900 dark:text-white">
+          Your plan cannot be paused now
+        </p>
+        <p>{reason}</p>
+        {waiting && (
+          <Button asChild variant="outline" size="sm" className="mt-2">
+            <Link href="/billing">Go to the waiting change</Link>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ConfirmStep({
   isPaused,
   noPause,
@@ -341,6 +372,8 @@ function ConfirmStep({
 }: Readonly<ConfirmStepProps>) {
   return (
     <div className="flex flex-col gap-6">
+      {noPause && <NoPauseNote reason={noPause} />}
+
       <div className="flex items-start gap-4 p-5 rounded-xl border border-red-200 dark:border-red-800 bg-red-50/50 dark:bg-red-900/10">
         <span
           className="material-symbols-outlined shrink-0 text-2xl text-red-600 dark:text-red-400 mt-0.5"
@@ -357,8 +390,6 @@ function ConfirmStep({
           </p>
         </div>
       </div>
-
-      {noPause && <p className="text-sm text-slate-600 dark:text-slate-400">{noPause}</p>}
 
       {reason && (
         <div className="text-sm text-slate-600 dark:text-slate-400">

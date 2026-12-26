@@ -360,6 +360,8 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
 
     it('charges their own other card only when they press for it, at the amount shown', async () => {
       await bankSaysNo(true);
+      expect(shown.mock.contexts).toContain(screen.getByRole('alert'));
+      expect(screen.queryByText(/we charge your own default card/i)).not.toBeInTheDocument();
       const ways = screen.getByText(/pay the £60.32 for today with your other card/i);
       expect(ways).toHaveTextContent('The card on your plan stays for renewals.');
       // The window may only have been closed, so the same card can be tried again, too.
@@ -423,6 +425,9 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
         expect(screen.getAllByRole('alert')[0]).toHaveTextContent('did not go through')
       );
       expect(screen.getByRole('button', { name: /pay with this card/i })).toBeInTheDocument();
+      // One way to pay at a time.
+      expect(screen.queryByRole('button', { name: /^confirm/i })).not.toBeInTheDocument();
+      await press(/^cancel$/i);
       await press(/^confirm/i);
       expect(api.update).toHaveBeenLastCalledWith({ ...TO_ENTERPRISE, expected: SHOWN });
     });

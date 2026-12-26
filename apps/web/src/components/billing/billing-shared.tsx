@@ -21,10 +21,11 @@ import { getTenantMessages } from '@/lib/tenant/messages';
 /** Standard empty state following design system — delegates to shared EmptyState. */
 export function EmptyState({
   icon: _icon,
+  title,
   message,
   entity = 'invoices',
-}: Readonly<{ icon: string; message?: string; entity?: EmptyStateEntity }>) {
-  return <SharedEmptyState entity={entity} showCta={false} description={message} />;
+}: Readonly<{ icon: string; title?: string; message?: string; entity?: EmptyStateEntity }>) {
+  return <SharedEmptyState entity={entity} title={title} showCta={false} description={message} />;
 }
 
 /**

@@ -5,12 +5,13 @@
  * (#1697): the person's own default card, or one they type. The plan still renews from its own card.
  */
 
-import { useState, type Dispatch, type SetStateAction } from 'react';
+import { useState } from 'react';
 import { Elements } from '@stripe/react-stripe-js';
 import { Button } from '@intelliflow/ui';
 import { getStripePromise } from '@/lib/billing/stripe-client';
 import { formatCurrency } from '@/lib/billing/stripe-portal';
 import { AddCardForm } from './payment-methods';
+import type { PlanChangeInProgress } from './plan-change';
 
 /** Another card for this payment, after one was refused. It alone is charged. */
 export interface Card {
@@ -32,12 +33,34 @@ interface OtherCardProps {
   hasBackupCard: boolean;
   /** How the card on the plan is tried once more, as the end of a sentence. */
   again: string;
-  /** What came of the cards until now. */
-  change: { bankRefused: boolean; ownRefused: boolean; phase: string };
+  /** What came of the cards until now, and whether the form for another one is open. */
+  change: PlanChangeInProgress;
   onPay: (card: Card) => Promise<void>;
-  /** Whether the form is open. Kept by the page, so that it is open again after a refusal. */
-  typing: [boolean, Dispatch<SetStateAction<boolean>>];
 }
+
+/** Brings a message into view: the customer pressed further down the page. */
+export const intoView = (element: HTMLElement | null) => {
+  // Not every browser environment has it (jsdom).
+  element?.scrollIntoView?.({ block: 'center' });
+};
+
+/** Why the last press changed nothing. It stands before every way to pay. */
+export function PaymentProblem({ change }: Readonly<{ change: PlanChangeInProgress }>) {
+  if (!change.error) return null;
+  return (
+    <p
+      ref={change.hasFailed ? intoView : undefined}
+      role="alert"
+      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+    >
+      {change.error}
+    </p>
+  );
+}
+
+/** Whether the form for another card is open. It has its own button, so no other one pays then. */
+export const isCardFormOpen = (change: PlanChangeInProgress, amount: number): boolean =>
+  change.cardRefused && change.typing[0] && amount > 0 && !!getStripePromise();
 
 /** The ways to pay after a refusal. After the bank's step, one press charges the customer's own. */
 function OtherCardButtons({
@@ -49,11 +72,16 @@ function OtherCardButtons({
   onType,
 }: Readonly<OtherCardProps & { onType: () => void }>) {
   const hasOwn = hasBackupCard && !ownRefused;
+  // Said again, because that press may charge the other card without another question.
+  const retry = `To try the card on your plan again, ${again}.${hasBackupCard ? ' If it is refused, we charge your other card.' : ''}`;
   if (!bankRefused) {
     return (
-      <Button variant="outline" size="sm" onClick={onType}>
-        Pay with another card
-      </Button>
+      <div className="space-y-3 text-sm">
+        {hasBackupCard && <p>{retry}</p>}
+        <Button variant="outline" size="sm" onClick={onType}>
+          Pay with another card
+        </Button>
+      </div>
     );
   }
   const today = formatCurrency(amount, currency);
@@ -63,7 +91,7 @@ function OtherCardButtons({
         {hasOwn
           ? `You can pay the ${today} for today with your other card, the default one in your payment methods.`
           : `You can pay the ${today} for today with another card.`}{' '}
-        The card on your plan stays for renewals. To try the card on your plan again, {again}.
+        The card on your plan stays for renewals. {retry}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -86,7 +114,7 @@ function OtherCardButtons({
 export function OtherCard(props: Readonly<OtherCardProps>) {
   const [adding, setAdding] = useState(false);
   const { price, change, onPay } = props;
-  const [isTyping, setTyping] = props.typing;
+  const [isTyping, setTyping] = change.typing;
   const stripe = price.amount > 0 ? getStripePromise() : null;
   if (!stripe) return null;
   if (!isTyping) return <OtherCardButtons {...props} onType={() => setTyping(true)} />;
