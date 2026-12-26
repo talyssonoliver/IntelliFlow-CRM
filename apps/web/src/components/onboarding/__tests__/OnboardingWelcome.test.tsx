@@ -392,6 +392,10 @@ describe('OnboardingWelcome', () => {
       expect(screen.getByTestId('stripe-elements')).toBeDefined();
       expect(screen.getByTestId('card-number-element')).toBeDefined();
     });
+    // In a flex box Stripe's frame is one pixel wide, and nobody can type a card.
+    for (const field of ['number', 'expiry', 'cvc']) {
+      expect(screen.getByTestId(`card-${field}-element`).parentElement).not.toHaveClass('flex');
+    }
   });
 
   it('does NOT advance to an empty checkout when Stripe is not configured', async () => {

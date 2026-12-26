@@ -260,8 +260,9 @@ export function CheckoutForm({
   // Render
   // ============================================
 
+  // No flex: it would make Stripe's frame one pixel wide.
   const elementClasses = cn(
-    'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background',
+    'block h-10 w-full rounded-md border border-input bg-background px-3 py-2.5 text-sm ring-offset-background',
     'focus-within:outline-none focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
     isSubmitting && 'cursor-not-allowed opacity-50'
   );

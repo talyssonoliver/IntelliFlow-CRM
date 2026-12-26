@@ -198,8 +198,9 @@ function StripeCardForm({
     }
   };
 
+  // No flex: it would make Stripe's frame one pixel wide.
   const elementClasses = cn(
-    'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm',
+    'block h-10 w-full rounded-md border border-input bg-background px-3 py-2.5 text-sm',
     'focus-within:outline-none focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
     isSubmitting && 'opacity-50 cursor-not-allowed'
   );
