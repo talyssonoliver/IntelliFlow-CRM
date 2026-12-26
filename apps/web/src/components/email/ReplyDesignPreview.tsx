@@ -90,7 +90,7 @@ export function ReplyDesignPreview({
 
   useEffect(() => {
     setLook('checking');
-    void ask(false);
+    ask(false).catch(() => setLook('failed'));
     return () => {
       askedRef.current += 1;
     };
