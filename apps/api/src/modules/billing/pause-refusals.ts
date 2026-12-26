@@ -23,7 +23,7 @@ export const PAUSE_YEARLY_MESSAGE = 'Only monthly plans can be paused.';
 export const PAUSE_TRIAL_MESSAGE = 'Your trial is free, so there is nothing to pause yet.';
 export const PAUSE_ENDING_MESSAGE = 'Your plan is set to end. Keep it first, then pause.';
 export const PAUSE_CHANGE_OPEN_MESSAGE =
-  'A change to your plan is still waiting for its payment. Finish it or cancel it first, then pause.';
+  'A change to your plan is still waiting for its payment. Finish or cancel the plan change first, then pause.';
 export const PAUSE_UNPAID_MESSAGE = 'Your last bill is not paid yet. Pay it first, then pause.';
 
 export const cannot = (message: string): never => {
