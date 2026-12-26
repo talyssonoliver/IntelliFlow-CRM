@@ -98,6 +98,13 @@ describe('ComposeClient drafts', () => {
     expect(lastProps().isAuroraReply).toBe(isAuroraReply === true);
   });
 
+  it('scrolls the whole page below lg, so a long email is not cut off (owner 25/12)', () => {
+    nav.params = new URLSearchParams('draftId=draft-9');
+    api.getEmail.mockReturnValue(queryOf(draft));
+    const { container } = render(<ComposeClient />);
+    expect(container.firstElementChild).toHaveClass('overflow-y-auto', 'lg:overflow-hidden');
+  });
+
   it('blocks forwarding an unsent Aurora reply from the bin (owner 25/12)', () => {
     nav.params = new URLSearchParams('mode=forward&emailId=binned-1');
     api.getEmail.mockImplementation((_input: unknown, options: { enabled: boolean }) =>
