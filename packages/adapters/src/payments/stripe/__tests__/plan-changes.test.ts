@@ -117,9 +117,9 @@ describe('what the bills to come are', () => {
 });
 
 describe('the discounts of a plan', () => {
-  const given = (discounts: unknown) => {
-    replies['GET /subscriptions/sub_1'] = [200, { id: 'sub_1', discounts }];
-    return adapter.getDiscounts('sub_1');
+  const given = (discounts: unknown, customer: unknown = { id: 'cus_1', balance: 0 }) => {
+    replies['GET /subscriptions/sub_1'] = [200, { id: 'sub_1', discounts, customer }];
+    return adapter.getReductions('sub_1');
   };
 
   it('says what each takes off, and when it ends', async () => {
@@ -129,20 +129,35 @@ describe('the discounts of a plan', () => {
       { id: 'di_1', end: 1_700_000_000, coupon: percent },
       { id: 'di_2', end: null, coupon: amount },
     ]);
-    expect(value).toEqual([
-      { percentOff: 20, isOnce: false, endsAt: new Date(1_700_000_000_000) },
-      { amountOff: 500, currency: 'GBP', isOnce: true },
-    ]);
+    expect(value).toEqual({
+      ofPlan: [
+        { percentOff: 20, isOnce: false, endsAt: new Date(1_700_000_000_000) },
+        { amountOff: 500, currency: 'GBP', isOnce: true },
+      ],
+      ...{ ofCustomer: [], balance: 0 },
+    });
+  });
+
+  it('come with the customer: their own discount, and the credit they have', async () => {
+    const discount = { id: 'di_3', end: null, coupon: { percent_off: 10, duration: 'forever' } };
+    const { value } = await given([], { id: 'cus_1', balance: -700, discount });
+    const ofCustomer = [{ percentOff: 10, isOnce: false }];
+    expect(value).toEqual({ ofPlan: [], ofCustomer, balance: -700 });
   });
 
   it('are none for a plan without any', async () => {
-    expect((await given(null)).value).toEqual([]);
-    expect((await given([])).value).toEqual([]);
+    const none = { ofPlan: [], ofCustomer: [], balance: 0 };
+    expect((await given(null)).value).toEqual(none);
+    expect((await given([])).value).toEqual(none);
   });
 
   it('are a failure when Stripe does not write one out, never left out', async () => {
     expect((await given(['di_1'])).isFailure).toBe(true);
     expect((await given([{ id: 'di_1', end: null }])).isFailure).toBe(true);
+    expect((await given([], { balance: 0, discount: 'di_1' })).isFailure).toBe(true);
+    // Without the customer nobody knows of their credit.
+    expect((await given([], 'cus_1')).isFailure).toBe(true);
+    expect((await given([], { id: 'cus_1', deleted: true })).isFailure).toBe(true);
   });
 });
 
@@ -235,7 +250,7 @@ describe('a change that is charged now', () => {
     ['payInvoiceWithCard', () => adapter.payInvoiceWithCard('in_1', 'pm_2', 'k')],
     ['previewNextPeriod', () => adapter.previewNextPeriod('sub_1', change)],
     ['previewNextBill', () => adapter.previewNextBill({ id: 'sub_1' })],
-    ['getDiscounts', () => adapter.getDiscounts('sub_1')],
+    ['getReductions', () => adapter.getReductions('sub_1')],
     ['getPaymentMethod', () => adapter.getPaymentMethod('pm_1')],
     ['schedulePlanChange', () => adapter.schedulePlanChange({ id: 'sub_1' }, change)],
     ['releaseSchedule', () => adapter.releaseSchedule('sched_1')],

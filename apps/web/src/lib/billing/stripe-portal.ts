@@ -125,6 +125,9 @@ export function formatBillingDate(date: Date | string): string {
   }).format(dateObj);
 }
 
+/** Said of a bill after a pause whose amount depends on something only Stripe can work out. */
+export const NO_PRICE_YET = 'We cannot show the price of that bill yet.';
+
 /** A day of the plan in a sentence. It is sold in the UK, so the day is the one there. */
 export function formatPlanDay(date: Date | string): string {
   return new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'Europe/London' }).format(

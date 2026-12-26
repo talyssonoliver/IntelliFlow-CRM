@@ -6,26 +6,28 @@ const MARCH = new Date('2027-03-15T00:00:00Z');
 const MAY = new Date('2027-05-01T00:00:00Z');
 const plan = {
   id: 'sub_1',
-  customerId: 'cus_1',
   priceId: 'price_1',
   quantity: 3,
   currentPeriodEnd: APRIL,
 };
-const bill = (total: number): NextBill => ({ total, amountDue: total, currency: 'GBP' });
+const bill = (total: number, amountDue = total): NextBill => ({
+  ...{ total, amountDue, currency: 'GBP' },
+});
 const ok = <T>(value: T) => ({ isFailure: false as const, value });
 const off = (discount: object) => ({ isOnce: false, ...discount });
 
 interface Given {
   discounts?: object[];
+  ofCustomer?: object[];
   unitAmount?: number | null;
   balance?: number;
 }
 function prices(next: NextBill, given: Given) {
-  const { discounts = [], unitAmount = 1_000, balance = 0 } = given;
+  const { discounts = [], ofCustomer = [], unitAmount = 1_000, balance = 0 } = given;
   const stripe = {
-    getCustomer: async () => ok({ balance }),
     getPrice: async () => ok({ unitAmount, currency: 'GBP' }),
-    getDiscounts: async () => ok(discounts.map(off)),
+    getReductions: async () =>
+      ok({ ofPlan: discounts.map(off), ofCustomer: ofCustomer.map(off), balance }),
   };
   return monthPrices(stripe, plan, next, [MARCH, MAY]);
 }
@@ -69,7 +71,23 @@ describe('the price of a month on another day', () => {
     [500, { amount: 3_200, fromCredit: 0 }, { amount: 3_500, fromCredit: 0 }],
   ])('counts what the customer has with us: %d', async (balance, before, after) => {
     const discounts = [{ percentOff: 10, endsAt: MAY }];
-    expect(await prices(bill(2_700), { discounts, balance })).toEqual([before, after]);
+    const next = bill(2_700, Math.max(0, 2_700 + balance));
+    expect(await prices(next, { discounts, balance })).toMatchObject([before, after]);
+  });
+
+  it('uses the discount of the customer while the plan has none of its own', async () => {
+    const ofCustomer = [{ percentOff: 50, endsAt: MAY }];
+    const amounts = async (discounts: object[], total: number) =>
+      (await prices(bill(total), { discounts, ofCustomer })).map((price) => price?.amount);
+    expect(await amounts([], 1_500)).toEqual([1_500, 3_000]);
+    expect(await amounts([{ percentOff: 10 }], 2_700)).toEqual([2_700, 2_700]);
+    // The plan's own ends while the customer still has one: nobody can say if that is used then.
+    const ending = [{ percentOff: 10, endsAt: APRIL }];
+    expect(await amounts(ending, 3_000)).toEqual([undefined, undefined]);
+  });
+
+  it('says none when the credit is not what Stripe takes off the next bill', async () => {
+    expect(await prices(bill(3_000, 2_000), { balance: -500 })).toEqual([null, null]);
   });
 
   it.each([
@@ -86,12 +104,11 @@ describe('the price of a month on another day', () => {
     expect(await prices(next, { discounts, unitAmount })).toEqual([null, null]);
   });
 
-  it.each(['getPrice', 'getDiscounts', 'getCustomer'])('says none without %s', async (name) => {
+  it.each(['getPrice', 'getReductions'])('says none without %s', async (name) => {
     const lost = async () => ({ isFailure: true, error: { message: 'lost' } });
     const stripe = {
       getPrice: async () => ok({ unitAmount: 1_000, currency: 'GBP' }),
-      getDiscounts: async () => ok([]),
-      getCustomer: async () => ok({ balance: 0 }),
+      getReductions: async () => ok({ ofPlan: [], ofCustomer: [], balance: 0 }),
       [name]: lost,
     };
     expect(await monthPrices(stripe, plan, bill(3_000), [MAY])).toEqual([null]);

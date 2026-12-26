@@ -1247,7 +1247,7 @@ describe('the price the page shows', () => {
 
 describe('every amount', () => {
   it("is Stripe's own, with the discount the subscription has", async () => {
-    stripe.discount = 20;
+    stripe.offPlan = [{ percent: 20 }];
     // A whole period of two Professional seats, less a fifth.
     expect(await api().previewPlanChange(toPro)).toMatchObject({
       amount: 12_640,

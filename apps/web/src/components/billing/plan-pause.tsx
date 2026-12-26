@@ -17,6 +17,7 @@ import {
   formatCurrency,
   formatPlanDay,
   isPauseSet,
+  NO_PRICE_YET,
   type ShownPause,
 } from '@/lib/billing/stripe-portal';
 import type { PlanChangeInProgress } from './plan-change';
@@ -47,9 +48,10 @@ function PauseSentence({ plan }: Readonly<{ plan: PausedPlan & { pause: ShownPau
   }
   const amount = bill?.amountDue ?? null;
   const price = bill && amount !== null ? ` for ${formatCurrency(amount, bill.currency)}` : '';
+  const note = bill && amount === null ? ` ${NO_PRICE_YET}` : '';
   return state === 'planned'
-    ? `Your plan pauses on ${formatPlanDay(from)} and starts again on ${end}${price}.`
-    : `Your plan is paused until ${end}. Then it starts again${price}.`;
+    ? `Your plan pauses on ${formatPlanDay(from)} and starts again on ${end}${price}.${note}`
+    : `Your plan is paused until ${end}. Then it starts again${price}.${note}`;
 }
 
 /** Takes the pause off before it begins. */

@@ -363,7 +363,7 @@ interface IStripeAdapter
       | 'previewNewPeriod'
       | 'startNewPeriod'
     >,
-    Pick<MonthPriceStripe, 'getDiscounts'>,
+    Pick<MonthPriceStripe, 'getReductions'>,
     OfferStripe {
   createCustomer(
     params: { email?: string; name?: string; metadata?: Record<string, string> },

@@ -17,6 +17,13 @@ interface Target {
   quantity: number;
 }
 type Form = Record<string, string>;
+/** What a discount takes off, and the first moment without it, in Unix seconds. */
+interface Off {
+  percent?: number;
+  amount?: number;
+  until?: number;
+  once?: boolean;
+}
 /** A change that waits for its payment, or a new month of the same plan. */
 interface Pending extends Target {
   newMonth?: boolean;
@@ -85,10 +92,9 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     draftUntil: Infinity,
     /** Renewal bills that Stripe made void. */
     skipped: 0,
-    /** What the subscription's discount takes off every bill, in per cent. */
-    discount: 0,
-    /** Unix seconds: the first moment without that discount. */
-    discountUntil: Infinity,
+    /** The discounts of the plan, in their order. While none is on, the customer's own counts. */
+    offPlan: [] as Off[],
+    offCustomer: null as Off | null,
     /** What the customer has left with us. A bill takes it when it is no draft any more. */
     credit: 0,
     /** What every bill has on top that nothing on the plan explains. */
@@ -166,9 +172,14 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   };
   /** One whole period, as Stripe bills it on a day: with the discount of that day. */
   function periodOf({ price, quantity }: Target, at = nowS()) {
-    const discount = at < state.discountUntil ? state.discount : 0;
-    const amount = state.prices[price]!.amount * quantity;
-    return Math.round((amount * (100 - discount)) / 100) + state.extra;
+    const isOn = ({ until = Infinity }: Off) => at < until;
+    const customers = state.offCustomer ? [state.offCustomer] : [];
+    const counts = state.offPlan.some(isOn) ? state.offPlan : customers;
+    let amount = state.prices[price]!.amount * quantity;
+    for (const { percent = 0, amount: off = 0 } of counts.filter(isOn)) {
+      amount = Math.max(0, amount - off - Math.round((amount * percent) / 100));
+    }
+    return amount + state.extra;
   }
   const price = (id: string) => {
     const known = state.prices[id];
@@ -245,13 +256,23 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
         : []),
     ],
   });
-  const discount = () => ({
-    ...{ id: 'di_1', coupon: { percent_off: state.discount, duration: 'repeating' } },
-    end: Number.isFinite(state.discountUntil) ? state.discountUntil : null,
+  const discount = ({ percent, amount, until, once }: Off) => ({
+    id: 'di_1',
+    coupon: {
+      ...{ percent_off: percent ?? null, amount_off: amount ?? null },
+      ...{ currency: amount ? 'gbp' : null, duration: once ? 'once' : 'repeating' },
+    },
+    end: until ?? null,
+  });
+  const customerNow = () => ({
+    id: 'cus_1',
+    balance: -state.credit,
+    discount: state.offCustomer && discount(state.offCustomer),
+    invoice_settings: { default_payment_method: state.defaultCard },
   });
   const subscription = () => ({
     id: 'sub_1',
-    discounts: state.discount > 0 ? ['di_1'] : [],
+    discounts: state.offPlan.map(() => 'di_1'),
     customer: 'cus_1',
     status: state.status,
     cancel_at_period_end: state.cancelAtPeriodEnd,
@@ -414,11 +435,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   }
   function customer(form: Form) {
     state.defaultCard = form['invoice_settings[default_payment_method]'] ?? state.defaultCard;
-    return {
-      id: 'cus_1',
-      balance: -state.credit,
-      invoice_settings: { default_payment_method: state.defaultCard },
-    };
+    return customerNow();
   }
 
   function answer(method: string, path: string, form: Form): unknown {
@@ -431,8 +448,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     if (kind === 'customers') return customer(form);
     if (!id) return { data: [subscription()] };
     if (method === 'POST') return updateSubscription(form);
-    if (form['expand[]'] !== 'discounts') return subscription();
-    return { ...subscription(), discounts: state.discount > 0 ? [discount()] : [] };
+    if (form['expand[1]'] !== 'customer') return subscription();
+    return { ...subscription(), discounts: state.offPlan.map(discount), customer: customerNow() };
   }
   /** Stripe does the work once per key, and repeats its answer. */
   function answerOnce(key: string | undefined, work: () => unknown) {
@@ -454,7 +471,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   /** What a request is called in `asked`: those on the plan by what they are for. */
   function nameOf(method: string, path: string, form: Form): string {
     if (!path.startsWith('/subscriptions/')) return `${method} ${path}`;
-    if (form['expand[]'] === 'discounts') return 'DISCOUNTS';
+    if (form['expand[1]'] === 'customer') return 'DISCOUNTS';
     if (form.default_payment_method !== undefined) return `CARD ${form.default_payment_method}`;
     if (form.billing_cycle_anchor) return 'NEW MONTH';
     if (form['pause_collection[behavior]']) return 'PAUSE';

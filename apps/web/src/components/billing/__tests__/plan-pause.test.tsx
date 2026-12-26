@@ -216,7 +216,7 @@ describe.each(everyPage)('a pause on %s, opened anew', (name, page) => {
     api.bill = { amountDue: null, currency: 'GBP', at: FEBRUARY };
     render(page());
     expect(notice()).toHaveTextContent(
-      'Your plan is paused until 20 February 2027. Then it starts again.'
+      'Your plan is paused until 20 February 2027. Then it starts again. We cannot show the price of that bill yet.'
     );
     if (name === 'Billing') expect(screen.getByText('Amount due: --')).toBeInTheDocument();
   });
@@ -524,7 +524,7 @@ describe('pausing instead of cancelling', () => {
       'No bill on 20 January 2027. Your plan starts again on 20 February 2027 for £63.20.'
     );
     expect(within(dialog).getByRole('button', { name: /^recommended/i })).toHaveTextContent(
-      /Your plan starts again on 20 March 2027\.$/
+      /Your plan starts again on 20 March 2027\. We cannot show the price of that bill yet\.$/
     );
     expect(within(dialog).getByRole('button', { name: /^3 months/i })).toHaveTextContent(
       'No bills for 3 months from 20 January 2027. Your plan starts again on 20 April 2027 for £79.00.'

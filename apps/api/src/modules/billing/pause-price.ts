@@ -8,6 +8,7 @@
  * bill first. When it does not, or something of it cannot be read, there is no amount: none is better
  * than one that is not charged.
  *
+ * A discount counts when the bill is made before its end, to the second: on that second it is gone.
  * What the customer has left with us pays first, and the card pays the rest. A bill that a pause skips
  * does not use that credit. It is read from the customer: a void bill looks as if it had.
  */
@@ -41,48 +42,63 @@ export interface MonthPrice {
   fromCredit: number;
 }
 
-export interface MonthPriceStripe {
+interface Reductions {
+  /** In the order in which Stripe takes them off. */
+  ofPlan: Discount[];
+  /** Counts while the plan has none of its own. */
+  ofCustomer: Discount[];
   /** Less than zero: the customer has credit. */
-  getCustomer(customerId: string): Promise<Answer<{ balance: number } | null>>;
+  balance: number;
+}
+
+export interface MonthPriceStripe {
   getPrice(priceId: string): Promise<Answer<PriceInStripe>>;
-  getDiscounts(subscriptionId: string): Promise<Answer<Discount[]>>;
+  getReductions(subscriptionId: string): Promise<Answer<Reductions>>;
 }
 
 function lessDiscount(amount: number, { percentOff = 0, amountOff = 0 }: Discount): number {
   return Math.max(0, amount - amountOff - Math.round((amount * percentOff) / 100));
 }
 
+/** The discounts a bill of that moment has, or null when that is not certain. */
+function discountsOn({ ofPlan, ofCustomer }: Reductions, day: Date): Discount[] | null {
+  const isOn = ({ endsAt }: Discount) => !endsAt || day < endsAt;
+  const plans = ofPlan.filter(isOn);
+  if (plans.length > 0) return plans;
+  const customers = ofCustomer.filter(isOn);
+  // The plan's own has ended by then: whether the customer's takes its place, no preview shows.
+  return ofPlan.length > 0 && customers.length > 0 ? null : customers;
+}
+
 /** The price on each day, or null when nobody can say it. */
 export async function monthPrices(
   stripe: MonthPriceStripe,
-  plan: Pick<PlanInStripe, 'id' | 'customerId' | 'priceId' | 'quantity' | 'currentPeriodEnd'>,
+  plan: Pick<PlanInStripe, 'id' | 'priceId' | 'quantity' | 'currentPeriodEnd'>,
   bill: NextBill,
   days: Date[]
 ): Promise<(MonthPrice | null)[]> {
   const nothing = days.map(() => null);
-  const [price, given, customer] = await Promise.all([
+  const [price, given] = await Promise.all([
     stripe.getPrice(plan.priceId),
-    stripe.getDiscounts(plan.id),
-    stripe.getCustomer(plan.customerId),
+    stripe.getReductions(plan.id),
   ]);
-  if (price.isFailure || given.isFailure || !customer.value) {
+  if (price.isFailure || given.isFailure) {
     console.error('[Billing] The price of a later month could not be read', { id: plan.id });
     return nothing;
   }
   const { unitAmount, currency } = price.value!;
-  const discounts = given.value!;
+  const reductions = given.value!;
   const isOther = (one: Discount) => one.isOnce || (one.amountOff && one.currency !== currency);
-  if (unitAmount === null || currency !== bill.currency || discounts.some(isOther)) return nothing;
+  const isUnclear = [...reductions.ofPlan, ...reductions.ofCustomer].some(isOther);
+  if (unitAmount === null || currency !== bill.currency || isUnclear) return nothing;
 
-  const totalOn = (day: Date) =>
-    discounts
-      .filter(({ endsAt }) => !endsAt || day < endsAt)
-      .reduce(lessDiscount, unitAmount * plan.quantity);
-  if (totalOn(plan.currentPeriodEnd) !== bill.total) return nothing;
-  const { balance } = customer.value;
-  return days.map((day) => {
-    const total = totalOn(day);
-    const amount = Math.max(0, total + balance);
-    return { amount, fromCredit: Math.max(0, total - amount) };
-  });
+  const priceOn = (day: Date): (MonthPrice & { total: number }) | null => {
+    const total = discountsOn(reductions, day)?.reduce(lessDiscount, unitAmount * plan.quantity);
+    if (total === undefined) return null;
+    const amount = Math.max(0, total + reductions.balance);
+    return { total, amount, fromCredit: Math.max(0, total - amount) };
+  };
+  const next = priceOn(plan.currentPeriodEnd);
+  const isStripes = next?.total === bill.total && next.amount === bill.amountDue;
+  return isStripes ? days.map(priceOn) : nothing;
 }

@@ -12,6 +12,7 @@ vi.mock('../../../tracing/sentry', async (original) => ({
 
 const FULL = 7_900;
 const LESS = 6_320;
+const endOfOff = seconds(on('2027-04-01'));
 const march = on('2027-03-15', '09:00:00');
 const shown = (amount: number) => ({ expected: { amount, currency: 'GBP' } });
 
@@ -21,8 +22,7 @@ beforeEach(() => {
   t.stripe.anchor = seconds(on('2027-01-01'));
   t.stripe.periodStart = t.stripe.anchor;
   t.stripe.periodEnd = seconds(on('2027-02-01'));
-  t.stripe.discount = 20;
-  t.stripe.discountUntil = seconds(on('2027-04-01'));
+  t.stripe.offPlan = [{ percent: 20, until: endOfOff }];
   vi.setSystemTime(on('2027-01-20'));
 });
 afterEach(pauseTeardown);
@@ -52,6 +52,61 @@ describe('the first bill after a pause', () => {
     expect(await t.api().getUpcomingInvoice({})).toEqual(next);
     await t.goTo(on(day, '20:00:00'));
     expect(t.stripe.paid).toEqual([expect.stringMatching(new RegExp(` ${amountDue}$`))]);
+  });
+
+  /** Whatever is said for the day after a pause is what is charged on it, to the second. */
+  type Off = (typeof t.stripe.offPlan)[number];
+  const forEver = { percent: 10 };
+  it.each<[string, { plan?: Off[]; customer?: Off; seats?: number; credit?: number }, number]>([
+    ['with a discount that ends a second after it', { plan: [{ percent: 20, until: 1 }] }, LESS],
+    ['with a discount that ends at that second', { plan: [{ percent: 20, until: 0 }] }, FULL],
+    ['with a discount that never ends', { plan: [forEver] }, 7_110],
+    ['with an amount off that has ended', { plan: [{ amount: 1_000, until: -1 }] }, FULL],
+    ['with an amount off that goes on', { plan: [{ amount: 1_000 }] }, 6_900],
+    [
+      'with two, of which one ends',
+      { plan: [{ amount: 1_000 }, { percent: 20, until: 0 }] },
+      6_900,
+    ],
+    ['with two that go on', { plan: [{ amount: 1_000 }, { percent: 20 }] }, 5_520],
+    ['with a discount of the customer that goes on', { customer: { percent: 20 } }, LESS],
+    ['with a discount of the customer that ends', { customer: { percent: 20, until: 0 } }, FULL],
+    [
+      'with one of the plan and one of the customer',
+      { plan: [forEver], customer: { percent: 50 } },
+      7_110,
+    ],
+    ['for three seats', { plan: [{ percent: 20, until: 0 }], seats: 3 }, 23_700],
+    ['for three seats with 33 % off', { plan: [{ percent: 33 }], seats: 3 }, 15_879],
+    ['with credit', { plan: [{ percent: 20, until: 0 }], credit: 2_500 }, 5_400],
+  ])('is right %s', async (_name, given, amountDue) => {
+    const { plan = [], customer = null, seats = 1, credit = 0 } = given;
+    // The ends are given from the moment of the first bill after the pause.
+    const from = ({ until, ...off }: Off): Off =>
+      until === undefined ? off : { ...off, until: endOfOff + until };
+    t.stripe.offPlan = plan.map(from);
+    t.stripe.offCustomer = customer && from(customer);
+    Object.assign(t.stripe, { credit, plan: { ...t.stripe.plan, quantity: seats } });
+    expect((await t.api().previewPause()).choices[1]).toMatchObject({ amountDue });
+    await t.pause(2);
+    expect(await t.api().getUpcomingInvoice({})).toMatchObject({ amountDue });
+    await t.goTo(on('2027-04-01', '20:00:00'));
+    expect(t.stripe.paid).toEqual([`pm_plan in_3 ${amountDue}`]);
+  });
+
+  it.each([
+    [
+      'the discount of the plan ends and the customer has one, too',
+      () => void (t.stripe.offCustomer = { percent: 50 }),
+    ],
+    [
+      'a discount is for one bill only',
+      () => void (t.stripe.offPlan = [{ percent: 20, once: true }]),
+    ],
+  ])('has no price when %s', async (_name, happens) => {
+    happens();
+    const { choices } = await t.api().previewPause();
+    expect(choices[1]).toMatchObject({ amountDue: null });
   });
 
   it.each([

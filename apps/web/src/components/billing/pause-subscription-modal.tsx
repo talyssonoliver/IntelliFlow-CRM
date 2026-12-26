@@ -22,7 +22,7 @@ import {
 } from '@intelliflow/ui';
 import { type PauseDuration } from '@intelliflow/validators';
 import { trpc } from '@/lib/trpc';
-import { formatCurrency, formatPlanDay } from '@/lib/billing/stripe-portal';
+import { formatCurrency, formatPlanDay, NO_PRICE_YET } from '@/lib/billing/stripe-portal';
 
 /** One length of the pause, with its days as the server worked them out. */
 export interface PauseChoice {
@@ -41,14 +41,17 @@ export interface PauseOffer {
 
 const RECOMMENDED = 2;
 
+/** How the sentence with the first day ends: with the price, or with the word that there is none. */
 const priceOf = ({ amountDue }: PauseChoice, { currency }: PauseOffer): string =>
-  amountDue !== null && currency ? ` for ${formatCurrency(amountDue, currency)}` : '';
+  amountDue !== null && currency
+    ? ` for ${formatCurrency(amountDue, currency)}.`
+    : `. ${NO_PRICE_YET}`;
 
 /** What a pause does, in the customer's words. */
 export function pauseText(choice: PauseChoice, offer: PauseOffer): string {
   const { from, until } = choice;
   const start = formatPlanDay(from);
-  return `Your plan pauses on ${start} and starts again on ${formatPlanDay(until)}${priceOf(choice, offer)}. You keep full access until ${start}.`;
+  return `Your plan pauses on ${start} and starts again on ${formatPlanDay(until)}${priceOf(choice, offer)} You keep full access until ${start}.`;
 }
 
 function choiceText(choice: PauseChoice, offer: PauseOffer): string {
@@ -56,7 +59,7 @@ function choiceText(choice: PauseChoice, offer: PauseOffer): string {
   const start = formatPlanDay(from);
   const skipped =
     months === 1 ? `No bill on ${start}.` : `No bills for ${months} months from ${start}.`;
-  return `${skipped} Your plan starts again on ${formatPlanDay(until)}${priceOf(choice, offer)}.`;
+  return `${skipped} Your plan starts again on ${formatPlanDay(until)}${priceOf(choice, offer)}`;
 }
 
 interface PauseSubscriptionModalProps {
