@@ -11,9 +11,11 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
-  PLAN_CHANGE_NOT_APPROVED_MESSAGE,
+  PAYMENT_UNCONFIRMED_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_MANAGERS_ONLY_MESSAGE,
   RESUME_CARD_REFUSED_MESSAGE,
+  RESUME_NOT_APPROVED_MESSAGE,
 } from '@intelliflow/validators';
 import { createMockSubscription, createMockUsageMetrics } from '@/test/fixtures/billing-data';
 
@@ -396,11 +398,11 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     api.resume.mockResolvedValueOnce({
       ...{ status: 'needs_approval', changeId: 'att_1', clientSecret: 'pi_1_secret' },
     });
-    api.finish.mockRejectedValue(refusal(PLAN_CHANGE_NOT_APPROVED_MESSAGE));
+    api.finish.mockRejectedValue(refusal(RESUME_NOT_APPROVED_MESSAGE));
     render(page());
     await press(/resume now/i);
     await press(/and resume/i);
-    expect(await screen.findByRole('alert')).toHaveTextContent(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+    expect(await screen.findByRole('alert')).toHaveTextContent(RESUME_NOT_APPROVED_MESSAGE);
     expect(notice()).toHaveTextContent('You can pay the £79.00 for today with your other card');
     // The window may only have been closed, so the same card can be tried again, too.
     expect(notice()).toHaveTextContent(
@@ -414,7 +416,7 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     expect(await screen.findByText(/your plan is on again\./i)).toBeInTheDocument();
   });
 
-  it('asks for the card again when the price was another one', async () => {
+  it('pays the new price with the card that was typed, without asking for it again', async () => {
     plan({ pause: RUNNING });
     api.resume.mockRejectedValueOnce(refusal(RESUME_CARD_REFUSED_MESSAGE));
     api.resume.mockResolvedValueOnce(OTHER_PRICE);
@@ -424,6 +426,42 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     await press(/pay with another card/i);
     await press(/pay with this card/i);
     expect(await screen.findByText(/the price for today is £63.20/i)).toBeInTheDocument();
+    expect(notice()).toHaveTextContent(
+      'The card you typed pays this. The card on your plan stays for renewals.'
+    );
+    expect(button(/pay with this card|another card/i)).not.toBeInTheDocument();
+    const atNewPrice = { ...TYPED, expected: { amount: 6_320, currency: 'GBP' } };
+    // The connection is lost: the next press still names that card, and never another one.
+    api.resume.mockRejectedValueOnce(new Error('offline'));
+    await press(/pay £63.20 and resume/i);
+    expect(api.resume).toHaveBeenLastCalledWith(atNewPrice);
+    expect(await screen.findByText(PAYMENT_UNCONFIRMED_MESSAGE)).toBeInTheDocument();
+    // Refused, it is not offered any more.
+    api.resume.mockRejectedValueOnce(refusal(RESUME_CARD_REFUSED_MESSAGE));
+    await press(/pay £63.20 and resume/i);
+    expect(api.resume).toHaveBeenLastCalledWith(atNewPrice);
+    expect(await screen.findByText(RESUME_CARD_REFUSED_MESSAGE)).toBeInTheDocument();
+    expect(notice()).not.toHaveTextContent('The card you typed pays this.');
+    expect(button(/pay with this card/i)).toBeInTheDocument();
+  });
+
+  it('asks for the card again in plain words when Stripe takes it no second time', async () => {
+    plan({ pause: RUNNING });
+    api.resume.mockRejectedValueOnce(refusal(RESUME_CARD_REFUSED_MESSAGE));
+    api.resume.mockResolvedValueOnce(OTHER_PRICE);
+    api.resume.mockRejectedValueOnce(refusal(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE));
+    render(page());
+    await press(/resume now/i);
+    await press(/and resume/i);
+    await press(/pay with another card/i);
+    await press(/pay with this card/i);
+    await press(/pay £63.20 and resume/i);
+    expect(
+      await screen.findByText(
+        'The card you typed cannot be used a second time. Nothing was charged and your plan is still paused. Please type the card again.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE)).not.toBeInTheDocument();
     expect(notice()).toHaveTextContent(`This card pays today's amount only: £63.20.`);
     api.createPaymentMethod.mockResolvedValue({ paymentMethod: { id: 'pm_again' } });
     await press(/pay with this card/i);
@@ -433,6 +471,7 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
         ...{ expected: { amount: 6_320, currency: 'GBP' }, paymentMethodId: 'pm_again' },
       })
     );
+    expect(await screen.findByText(/your plan is on again\./i)).toBeInTheDocument();
   });
 
   it('shows the new price when it is another one today, and charges that after a second yes', async () => {
@@ -455,14 +494,21 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
   });
 
   it.each([
-    [5_900, 2_000, 'Your credit pays £20.00 and your card pays £59.00.', /pay £59.00 and resume/i],
-    [0, 7_900, 'Your credit pays £79.00 and your card is not charged.', /^resume my plan/i],
-  ])('says what the card pays: %d', async (amount, fromCredit, text, label) => {
+    [
+      ...([5_900, 2_000, 'Your credit pays £20.00 and your card pays £59.00.'] as const),
+      ...(['on again as soon as this is paid.', /pay £59.00 and resume/i] as const),
+    ],
+    [
+      ...([0, 7_900, 'Your credit pays £79.00 and your card is not charged.'] as const),
+      ...(['on again at once.', /^resume my plan/i] as const),
+    ],
+  ])('says what the card pays: %d', async (amount, fromCredit, text, when, label) => {
     plan({ pause: RUNNING });
     api.previewResume = { reason: null, month: { ...MONTH.month, amount, fromCredit } };
     render(page());
     await press(/resume now/i);
     expect(notice()).toHaveTextContent(text);
+    expect(notice()).toHaveTextContent(when);
     await press(label);
     expect(api.resume).toHaveBeenCalledExactlyOnceWith({ expected: { amount, currency: 'GBP' } });
   });

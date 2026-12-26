@@ -22,6 +22,8 @@ export const PAUSE_THERE_MESSAGE = 'Your workspace already has a pause.';
 export const PAUSE_YEARLY_MESSAGE = 'Only monthly plans can be paused.';
 export const PAUSE_TRIAL_MESSAGE = 'Your trial is free, so there is nothing to pause yet.';
 export const PAUSE_ENDING_MESSAGE = 'Your plan is set to end. Keep it first, then pause.';
+export const PAUSE_CHANGE_OPEN_MESSAGE =
+  'A change to your plan is still waiting for its payment. Finish it or cancel it first, then pause.';
 export const PAUSE_UNPAID_MESSAGE = 'Your last bill is not paid yet. Pay it first, then pause.';
 
 export const cannot = (message: string): never => {
@@ -40,6 +42,8 @@ export interface ToPause extends Pausable {
   billingCycle?: 'monthly' | 'annual';
   cancelAtPeriodEnd: boolean;
   plannedChange?: { priceId: string; at: Date };
+  /** A change of plan that is on only when its payment has gone through. */
+  hasPendingUpdate?: boolean;
 }
 
 /** Yearly plans and trials have no pause at all, so the page does not offer it. */
@@ -61,8 +65,9 @@ export function whyNotPaused(plan: ToPause, now = new Date()): string | null {
   }
   const { latestInvoice, currentPeriodEnd } = plan;
   // `void`: a payment that was taken back, such as the one of a plan change that was refused.
-  if (latestInvoice && !['paid', 'void'].includes(latestInvoice.status))
-    return PAUSE_UNPAID_MESSAGE;
+  if (latestInvoice && !['paid', 'void'].includes(latestInvoice.status)) {
+    return plan.hasPendingUpdate ? PAUSE_CHANGE_OPEN_MESSAGE : PAUSE_UNPAID_MESSAGE;
+  }
   if (!isTimeBefore(currentPeriodEnd, now)) {
     const day = dayOf(currentPeriodEnd);
     return `Your next bill is being made. You can pause after ${day}, or cancel now.`;

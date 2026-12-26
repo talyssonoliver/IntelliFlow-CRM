@@ -7,7 +7,10 @@
 
 import { useId, useRef, useState } from 'react';
 import Link from 'next/link';
-import { PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE } from '@intelliflow/validators';
+import {
+  PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
+} from '@intelliflow/validators';
 import { Button } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import {
@@ -17,7 +20,7 @@ import {
   NO_PRICE_YET,
   type ShownPause,
 } from '@/lib/billing/stripe-portal';
-import { BACKUP_CARD_TEXT, OtherCard, type Card } from './other-card';
+import { BACKUP_CARD_TEXT, CARD_AGAIN_TEXT, OtherCard, type Card } from './other-card';
 import type { PlanChangeInProgress } from './plan-change';
 import { useIsPlanManager } from './plan-managers';
 
@@ -96,8 +99,11 @@ function MonthTerms({ month, nextBillAt }: Readonly<{ month: Month; nextBillAt: 
   const next = `next bill on ${formatPlanDay(nextBillAt)}`;
   if (fromCredit > 0) {
     const credit = formatCurrency(fromCredit, currency);
-    const card = amount === 0 ? 'your card is not charged' : `your card pays ${price}`;
-    return `A full month starts today. Your credit pays ${credit} and ${card}. Your billing day moves to today (${next}), and your plan is on again at once.`;
+    const [card, when] =
+      amount === 0
+        ? ['your card is not charged', 'at once']
+        : [`your card pays ${price}`, 'as soon as this is paid'];
+    return `A full month starts today. Your credit pays ${credit} and ${card}. Your billing day moves to today (${next}), and your plan is on again ${when}.`;
   }
   if (!price) {
     return `We work out the price of a full month from today when you press the button. Nothing is charged before you have seen it.`;
@@ -109,8 +115,15 @@ function MonthTerms({ month, nextBillAt }: Readonly<{ month: Month; nextBillAt: 
 interface OtherPrice {
   before: string | null;
   month: Month;
-  /** Another card was to pay it. That one is asked for again: it was not kept. */
-  byCard: boolean;
+  /** The other card of the last press. It was not touched, so the next press names it again. */
+  card: Card | null;
+}
+
+/** The answer to a card that was named before: it is asked for again, in words that say why. */
+function askedAgain(problem: unknown): unknown {
+  const { message, data } = problem as { message?: string; data?: unknown };
+  if (message !== PLAN_CHANGE_CARD_UNUSABLE_MESSAGE) return problem;
+  return Object.assign(new Error(CARD_AGAIN_TEXT, { cause: problem }), { data });
 }
 
 /** What is paid today and what changes, before the press that pays it. */
@@ -131,15 +144,22 @@ function ResumeTerms({
   const shown = preview.data?.month;
   const month = shown && (other?.month ?? shown);
   const price = month ? priceOf(month) : null;
+  // A card that was refused is not named again.
+  const kept = change.cardRefused || month?.amount === 0 ? null : (other?.card ?? null);
   const ask = async ({ amount, currency }: Month, card: Card) => {
     const expected = amount === null ? null : { amount, currency };
-    const answer = await resume.mutateAsync({ expected, ...card });
+    const pressed = card.otherCardFirst ? card : null;
+    setOther((before) => before && { ...before, card: pressed });
+    const isSecond = !!card.paymentMethodId && card.paymentMethodId === kept?.paymentMethodId;
+    const answer = await resume.mutateAsync({ expected, ...card }).catch((problem: unknown) => {
+      throw isSecond ? askedAgain(problem) : problem;
+    });
     if (answer.status === 'price_changed') {
-      setOther({ before: price, month: answer.month, byCard: !!card.otherCardFirst });
+      setOther({ before: price, month: answer.month, card: pressed });
     }
     return answer;
   };
-  const pay = async (card: Card = {}) => {
+  const pay = async (card: Card = kept ?? {}) => {
     if (month) await change.pay(() => ask(month, card), { resumes: true }, card);
   };
   let payLabel = price ? `Pay ${price} and resume` : 'Show the price';
@@ -163,7 +183,13 @@ function ResumeTerms({
         {preview.data?.reason}
         {month && <MonthTerms month={month} nextBillAt={shown.nextBillAt} />}
       </output>
-      {shown?.hasBackupCard && month?.amount !== 0 && <p>{BACKUP_CARD_TEXT}</p>}
+      {kept && (
+        <p>
+          {kept.paymentMethodId ? 'The card you typed' : 'Your own default card'} pays this. The
+          card on your plan stays for renewals.
+        </p>
+      )}
+      {shown?.hasBackupCard && !kept && month?.amount !== 0 && <p>{BACKUP_CARD_TEXT}</p>}
       <div className="flex flex-col gap-2 sm:flex-row">
         {month && (
           <Button size="sm" disabled={isBusy || preview.isFetching} onClick={() => pay()}>
@@ -174,7 +200,7 @@ function ResumeTerms({
           Not now
         </Button>
       </div>
-      {month && !isBusy && (change.cardRefused || other?.byCard) && (
+      {month && !isBusy && change.cardRefused && (
         <OtherCard
           price={{ amount: month.amount ?? 0, currency: month.currency }}
           hasBackupCard={shown.hasBackupCard}

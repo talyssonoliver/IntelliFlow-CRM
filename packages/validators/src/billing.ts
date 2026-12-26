@@ -293,6 +293,10 @@ export const PLAN_CHANGE_CARD_UNUSABLE_MESSAGE =
 export const PLAN_CHANGE_NOT_APPROVED_MESSAGE =
   'The payment was not confirmed. Nothing was charged and your plan has not changed.';
 
+/** The same for the month that ends a pause. */
+export const RESUME_NOT_APPROVED_MESSAGE =
+  'The payment was not confirmed. Nothing was charged and your plan is still paused.';
+
 /** The customer took a payment back that waited for their bank, and something else went wrong. */
 export const PLAN_CHANGE_CANCELLED_MESSAGE =
   'The change was cancelled, so nothing was charged and your plan has not changed.';

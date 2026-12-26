@@ -35,6 +35,7 @@ import {
   PLAN_CHANGE_CANCELLED_MESSAGE,
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   RESUME_CARD_REFUSED_MESSAGE,
+  RESUME_NOT_APPROVED_MESSAGE,
   PLAN_CHANGE_ENDED_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
@@ -1101,8 +1102,14 @@ export function keepPlan(
 const WEBHOOK_WAITS_MS = [500, 1_500, 3_000, 5_000];
 
 /** How a change ended that waited for the customer's bank, in words of its own. */
-function endAtBank(ended: Refused, gaveUp: boolean, plan: PlanInStripe): ChangeOutcome {
-  if (ended.byBank) return refusal(ended, PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+function endAtBank(
+  { pause: work }: PlanChange,
+  ended: Refused,
+  { gaveUp, plan }: { gaveUp: boolean; plan: PlanInStripe }
+): ChangeOutcome {
+  if (ended.byBank) {
+    return refusal(ended, work ? RESUME_NOT_APPROVED_MESSAGE : PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+  }
   if (!gaveUp) return refusal(ended, PLAN_CHANGE_ENDED_MESSAGE);
   if (ended.cardStays || ended.plannedLost || ended.pauseLeft) {
     return refusal(ended, PLAN_CHANGE_CANCELLED_MESSAGE);
@@ -1120,7 +1127,8 @@ async function closedAlready(
   if (state !== 'SETTLED' && state !== 'FAILED') return undefined;
   const plan = await readPlan(stripe, change.subscriptionId);
   if (state === 'SETTLED') return { status: 'changed', plan };
-  return endAtBank({ status: 'refused', plannedLost: false, byBank: change.refused }, gaveUp, plan);
+  const ended: Refused = { status: 'refused', plannedLost: false, byBank: change.refused };
+  return endAtBank(change, ended, { gaveUp, plan });
 }
 
 /**
@@ -1146,7 +1154,8 @@ export async function finishPlanChange(
       const work = () => resume(db, stripe, row, change, { userId, gaveUp });
       const ended = await mayHaveCharged(namesOf(heldFrom(row)), work);
       if (ended.status !== 'refused') return ended;
-      return endAtBank(ended, gaveUp, await readPlan(stripe, change.subscriptionId));
+      const plan = await readPlan(stripe, change.subscriptionId);
+      return endAtBank(change, ended, { gaveUp, plan });
     }
     await pause(wait);
   }

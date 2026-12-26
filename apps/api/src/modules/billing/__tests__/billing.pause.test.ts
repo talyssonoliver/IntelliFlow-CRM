@@ -11,6 +11,7 @@ import {
 } from '@intelliflow/validators';
 import {
   BEFORE_BILL_MS,
+  PAUSE_CHANGE_OPEN_MESSAGE,
   PAUSE_ENDING_MESSAGE,
   PAUSE_PLANNED_MESSAGE,
   PAUSE_RUNNING_MESSAGE,
@@ -192,6 +193,16 @@ describe('a pause is refused', () => {
     expect(typeof (await t.run(t.api().pauseSubscription(order)))).toBe('string');
     expect(t.stripe.asked).toEqual([]);
     expect(t.states()).toEqual(['FAILED']);
+  });
+
+  it('while a change of plan waits for its payment: that is what the page and the answer name', async () => {
+    t.stripe.invoice = { ...t.stripe.invoice, status: 'open' };
+    t.stripe.pending = { price: 'price_starter', quantity: 1 };
+    const heard = { isOffered: true, reason: PAUSE_CHANGE_OPEN_MESSAGE, choices: [] };
+    expect(await t.api().previewPause()).toMatchObject(heard);
+    const order = { durationMonths: 1, until: on('2027-02-20') } as const;
+    expect(await t.run(t.api().pauseSubscription(order))).toBe(PAUSE_CHANGE_OPEN_MESSAGE);
+    expect(t.stripe.asked).toEqual([]);
   });
 
   it('just before those two hours it is still possible', async () => {

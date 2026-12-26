@@ -15,6 +15,7 @@ import {
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   RESUME_CARD_REFUSED_MESSAGE,
+  RESUME_NOT_APPROVED_MESSAGE,
   type BillingCycle,
 } from '@intelliflow/validators';
 import { Button } from '@intelliflow/ui';
@@ -27,7 +28,7 @@ import {
   formatPlanDay,
   getPlanById,
 } from '@/lib/billing/stripe-portal';
-import { BACKUP_CARD_TEXT, OtherCard, type Card } from './other-card';
+import { BACKUP_CARD_TEXT, CARD_AGAIN_TEXT, OtherCard, type Card } from './other-card';
 import { useIsPlanManager } from './plan-managers';
 import { PlanPause } from './plan-pause';
 
@@ -78,13 +79,18 @@ async function askBank(clientSecret: string): Promise<void> {
   }
 }
 
-const isRefusal = (message: string) =>
-  [
-    PLAN_CHANGE_CARD_REFUSED_MESSAGE,
-    PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
-    PLAN_CHANGE_NOT_APPROVED_MESSAGE,
-    RESUME_CARD_REFUSED_MESSAGE,
-  ].some((refusal) => message.startsWith(refusal));
+/** What the server says when the bank's step ended without a payment. */
+const NOT_APPROVED = [PLAN_CHANGE_NOT_APPROVED_MESSAGE, RESUME_NOT_APPROVED_MESSAGE];
+const REFUSALS = [
+  PLAN_CHANGE_CARD_REFUSED_MESSAGE,
+  PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
+  RESUME_CARD_REFUSED_MESSAGE,
+  CARD_AGAIN_TEXT,
+  ...NOT_APPROVED,
+];
+const isOneOf = (texts: string[], message: string) =>
+  texts.some((text) => message.startsWith(text));
+const isRefusal = (message: string) => isOneOf(REFUSALS, message);
 
 /** One change of plan, from its price to its end. Without a choice it asks for no price. */
 export function usePlanChange(
@@ -156,7 +162,7 @@ export function usePlanChange(
       const message = problem instanceof Error ? problem.message : 'The plan was not changed.';
       setError(message);
       if (isRefusal(message)) utils.billing.getWaitingPlanChange.setData(undefined, null);
-      if (message.startsWith(PLAN_CHANGE_NOT_APPROVED_MESSAGE)) setBankRefused(true);
+      if (isOneOf(NOT_APPROVED, message)) setBankRefused(true);
       return message;
     } finally {
       setPhase('choosing');

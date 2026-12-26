@@ -12,7 +12,8 @@
  * - Only now does Stripe say what the month costs. When the customer was shown another amount, they are
  *   told this one and asked again.
  * - The plan's own card goes first. After a refusal another one may pay, as for a change of plan: it is
- *   on the plan only until this payment is over.
+ *   on the plan only until this payment is over. It is not touched before the price is right: Stripe
+ *   takes no card back that was removed, and the customer would have to type it again.
  * - It does not begin shortly before a bill that the pause skips: the payment may wait at the bank for
  *   nearly a day, and by then the pause has to be on again.
  */
@@ -94,6 +95,12 @@ function refuseResume(plan: PlanInStripe): void {
   if (why) cannot(why);
 }
 
+/** The same once more under the lock. Another bill since then means that the pause has moved on. */
+function refuseMoved(plan: PlanInStripe, { billBefore }: ResumeWork): void {
+  refuseResume(plan);
+  if (plan.latestInvoice?.id !== billBefore) refuse(PLAN_CHANGED_MEANWHILE_MESSAGE);
+}
+
 function workOf(
   { metadata = {}, currentPeriodEnd, latestInvoice }: PlanInStripe,
   id: string,
@@ -105,6 +112,17 @@ function workOf(
     renewsAt: secondsOf(currentPeriodEnd),
     billBefore: latestInvoice?.id ?? '',
   };
+}
+
+/** What the month costs now that the pause is off, when that is not what the page showed. */
+async function otherPrice(
+  stripe: PlanChangeStripe,
+  planId: string,
+  expected: MonthShown
+): Promise<PriceChanged['month'] | undefined> {
+  const { amountDue: amount, total, currency } = valueOf(await stripe.previewNewPeriod(planId));
+  if (amount === expected.amount && currency === expected.currency) return undefined;
+  return { amount, fromCredit: Math.max(0, total - amount), currency };
 }
 
 type ResumeChange = PlanChange & { pause: ResumeWork };
@@ -145,26 +163,23 @@ export async function resumePlan(
   let other: PriceChanged['month'] | undefined;
   try {
     const now = await planToChange(db, stripe, held, plan);
-    refuseResume(now);
-    if (now.latestInvoice?.id !== change.pause.billBefore) refuse(PLAN_CHANGED_MEANWHILE_MESSAGE);
+    refuseMoved(now, change.pause);
     await keepHold();
-    if (otherCard) {
-      change = { ...change, cards: await cardsFor(stripe, now, { ...order, otherCard }) };
-      await putCardOn(db, stripe, held, { plan: now, change });
-      await keepHold();
-    }
+    const cards = otherCard ? await cardsFor(stripe, now, { ...order, otherCard }) : undefined;
+    await keepHold();
     await turnPauseOff(stripe, plan.id, keepHold);
     await keepHold();
-    const month = valueOf(await stripe.previewNewPeriod(plan.id));
-    const { amountDue: amount, total, currency } = month;
-    if (amount !== expected.amount || currency !== expected.currency) {
-      other = { amount, fromCredit: Math.max(0, total - amount), currency };
-      refuse(PRICE_CHANGED_MESSAGE);
+    other = await otherPrice(stripe, plan.id, expected);
+    if (other) refuse(PRICE_CHANGED_MESSAGE);
+    if (cards) {
+      await keepHold();
+      change = { ...change, cards };
+      await putCardOn(db, stripe, held, { plan: now, change });
     }
   } catch (error) {
     // Stripe was not asked to charge anything yet.
     const ended = await endRefused(db, stripe, held, change);
-    const isLeft = ended.pauseLeft || ended.cardStays;
+    const isLeft = ended.pauseLeft || ended.cardStays || ended.typedStays;
     if (other && !isLeft) return { status: 'price_changed', month: other };
     if (!isLeft) throw error;
     return refusal(ended, error instanceof Error ? error.message : '');

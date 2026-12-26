@@ -22,6 +22,10 @@ export interface Card {
 export const BACKUP_CARD_TEXT =
   "We charge the card on your plan. If it is refused, we charge your own default card for today's payment only. The card on your plan stays for renewals.";
 
+/** Stripe takes no card again that was saved and removed, as after a press that broke off. */
+export const CARD_AGAIN_TEXT =
+  'The card you typed cannot be used a second time. Nothing was charged and your plan is still paused. Please type the card again.';
+
 interface OtherCardProps {
   /** What is paid today. */
   price: { amount: number; currency: string };

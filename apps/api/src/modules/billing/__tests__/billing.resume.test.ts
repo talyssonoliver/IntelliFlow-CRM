@@ -10,7 +10,7 @@ import {
   RESUME_CARD_REFUSED_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
   PLAN_CHANGE_AT_BANK_MESSAGE,
-  PLAN_CHANGE_NOT_APPROVED_MESSAGE,
+  RESUME_NOT_APPROVED_MESSAGE,
   PLAN_MANAGERS_ONLY_MESSAGE,
 } from '@intelliflow/validators';
 import { IN_FLIGHT_MS } from '../one-subscription';
@@ -356,7 +356,9 @@ describe('another card, after the one on the plan was refused', () => {
       ...{ status: 'changed', cardNotBack: false, subscription: { pause: null } },
     });
     expect(t.stripe.paid).toEqual(['pm_typed in_3 7900']);
-    expect(t.stripe.asked).toEqual([ATTACH, 'CARD pm_typed', ...PAYS, 'CARD pm_plan', DETACH]);
+    const [unpause, pays] = PAYS;
+    const [off, back] = ['CARD pm_typed', 'CARD pm_plan'];
+    expect(t.stripe.asked).toEqual([unpause, ATTACH, off, pays, back, DETACH]);
     expectCardsBack();
     // It paid this month only.
     t.stripe.cards.pm_plan = 'pays';
@@ -381,19 +383,44 @@ describe('another card, after the one on the plan was refused', () => {
     expect(t.stripe.asked).toEqual([]);
   });
 
-  it('is not charged at a price that nobody saw, and can be typed again for the new one', async () => {
+  it('is not touched at a price that nobody saw, and pays the new one without being typed again', async () => {
     await resume(admin);
+    t.stripe.asked.length = 0;
     const seen = { expected: { ...month.expected, amount: 2_900 } };
     expect(await resumeWith({ ...seen, ...TYPED }, admin)).toMatchObject({
       status: 'price_changed',
     });
     expect(t.stripe.paid).toEqual([]);
+    // Stripe takes no card back that was removed, so it was not saved for this.
+    expect(t.stripe.asked).toEqual(['UNPAUSE', 'PAUSE']);
+    expect(await resumeWith(TYPED, admin)).toMatchObject({ status: 'changed' });
+    expect(t.stripe.paid).toEqual(['pm_typed in_3 7900']);
     expectCardsBack();
-    // Stripe takes no card back that was removed, so the page asks for it anew.
+  });
+
+  it('has to be typed again when a press broke off after it was saved', async () => {
+    await resume(admin);
+    t.stripe.loseRequest = (request) => request === 'CARD pm_typed';
+    expect(typeof (await resumeWith(TYPED, admin))).toBe('string');
+    t.stripe.loseRequest = () => false;
+    expectCardsBack();
+    expect(await resumeWith(TYPED, admin)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+    expect(t.stripe.paid).toEqual([]);
     t.stripe.cards.pm_again = 'pays';
     const again = { ...TYPED, paymentMethodId: 'pm_again' };
     expect(await resumeWith(again, admin)).toMatchObject({ status: 'changed' });
-    expect(t.stripe.paid).toEqual(['pm_again in_3 7900']);
+    expectCardsBack();
+  });
+
+  it('pays the new price also while Stripe removes no card', async () => {
+    await resume(admin);
+    t.stripe.loseRequest = (request) => request === DETACH;
+    const seen = { expected: { ...month.expected, amount: 2_900 } };
+    expect(await resumeWith({ ...seen, ...TYPED }, admin)).toMatchObject({
+      status: 'price_changed',
+    });
+    expect(await resumeWith(TYPED, admin)).toMatchObject({ status: 'changed' });
+    expect(t.stripe.paid).toEqual(['pm_typed in_3 7900']);
   });
 
   it.each([true, false])('asks its bank: approved %s', async (isApproved) => {
@@ -493,7 +520,7 @@ describe('the bank', () => {
   it('says no, or its window was closed: nothing is charged', async () => {
     t.stripe.leaveBank();
     const answer = await t.run(t.api().finishPlanChange({ changeId }));
-    expect(answer).toBe(PLAN_CHANGE_NOT_APPROVED_MESSAGE);
+    expect(answer).toBe(RESUME_NOT_APPROVED_MESSAGE);
     t.stripe.cards.pm_plan = 'pays';
     await expectPausedAsBefore();
   });
