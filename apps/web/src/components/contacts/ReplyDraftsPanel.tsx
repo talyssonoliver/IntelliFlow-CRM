@@ -72,27 +72,62 @@ function DraftText({ text, gaps }: Readonly<{ text: string; gaps: readonly strin
   );
 }
 
-/** The whole reply: as it will arrive, or its text while it has gaps or the design is not there. */
-function WaitingReply({ draft, gaps }: Readonly<{ draft: Draft; gaps: readonly string[] }>) {
-  const complete = gaps.length === 0;
+/** The reply as it will arrive. Send waits for it, so nobody sends a mail they could not see. */
+function useFinishedReply(draftId: string, complete: boolean) {
   const preview = trpc.replyDraft.preview.useQuery(
-    { draftId: draft.id },
-    // Never from memory: the signature or the text may have changed since.
+    { draftId },
+    // Asked again each time: the signature or the text may have changed since.
     { enabled: complete, staleTime: 0, retry: false }
   );
-  if (complete && preview.data) {
-    return <DesignedMailFrame html={preview.data.html} className="mt-3 h-[26rem]" />;
-  }
   // An API from before the design has no preview, and sends the text shown here.
-  const failed = complete && preview.isError && !/no procedure/i.test(preview.error.message);
+  const oldApi = preview.isError && /no procedure/i.test(preview.error.message);
+  const failed = complete && preview.isError && !oldApi;
+  return {
+    html: complete && !preview.isError ? preview.data?.html : undefined,
+    failed,
+    loading: complete && !oldApi && (preview.isFetching || (!preview.data && !preview.isError)),
+    retry: () => void preview.refetch(),
+  };
+}
+
+interface WaitingReplyProps {
+  draft: Draft;
+  gaps: readonly string[];
+  finished: ReturnType<typeof useFinishedReply>;
+  /** Id of the line that says why Send is off. */
+  noteId: string;
+}
+
+/** The whole reply: as it will arrive, or its text while it has gaps or the design is not there. */
+function WaitingReply({ draft, gaps, finished, noteId }: Readonly<WaitingReplyProps>) {
+  if (finished.html !== undefined) {
+    return <DesignedMailFrame html={finished.html} className="mt-3 h-[26rem]" />;
+  }
   return (
     <>
       <p className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap text-foreground">
         <DraftText text={draft.draftBody} gaps={gaps} />
       </p>
-      {failed && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Only the text is shown: the finished email could not be loaded.
+      {finished.failed && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+          <p id={noteId} role="alert" className="text-red-700 dark:text-red-300">
+            Only the text is shown: the finished email could not be loaded. Try again, or choose
+            Edit to decide how it is sent.
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={finished.loading}
+            onClick={finished.retry}
+          >
+            Try again
+          </Button>
+        </div>
+      )}
+      {finished.loading && !finished.failed && (
+        <p id={noteId} className="mt-2 text-xs text-muted-foreground">
+          Loading the finished email…
         </p>
       )}
     </>
@@ -111,6 +146,12 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
   const waiting = draft.status === 'DRAFT';
   const gapsId = useId();
   const gaps = waiting ? findUnfilledInPlainText(draft.draftSubject, draft.draftBody) : [];
+  const finished = useFinishedReply(draft.id, waiting && gaps.length === 0);
+  const unseen = finished.loading || finished.failed;
+  const noteId = useId();
+  let sendNoteId: string | undefined;
+  if (gaps.length > 0) sendNoteId = gapsId;
+  else if (unseen) sendNoteId = noteId;
 
   const onSend = async () => {
     setError(null);
@@ -158,7 +199,7 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
       <p id={titleId} className="mt-1 font-medium text-foreground">
         {draft.draftSubject}
       </p>
-      {waiting && <WaitingReply draft={draft} gaps={gaps} />}
+      {waiting && <WaitingReply draft={draft} gaps={gaps} finished={finished} noteId={noteId} />}
       {gaps.length > 0 && (
         <div
           id={gapsId}
@@ -184,8 +225,8 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
           <Button
             type="button"
             size="sm"
-            disabled={busy || gaps.length > 0}
-            aria-describedby={gaps.length > 0 ? gapsId : undefined}
+            disabled={busy || gaps.length > 0 || unseen}
+            aria-describedby={sendNoteId}
             onClick={() => void onSend()}
           >
             {send.isPending ? 'Sending…' : 'Send'}

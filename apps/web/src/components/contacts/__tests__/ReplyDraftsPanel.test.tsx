@@ -70,7 +70,12 @@ const waiting: Draft = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.preview.mockReturnValue({ data: undefined, isError: false });
+  // A server from before the design: the text is shown and sent as it is.
+  api.preview.mockReturnValue({
+    data: undefined,
+    isError: true,
+    error: new Error('No procedure found on path "replyDraft.preview"'),
+  });
   api.drafts = [waiting];
   api.leadDrafts = [];
   api.leadQueries = [];
@@ -124,6 +129,7 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
     renderPanel();
     const frame = screen.getByTitle('The email as it will arrive');
     expect(frame.getAttribute('srcdoc')).toContain('Designed');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
     expect(api.preview).toHaveBeenCalledWith(
       { draftId: 'd1' },
       expect.objectContaining({ enabled: true })
@@ -139,9 +145,28 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
     expect(api.preview.mock.calls.every(([, options]) => options.enabled === false)).toBe(true);
   });
 
+  it('holds Send while the finished email loads', () => {
+    api.preview.mockReturnValue({ data: undefined, isError: false, isFetching: true });
+    renderPanel();
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAccessibleDescription(/Loading the finished email/);
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+  });
+
   it('says when only the text could be loaded, but not on a server without the design', () => {
-    api.preview.mockReturnValue({ data: undefined, isError: true, error: new Error('down') });
+    const refetch = vi.fn();
+    api.preview.mockReturnValue({
+      data: undefined,
+      isError: true,
+      error: new Error('down'),
+      refetch,
+    });
     const { unmount } = renderPanel();
+    // Nobody could see the mail: it is not sent from here until it loads.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/Only the text is shown/)).toBeInTheDocument();
     expect(screen.getByTestId('reply-draft-item')).toHaveTextContent('Friday at 10 works.');
     unmount();

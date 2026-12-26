@@ -47,6 +47,7 @@ import { createTenantWhereClause } from '../../security/tenant-context';
 import { sanitizeEmailHtml } from './email-html-sanitizer';
 import { dispatchUserMail } from './mailbox-sender';
 import { directionOf } from './email-direction';
+import { withoutDesignHeader } from './designed-reply';
 import { sendComposedEmail } from '../contact/reply-draft-compose';
 import { assertNoGaps } from '../contact/reply-draft.router';
 import { isUnsentAuroraDraft } from './aurora-draft';
@@ -1366,7 +1367,11 @@ export const inboundEmailRouter = createTRPCRouter({
           // {0,500} to avoid S5852 (sonarjs/slow-regex): the hard cap prevents
           // polynomial backtracking on crafted input with no closing >.
           const bodyText =
-            typeof e.body === 'string' ? e.body.replace(/<[^>]{0,500}>/g, '').slice(0, 60) : '';
+            typeof e.body === 'string'
+              ? withoutDesignHeader(e.body)
+                  .replace(/<[^>]{0,500}>/g, '')
+                  .slice(0, 60)
+              : '';
           return {
             id: e.id,
             subject: e.subject ?? '(No subject)',

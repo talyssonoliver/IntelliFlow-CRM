@@ -31,7 +31,7 @@ function roleLine({ role, company, link }: PhotoSignature): string {
 export function buildPhotoSignature(photo: PhotoSignature): string {
   return (
     '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0;"><tbody><tr>' +
-    `<td width="70" valign="middle" style="width:70px;padding:0;"><img src="${escapeHtml(photo.photoUrl)}" alt="${escapeHtml(photo.name)}" width="${PHOTO_SIZE}" height="${PHOTO_SIZE}" style="display:block;margin:0;border:0;border-radius:${PHOTO_SIZE / 2}px;"></td>` +
+    `<td width="70" valign="middle" style="width:70px;padding:0;"><img src="${escapeHtml(photo.photoUrl)}" alt="${escapeHtml(photo.name)}" width="${PHOTO_SIZE}" height="${PHOTO_SIZE}" style="display:block;margin:0;border:0;width:${PHOTO_SIZE}px;height:${PHOTO_SIZE}px;object-fit:cover;border-radius:${PHOTO_SIZE / 2}px;"></td>` +
     `<td valign="middle" style="padding:0;"><p style="margin:0;${FONT}font-size:15px;line-height:20px;font-weight:700;color:${INK};">${escapeHtml(photo.name)}</p>${roleLine(photo)}</td>` +
     '</tr></tbody></table>'
   );
@@ -75,17 +75,37 @@ export function cleanSignatureHtml(html: string): string {
   return readPhotoSignature(html) ? html : sanitizeSignatureHtml(html);
 }
 
-const BLOCK_END = /<\/(?:p|div|li|tr|h[1-6]|blockquote|table)>|<br\s*\/?>/gi;
+const BLOCK_END = /<\/(?:div|li|tr|h[1-6]|blockquote|table)>|<br\s*\/?>/gi;
+const PARAGRAPH_END = /<\/p>/gi;
+const CELL_END = /<\/t[dh]>/gi;
+const LINK_START = '<a href="';
 
-/** HTML as the plain text part of a mail: one line per block, no tags, entities as characters. */
-export function htmlToText(html: string): string {
-  const text = sanitizeHtml(
-    html.replaceAll(BLOCK_END, (tag) => `${tag}\n`),
-    {
-      allowedTags: [],
-      allowedAttributes: {},
-    }
-  );
+/** Links as "text (address)"; a link whose text is its address is written once. */
+function spellOutLinks(html: string): string {
+  const [before = '', ...links] = html.split(LINK_START);
+  return links.reduce((text, link) => {
+    const hrefEnd = link.indexOf('">');
+    const labelEnd = link.indexOf('</a>');
+    if (labelEnd === -1) return text + link.slice(hrefEnd + 2);
+    const href = link.slice(0, hrefEnd);
+    const label = link.slice(hrefEnd + 2, labelEnd).trim();
+    const address = /^https?:/i.test(href) && label !== href ? ` (${href})` : '';
+    return `${text}${label}${address}${link.slice(labelEnd)}`;
+  }, before);
+}
+
+/**
+ * HTML as the plain text part of a mail: one line per block, no tags, entities as characters, and
+ * a blank line between paragraphs unless `tight` (a signature).
+ */
+export function htmlToText(html: string, { tight = false } = {}): string {
+  const lines = html
+    .replaceAll(PARAGRAPH_END, tight ? '</p>\n' : '</p>\n\n')
+    .replaceAll(CELL_END, (tag) => `${tag} `)
+    .replaceAll(BLOCK_END, (tag) => `${tag}\n`);
+  // First with its links, each now in the one form the cleaner writes; then without any tag.
+  const linked = sanitizeHtml(lines, { allowedTags: ['a'], allowedAttributes: { a: ['href'] } });
+  const text = sanitizeHtml(spellOutLinks(linked), { allowedTags: [], allowedAttributes: {} });
   return unescapeHtml(text)
     .replaceAll('\u00a0', ' ')
     .split('\n')
@@ -98,7 +118,7 @@ export function htmlToText(html: string): string {
 /** The signature in the plain text part; the photo signature also spells out its link. */
 export function signatureText(html: string): string {
   const photo = readPhotoSignature(html);
-  if (!photo) return htmlToText(html);
+  if (!photo) return htmlToText(html, { tight: true });
   const line = [photo.role, photo.company].filter(Boolean).join(', ');
   return [photo.name, line, photo.link].filter(Boolean).join('\n');
 }

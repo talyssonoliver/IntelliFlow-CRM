@@ -47,7 +47,11 @@ type Field = 'label' | keyof PhotoSignature;
 type Errors = Partial<Record<Field, string>>;
 
 const FIELDS: ReadonlyArray<{ field: Field; label: string; hint?: string; url?: boolean }> = [
-  { field: 'label', label: 'Signature name', hint: 'Only you see this, to tell signatures apart.' },
+  {
+    field: 'label',
+    label: 'Signature name',
+    hint: 'Not part of the email. It tells signatures apart.',
+  },
   {
     field: 'photoUrl',
     label: 'Photo web address',
@@ -73,7 +77,24 @@ function photoFrom(values: Record<Field, string>) {
   });
 }
 
-function Preview({ values }: Readonly<{ values: Record<Field, string> }>) {
+/** True once the picture at this address failed to load; another address is tried afresh. */
+function usePhotoBroken(address: string): boolean {
+  const [broken, setBroken] = useState<string | null>(null);
+  useEffect(() => {
+    const photo = photoSignatureSchema.shape.photoUrl.safeParse(address);
+    if (!photo.success) return;
+    const picture = new Image();
+    picture.referrerPolicy = 'no-referrer';
+    picture.onerror = () => setBroken(address);
+    picture.src = photo.data;
+    return () => {
+      picture.onerror = null;
+    };
+  }, [address]);
+  return broken !== null && broken === address;
+}
+
+function Preview({ values, broken }: Readonly<{ values: Record<Field, string>; broken: boolean }>) {
   const photo = photoSignatureSchema.shape.photoUrl.safeParse(values.photoUrl);
   const role = values.role.trim();
   const company = values.company.trim();
@@ -83,15 +104,16 @@ function Preview({ values }: Readonly<{ values: Record<Field, string> }>) {
       className="flex items-center gap-3.5 rounded-md border border-border bg-white p-4 text-slate-900"
       data-testid="photo-signature-preview"
     >
-      {photo.success ? (
+      {photo.success && !broken ? (
         // A plain img: any public address, shown as mail does.
+
         <img
           src={photo.data}
           alt=""
           width={56}
           height={56}
           referrerPolicy="no-referrer"
-          className="h-14 w-14 shrink-0 rounded-full"
+          className="h-14 w-14 shrink-0 rounded-full object-cover"
         />
       ) : (
         <span className="h-14 w-14 shrink-0 rounded-full bg-slate-200" aria-hidden="true" />
@@ -132,6 +154,7 @@ export function PhotoSignatureDialog({
   const [isDefault, setIsDefault] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
   const [saving, setSaving] = useState(false);
+  const photoBroken = usePhotoBroken(values.photoUrl);
   const [focusField, setFocusField] = useState<Field | null>(null);
 
   useEffect(() => {
@@ -193,7 +216,7 @@ export function PhotoSignatureDialog({
             </DialogDescription>
           </DialogHeader>
 
-          <Preview values={values} />
+          <Preview values={values} broken={photoBroken} />
 
           {FIELDS.map(({ field, label, hint, url }) => {
             const id = idOf(field);
@@ -215,6 +238,12 @@ export function PhotoSignatureDialog({
                 {hint && (
                   <p id={`${id}-hint`} className="text-xs text-muted-foreground">
                     {hint}
+                  </p>
+                )}
+                {field === 'photoUrl' && photoBroken && (
+                  <p role="alert" className="text-xs text-red-700 dark:text-red-300">
+                    This photo could not be loaded. Use the address of the picture itself, not of a
+                    page that shows it.
                   </p>
                 )}
                 {field === 'photoUrl' && offerSignInPhoto && (

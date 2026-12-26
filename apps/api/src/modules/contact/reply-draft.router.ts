@@ -19,7 +19,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { findUnfilledInPlainText } from '@intelliflow/domain';
+import { EMAIL_LIMITS, findUnfilledInPlainText } from '@intelliflow/domain';
 import type { SendUserEmailResultDto } from '@intelliflow/validators';
 import { createTRPCRouter, tenantProcedure, verifiedTenantProcedure } from '../../trpc';
 import { escapeHtml } from '../../security/html-escape';
@@ -34,7 +34,8 @@ import { dispatchUserMail } from '../email/mailbox-sender';
 const draftInput = z.object({ draftId: z.string().min(1).max(64) });
 const composedInput = z.object({
   emailDraftId: z.string().min(1).max(64),
-  htmlBody: z.string().max(1_000_000),
+  // As much as a send takes (email-settings.ts): what can be sent can be seen first.
+  htmlBody: z.string().max(EMAIL_LIMITS.maxHtmlBodyBytes),
 });
 
 /** What a reply draft can be: written by Aurora, then acted on once by the user. */
@@ -299,18 +300,16 @@ export const replyDraftRouter = createTRPCRouter({
    */
   previewComposed: tenantProcedure
     .input(composedInput)
-    .mutation(async ({ ctx, input }): Promise<{ html: string | null }> => {
+    .mutation(async ({ ctx, input }): Promise<{ html: string | null; signed: boolean }> => {
       const c = ctx as unknown as EmailRouterCtx;
       const record: { metadata: unknown } | null = await c.prismaWithTenant.emailRecord.findFirst({
         where: { id: input.emailDraftId, tenantId: c.tenant.tenantId, userId: c.tenant.userId },
         select: { metadata: true },
       });
-      if (!replyDraftIdOf(record?.metadata)) return { html: null };
-      const { html } = buildDesignedEmail(
-        cleanMessageHtml(input.htmlBody),
-        await loadReplyDesign(c)
-      );
-      return { html };
+      if (!replyDraftIdOf(record?.metadata)) return { html: null, signed: false };
+      const design = await loadReplyDesign(c);
+      const { html } = buildDesignedEmail(cleanMessageHtml(input.htmlBody), design);
+      return { html, signed: design.signatureHtml !== null };
     }),
 
   /** Sends the draft as written, in its design, from the user's connected mailbox (same path as Compose). */

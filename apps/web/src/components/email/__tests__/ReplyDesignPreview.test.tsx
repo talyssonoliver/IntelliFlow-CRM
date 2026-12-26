@@ -14,9 +14,10 @@ vi.mock('@/lib/trpc', () => ({
 
 import { ReplyDesignPreview } from '../ReplyDesignPreview';
 
-const NOTE = /Sent in your workspace.s design, with your default signature/;
+const NOTE = /Sent in your workspace.s design, with the default signature/;
 let body = '<p>First</p>';
-function Host() {
+const undecided = vi.fn();
+function Host({ disabled = false }: Readonly<{ disabled?: boolean }>) {
   const [ordinary, setOrdinary] = useState(false);
   return (
     <ReplyDesignPreview
@@ -24,6 +25,8 @@ function Host() {
       getBodyHtml={() => body}
       ordinary={ordinary}
       onOrdinaryChange={setOrdinary}
+      onUndecided={undecided}
+      disabled={disabled}
     />
   );
 }
@@ -32,12 +35,14 @@ const open = () => render(<Host />);
 describe('the design of an Aurora reply in Compose (owner 25/12)', () => {
   beforeEach(() => {
     build.mockReset();
+    undecided.mockReset();
     body = '<p>First</p>';
   });
 
   it('shows the email built from the text now in the editor', async () => {
     build.mockImplementation(async ({ htmlBody }: { htmlBody: string }) => ({
       html: `<div>Designed ${htmlBody}</div>`,
+      signed: true,
     }));
     open();
     expect(await screen.findByText(NOTE)).toBeInTheDocument();
@@ -53,21 +58,23 @@ describe('the design of an Aurora reply in Compose (owner 25/12)', () => {
   });
 
   it('shows nothing for an ordinary draft, or on a server without the design', async () => {
-    build.mockResolvedValueOnce({ html: null });
+    build.mockResolvedValueOnce({ html: null, signed: false });
     const ordinary = open();
     await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
-    expect(ordinary.container).toBeEmptyDOMElement();
+    await waitFor(() => expect(ordinary.container).toBeEmptyDOMElement());
     ordinary.unmount();
     build.mockRejectedValueOnce(new Error('No procedure found'));
     const old = open();
-    await waitFor(() => expect(build).toHaveBeenCalledTimes(2));
-    expect(old.container).toBeEmptyDOMElement();
+    await waitFor(() => expect(old.container).toBeEmptyDOMElement());
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(undecided).toHaveBeenLastCalledWith(false);
   });
 
   it('says how it goes out when sent as an ordinary email, and can go back to the design', async () => {
-    build.mockResolvedValue({ html: '<p>x</p>' });
+    build.mockResolvedValue({ html: '<p>x</p>', signed: true });
     open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as ordinary email' }));
+    await screen.findByText(NOTE);
+    fireEvent.click(screen.getByRole('button', { name: 'Send as ordinary email' }));
     expect(screen.getByRole('status')).toHaveTextContent(/as written. No design or signature/);
     expect(screen.queryByRole('button', { name: 'Preview email' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Use the design' }));
@@ -76,13 +83,68 @@ describe('the design of an Aurora reply in Compose (owner 25/12)', () => {
   });
 
   it('says so when the preview cannot be loaded, and can be asked again', async () => {
-    build.mockResolvedValueOnce({ html: '<p>x</p>' }).mockRejectedValueOnce(new Error('down'));
+    build
+      .mockResolvedValueOnce({ html: '<p>x</p>', signed: true })
+      .mockRejectedValueOnce(new Error('down'));
     open();
     const ask = await screen.findByRole('button', { name: 'Preview email' });
     fireEvent.click(ask);
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded');
-    build.mockResolvedValueOnce({ html: '<p>Back</p>' });
-    fireEvent.click(ask);
+    expect(undecided).toHaveBeenLastCalledWith(true);
+    build.mockResolvedValueOnce({ html: '<p>Back</p>', signed: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByTitle('The email as it will arrive')).toBeInTheDocument();
+    expect(undecided).toHaveBeenLastCalledWith(false);
+  });
+
+  it('says it is checking, and holds the send, until the first answer', async () => {
+    let answer: (value: object) => void = () => undefined;
+    build.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    open();
+    expect(screen.getByRole('status')).toHaveTextContent(/Checking how this email will look/);
+    expect(undecided).toHaveBeenLastCalledWith(true);
+    // A slow server never traps the person: an ordinary email can be chosen at once.
+    expect(screen.getByRole('button', { name: 'Send as ordinary email' })).toBeEnabled();
+    answer({ html: '<p>x</p>', signed: true });
+    expect(await screen.findByText(NOTE)).toBeInTheDocument();
+    expect(undecided).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(['Use the design', 'Send as ordinary email'])(
+    'holds the send when the first check fails, until the person picks "%s"',
+    async (choice) => {
+      build.mockRejectedValue(new Error('down'));
+      open();
+      expect(await screen.findByRole('alert')).toHaveTextContent(/choose how to send it/);
+      expect(undecided).toHaveBeenLastCalledWith(true);
+      fireEvent.click(screen.getByRole('button', { name: choice }));
+      expect(undecided).toHaveBeenLastCalledWith(false);
+      expect(screen.queryByRole('alert')).toBeNull();
+      // Nobody saw the mail: nothing is claimed about its signature.
+      expect(screen.getByRole('status')).not.toHaveTextContent(/default signature/);
+    }
+  );
+
+  it('does not promise a signature when the person has none', async () => {
+    build.mockResolvedValue({ html: '<p>x</p>', signed: false });
+    open();
+    expect(await screen.findByText(/No default signature is set/)).toBeInTheDocument();
+  });
+
+  it('says so when the draft is gone by the time it is previewed', async () => {
+    build
+      .mockResolvedValueOnce({ html: '<p>x</p>', signed: true })
+      .mockResolvedValueOnce({ html: null, signed: false });
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview email' }));
+    expect(await screen.findByText(/can no longer be found/)).toBeInTheDocument();
+    expect(screen.queryByTitle('The email as it will arrive')).toBeNull();
+  });
+
+  it('cannot be changed while the mail is being sent', async () => {
+    build.mockResolvedValue({ html: '<p>x</p>', signed: true });
+    render(<Host disabled />);
+    expect(await screen.findByText(NOTE)).toBeInTheDocument();
+    for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled();
   });
 });

@@ -194,9 +194,10 @@ describe('sendComposedEmail (MVP-012)', () => {
       replyDraftRouter
         .createCaller(ctx())
         .previewComposed({ emailDraftId: 'compose-1', htmlBody: message.htmlBody });
-    const { html } = await preview();
+    const { html, signed } = await preview();
+    expect(signed).toBe(true);
     // The saved draft holds only the message, so a second look builds the same mail.
-    expect(await preview()).toEqual({ html });
+    expect(await preview()).toEqual({ html, signed });
     await sendComposedEmail(ctx(), draft, deps);
 
     const sent = dispatch.mock.calls[0]![1];
@@ -216,7 +217,26 @@ describe('sendComposedEmail (MVP-012)', () => {
       replyDraftRouter
         .createCaller(ctx())
         .previewComposed({ emailDraftId: 'compose-other', htmlBody: '<p>x</p>' })
-    ).resolves.toEqual({ html: null });
+    ).resolves.toEqual({ html: null, signed: false });
+  });
+
+  it('previews only the caller\u2019s own draft, with the caller\u2019s own signature or the workspace\u2019s', async () => {
+    (prismaMock.emailSignature.findMany as any).mockResolvedValue([]);
+    const { html, signed } = await replyDraftRouter
+      .createCaller(ctx())
+      .previewComposed({ emailDraftId: 'compose-1', htmlBody: '<p>x</p>' });
+    expect(signed).toBe(false);
+    expect(html).not.toContain(SIGNATURE);
+    const mine = { tenantId: TEST_UUIDS.tenant, userId: TEST_UUIDS.user1 };
+    expect((prismaMock.emailRecord.findFirst as any).mock.calls[0][0].where).toEqual({
+      id: 'compose-1',
+      ...mine,
+    });
+    expect((prismaMock.emailSignature.findMany as any).mock.calls[0][0].where).toEqual({
+      tenantId: TEST_UUIDS.tenant,
+      isDefault: true,
+      OR: [{ scope: 'USER', userId: TEST_UUIDS.user1 }, { scope: 'ORG' }],
+    });
   });
 
   it('finds a gap that only shows once the message is cleaned', async () => {

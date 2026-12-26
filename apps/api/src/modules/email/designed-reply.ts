@@ -3,8 +3,8 @@
  *
  * One function builds the mail for both ways of sending it (Send on the panel, and Compose) and for
  * the preview shown before either, so what the person sees is what goes out. The person edits only
- * the message; the workspace's name above it and their own default signature below it are added
- * here, at sending. A saved draft therefore never holds them, and a mail never carries two.
+ * the message; the workspace's name above it and their own default signature below it (above a mail quoted at
+ * its end) are added here, at sending. A saved draft therefore never holds them, and a mail never carries two.
  *
  * Ordinary emails do not come here. Tables and inline styles only, because mail programs drop
  * <style>; every text has its own colour on its own background, so a dark mode that recolours one
@@ -76,11 +76,44 @@ export function cleanMessageHtml(html: string): string {
   return sanitizeEmailHtml(html) ?? '';
 }
 
+const QUOTE_TAG = /<(\/?)blockquote\b/gi;
+const QUOTE_END = '</blockquote>';
+
+/**
+ * The message and the quote it ends with, so the signature stands above the quoted mail. The quote
+ * stays in the message when it is not the last thing in it, or sits inside something else.
+ */
+function splitQuote(messageHtml: string): { own: string; quote: string } {
+  const whole = { own: messageHtml, quote: '' };
+  if (!messageHtml.trimEnd().toLowerCase().endsWith(QUOTE_END)) return whole;
+  let open = 0;
+  for (const tag of [...messageHtml.matchAll(QUOTE_TAG)].reverse()) {
+    open += tag[1] ? 1 : -1;
+    if (open > 0) continue;
+    const own = messageHtml.slice(0, tag.index);
+    const isWhole = htmlToText(own) !== '' && cleanMessageHtml(own) === own;
+    return isWhole ? { own, quote: messageHtml.slice(tag.index) } : whole;
+  }
+  return whole;
+}
+
+const HEADER_RULE = `border-bottom:1px solid ${RULE}`;
+
+/** A sent mail without the workspace's name above its message, for a list that shows its first words. */
+export function withoutDesignHeader(html: string): string {
+  const rule = html.indexOf(HEADER_RULE);
+  const end = rule === -1 ? -1 : html.indexOf('</td>', rule);
+  return end === -1 ? html : html.slice(end);
+}
+
 /** `messageHtml` must come from `cleanMessageHtml` or `draftBodyHtml`. */
 export function buildDesignedEmail(messageHtml: string, design: ReplyDesign): DesignedEmail {
   const { workspaceName, signatureHtml } = design;
+  const { own, quote } = signatureHtml ? splitQuote(messageHtml) : { own: messageHtml, quote: '' };
+  const messageRow = (content: string) =>
+    `<tr><td align="left" style="padding:14px 28px 0;${FONT}font-size:16px;line-height:26px;color:${BODY};word-break:break-word;">${content}</td></tr>`;
   const header = workspaceName
-    ? `<tr><td style="padding:24px 28px 18px;border-bottom:1px solid ${RULE};${FONT}font-size:16px;line-height:22px;font-weight:700;color:${INK};">${escapeHtml(workspaceName)}</td></tr>`
+    ? `<tr><td style="padding:24px 28px 18px;${HEADER_RULE};${FONT}font-size:16px;line-height:22px;font-weight:700;color:${INK};">${escapeHtml(workspaceName)}</td></tr>`
     : '';
   const signature = signatureHtml
     ? `<tr><td style="padding:20px 28px 0;${FONT}font-size:14px;line-height:20px;color:${BODY};">${signatureHtml}</td></tr>`
@@ -93,11 +126,16 @@ export function buildDesignedEmail(messageHtml: string, design: ReplyDesign): De
     `<table ${TABLE} width="100%" bgcolor="${PAGE}" style="background-color:${PAGE};"><tbody><tr><td align="center" style="padding:20px 8px;">` +
     `<table ${TABLE} width="640" bgcolor="${PAPER}" style="width:100%;max-width:640px;background-color:${PAPER};"><tbody>` +
     header +
-    `<tr><td align="left" style="padding:14px 28px 0;${FONT}font-size:16px;line-height:26px;color:${BODY};word-break:break-word;">${messageHtml}</td></tr>` +
+    messageRow(own) +
     signature +
+    (quote ? messageRow(quote) : '') +
     '<tr><td height="28" style="height:28px;font-size:0;line-height:0;">&nbsp;</td></tr>' +
     '</tbody></table></td></tr></tbody></table></body></html>';
-  const text = [htmlToText(messageHtml), signatureHtml ? signatureText(signatureHtml) : '']
+  const text = [
+    htmlToText(own),
+    signatureHtml ? signatureText(signatureHtml) : '',
+    htmlToText(quote),
+  ]
     .filter(Boolean)
     .join('\n\n');
   return { html, text };

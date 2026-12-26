@@ -251,6 +251,8 @@ export function EmailCompose({
   const draftIdRef = useRef(initialDraft?.id);
   // A reply Aurora drafted, sent without its design because the person chose so.
   const [asOrdinaryEmail, setAsOrdinaryEmail] = useState(false);
+  // Nobody knows yet how that reply will look, and the person has not chosen: nothing is sent.
+  const [lookUndecided, setLookUndecided] = useState(false);
   const sentRef = useRef(false);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const latestDraftRef = useRef({ toRecipients, ccRecipients, bccRecipients, subject, threadId });
@@ -511,7 +513,7 @@ export function EmailCompose({
   const [sending, setSending] = useState(false);
   const handleSend = useCallback(
     async (chosen?: EmailSendPurpose) => {
-      if (sendingRef.current) return;
+      if (sendingRef.current || lookUndecided) return;
       sendingRef.current = true;
       setSending(true);
       try {
@@ -521,7 +523,7 @@ export function EmailCompose({
         setSending(false);
       }
     },
-    [sendNow]
+    [sendNow, lookUndecided]
   );
 
   // IFC-315: the sender said what the email is for after a PURPOSE_REQUIRED refusal.
@@ -916,6 +918,8 @@ export function EmailCompose({
           getBodyHtml={getBodyHtml}
           ordinary={asOrdinaryEmail}
           onOrdinaryChange={setAsOrdinaryEmail}
+          onUndecided={setLookUndecided}
+          disabled={sending}
         />
       )}
 
@@ -962,7 +966,7 @@ export function EmailCompose({
           <button
             type="submit"
             aria-label="Send"
-            disabled={sending || sendMutation.isPending}
+            disabled={sending || sendMutation.isPending || lookUndecided}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground',
               'hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',

@@ -26,7 +26,7 @@ let send: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   armComposeMocks(mocks);
-  build.mockReset().mockResolvedValue({ html: '<p>Designed</p>' });
+  build.mockReset().mockResolvedValue({ html: '<p>Designed</p>', signed: true });
   send = vi.fn().mockResolvedValue({ id: 'rec-1', status: 'SENT', skipped: [] });
   mocks.sendEmail.mockReturnValue({ mutateAsync: send, isPending: false });
 });
@@ -49,7 +49,9 @@ const open = (isAuroraReply: boolean) =>
     />
   );
 const sent = async () => {
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  const button = screen.getByRole('button', { name: 'Send' });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
   await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   return send.mock.calls[0]![0];
 };
@@ -67,6 +69,26 @@ describe('EmailCompose: the look of a reply Aurora drafted', () => {
     open(true);
     fireEvent.click(await screen.findByRole('button', { name: 'Send as ordinary email' }));
     expect(await sent()).toMatchObject({ draftId: 'em-1', asOrdinaryEmail: true });
+  });
+
+  it('sends nothing while the look is unknown, and sends once the person has chosen', async () => {
+    build.mockRejectedValue(new Error('down'));
+    open(true);
+    await screen.findByRole('alert');
+    const button = screen.getByRole('button', { name: 'Send' });
+    expect(button).toBeDisabled();
+    fireEvent.submit(button.closest('form')!);
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Use the design' }));
+    expect(await sent()).not.toHaveProperty('asOrdinaryEmail');
+  });
+
+  it('keeps the look as chosen while the mail is on its way', async () => {
+    send.mockReturnValue(new Promise(() => undefined));
+    open(true);
+    await screen.findByRole('button', { name: 'Preview email' });
+    await sent();
+    expect(screen.getByRole('button', { name: 'Send as ordinary email' })).toBeDisabled();
   });
 
   it('offers no choice for the person’s own drafts', async () => {

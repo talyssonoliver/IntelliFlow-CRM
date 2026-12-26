@@ -107,7 +107,7 @@ describe('replyDraft.send (MVP-012)', () => {
     expect(input).toMatchObject({
       to: [TO],
       subject: 'Re: Gutter repair',
-      textBody: 'Hi Sam,\nThanks for getting in touch.\nFriday at 10 works <b>fine</b>.',
+      textBody: BODY,
       purpose: 'SERVICE',
     });
     expect(input.htmlBody).toContain('&lt;b&gt;fine&lt;/b&gt;');

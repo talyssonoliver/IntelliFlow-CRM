@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { photoSignatureSchema, type PhotoSignature } from '@intelliflow/validators';
-import { buildDesignedEmail, cleanMessageHtml } from '../designed-reply';
+import { buildDesignedEmail, cleanMessageHtml, withoutDesignHeader } from '../designed-reply';
 import {
   buildPhotoSignature,
   cleanSignatureHtml,
@@ -35,7 +35,7 @@ describe('buildDesignedEmail', () => {
     expect(html.split(signatureHtml)).toHaveLength(2);
     expect(html).not.toContain('<Sons>');
     expect(text).toBe(
-      'Hi Robert,\nThursday at 10 works.\n\nSam O\u2019Neil\nFounder, Fences & Sons\nhttps://fences.example.com/'
+      'Hi Robert,\n\nThursday at 10 works.\n\nSam O\u2019Neil\nFounder, Fences & Sons\nhttps://fences.example.com/'
     );
   });
 
@@ -46,7 +46,35 @@ describe('buildDesignedEmail', () => {
     });
     expect(html).not.toContain('<img');
     expect(html).not.toContain('border-bottom');
-    expect(text).toBe('Hi Robert,\nThursday at 10 works.');
+    expect(text).toBe('Hi Robert,\n\nThursday at 10 works.');
+  });
+
+  it('signs above the mail quoted at the end, in both parts', () => {
+    const quote = '<blockquote><p>On Monday:</p><blockquote><p>Older</p></blockquote></blockquote>';
+    const { html, text } = buildDesignedEmail(cleanMessageHtml(MESSAGE + quote), design);
+    expect(html.indexOf(signatureHtml)).toBeGreaterThan(html.indexOf('Thursday at 10'));
+    expect(html.indexOf(quote)).toBeGreaterThan(html.indexOf(signatureHtml));
+    expect(html.split(signatureHtml)).toHaveLength(2);
+    expect(text.indexOf('Founder')).toBeLessThan(text.indexOf('On Monday:'));
+  });
+
+  it.each([
+    ['is followed by more text', `${MESSAGE}<blockquote>Quoted</blockquote><p>And one more.</p>`],
+    ['sits inside something else', `<div>${MESSAGE}<blockquote>Quoted</blockquote></div>`],
+    ['is all there is', '<blockquote>Quoted</blockquote>'],
+  ])('leaves a quote where it is when it %s', (_when, message) => {
+    const { html } = buildDesignedEmail(cleanMessageHtml(message), design);
+    expect(html).toContain(message);
+    expect(html.indexOf(signatureHtml)).toBeGreaterThan(html.indexOf(message));
+  });
+
+  it('starts a list preview with the message, also once stored', () => {
+    const { html } = buildDesignedEmail(MESSAGE, design);
+    for (const mail of [html, sanitizeEmailHtml(html) ?? '']) {
+      const words = withoutDesignHeader(mail).replace(/<[^>]{0,500}>/g, '');
+      expect(words.startsWith('Hi Robert,')).toBe(true);
+    }
+    expect(withoutDesignHeader(MESSAGE)).toBe(MESSAGE);
   });
 
   it('reads without pictures, styles or a light mode', () => {
@@ -137,10 +165,25 @@ describe('photo signature', () => {
     expect(photoSignatureSchema.safeParse(noLink).success).toBe(false);
   });
 
+  it('keeps the photo in shape in mail programs that ignore its size attributes', () => {
+    expect(signatureHtml).toContain('width:56px;height:56px;object-fit:cover');
+  });
+
+  it('spells out where a link goes, once', () => {
+    const link = (href: string, label: string) => `<p>See <a href="${href}">${label}</a>.</p>`;
+    const site = 'https://fences.example.com/?a=1&amp;b=2';
+    expect(htmlToText(link(site, '<b>our work</b>'))).toBe(
+      'See our work (https://fences.example.com/?a=1&b=2).'
+    );
+    expect(htmlToText(link(site, site))).toBe('See https://fences.example.com/?a=1&b=2.');
+    expect(htmlToText(link('mailto:sam@fences.example.com', 'Sam'))).toBe('See Sam.');
+    expect(htmlToText('<p>No <a>address</a></p>')).toBe('No address');
+  });
+
   it('writes any signature as text, a line per block', () => {
     expect(htmlToText('<p>Sam &amp; Co</p><p>Call<br>me &lt;soon&gt;</p>')).toBe(
-      'Sam & Co\nCall\nme <soon>'
+      'Sam & Co\n\nCall\nme <soon>'
     );
-    expect(signatureText('<p>Sam</p>')).toBe('Sam');
+    expect(signatureText('<p>Sam</p><p>Fences</p>')).toBe('Sam\nFences');
   });
 });

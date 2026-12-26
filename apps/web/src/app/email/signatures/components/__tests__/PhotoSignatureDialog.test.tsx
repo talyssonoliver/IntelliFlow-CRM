@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { EmailSignatureDto } from '@intelliflow/validators';
 import { PhotoSignatureDialog, type PhotoSignatureDialogProps } from '../PhotoSignatureDialog';
 
@@ -67,6 +67,28 @@ describe('the photo signature form (owner 25/12)', () => {
   it("does not offer one person's photo for the organisation", () => {
     open({ signInPhoto: PHOTO, target: { kind: 'create', scope: 'ORG' } });
     expect(screen.queryByRole('button', { name: 'Use my sign-in photo' })).toBeNull();
+  });
+
+  it('says when the photo cannot be loaded, and tries another address afresh', () => {
+    const tried: HTMLImageElement[] = [];
+    const RealImage = globalThis.Image;
+    vi.stubGlobal('Image', function Tried() {
+      const picture = new RealImage();
+      tried.push(picture);
+      return picture;
+    });
+    onTestFinished(() => void vi.unstubAllGlobals());
+    open();
+    type('Photo web address', PHOTO);
+    const picture = () => screen.getByTestId('photo-signature-preview').querySelector('img');
+    expect(picture()).not.toBeNull();
+    expect(tried.at(-1)!.src).toBe(PHOTO);
+    fireEvent.error(tried.at(-1)!);
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be loaded');
+    expect(picture()).toBeNull();
+    type('Photo web address', 'https://pictures.example.invalid/other.jpg');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(picture()).not.toBeNull();
   });
 
   it('refuses a name already used', async () => {

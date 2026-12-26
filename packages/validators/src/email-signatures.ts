@@ -51,8 +51,12 @@ function isPublicHttpsUrl(value: string): boolean {
 }
 
 const publicHttpsUrl = (message: string) =>
-  z.string().trim().max(1000).refine(isPublicHttpsUrl, { message });
-const signatureLine = z.string().trim().max(80);
+  z
+    .string()
+    .trim()
+    .max(1000, 'This address is too long. Use a shorter one.')
+    .refine(isPublicHttpsUrl, { message });
+const signatureLine = z.string().trim().max(80, 'Use 80 characters or fewer.');
 
 /**
  * The photo signature form (MVP-012, owner 25/12). The server writes the HTML from these values and
