@@ -194,6 +194,8 @@ describe('signature and suppression DTOs', () => {
       scope: 'ORG',
       name: 'Team',
       html: '<p>x</p>',
+      // Written in the text editor, not in the photo form.
+      photo: null,
       isDefault: true,
       updatedAt: updatedAt.toISOString(),
     });

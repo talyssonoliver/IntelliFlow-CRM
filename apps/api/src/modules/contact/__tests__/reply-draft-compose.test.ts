@@ -9,6 +9,7 @@ const dispatch = vi.hoisted(() => vi.fn());
 vi.mock('../../email/mailbox-sender', () => ({ dispatchUserMail: dispatch }));
 
 import { sendComposedEmail } from '../reply-draft-compose';
+import { replyDraftRouter } from '../reply-draft.router';
 
 const LEAD = TEST_UUIDS.lead1;
 const message = {
@@ -17,6 +18,7 @@ const message = {
   subject: 'Fence quote: Thursday 10am',
   htmlBody: '<p>Thursday works, edited.</p>',
 };
+const SIGNATURE = '<p>Sam [he], Fences Ltd</p>';
 const restrictions = { status: vi.fn(async () => ({ restricted: false })) };
 const deps = { transports: {} as never, storage: {} as never };
 const ctx = () => {
@@ -29,6 +31,10 @@ const ctx = () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  (prismaMock.tenant.findUnique as any).mockResolvedValue({ name: 'Fences Ltd' });
+  (prismaMock.emailSignature.findMany as any).mockResolvedValue([
+    { id: 's-me', scope: 'USER', html: SIGNATURE, isDefault: true },
+  ]);
   dispatch.mockResolvedValue({ id: 'email-7', status: 'SENT', skipped: [] });
   // The Compose draft came from an AI draft (Edit).
   (prismaMock.emailRecord.findFirst as any).mockImplementation(async ({ where }: any) => {
@@ -143,7 +149,7 @@ describe('sendComposedEmail (MVP-012)', () => {
     stored('Our number is [COMPANY NUMBER].');
     const filled = { ...message, htmlBody: '<p>Our number is 020 7946 0000.</p>' };
     await sendComposedEmail(ctx(), { ...filled, draftId: 'compose-1' }, deps);
-    expect(dispatch.mock.calls[0]![1]).toEqual(filled);
+    expect(dispatch.mock.calls[0]![1].htmlBody).toContain(filled.htmlBody);
 
     dispatch.mockClear();
     stored('Our number is 020 7946 0000.');
@@ -176,9 +182,73 @@ describe('sendComposedEmail (MVP-012)', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it('sends the message as before, without the draft id', async () => {
-    await sendComposedEmail(ctx(), { ...message, draftId: 'compose-1' }, deps);
+  it('sends an ordinary draft as written, without the draft id or anything added', async () => {
+    await sendComposedEmail(ctx(), { ...message, draftId: 'compose-other' }, deps);
     expect(dispatch.mock.calls[0]![1]).toEqual(message);
+    expect(prismaMock.emailSignature.findMany).not.toHaveBeenCalled();
+  });
+
+  it('sends an Aurora reply in its design, as previewed, signed once however often it is reopened', async () => {
+    const draft = { ...message, draftId: 'compose-1' };
+    const preview = () =>
+      replyDraftRouter
+        .createCaller(ctx())
+        .previewComposed({ emailDraftId: 'compose-1', htmlBody: message.htmlBody });
+    const { html } = await preview();
+    // The saved draft holds only the message, so a second look builds the same mail.
+    expect(await preview()).toEqual({ html });
+    await sendComposedEmail(ctx(), draft, deps);
+
+    const sent = dispatch.mock.calls[0]![1];
+    expect(sent.htmlBody).toBe(html);
+    expect(sent.htmlBody).toContain(message.htmlBody);
+    expect(sent.htmlBody.split(SIGNATURE)).toHaveLength(2);
+    expect(sent.textBody).toBe('Thursday works, edited.\n\nSam [he], Fences Ltd');
+    expect(sent).toMatchObject({ to: message.to, subject: message.subject });
+    expect(sent).not.toHaveProperty('draftId');
+  });
+
+  it('designs an Aurora reply sent as text alone, and previews nothing for an ordinary draft', async () => {
+    const text = { to: message.to, subject: 'Hi', textBody: 'One.\n\nTwo <b>.' };
+    await sendComposedEmail(ctx(), { ...text, draftId: 'compose-1' } as never, deps);
+    expect(dispatch.mock.calls[0]![1].htmlBody).toContain('<p>One.</p><p>Two &lt;b&gt;.</p>');
+    await expect(
+      replyDraftRouter
+        .createCaller(ctx())
+        .previewComposed({ emailDraftId: 'compose-other', htmlBody: '<p>x</p>' })
+    ).resolves.toEqual({ html: null });
+  });
+
+  it('finds a gap that only shows once the message is cleaned', async () => {
+    const hidden = { ...message, htmlBody: '<p>[COMPANY <style>]</style>NUMBER]</p>' };
+    await expect(
+      sendComposedEmail(ctx(), { ...hidden, draftId: 'compose-1' }, deps)
+    ).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the design when the whole text was replaced: the mark is on the draft, not its words', async () => {
+    const other = { ...message, subject: 'Lunch?', htmlBody: '<p>Are you free on Friday?</p>' };
+    await sendComposedEmail(ctx(), { ...other, draftId: 'compose-1' }, deps);
+    const sent = dispatch.mock.calls[0]![1];
+    expect(sent.htmlBody).toContain('Fences Ltd');
+    expect(sent.htmlBody).toContain(other.htmlBody);
+    expect(sent.htmlBody).not.toContain('Thursday');
+  });
+
+  it('sends an Aurora reply as an ordinary email when its sender chose so, and still checks its gaps', async () => {
+    const plain = { ...message, draftId: 'compose-1', asOrdinaryEmail: true };
+    await sendComposedEmail(ctx(), plain, deps);
+    // As written, nothing added; the choice itself is not part of the mail.
+    expect(dispatch.mock.calls[0]![1]).toEqual(message);
+    // Still a reply to that lead: it is put on their timeline.
+    expect(prismaMock.leadActivity.create).toHaveBeenCalledTimes(1);
+
+    dispatch.mockClear();
+    await expect(
+      sendComposedEmail(ctx(), { ...plain, htmlBody: '<p>From [COMPANY NUMBER]</p>' }, deps)
+    ).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it('puts an edited reply drafted by Aurora on the lead’s Emails tab once sent', async () => {

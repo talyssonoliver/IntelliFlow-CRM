@@ -155,6 +155,8 @@ export const sendUserEmailInputSchema = z
     templateId: z.string().max(200).optional(),
     /** MVP-012: the Compose draft being sent, so a reply drafted by Aurora can be linked. */
     draftId: z.string().max(64).optional(),
+    /** A reply drafted by Aurora that its sender chose to send without the design. Look only. */
+    asOrdinaryEmail: z.boolean().optional(),
     /** The email being forwarded: an unsent reply Aurora drafted goes out only with its gaps filled. */
     forwardOfId: z.string().max(64).optional(),
     /**

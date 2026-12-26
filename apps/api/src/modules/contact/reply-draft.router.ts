@@ -5,6 +5,8 @@
  * conditional update, so a draft is acted on once: a double click, two tabs or a send racing a
  * dismiss never send it twice.
  *
+ * - preview: the mail Send would send, in the workspace's design with the user's signature; Send
+ *   builds it with the same function (designed-reply.ts).
  * - send: through the user's connected mailbox, by the same path as Compose (`dispatchUserMail`),
  *   recorded as a sent email; a failed send puts the draft back to DRAFT.
  * - openInCompose: the draft becomes an ordinary email draft of the user's (EDITED), which the
@@ -23,12 +25,17 @@ import { createTRPCRouter, tenantProcedure, verifiedTenantProcedure } from '../.
 import { escapeHtml } from '../../security/html-escape';
 import { createTenantWhereClause, getTenantContext } from '../../security/tenant-context';
 import { emailRuntimeDeps, type EmailRouterCtx } from '../email/email-access';
+import { buildDesignedEmail, cleanMessageHtml, loadReplyDesign } from '../email/designed-reply';
 import { linkParty } from '../email/email-log.router';
 import { restrictionReader } from '../privacy/restriction-reader';
 import { emailSendError, emailSendErrorFromCause } from '../email/email-send-error';
 import { dispatchUserMail } from '../email/mailbox-sender';
 
 const draftInput = z.object({ draftId: z.string().min(1).max(64) });
+const composedInput = z.object({
+  emailDraftId: z.string().min(1).max(64),
+  htmlBody: z.string().max(1_000_000),
+});
 
 /** What a reply draft can be: written by Aurora, then acted on once by the user. */
 export type ReplyDraftStatus = 'DRAFT' | 'SENDING' | 'SENT' | 'EDITED' | 'DISMISSED';
@@ -53,6 +60,12 @@ export function draftBodyHtml(text: string): string {
     .split(/\n{2,}/)
     .map((paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, '<br>')}</p>`)
     .join('');
+}
+
+/** The AI draft an email draft came from (`metadata.replyDraftId`), or null for any other email. */
+export function replyDraftIdOf(metadata: unknown): string | null {
+  const id = (metadata as { replyDraftId?: unknown } | null | undefined)?.replyDraftId;
+  return typeof id === 'string' && id ? id : null;
 }
 
 const notFound = () => new TRPCError({ code: 'NOT_FOUND', message: 'Draft not found' });
@@ -270,7 +283,37 @@ export const replyDraftRouter = createTRPCRouter({
       };
     }),
 
-  /** Sends the draft as written, from the user's connected mailbox (same path as Compose). */
+  /** The mail Send would send now, for the person to see first. */
+  preview: tenantProcedure
+    .input(draftInput)
+    .query(async ({ ctx, input }): Promise<{ html: string }> => {
+      const c = ctx as unknown as EmailRouterCtx;
+      const draft = await loadDraft(c, input.draftId);
+      const { html } = buildDesignedEmail(draftBodyHtml(draft.draftBody), await loadReplyDesign(c));
+      return { html };
+    }),
+
+  /**
+   * The same for one opened in Compose, from the text now in the editor. Null when that draft is an
+   * ordinary email, which goes out as written. A mutation only because the text may be long.
+   */
+  previewComposed: tenantProcedure
+    .input(composedInput)
+    .mutation(async ({ ctx, input }): Promise<{ html: string | null }> => {
+      const c = ctx as unknown as EmailRouterCtx;
+      const record: { metadata: unknown } | null = await c.prismaWithTenant.emailRecord.findFirst({
+        where: { id: input.emailDraftId, tenantId: c.tenant.tenantId, userId: c.tenant.userId },
+        select: { metadata: true },
+      });
+      if (!replyDraftIdOf(record?.metadata)) return { html: null };
+      const { html } = buildDesignedEmail(
+        cleanMessageHtml(input.htmlBody),
+        await loadReplyDesign(c)
+      );
+      return { html };
+    }),
+
+  /** Sends the draft as written, in its design, from the user's connected mailbox (same path as Compose). */
   send: verifiedTenantProcedure
     .input(draftInput)
     .mutation(async ({ ctx, input }): Promise<SendUserEmailResultDto> => {
@@ -281,6 +324,8 @@ export const replyDraftRouter = createTRPCRouter({
       if (draft.status === 'DRAFT') {
         assertNoGaps(findUnfilledInPlainText(draft.draftSubject, draft.draftBody));
       }
+      // Before the claim: if the design cannot be read, the draft still waits.
+      const mail = buildDesignedEmail(draftBodyHtml(draft.draftBody), await loadReplyDesign(c));
       await claim(c, draft, 'SENDING');
       const attempt = randomUUID();
       let result: SendUserEmailResultDto;
@@ -290,8 +335,8 @@ export const replyDraftRouter = createTRPCRouter({
           {
             to: [to],
             subject: draft.draftSubject,
-            htmlBody: draftBodyHtml(draft.draftBody),
-            textBody: draft.draftBody,
+            htmlBody: mail.html,
+            textBody: mail.text,
             // A reply to someone who wrote in: service mail, never marketing.
             purpose: 'SERVICE',
           },

@@ -28,6 +28,7 @@ import {
 import { lookbackProgress } from './mail-sync-lookback';
 import { isConsumerMailAddress } from './mailbox-connect-policy';
 import { SYNC_READ_CHECKS } from './mail-sync-scopes';
+import { readPhotoSignature } from './photo-signature';
 
 /** A mailbox row; the SMTP columns come from SmtpEndpointRow and SmtpAccountRow (#1103). */
 export interface MailboxRowLike extends SmtpEndpointRow, SmtpAccountRow {
@@ -165,6 +166,7 @@ export function toSignatureDto(row: {
     scope: row.scope as SignatureScope,
     name: row.name,
     html: row.html,
+    photo: readPhotoSignature(row.html),
     isDefault: row.isDefault,
     updatedAt: row.updatedAt.toISOString(),
   };

@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-22T14:27:32.989Z",
+  "timestamp": "2026-12-26T12:44:12.893Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1016,9 +1016,9 @@
   },
   "api_inventory": {
     "total_routers": 89,
-    "total_endpoints": 639,
-    "total_queries": 275,
-    "total_mutations": 364,
+    "total_endpoints": 643,
+    "total_queries": 277,
+    "total_mutations": 366,
     "routers": [
       {
         "name": "contact",
@@ -1183,6 +1183,12 @@
         "mutations": 5
       },
       {
+        "name": "emailSignatures",
+        "endpoints": 8,
+        "queries": 2,
+        "mutations": 6
+      },
+      {
         "name": "leadSettings",
         "endpoints": 8,
         "queries": 3,
@@ -1279,12 +1285,6 @@
         "mutations": 4
       },
       {
-        "name": "emailSignatures",
-        "endpoints": 6,
-        "queries": 2,
-        "mutations": 4
-      },
-      {
         "name": "feedback",
         "endpoints": 6,
         "queries": 3,
@@ -1316,6 +1316,12 @@
       },
       {
         "name": "reportTemplates",
+        "endpoints": 5,
+        "queries": 2,
+        "mutations": 3
+      },
+      {
+        "name": "replyDraft",
         "endpoints": 5,
         "queries": 2,
         "mutations": 3
@@ -1403,12 +1409,6 @@
         "endpoints": 3,
         "queries": 2,
         "mutations": 1
-      },
-      {
-        "name": "replyDraft",
-        "endpoints": 3,
-        "queries": 0,
-        "mutations": 3
       },
       {
         "name": "emailMailbox",
@@ -3561,7 +3561,7 @@
   },
   "validators_inventory": {
     "total_validators": 78,
-    "total_schemas": 708,
+    "total_schemas": 709,
     "by_complexity": {
       "complex": 39,
       "moderate": 30,
@@ -3815,6 +3815,12 @@
         "complexity": "complex"
       },
       {
+        "name": "email-signatures",
+        "file": "email-signatures.ts",
+        "schemas": 6,
+        "complexity": "moderate"
+      },
+      {
         "name": "report-templates",
         "file": "report-templates.ts",
         "schemas": 6,
@@ -3829,12 +3835,6 @@
       {
         "name": "case-types",
         "file": "case-types.ts",
-        "schemas": 5,
-        "complexity": "moderate"
-      },
-      {
-        "name": "email-signatures",
-        "file": "email-signatures.ts",
         "schemas": 5,
         "complexity": "moderate"
       },
@@ -5308,8 +5308,18 @@
     "replyDraft": [
       {
         "name": "replyDraft.listForLead",
-        "method": "POST",
+        "method": "GET",
         "description": "List for lead"
+      },
+      {
+        "name": "replyDraft.preview",
+        "method": "GET",
+        "description": "Preview"
+      },
+      {
+        "name": "replyDraft.previewComposed",
+        "method": "POST",
+        "description": "Preview composed"
       },
       {
         "name": "replyDraft.openInCompose",
@@ -5464,9 +5474,19 @@
         "description": "Create new emailSignatures"
       },
       {
+        "name": "emailSignatures.createPhoto",
+        "method": "POST",
+        "description": "Create photo"
+      },
+      {
         "name": "emailSignatures.update",
         "method": "POST",
         "description": "Update emailSignatures"
+      },
+      {
+        "name": "emailSignatures.updatePhoto",
+        "method": "POST",
+        "description": "Update photo"
       },
       {
         "name": "emailSignatures.delete",

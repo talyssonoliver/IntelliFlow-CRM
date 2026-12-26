@@ -112,6 +112,33 @@ describe('emailSignatures.create', () => {
     });
   });
 
+  it('saves a photo signature from its form, gives the form back, and changes it', async () => {
+    const photo = { photoUrl: 'https://images.example.com/me.png', name: 'Sam', role: 'Founder' };
+    const made = await member().createPhoto({ scope: 'USER', name: 'Photo', photo });
+    expect(made.photo).toEqual(photo);
+    expect(made.html).toContain('border-radius:28px');
+
+    const edited = { ...photo, name: 'Sam O' };
+    (prismaMock.emailSignature.findFirst as any).mockResolvedValue(sig({ html: made.html }));
+    const changed = await member().updatePhoto({ id: S1, name: 'Photo', photo: edited });
+    expect(changed.photo).toEqual(edited);
+
+    // As mail gets it: round photo kept, while a pasted signature is still cleaned.
+    (prismaMock.emailSignature.findMany as any).mockResolvedValue([
+      sig({ html: made.html, isDefault: true }),
+    ]);
+    expect((await member().resolveDefault())?.html).toBe(made.html);
+    expect((await member().list()).mine[0]?.photo).toEqual(photo);
+  });
+
+  it('lets only an admin save a photo signature for everyone', async () => {
+    const photo = { photoUrl: 'https://images.example.com/me.png', name: 'Team' };
+    await expect(member().createPhoto({ scope: 'ORG', name: 'Team', photo })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    expect(prismaMock.emailSignature.create).not.toHaveBeenCalled();
+  });
+
   it('caps signatures per owner scope', async () => {
     (prismaMock.emailSignature.count as any).mockResolvedValue(20);
     await expect(

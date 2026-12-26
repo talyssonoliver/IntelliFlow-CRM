@@ -15,11 +15,18 @@ import {
 } from '@intelliflow/domain';
 import type { SendUserEmailInput, SendUserEmailResultDto } from '@intelliflow/validators';
 import { visibleMail, type EmailRouterCtx, type EmailRuntimeDeps } from '../email/email-access';
+import { buildDesignedEmail, cleanMessageHtml, loadReplyDesign } from '../email/designed-reply';
 import { emailSendError } from '../email/email-send-error';
 import { dispatchUserMail } from '../email/mailbox-sender';
 import { linkSentToEntity } from '../email/entity-email-link';
 import { isUnsentAuroraDraft, namesAurora } from '../email/aurora-draft';
-import { linkSentReply, loadDraft, type DraftRow } from './reply-draft.router';
+import {
+  draftBodyHtml,
+  linkSentReply,
+  loadDraft,
+  replyDraftIdOf,
+  type DraftRow,
+} from './reply-draft.router';
 
 /**
  * How a send with a gap still in its text is refused; null lets it go. When the draft or email it
@@ -37,9 +44,8 @@ async function composeDraftSource(
     where: { id: composeDraftId, tenantId: c.tenant.tenantId, userId: c.tenant.userId },
     select: { metadata: true },
   });
-  const id = (draft?.metadata as { replyDraftId?: unknown } | null)?.replyDraftId;
   return {
-    replyDraftId: typeof id === 'string' && id ? id : null,
+    replyDraftId: replyDraftIdOf(draft?.metadata),
     gapRefusal: gapRefusalFor(draft, (d) => namesAurora(d.metadata)),
   };
 }
@@ -84,25 +90,54 @@ function hasGap(message: Pick<SendUserEmailInput, 'subject' | 'htmlBody' | 'text
   return findUnfilledPlaceholders(subject, htmlBody, textBody).length > 0;
 }
 
-/** email.sendEmail: the send itself is unchanged; a sent reply drafted by Aurora is then linked. */
+/** The message of a reply Aurora drafted, as it goes into the design. */
+function replyBodyHtml(message: Pick<SendUserEmailInput, 'htmlBody' | 'textBody'>): string {
+  return message.htmlBody
+    ? cleanMessageHtml(message.htmlBody)
+    : draftBodyHtml(message.textBody ?? '');
+}
+
+/**
+ * A reply Aurora drafted goes out in the same design as with Send, with the sender's signature. The
+ * text part is made from the message being sent, so both parts say the same.
+ */
+async function inReplyDesign<T extends Pick<SendUserEmailInput, 'htmlBody' | 'textBody'>>(
+  c: EmailRouterCtx,
+  message: T
+): Promise<T> {
+  const mail = buildDesignedEmail(replyBodyHtml(message), await loadReplyDesign(c));
+  return { ...message, htmlBody: mail.html, textBody: mail.text };
+}
+
+/**
+ * email.sendEmail: an ordinary email is sent as written. A reply drafted by Aurora is put in its
+ * design and, once sent, linked.
+ */
 export async function sendComposedEmail(
   c: EmailRouterCtx,
   input: SendUserEmailInput,
   deps: EmailRuntimeDeps
 ): Promise<SendUserEmailResultDto> {
   // PG-084: leadId/contactId say whose page Compose was opened from; they are not part of the mail.
-  const { draftId, forwardOfId, leadId, contactId, ...message } = input;
+  const { draftId, asOrdinaryEmail, forwardOfId, leadId, contactId, ...message } = input;
   // Read before the send: Compose removes its draft once the send went out. A failed read stops the
   // send: without it, nobody knows whether this is an Aurora draft that must be checked for gaps.
   const source = draftId ? await composeDraftSource(c, draftId) : null;
   const replyDraftId = source?.replyDraftId ?? null;
   // Judged on the text being sent, never on the stored draft: a gap that was filled in is gone.
-  if (hasGap(message)) {
+  // An Aurora reply is judged once more as cleaned for its design: what is read is what is judged.
+  const cleaned = replyDraftId
+    ? { subject: message.subject, htmlBody: replyBodyHtml(message) }
+    : null;
+  if (hasGap(message) || (cleaned && hasGap(cleaned))) {
     const gapRefusal =
       source?.gapRefusal ?? (forwardOfId ? await forwardGapRefusal(c, forwardOfId) : null);
     if (gapRefusal) throw emailSendError(gapRefusal);
   }
-  const result = await dispatchUserMail(c as never, message, deps);
+  // After the gap check: brackets in the person's own signature are not a gap in the message.
+  // The sender's choice of an ordinary email changes the look, never the gap check above.
+  const outgoing = replyDraftId && !asOrdinaryEmail ? await inReplyDesign(c, message) : message;
+  const result = await dispatchUserMail(c as never, outgoing, deps);
   await linkSentToEntity(c, { leadId, contactId }, message, result);
   if (result.status !== 'SENT' || !replyDraftId) return result;
   try {

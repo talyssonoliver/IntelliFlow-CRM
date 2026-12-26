@@ -1,0 +1,146 @@
+/**
+ * MVP-012 (owner 25/12): the look of a reply Aurora drafted, and the photo signature under it.
+ */
+import { describe, expect, it } from 'vitest';
+import { photoSignatureSchema, type PhotoSignature } from '@intelliflow/validators';
+import { buildDesignedEmail, cleanMessageHtml } from '../designed-reply';
+import {
+  buildPhotoSignature,
+  cleanSignatureHtml,
+  htmlToText,
+  readPhotoSignature,
+  signatureText,
+} from '../photo-signature';
+import { sanitizeEmailHtml } from '../email-html-sanitizer';
+import { sanitizeSignatureHtml } from '../signature-sanitizer';
+
+const photo: PhotoSignature = {
+  photoUrl: 'https://images.example.com/me.png?w=112&h=112',
+  name: 'Sam O\u2019Neil',
+  role: 'Founder',
+  company: 'Fences & Sons',
+  link: 'https://fences.example.com/',
+};
+const signatureHtml = buildPhotoSignature(photo);
+const design = { workspaceName: 'Fences & <Sons>', signatureHtml };
+const MESSAGE = '<p>Hi Robert,</p><p>Thursday at 10 works.</p>';
+
+describe('buildDesignedEmail', () => {
+  it('puts the workspace name, the message and one signature in the mail, in that order', () => {
+    const { html, text } = buildDesignedEmail(MESSAGE, design);
+    const at = (part: string) => html.indexOf(part);
+    expect(at('Fences &amp; &lt;Sons&gt;')).toBeGreaterThan(0);
+    expect(at(MESSAGE)).toBeGreaterThan(at('Fences &amp; &lt;Sons&gt;'));
+    expect(at(signatureHtml)).toBeGreaterThan(at(MESSAGE));
+    expect(html.split(signatureHtml)).toHaveLength(2);
+    expect(html).not.toContain('<Sons>');
+    expect(text).toBe(
+      'Hi Robert,\nThursday at 10 works.\n\nSam O\u2019Neil\nFounder, Fences & Sons\nhttps://fences.example.com/'
+    );
+  });
+
+  it('adds nothing when there is no signature or no workspace name', () => {
+    const { html, text } = buildDesignedEmail(MESSAGE, {
+      workspaceName: null,
+      signatureHtml: null,
+    });
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('border-bottom');
+    expect(text).toBe('Hi Robert,\nThursday at 10 works.');
+  });
+
+  it('reads without pictures, styles or a light mode', () => {
+    const { html } = buildDesignedEmail(MESSAGE, design);
+    // A blocked picture leaves the person's name; nothing is drawn from the background or a <style>.
+    expect(html).toContain('alt="Sam O\u2019Neil"');
+    expect(html).not.toMatch(/<style|background-image|<script/i);
+    expect(html).toContain('<meta name="color-scheme" content="light">');
+    // Every colour that fills an area is set beside the text colours, never left to the reader.
+    expect(html).toMatch(/background-color:#ffffff/);
+    expect(html).toMatch(/color:#343a41/);
+  });
+
+  it('stays far under the size where Gmail cuts a mail off (102 KB)', () => {
+    const long =
+      '<p>A long paragraph of about one hundred characters, written again and again for size.</p>';
+    const { html } = buildDesignedEmail(long.repeat(200), design);
+    expect(Buffer.byteLength(html)).toBeLessThan(102 * 1024);
+    const own = Buffer.byteLength(html) - Buffer.byteLength(long.repeat(200));
+    expect(own).toBeLessThan(4 * 1024);
+  });
+
+  it('keeps its message and signature when the sent mail is stored and shown again', () => {
+    const stored = sanitizeEmailHtml(buildDesignedEmail(MESSAGE, design).html) ?? '';
+    expect(stored).toContain('Thursday at 10 works.');
+    expect(stored).toContain('Sam O\u2019Neil');
+    expect(stored).toContain('src="https://images.example.com/me.png');
+  });
+
+  it('cleans the message, so an open tag or a closing table cannot break the layout', () => {
+    const body = cleanMessageHtml('<p>Hello <b>there</p></td></tr></table><script>x()</script>');
+    expect(body).toContain('Hello');
+    expect(body).not.toMatch(/<\/t(?:d|r|able)>|script/);
+    expect((body.match(/<b>/g) ?? []).length).toBe((body.match(/<\/b>/g) ?? []).length);
+  });
+});
+
+describe('photo signature', () => {
+  it('reads back the values it was written from, whatever they contain', () => {
+    for (const values of [
+      photo,
+      { photoUrl: photo.photoUrl, name: 'Sam' },
+      { photoUrl: photo.photoUrl, name: '"><script>x()</script>&lt;', role: "R&D's <lead>" },
+      { photoUrl: photo.photoUrl, name: 'Sam', company: 'Acme', link: 'https://acme.example.com/' },
+    ] satisfies PhotoSignature[]) {
+      const html = buildPhotoSignature(values);
+      expect(html).not.toContain('<script>');
+      expect(readPhotoSignature(html)).toEqual(values);
+      expect(cleanSignatureHtml(html)).toBe(html);
+    }
+  });
+
+  it('gives a pasted or changed signature no more than today\u2019s cleaning allows', () => {
+    for (const html of [
+      '<p style="border-radius:20px">Me</p><script>x()</script>',
+      signatureHtml.replace('<tr>', '<tr onclick="x()">'),
+      `${signatureHtml}<img src="https://tracker.example.com/p.gif">`,
+      signatureHtml.replace('https://fences', 'javascript:fences'),
+    ]) {
+      expect(readPhotoSignature(html)).toBeNull();
+      expect(cleanSignatureHtml(html)).toBe(sanitizeSignatureHtml(html));
+    }
+  });
+
+  it.each([
+    'http://images.example.com/me.png',
+    'javascript:alert(1)',
+    'data:image/png;base64,AAAA',
+    '//images.example.com/me.png',
+    // An address with a sign-in in it, built from parts so it never looks like a real one.
+    ['https://', 'name', ':', 'word', '@', 'images.example.invalid/me.png'].join(''),
+    'https://localhost/me.png',
+    'https://127.0.0.1/me.png',
+    'https://[::1]/me.png',
+    'https://nas.local/me.png',
+    'https://intranet/me.png',
+    'me.png',
+    '',
+  ])('refuses %s as an address for the photo or the link', (address) => {
+    expect(photoSignatureSchema.safeParse({ ...photo, photoUrl: address }).success).toBe(false);
+    expect(photoSignatureSchema.safeParse({ ...photo, link: address }).success).toBe(false);
+  });
+
+  it('asks for the company name and its address together', () => {
+    const { company: _c, ...noCompany } = photo;
+    const { link: _l, ...noLink } = photo;
+    expect(photoSignatureSchema.safeParse(noCompany).success).toBe(false);
+    expect(photoSignatureSchema.safeParse(noLink).success).toBe(false);
+  });
+
+  it('writes any signature as text, a line per block', () => {
+    expect(htmlToText('<p>Sam &amp; Co</p><p>Call<br>me &lt;soon&gt;</p>')).toBe(
+      'Sam & Co\nCall\nme <soon>'
+    );
+    expect(signatureText('<p>Sam</p>')).toBe('Sam');
+  });
+});
