@@ -32,6 +32,7 @@ import {
   finish,
   later,
   run,
+  shownToday,
   states,
   stripe,
   toPro,
@@ -88,7 +89,7 @@ describe('the two cards', () => {
     expect(await change(toPro, { paymentMethodId: 'pm_typed' })).toMatchObject({
       status: 'changed',
     });
-    expect(stripe.paid).toEqual([`pm_typed in_2 ${TODAY}`]);
+    expect(stripe.paid).toEqual([`pm_typed in_2 ${shownToday}`]);
     expect(stripe.asked).toEqual([ATTACH, 'CARD pm_typed', CHARGE, 'CARD pm_plan', DETACH]);
   });
 
@@ -179,7 +180,7 @@ describe('the other card after the bank did not approve', () => {
       status: 'changed',
       subscription: { planId: 'professional' },
     });
-    expect(stripe.paid).toEqual([`${card} in_2 ${TODAY}`]);
+    expect(stripe.paid).toEqual([`${card} in_2 ${shownToday}`]);
     expect(stripe.planCard).toBe('pm_plan');
     expect(stripe.asked.filter((request) => !/\/(at|de)tach$/.test(request))).toEqual([
       `CARD ${card}`,
@@ -192,7 +193,7 @@ describe('the other card after the bank did not approve', () => {
   it('leaves a plan without a card of its own without one', async () => {
     stripe.planCard = null;
     expect(await change(toPro, TYPED)).toMatchObject({ status: 'changed' });
-    expect(stripe.paid).toEqual([`pm_typed in_2 ${TODAY}`]);
+    expect(stripe.paid).toEqual([`pm_typed in_2 ${shownToday}`]);
     expect(stripe.planCard).toBeNull();
   });
 
@@ -329,6 +330,7 @@ describe('the other card after the bank did not approve', () => {
   });
 
   it('cannot pay just before the renewal, which would be charged to it', async () => {
+    stripe.periodStart = Date.parse('2026-12-20T09:00:00Z') / 1_000;
     stripe.periodEnd = Date.parse('2027-01-20T09:00:00Z') / 1_000;
     vi.setSystemTime(new Date('2027-01-19T08:00:00Z'));
     // The refusal of the plan's own card was a moment ago.
@@ -415,7 +417,7 @@ describe('a card typed for one payment', () => {
     stripe.cards.pm_next = 'pays';
     const paymentMethodId = 'pm_next';
     expect(await change(toPro, { ...TYPED, paymentMethodId })).toMatchObject({ status: 'changed' });
-    expect(stripe.paid).toEqual([`pm_next in_3 ${TODAY}`]);
+    expect(stripe.paid).toEqual([`pm_next in_3 ${shownToday}`]);
   });
 
   it('is not one that somebody else has saved, and stays saved when it is their own', async () => {

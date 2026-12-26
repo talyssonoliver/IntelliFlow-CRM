@@ -11,6 +11,8 @@ import { fakeStripePlan, PRICE_ENV } from './stripe-plan-fake';
 
 export const STARTER = { price: 'price_starter', quantity: 2 };
 export const PRO = { price: 'price_pro', quantity: 2 };
+/** The middle of the paid period, in which every test starts. */
+const HALF_WAY = 1_898_790_400_000;
 /** Half of the difference between two Professional and two Starter seats. */
 export const TODAY = 5_000;
 export const CHARGE = 'POST /subscriptions/sub_1';
@@ -27,6 +29,8 @@ export const CARD_BACK = 'The card of a plan could not be put back after a plan 
 export let db: ReturnType<typeof checkoutDb>;
 export let stripe: ReturnType<typeof fakeStripePlan>;
 export let switchedTo: string[];
+/** What the page showed last as the amount of today: that is charged, or nothing. */
+export let shownToday: number;
 type Choice = { planId?: string; billingCycle?: 'monthly' | 'annual'; quantity?: number };
 type Person = {
   userId?: string;
@@ -64,6 +68,7 @@ export async function confirm(choice: Choice, more: More = {}) {
   const { person, ...input } = more;
   const offer = await api(person).previewPlanChange(choice);
   const { amount, currency, amountToday, prorationDate, replaces } = offer;
+  shownToday = amountToday;
   const expected = { amount, currency, amountToday, prorationDate, replaces };
   return () => api(person).updateSubscription({ ...choice, ...input, expected });
 }
@@ -90,6 +95,7 @@ export function startWith(plan: typeof STARTER): void {
 export function usePlanPayments(): void {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.setSystemTime(HALF_WAY);
     vi.mocked(captureException).mockClear();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     clearBillingCache();

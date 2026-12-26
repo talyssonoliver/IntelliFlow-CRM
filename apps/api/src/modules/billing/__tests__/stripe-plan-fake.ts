@@ -30,6 +30,14 @@ interface Pending extends Target {
   metadata?: Record<string, string>;
 }
 
+/** An answer that is repeated: to which request, and when it was given first. */
+interface Answered {
+  status: number;
+  body: unknown;
+  at: number;
+  request: string;
+}
+
 /** How long a change waits for its payment, or until the paid period ends when that is sooner. */
 const PENDING_FOR_S = 23 * 3_600;
 /** A renewal's bill is a draft this long. Whether a pause is on is read when that is over. */
@@ -125,7 +133,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
      */
     leaveBank: () => void (state.invoice.payment = 'requires_payment_method'),
   };
-  const answers = new Map<string, { status: number; body: unknown; at: number }>();
+  const answers = new Map<string, Answered>();
 
   function finishPayment(card: string) {
     if (state.invoice.status !== 'open') throw new Refused(400, 'Invoice is not open');
@@ -134,20 +142,24 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     const { pending } = state;
     if (!pending) return;
     state.pending = null;
+    const isNewPeriod = pending.newMonth || stepOf(pending) !== stepOf(state.plan);
     state.plan = { price: pending.price, quantity: pending.quantity };
     label(pending.metadata ?? {});
-    if (!pending.newMonth) return;
+    if (!isNewPeriod) return;
+    // A year instead of a month, or the other way round, starts today: so does its billing day.
     state.anchor = nowS();
     state.periodStart = state.anchor;
-    state.periodEnd = monthsAfter(state.anchor, 1);
+    state.periodEnd = monthsAfter(state.anchor, stepOf(state.plan));
   }
+  /** How many months one period of a plan has. */
+  const stepOf = ({ price }: Target) => (state.prices[price]?.interval === 'year' ? 12 : 1);
   const nowS = () => Math.floor(Date.now() / 1_000);
   const monthsAfter = (from: number, months: number) =>
     addMonths(new Date(from * 1_000), months).getTime() / 1_000;
   /** The next day that is whole months after the plan's first one. */
   function nextPeriodEnd() {
     const anchor = state.anchor ?? state.periodEnd;
-    const step = state.prices[state.plan.price]?.interval === 'year' ? 12 : 1;
+    const step = stepOf(state.plan);
     let months = step;
     while (monthsAfter(anchor, months) <= state.periodEnd) months += step;
     return monthsAfter(anchor, months);
@@ -167,11 +179,23 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     if (answer === 'pays') finishPayment(card);
     else state.invoice.payment = UNPAID[answer];
   }
-  const amountFor = (target: Target) => {
-    return Math.round((periodOf(target) - periodOf(state.plan)) / 2);
-  };
+  /**
+   * What a change costs that counts from this moment. The old plan gives back what is left of its
+   * period, by the second. The new one takes the same part, or a whole period when it has another
+   * length and so starts now.
+   */
+  function amountFor(target: Target, from: number) {
+    const { periodStart, periodEnd, plan: before } = state;
+    if (from < periodStart || from > periodEnd) {
+      throw new Refused(400, 'The proration date must be within the current period');
+    }
+    const left = (periodEnd - from) / (periodEnd - periodStart);
+    const taken = stepOf(target) === stepOf(before) ? left : 1;
+    return Math.round(wholeOf(target) * taken) - Math.round(wholeOf(before) * left);
+  }
+  const periodOf = (target: Target, at = nowS()) => wholeOf(target, at) + state.extra;
   /** One whole period, as Stripe bills it on a day: with the discount of that day. */
-  function periodOf({ price, quantity }: Target, at = nowS()) {
+  function wholeOf({ price, quantity }: Target, at = nowS()) {
     const isOn = ({ until = Infinity }: Off) => at < until;
     const customers = state.offCustomer ? [state.offCustomer] : [];
     const counts = state.offPlan.some(isOn) ? state.offPlan : customers;
@@ -179,7 +203,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     for (const { percent = 0, amount: off = 0 } of counts.filter(isOn)) {
       amount = Math.max(0, amount - off - Math.round((amount * percent) / 100));
     }
-    return amount + state.extra;
+    return amount;
   }
   const price = (id: string) => {
     const known = state.prices[id];
@@ -193,13 +217,16 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     state.invoice = { id: state.invoice.id, status: 'void', payment: 'canceled', amount: 0 };
   };
   const dueOf = (total: number) => ({ amount_due: Math.max(0, total - state.credit), total });
-  /** The bill is no draft any more: the credit goes first, and the card pays the rest. */
+  /**
+   * The bill is no draft any more: the credit goes first, and the card pays the rest. A bill below
+   * nothing asks no card, and adds to the credit.
+   */
   function collect() {
     const { amount } = state.invoice;
     const fromCredit = Math.min(state.credit, amount);
     state.credit -= fromCredit;
     state.invoice = { ...state.invoice, status: 'open', amount: amount - fromCredit, fromCredit };
-    if (fromCredit === amount && fromCredit > 0) finishPayment('credit');
+    if (fromCredit === amount) finishPayment('credit');
     else pay(state.planCard ?? state.defaultCard);
   }
   /** The paid period is over: the next one starts, and its bill is a draft for an hour. */
@@ -209,8 +236,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       state.periodEnd = Infinity;
       return;
     }
-    if (state.schedule?.next) state.plan = state.schedule.next;
-    state.schedule = null;
+    startPhase();
     state.anchor ??= state.periodEnd;
     const id = `in_${++state.invoices}`;
     state.invoice = { id, status: 'draft', payment: 'requires_payment_method', amount: 0 };
@@ -218,6 +244,15 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     state.draftUntil = state.periodEnd + DRAFT_FOR_S;
     state.periodStart = state.periodEnd;
     state.periodEnd = nextPeriodEnd();
+  }
+  /** What was planned for the end of the period is on, with the card the schedule names. */
+  function startPhase() {
+    const { schedule: planned, plan: before } = state;
+    state.schedule = null;
+    if (!planned?.next) return;
+    state.plan = planned.next;
+    state.planCard = planned.card ?? null;
+    if (stepOf(state.plan) !== stepOf(before)) state.anchor = state.periodEnd;
   }
   function finishDraft() {
     state.draftUntil = Infinity;
@@ -343,7 +378,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       quantity: Number(form['items[0][quantity]']),
     };
     price(target.price);
-    return waitForPayment(target, amountFor(target));
+    return waitForPayment(target, amountFor(target, Number(form.proration_date)));
   }
   function updateSubscription(form: Form) {
     if (form['items[0][price]']) return changePlan(form);
@@ -375,7 +410,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     if (!id) {
       if (state.schedule) throw new Refused(400, 'The subscription has a schedule already');
       state.schedules++;
-      state.schedule = { id: 'sched_1', next: null };
+      state.schedule = { id: 'sched_1', next: null, card: state.planCard ?? undefined };
     }
     if (!state.schedule) throw new Refused(404, 'No such schedule');
     if (action === 'release') {
@@ -387,7 +422,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
         price: form['phases[1][items][0][price]']!,
         quantity: Number(form['phases[1][items][0][quantity]']),
       };
-      state.schedule.card = form['default_settings[default_payment_method]'];
+      state.schedule.card = form['default_settings[default_payment_method]'] ?? state.schedule.card;
     }
     return schedule();
   }
@@ -410,8 +445,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     price(at('price'));
     const target = { price: at('price'), quantity: Number(at('quantity')) };
     const isWhole = form['subscription_details[proration_behavior]'] === 'none';
-    const amount = isWhole ? periodOf(target) : amountFor(target);
-    return { amount_due: Math.max(0, amount), total: amount, currency: 'gbp' };
+    const from = Number(form['subscription_details[proration_date]']);
+    return { ...dueOf(isWhole ? periodOf(target) : amountFor(target, from)), currency: 'gbp' };
   }
   const card = (id: string) => ({ id, type: 'card', customer: state.savedBy[id] ?? null });
   function paymentMethods(id: string | undefined, action: string, form: Form) {
@@ -451,18 +486,23 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     if (form['expand[1]'] !== 'customer') return subscription();
     return { ...subscription(), discounts: state.offPlan.map(discount), customer: customerNow() };
   }
-  /** Stripe does the work once per key, and repeats its answer. */
-  function answerOnce(key: string | undefined, work: () => unknown) {
+  /** Stripe does the work once per key, and repeats its answer to the same request only. */
+  function answerOnce(key: string | undefined, request: string, work: () => unknown): Answered {
     const at = Date.now();
     const known = key ? answers.get(key) : undefined;
-    if (known && at - known.at < KEY_FOR_MS) return known;
-    let given: { status: number; body: unknown; at: number };
+    if (known && at - known.at < KEY_FOR_MS) {
+      if (known.request === request) return known;
+      const message = 'The key was used before with other values';
+      const error = { message, type: 'idempotency_error' };
+      return { status: 400, body: { error }, at, request };
+    }
+    let given: Answered;
     try {
-      given = { status: 200, body: structuredClone(work()), at };
+      given = { status: 200, body: structuredClone(work()), at, request };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       const { status, message, code } = error;
-      given = { status, body: { error: { message, code } }, at };
+      given = { status, body: { error: { message, code } }, at, request };
     }
     if (key) answers.set(key, given);
     return given;
@@ -494,7 +534,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       passTime();
       if (init.method !== 'GET' && !path.endsWith('create_preview')) state.asked.push(request);
       if (state.loseRequest(request)) throw new Error('lost on the way');
-      const { status, body } = answerOnce(init.headers['Idempotency-Key'], () =>
+      const sent = `${init.method} ${path} ${init.body ?? ''}`;
+      const { status, body } = answerOnce(init.headers['Idempotency-Key'], sent, () =>
         answer(init.method, path, form)
       );
       if (state.loseAnswerTo(request)) throw new Error('lost on the way back');

@@ -33,6 +33,7 @@ import {
   db,
   later,
   run,
+  startWith,
   states,
   stripe,
   switchedTo,
@@ -100,6 +101,38 @@ describe('a bigger plan', () => {
       subscription: { billingCycle: 'annual', quantity: 4 },
     });
     expect(stripe.paid).toHaveLength(2);
+  });
+
+  it('that is paid by the year starts its year today, and gives back the rest of the month', async () => {
+    const toYear = { planId: 'starter', billingCycle: 'annual' } as const;
+    const today = Date.now() / 1_000;
+    // Two seats for a year, less half a month of the same.
+    expect(await api().previewPlanChange(toYear)).toMatchObject({ amountToday: 57_800 - 2_900 });
+    expect(await change(toYear)).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual(['pm_plan in_1 54900']);
+    const nextYear = new Date(today * 1_000);
+    nextYear.setUTCFullYear(nextYear.getUTCFullYear() + 1);
+    const { currentPeriodEnd } = (await api().getSubscription())!;
+    expect(currentPeriodEnd.getTime() - nextYear.getTime()).toBeLessThan(2 * MINUTE);
+    expect(currentPeriodEnd.getTime()).toBeGreaterThanOrEqual(nextYear.getTime());
+  });
+
+  it('is paid by the credit first, on the page and on the bill', async () => {
+    stripe.credit = 1_000;
+    expect(await api().previewPlanChange(toPro)).toMatchObject({ amountToday: TODAY - 1_000 });
+    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual([`pm_plan in_1 ${TODAY - 1_000}`]);
+    expect(stripe.credit).toBe(0);
+  });
+
+  it('costs nothing today when the rest of a year is worth more, and that rest pays the next bills', async () => {
+    startWith({ price: 'price_starter_year', quantity: 2 });
+    const { amountToday, credit } = await api().previewPlanChange(toPro);
+    // Half a year of two Starter seats, less a month of two Professional ones.
+    expect([amountToday, credit]).toEqual([0, 28_900 - 15_800]);
+    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual(['credit in_1 0']);
+    expect(await api().getUpcomingInvoice({})).toMatchObject({ amountDue: 15_800 - 13_100 });
   });
 
   it('refuses the change Stripe refuses, and says why', async () => {

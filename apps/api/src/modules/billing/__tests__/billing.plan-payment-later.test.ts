@@ -212,6 +212,11 @@ describe('a smaller plan', () => {
     await change(toStarter);
     await run(api().updatePaymentMethod({ paymentMethodId: 'pm_typed', setAsDefault: true }));
     expect(stripe.schedule).toMatchObject({ next: STARTER, card: 'pm_typed' });
+    vi.setSystemTime(stripe.periodEnd * 1_000 + 61 * MINUTE);
+    clearBillingCache();
+    expect(await api().getSubscription()).toMatchObject({ planId: 'starter' });
+    expect(stripe.planCard).toBe('pm_typed');
+    expect(stripe.paid).toEqual(['pm_typed in_1 5800']);
   });
 });
 
@@ -223,6 +228,7 @@ describe('a bigger plan just before a planned smaller one starts', () => {
   const before = (ms: number) => vi.setSystemTime(PERIOD_END - ms);
   beforeEach(async () => {
     vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    stripe.periodStart = Date.parse('2026-12-20T09:00:00Z') / 1_000;
     stripe.periodEnd = PERIOD_END / 1_000;
     await change({ quantity: 1 });
     stripe.asked = [];

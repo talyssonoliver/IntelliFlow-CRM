@@ -15,7 +15,6 @@ import {
   MINUTE,
   RELEASE,
   STARTER,
-  TODAY,
   VOID,
   alarms,
   api,
@@ -26,6 +25,7 @@ import {
   later,
   look,
   run,
+  shownToday,
   states,
   stripe,
   switchedTo,
@@ -79,7 +79,7 @@ describe('a payment the bank has to approve', () => {
     expect(await change(toPro)).toMatchObject({ status: 'needs_approval' });
     stripe.approve();
     expect(await finish()).toMatchObject({ status: 'changed' });
-    expect(stripe.paid).toEqual([`bank in_2 ${TODAY}`]);
+    expect(stripe.paid).toEqual([`bank in_2 ${shownToday}`]);
   });
 
   it('goes on waiting when the browser was closed, also for a page opened later', async () => {

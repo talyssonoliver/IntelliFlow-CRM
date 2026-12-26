@@ -311,27 +311,20 @@ describe('without a clear answer', () => {
   });
 
   it('is found also when nothing else could be done after it was sent', async () => {
+    const { updateMany } = t.db.billingCheckoutAttempt;
+    const works = updateMany.getMockImplementation()!;
     t.stripe.before = (request) => {
       // This process stops here.
-      if (request === 'PAUSE')
-        t.db.billingCheckoutAttempt.updateMany.mockRejectedValue(new Error('gone'));
+      if (request === 'PAUSE') updateMany.mockRejectedValue(new Error('gone'));
     };
     await t.pause();
     expect(t.states()).toEqual(['ASKING']);
-    pauseTeardownDb();
+    t.stripe.before = () => {};
+    updateMany.mockImplementation(works);
     vi.setSystemTime(Date.now() + 2 * MINUTE);
     await t.look();
     expect(t.states()).toEqual(['SETTLED']);
   });
-  function pauseTeardownDb() {
-    t.stripe.before = () => {};
-    t.db.billingCheckoutAttempt.updateMany.mockReset();
-    t.db.billingCheckoutAttempt.updateMany.mockImplementation(async ({ where, data }) => {
-      const rows = t.db.attempts.filter((row) => row.id === where.id || row.state === where.state);
-      for (const row of rows) Object.assign(row, data);
-      return { count: rows.length };
-    });
-  }
 });
 
 describe('taking it off', () => {
