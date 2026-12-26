@@ -139,7 +139,8 @@ export function ComposeClient() {
 
   return (
     // Below lg the whole page scrolls (owner 25/12: a long email was cut off on a phone).
-    <div className="flex h-full flex-col overflow-y-auto lg:overflow-hidden">
+    // The scroll padding keeps the line being typed above the Send bar, also when that wraps.
+    <div className="flex h-full flex-col overflow-y-auto max-lg:scroll-pb-28 lg:overflow-hidden">
       {/* Header */}
       <div className="flex items-center gap-4 border-b border-border px-6 py-4">
         <Link
