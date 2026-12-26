@@ -23,6 +23,7 @@ import {
 import { type PauseDuration } from '@intelliflow/validators';
 import { trpc } from '@/lib/trpc';
 import { formatCurrency, formatPlanDay, NO_PRICE_YET } from '@/lib/billing/stripe-portal';
+import { ErrorMessage } from './error-message';
 
 /** One length of the pause, with its days as the server worked them out. */
 export interface PauseChoice {
@@ -165,14 +166,7 @@ export function PauseSubscriptionModal({
             </div>
           </div>
 
-          {pauseMutation.error && (
-            <p
-              role="alert"
-              className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
-            >
-              {pauseMutation.error.message}
-            </p>
-          )}
+          {pauseMutation.error && <ErrorMessage>{pauseMutation.error.message}</ErrorMessage>}
         </div>
 
         <DialogFooter className="flex items-center justify-between sm:justify-between border-t border-slate-200 dark:border-slate-700 pt-4">

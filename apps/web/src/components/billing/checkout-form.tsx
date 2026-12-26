@@ -35,6 +35,7 @@ import {
 import { getPaymentErrorMessage } from '@/lib/billing/payment-processor';
 import { checkoutAnswer } from '@/lib/billing/checkout-answer';
 import pricingData from '@/data/pricing-data.json';
+import { ERROR_TEXT_CLASS, ErrorMessage } from './error-message';
 import {
   CHECKOUT_REFUSALS,
   INVALID_PROMOTION_CODE_MESSAGE,
@@ -275,19 +276,7 @@ export function CheckoutForm({
       </div>
 
       {/* Form Error */}
-      {formError && (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive dark:text-red-300"
-        >
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              error
-            </span>
-            {formError}
-          </div>
-        </div>
-      )}
+      {formError && <ErrorMessage hasIcon>{formError}</ErrorMessage>}
 
       {/* Card Number — Stripe Element */}
       <div className="space-y-2">
@@ -322,7 +311,7 @@ export function CheckoutForm({
         {elementErrors.cardNumber && (
           <p
             id={`${formId}-card-number-error`}
-            className="text-sm text-destructive dark:text-red-300"
+            className={cn('text-sm', ERROR_TEXT_CLASS)}
             role="alert"
           >
             {elementErrors.cardNumber}
@@ -348,7 +337,7 @@ export function CheckoutForm({
           {elementErrors.cardExpiry && (
             <p
               id={`${formId}-expiry-error`}
-              className="text-sm text-destructive dark:text-red-300"
+              className={cn('text-sm', ERROR_TEXT_CLASS)}
               role="alert"
             >
               {elementErrors.cardExpiry}
@@ -370,11 +359,7 @@ export function CheckoutForm({
             <CardCvcElement options={fieldOptions} onChange={handleCardCvcChange} />
           </div>
           {elementErrors.cardCvc && (
-            <p
-              id={`${formId}-cvc-error`}
-              className="text-sm text-destructive dark:text-red-300"
-              role="alert"
-            >
+            <p id={`${formId}-cvc-error`} className={cn('text-sm', ERROR_TEXT_CLASS)} role="alert">
               {elementErrors.cardCvc}
             </p>
           )}
@@ -411,11 +396,7 @@ export function CheckoutForm({
           )}
         />
         {nameTouched && nameError && (
-          <p
-            id={`${formId}-name-error`}
-            className="text-sm text-destructive dark:text-red-300"
-            role="alert"
-          >
+          <p id={`${formId}-name-error`} className={cn('text-sm', ERROR_TEXT_CLASS)} role="alert">
             {nameError}
           </p>
         )}

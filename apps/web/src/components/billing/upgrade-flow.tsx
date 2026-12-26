@@ -298,12 +298,12 @@ function ConfirmView({
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between max-[374px]:flex-col max-[374px]:items-start max-[374px]:gap-2">
             <div>
               <p className="font-semibold text-lg">{targetPlan.name}</p>
               <p className="text-sm text-slate-500 dark:text-slate-400">{targetPlan.description}</p>
             </div>
-            <div className="text-right">
+            <div className="text-right max-[374px]:text-left">
               <p className="text-2xl font-bold text-slate-900 dark:text-white">{price.formatted}</p>
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 {cycle === 'annual'
@@ -361,8 +361,10 @@ function ConfirmView({
                       <Badge
                         variant="outline"
                         className={cn(
-                          badge.variant === 'success' && 'text-green-700 border-green-300',
-                          badge.variant === 'warning' && 'text-amber-700 border-amber-300'
+                          badge.variant === 'success' &&
+                            'text-green-700 border-green-300 dark:text-green-400 dark:border-green-700',
+                          badge.variant === 'warning' &&
+                            'text-amber-700 border-amber-300 dark:text-amber-400 dark:border-amber-700'
                         )}
                       >
                         <span className="material-symbols-outlined text-sm mr-1" aria-hidden="true">

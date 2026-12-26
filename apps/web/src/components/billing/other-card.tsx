@@ -10,6 +10,7 @@ import { Elements } from '@stripe/react-stripe-js';
 import { Button } from '@intelliflow/ui';
 import { getStripePromise } from '@/lib/billing/stripe-client';
 import { formatCurrency } from '@/lib/billing/stripe-portal';
+import { ErrorMessage } from './error-message';
 import { AddCardForm } from './payment-methods';
 import type { PlanChangeInProgress } from './plan-change';
 
@@ -47,15 +48,7 @@ export const intoView = (element: HTMLElement | null) => {
 /** Why the last press changed nothing. It stands before every way to pay. */
 export function PaymentProblem({ change }: Readonly<{ change: PlanChangeInProgress }>) {
   if (!change.error) return null;
-  return (
-    <p
-      ref={change.hasFailed ? intoView : undefined}
-      role="alert"
-      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive dark:text-red-300"
-    >
-      {change.error}
-    </p>
-  );
+  return <ErrorMessage ref={change.hasFailed ? intoView : undefined}>{change.error}</ErrorMessage>;
 }
 
 /** Whether the form for another card is open. It has its own button, so no other one pays then. */

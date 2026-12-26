@@ -30,6 +30,7 @@ import {
   DialogHeader,
   DialogTitle,
   EmptyState,
+  cn,
 } from '@intelliflow/ui';
 import {
   type Plan,
@@ -57,6 +58,7 @@ import {
   CANCELLATION_REASONS,
   CANCELLATION_REASON_LABELS,
 } from '@/lib/billing/plan-changes';
+import { ERROR_TEXT_CLASS, ErrorMessage } from './error-message';
 import { isPauseShown, PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
@@ -113,17 +115,6 @@ type BillingInterval = 'monthly' | 'annual';
 // ============================================
 // Sub-components
 // ============================================
-
-function Problem({ message }: Readonly<{ message: string }>) {
-  return (
-    <p
-      role="alert"
-      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive dark:text-red-300"
-    >
-      {message}
-    </p>
-  );
-}
 
 /**
  * Current subscription status card
@@ -228,7 +219,7 @@ function CurrentPlanCard({
 
         <PlannedChange planned={subscription.plannedChange} canManage={canManage} />
 
-        {problem && <Problem message={problem} />}
+        {problem && <ErrorMessage>{problem}</ErrorMessage>}
 
         {!canManage && isPlanInUse(subscription) && <PlanManagersNotice />}
 
@@ -584,7 +575,7 @@ function CancelDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-red-600">
+          <DialogTitle className={cn('flex items-center gap-2', ERROR_TEXT_CLASS)}>
             <span className="material-symbols-outlined">warning</span> Cancel Subscription
           </DialogTitle>
           <DialogDescription>Are you sure you want to cancel your subscription?</DialogDescription>
@@ -637,7 +628,7 @@ function CancelDialog({
               ))}
             </select>
           </div>
-          {problem && <Problem message={problem} />}
+          {problem && <ErrorMessage>{problem}</ErrorMessage>}
         </div>
 
         <DialogFooter className="flex-col gap-2 sm:flex-row">
@@ -828,7 +819,7 @@ export function SubscriptionManager({
       <WaitingPlanChange change={change} />
       <PlanPause plan={notEnding} change={change} />
       {!isDialogOpen && !isPauseShown(notEnding) && change.error && (
-        <Problem message={change.error} />
+        <ErrorMessage>{change.error}</ErrorMessage>
       )}
       {done && <PlanChangeDone>{done}</PlanChangeDone>}
 

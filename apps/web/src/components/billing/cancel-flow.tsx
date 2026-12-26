@@ -39,6 +39,7 @@ import {
   CANCELLATION_REASON_LABELS,
 } from '@/lib/billing/plan-changes';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
+import { ErrorMessage } from './error-message';
 import {
   PauseSubscriptionModal,
   pauseText,
@@ -198,8 +199,8 @@ function PlanStep({
             variant="outline"
             className={
               status.variant === 'success'
-                ? 'text-green-700 border-green-300'
-                : 'text-amber-700 border-amber-300'
+                ? 'text-green-700 border-green-300 dark:text-green-400 dark:border-green-700'
+                : 'text-amber-700 border-amber-300 dark:text-amber-400 dark:border-amber-700'
             }
           >
             {status.label}
@@ -354,7 +355,9 @@ function NoPauseNote({ reason }: Readonly<{ reason: string }>) {
         <p>{reason}</p>
         {waiting && (
           <Button asChild variant="outline" size="sm" className="mt-2">
-            <Link href="/billing">Go to the waiting change</Link>
+            <Link href="/billing">
+              {waiting.isMine ? 'Finish or cancel the plan change' : 'Go to the waiting change'}
+            </Link>
           </Button>
         )}
       </div>
@@ -513,18 +516,6 @@ function CancelActionBar({
   );
 }
 
-/** Why the plan was not cancelled, or not resumed. */
-function Problem({ message }: Readonly<{ message: string }>) {
-  return (
-    <p
-      role="alert"
-      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
-    >
-      {message}
-    </p>
-  );
-}
-
 /** The pause instead of the end, when there is one to choose. */
 function usePauseOffer(isWanted: boolean): { offer: PauseOffer | null; noPause: string | null } {
   const { data } = trpc.billing.previewPause.useQuery(undefined, {
@@ -669,7 +660,9 @@ export function CancelFlow() {
             Your subscription will end on {formatBillingDate(subscription.currentPeriodEnd)}. You
             can reactivate to keep your plan active.
           </p>
-          {reactivateMutation.error && <Problem message={reactivateMutation.error.message} />}
+          {reactivateMutation.error && (
+            <ErrorMessage>{reactivateMutation.error.message}</ErrorMessage>
+          )}
         </CardContent>
         <CardFooter>
           <Button
@@ -806,7 +799,7 @@ export function CancelFlow() {
           {/* ======================= */}
           {/* Action Buttons Footer   */}
           {/* ======================= */}
-          {cancelMutation.error && <Problem message={cancelMutation.error.message} />}
+          {cancelMutation.error && <ErrorMessage>{cancelMutation.error.message}</ErrorMessage>}
           <CancelActionBar
             currentStepIndex={currentStepIndex}
             currentStep={currentStep}

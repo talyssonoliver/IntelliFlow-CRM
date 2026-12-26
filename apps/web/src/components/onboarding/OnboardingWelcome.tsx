@@ -47,6 +47,7 @@ import {
 import { cn } from '@intelliflow/ui';
 import type { TenantBusinessType } from '@intelliflow/domain';
 import { BusinessTypePicker } from '@/components/workspace/BusinessTypePicker';
+import { ERROR_TEXT_CLASS, ErrorMessage } from '@/components/billing/error-message';
 import { trpc } from '@/lib/trpc';
 import {
   CARD_FIELD_BOX_CLASS,
@@ -211,19 +212,7 @@ function StripeCardForm({
       </div>
 
       {/* Form error */}
-      {formError && (
-        <div
-          role="alert"
-          className="rounded border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-300"
-        >
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              error
-            </span>
-            {formError}
-          </div>
-        </div>
-      )}
+      {formError && <ErrorMessage hasIcon>{formError}</ErrorMessage>}
 
       {/* Card Number */}
       <div className="space-y-1">
@@ -287,23 +276,19 @@ function StripeCardForm({
           )}
         />
         {nameTouched && nameError && (
-          <p
-            id="ob-card-name-error"
-            className="text-sm text-destructive dark:text-red-300"
-            role="alert"
-          >
+          <p id="ob-card-name-error" className={cn('text-sm', ERROR_TEXT_CLASS)} role="alert">
             {nameError}
           </p>
         )}
       </div>
 
       {/* Actions */}
-      <div className="flex gap-3 pt-2">
+      <div className="flex flex-col-reverse gap-3 pt-2 sm:flex-row">
         <button
           type="button"
           onClick={onCancel}
           className={cn(
-            'flex-1 rounded-md border border-border bg-background px-4 py-2.5 text-sm font-medium',
+            'rounded-md sm:flex-1 border border-border bg-background px-4 py-2.5 text-sm font-medium',
             'hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
           )}
         >
@@ -313,7 +298,7 @@ function StripeCardForm({
           type="submit"
           disabled={isSubmitting || !stripe}
           className={cn(
-            'flex-1 flex items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground',
+            'flex items-center justify-center gap-2 whitespace-nowrap rounded-md sm:flex-1 bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground',
             'hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
             'disabled:opacity-50 disabled:cursor-not-allowed'
           )}
@@ -327,7 +312,7 @@ function StripeCardForm({
             </>
           ) : (
             <>
-              <span className="material-symbols-outlined text-lg" aria-hidden="true">
+              <span className="material-symbols-outlined shrink-0 text-lg" aria-hidden="true">
                 lock
               </span>{' '}
               Subscribe {priceLabel}
@@ -458,7 +443,7 @@ function BusinessTypeStep({
             legendHidden
           />
           {error && (
-            <p role="alert" className="mt-3 text-sm text-destructive dark:text-red-300">
+            <p role="alert" className={cn('mt-3 text-sm', ERROR_TEXT_CLASS)}>
               {error}
             </p>
           )}

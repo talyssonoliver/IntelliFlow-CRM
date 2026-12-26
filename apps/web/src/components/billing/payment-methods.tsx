@@ -66,6 +66,7 @@ import {
   formatMaskedCardNumber,
 } from '@/lib/billing/card-manager';
 import type { BillingPaymentMethod } from '@/lib/billing/stripe-portal';
+import { ERROR_TEXT_CLASS, ErrorMessage } from './error-message';
 
 // ============================================
 // Types
@@ -302,19 +303,7 @@ export function AddCardForm({
   return (
     <form onSubmit={handleSubmit}>
       <div className="space-y-4 py-4">
-        {shownError && (
-          <div
-            role="alert"
-            className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-sm text-destructive dark:text-red-300"
-          >
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-base" aria-hidden="true">
-                error
-              </span>{' '}
-              {shownError}
-            </div>
-          </div>
-        )}
+        {shownError && <ErrorMessage hasIcon>{shownError}</ErrorMessage>}
 
         {/* Card Number — Stripe Element */}
         <div className="space-y-1.5">
@@ -475,7 +464,7 @@ function RemoveCardDialog({
           {/* Icon */}
           <div className="w-12 h-12 mx-auto mb-2 rounded-full bg-destructive/10 flex items-center justify-center">
             <span
-              className="material-symbols-outlined text-2xl text-destructive dark:text-red-300"
+              className={cn('material-symbols-outlined text-2xl', ERROR_TEXT_CLASS)}
               aria-hidden="true"
             >
               delete
@@ -691,14 +680,12 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
           {error && (
             <div className="text-center py-8">
               <span
-                className="material-symbols-outlined text-4xl text-destructive dark:text-red-300 mb-2 block"
+                className={cn('material-symbols-outlined text-4xl mb-2 block', ERROR_TEXT_CLASS)}
                 aria-hidden="true"
               >
                 error
               </span>
-              <p className="text-destructive dark:text-red-300 mb-4">
-                Failed to load payment methods
-              </p>
+              <p className={cn('mb-4', ERROR_TEXT_CLASS)}>Failed to load payment methods</p>
               <Button
                 variant="outline"
                 onClick={() => utils.billing.getPaymentMethods.invalidate()}
