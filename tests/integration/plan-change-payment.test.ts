@@ -152,7 +152,7 @@ describeDb('a plan change is charged once (real database)', () => {
     expect(stripe.paid).toHaveLength(1);
   });
 
-  it('when the other card is pressed twice after the bank said no', async () => {
+  it('when the other card is pressed twice after the bank did not approve', async () => {
     stripe.cards.pm_plan = 'asks the bank';
     stripe.defaultCard = 'pm_admin';
     await (
