@@ -400,7 +400,10 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
 
     it.each([true, false])('takes a card they type (has another one: %s)', async (hasOther) => {
       await bankSaysNo(hasOther);
-      await press(hasOther ? /type another card/i : otherCard);
+      const own = screen.queryByRole('button', { name: otherCard });
+      // Only somebody who has another card is told so.
+      expect(own !== null).toBe(hasOther);
+      await press(/type another card/i);
       await press(/pay with this card/i);
       await waitFor(() =>
         expect(api.update).toHaveBeenLastCalledWith({
@@ -414,7 +417,7 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     it('stays with the other card when that one is refused, until Confirm is pressed', async () => {
       await bankSaysNo(false);
       api.update.mockRejectedValueOnce(refusal(PLAN_CHANGE_CARD_REFUSED_MESSAGE));
-      await press(otherCard);
+      await press(/type another card/i);
       await press(/pay with this card/i);
       await waitFor(() =>
         expect(screen.getAllByRole('alert')[0]).toHaveTextContent('did not go through')

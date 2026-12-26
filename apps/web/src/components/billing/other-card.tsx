@@ -71,7 +71,7 @@ function OtherCardButtons({
           disabled={phase !== 'choosing'}
           onClick={hasOwn ? () => onPay({ otherCardFirst: true }) : onType}
         >
-          {ownRefused ? 'Type another card' : 'Pay with my other card'}
+          {hasOwn ? 'Pay with my other card' : 'Type another card'}
         </Button>
         {hasOwn && (
           <Button variant="outline" size="sm" onClick={onType}>
@@ -91,7 +91,7 @@ export function OtherCard(props: Readonly<OtherCardProps>) {
   if (!stripe) return null;
   if (!isTyping) return <OtherCardButtons {...props} onType={() => setTyping(true)} />;
   return (
-    <div className="rounded-lg border border-border bg-background px-4 text-foreground">
+    <div className="rounded-lg border border-border bg-background px-4 pb-4 text-foreground">
       <p className="pt-4 text-sm text-muted-foreground">
         This card pays today&apos;s amount only: {formatCurrency(price.amount, price.currency)}. The
         card on your plan stays for renewals.
