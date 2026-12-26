@@ -122,8 +122,11 @@ vi.mock('@stripe/stripe-js/pure', () => ({
 vi.mock('@stripe/react-stripe-js', () => ({
   Elements: ({ children }: { children: React.ReactNode; stripe?: unknown }) =>
     React.createElement('div', { 'data-testid': 'stripe-elements' }, children),
-  CardNumberElement: () =>
-    React.createElement('input', { 'data-testid': 'card-number-element', type: 'text' }),
+  CardNumberElement: ({ options }: { options: { style: unknown } }) =>
+    React.createElement('input', {
+      ...{ 'data-testid': 'card-number-element', type: 'text' },
+      'data-style': JSON.stringify(options.style),
+    }),
   CardExpiryElement: () =>
     React.createElement('input', { 'data-testid': 'card-expiry-element', type: 'text' }),
   CardCvcElement: () =>
@@ -396,6 +399,13 @@ describe('OnboardingWelcome', () => {
     for (const field of ['number', 'expiry', 'cvc']) {
       expect(screen.getByTestId(`card-${field}-element`).parentElement).not.toHaveClass('flex');
     }
+    // The variables of our stylesheet do not exist in Stripe's frame.
+    const style = () => screen.getByTestId('card-number-element').dataset.style;
+    expect(style()).not.toContain('var(');
+    document.documentElement.style.setProperty('--foreground', '215 28% 17%');
+    await waitFor(() => expect(style()).toContain('#1f2937'));
+    document.documentElement.removeAttribute('style');
+    expect(screen.getByLabelText('Cardholder Name')).toHaveClass('text-base');
   });
 
   it('does NOT advance to an empty checkout when Stripe is not configured', async () => {

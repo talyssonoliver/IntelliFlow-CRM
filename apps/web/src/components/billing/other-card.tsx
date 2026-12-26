@@ -51,7 +51,7 @@ export function PaymentProblem({ change }: Readonly<{ change: PlanChangeInProgre
     <p
       ref={change.hasFailed ? intoView : undefined}
       role="alert"
-      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive dark:text-red-300"
     >
       {change.error}
     </p>
@@ -95,6 +95,7 @@ function OtherCardButtons({
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
+          variant="outline"
           size="sm"
           disabled={phase !== 'choosing'}
           onClick={hasOwn ? () => onPay({ otherCardFirst: true }) : onType}

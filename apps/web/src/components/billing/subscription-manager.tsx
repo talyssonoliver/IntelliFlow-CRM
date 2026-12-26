@@ -62,6 +62,7 @@ import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-manage
 import {
   doneMessage,
   PlanChangeDone,
+  PlanChangeOtherCard,
   PlanChangeProblem,
   PlanChangeTerms,
   isTypingCard,
@@ -117,7 +118,7 @@ function Problem({ message }: Readonly<{ message: string }>) {
   return (
     <p
       role="alert"
-      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+      className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive dark:text-red-300"
     >
       {message}
     </p>
@@ -545,6 +546,7 @@ function ChangePlanDialog({
             </Button>
           </DialogFooter>
         )}
+        <PlanChangeOtherCard change={change} />
       </DialogContent>
     </Dialog>
   );

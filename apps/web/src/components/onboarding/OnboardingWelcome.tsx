@@ -48,6 +48,11 @@ import { cn } from '@intelliflow/ui';
 import type { TenantBusinessType } from '@intelliflow/domain';
 import { BusinessTypePicker } from '@/components/workspace/BusinessTypePicker';
 import { trpc } from '@/lib/trpc';
+import {
+  CARD_FIELD_BOX_CLASS,
+  CARD_FORM_INPUT_CLASS,
+  useCardFieldStyle,
+} from '@/lib/billing/card-field-style';
 import { checkoutAnswer } from '@/lib/billing/checkout-answer';
 import { getPlanPriceForInterval } from '@/lib/billing/plan-changes';
 import { getPlanById } from '@/lib/billing/stripe-portal';
@@ -84,16 +89,6 @@ function getStripePromise() {
 
 // Only the 3 main paid tiers are shown in onboarding (exclude 'custom').
 const ONBOARDING_TIERS = pricingData.tiers.filter((t) => t.id !== 'custom');
-
-// Stripe Element base styling (matches the existing checkout-form palette).
-const STRIPE_ELEMENT_STYLE = {
-  base: {
-    fontSize: '14px',
-    color: 'hsl(var(--foreground))',
-    '::placeholder': { color: 'hsl(var(--muted-foreground))' },
-  },
-  invalid: { color: 'hsl(var(--destructive))' },
-};
 
 // ============================================
 // Types
@@ -198,9 +193,9 @@ function StripeCardForm({
     }
   };
 
-  // No flex: it would make Stripe's frame one pixel wide.
+  const fieldOptions = { style: useCardFieldStyle(), disabled: isSubmitting };
   const elementClasses = cn(
-    'block h-10 w-full rounded-md border border-input bg-background px-3 py-2.5 text-sm',
+    CARD_FIELD_BOX_CLASS,
     'focus-within:outline-none focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
     isSubmitting && 'opacity-50 cursor-not-allowed'
   );
@@ -219,7 +214,7 @@ function StripeCardForm({
       {formError && (
         <div
           role="alert"
-          className="rounded border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          className="rounded border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive dark:text-red-300"
         >
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-base" aria-hidden="true">
@@ -236,7 +231,7 @@ function StripeCardForm({
           Card Number
         </label>
         <div id="ob-card-number" className={elementClasses}>
-          <CardNumberElement options={{ style: STRIPE_ELEMENT_STYLE, disabled: isSubmitting }} />
+          <CardNumberElement options={fieldOptions} />
         </div>
       </div>
 
@@ -247,7 +242,7 @@ function StripeCardForm({
             Expiry
           </label>
           <div id="ob-expiry" className={elementClasses}>
-            <CardExpiryElement options={{ style: STRIPE_ELEMENT_STYLE, disabled: isSubmitting }} />
+            <CardExpiryElement options={fieldOptions} />
           </div>
         </div>
         <div className="space-y-1">
@@ -255,7 +250,7 @@ function StripeCardForm({
             CVC
           </label>
           <div id="ob-cvc" className={elementClasses}>
-            <CardCvcElement options={{ style: STRIPE_ELEMENT_STYLE, disabled: isSubmitting }} />
+            <CardCvcElement options={fieldOptions} />
           </div>
         </div>
       </div>
@@ -283,7 +278,8 @@ function StripeCardForm({
           aria-invalid={nameTouched && !!nameError}
           aria-describedby={nameTouched && nameError ? 'ob-card-name-error' : undefined}
           className={cn(
-            'flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm',
+            'flex h-10 w-full rounded-md border bg-background px-3 py-2',
+            CARD_FORM_INPUT_CLASS,
             'placeholder:text-muted-foreground',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
             'disabled:opacity-50 disabled:cursor-not-allowed',
@@ -291,7 +287,11 @@ function StripeCardForm({
           )}
         />
         {nameTouched && nameError && (
-          <p id="ob-card-name-error" className="text-sm text-destructive" role="alert">
+          <p
+            id="ob-card-name-error"
+            className="text-sm text-destructive dark:text-red-300"
+            role="alert"
+          >
             {nameError}
           </p>
         )}
@@ -458,7 +458,7 @@ function BusinessTypeStep({
             legendHidden
           />
           {error && (
-            <p role="alert" className="mt-3 text-sm text-destructive">
+            <p role="alert" className="mt-3 text-sm text-destructive dark:text-red-300">
               {error}
             </p>
           )}

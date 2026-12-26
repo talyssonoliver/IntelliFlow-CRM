@@ -366,7 +366,12 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
       expect(ways).toHaveTextContent('The card on your plan stays for renewals.');
       // The window may only have been closed, so the same card can be tried again, too.
       expect(ways).toHaveTextContent('To try the card on your plan again, confirm once more.');
-      expect(screen.getByRole('button', { name: /^confirm/i })).toBeEnabled();
+      const main = screen.getByRole('button', { name: /^confirm/i });
+      expect(main).toBeEnabled();
+      // One main way to pay. The other card is a plain choice below it.
+      const other = screen.getByRole('button', { name: otherCard });
+      expect(other).not.toHaveClass('bg-primary');
+      expect(main.compareDocumentPosition(other)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       let answer = (_value: unknown) => {};
       api.update.mockReturnValue(new Promise((resolve) => (answer = resolve)));
       await user.dblClick(screen.getByRole('button', { name: otherCard }));

@@ -317,28 +317,27 @@ export function PlanChangeTerms({
 export const isTypingCard = (change: PlanChangeInProgress | null): boolean =>
   !!change?.ready && isCardFormOpen(change, change.preview.data?.amountToday ?? 0);
 
-/**
- * Says why the change was not made, and offers another card when that may help. With a pause, the
- * part about the pause says it.
- */
+/** Says why the change was not made. With a pause, the part about the pause says it. */
 export function PlanChangeProblem({
   change,
   plan,
 }: Readonly<{ change: PlanChangeInProgress; plan?: Parameters<typeof isPauseShown>[0] }>) {
-  if (!change.error || isPauseShown(plan)) return null;
+  return isPauseShown(plan) ? null : <PaymentProblem change={change} />;
+}
+
+/** Another card for the change, after one was refused. It stands below Confirm, the main way. */
+export function PlanChangeOtherCard({ change }: Readonly<{ change: PlanChangeInProgress | null }>) {
+  if (!change?.error || !change.cardRefused || !change.ready) return null;
   const { amountToday = 0, currency = '', hasBackupCard = false } = change.preview.data ?? {};
   return (
-    <div className="space-y-3 text-muted-foreground">
-      <PaymentProblem change={change} />
-      {change.cardRefused && change.ready && (
-        <OtherCard
-          price={{ amount: amountToday, currency }}
-          hasBackupCard={hasBackupCard}
-          again="confirm once more"
-          change={change}
-          onPay={change.confirm}
-        />
-      )}
+    <div className="text-muted-foreground">
+      <OtherCard
+        price={{ amount: amountToday, currency }}
+        hasBackupCard={hasBackupCard}
+        again="confirm once more"
+        change={change}
+        onPay={change.confirm}
+      />
     </div>
   );
 }

@@ -54,6 +54,11 @@ import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { getStripePromise } from '@/lib/billing/stripe-client';
 import {
+  CARD_FIELD_BOX_CLASS,
+  CARD_FORM_INPUT_CLASS,
+  useCardFieldStyle,
+} from '@/lib/billing/card-field-style';
+import {
   getCardDisplayInfo,
   sortPaymentMethods,
   canRemoveCard,
@@ -69,18 +74,6 @@ import type { BillingPaymentMethod } from '@/lib/billing/stripe-portal';
 interface PaymentMethodsProps {
   className?: string;
 }
-
-/** Stripe Elements styling to match shadcn input look */
-const stripeElementStyle = {
-  style: {
-    base: {
-      fontSize: '14px',
-      color: 'hsl(var(--foreground))',
-      '::placeholder': { color: 'hsl(var(--muted-foreground))' },
-    },
-    invalid: { color: 'hsl(var(--destructive))' },
-  },
-};
 
 // ============================================
 // Sub-Components
@@ -266,6 +259,7 @@ export function AddCardForm({
   const elements = useElements();
   const [cardholderName, setCardholderName] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const fieldOptions = { style: useCardFieldStyle() };
   const shownError = formError ?? problem;
 
   const handleSubmit = async (e: React.SyntheticEvent) => {
@@ -311,7 +305,7 @@ export function AddCardForm({
         {shownError && (
           <div
             role="alert"
-            className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-sm text-destructive"
+            className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-sm text-destructive dark:text-red-300"
           >
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-base" aria-hidden="true">
@@ -325,8 +319,8 @@ export function AddCardForm({
         {/* Card Number — Stripe Element */}
         <div className="space-y-1.5">
           <p className="text-sm font-medium">Card Number</p>
-          <div className="h-10 rounded-md border border-input bg-background px-3 py-2.5">
-            <CardNumberElement options={stripeElementStyle} />
+          <div className={CARD_FIELD_BOX_CLASS}>
+            <CardNumberElement options={fieldOptions} />
           </div>
         </div>
 
@@ -334,14 +328,14 @@ export function AddCardForm({
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <p className="text-sm font-medium">Expiry Date</p>
-            <div className="h-10 rounded-md border border-input bg-background px-3 py-2.5">
-              <CardExpiryElement options={stripeElementStyle} />
+            <div className={CARD_FIELD_BOX_CLASS}>
+              <CardExpiryElement options={fieldOptions} />
             </div>
           </div>
           <div className="space-y-1.5">
             <p className="text-sm font-medium">CVC</p>
-            <div className="h-10 rounded-md border border-input bg-background px-3 py-2.5">
-              <CardCvcElement options={stripeElementStyle} />
+            <div className={CARD_FIELD_BOX_CLASS}>
+              <CardCvcElement options={fieldOptions} />
             </div>
           </div>
         </div>
@@ -353,6 +347,7 @@ export function AddCardForm({
           </label>
           <Input
             id="billing-cardholder-name"
+            className={CARD_FORM_INPUT_CLASS}
             type="text"
             autoComplete="cc-name"
             placeholder="John Doe"
@@ -480,7 +475,7 @@ function RemoveCardDialog({
           {/* Icon */}
           <div className="w-12 h-12 mx-auto mb-2 rounded-full bg-destructive/10 flex items-center justify-center">
             <span
-              className="material-symbols-outlined text-2xl text-destructive"
+              className="material-symbols-outlined text-2xl text-destructive dark:text-red-300"
               aria-hidden="true"
             >
               delete
@@ -696,12 +691,14 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
           {error && (
             <div className="text-center py-8">
               <span
-                className="material-symbols-outlined text-4xl text-destructive mb-2 block"
+                className="material-symbols-outlined text-4xl text-destructive dark:text-red-300 mb-2 block"
                 aria-hidden="true"
               >
                 error
               </span>
-              <p className="text-destructive mb-4">Failed to load payment methods</p>
+              <p className="text-destructive dark:text-red-300 mb-4">
+                Failed to load payment methods
+              </p>
               <Button
                 variant="outline"
                 onClick={() => utils.billing.getPaymentMethods.invalidate()}

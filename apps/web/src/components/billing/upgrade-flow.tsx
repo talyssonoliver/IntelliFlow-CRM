@@ -47,6 +47,7 @@ import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-manage
 import {
   doneMessage,
   PlanChangeDone,
+  PlanChangeOtherCard,
   PlanChangeProblem,
   PlanChangeTerms,
   isTypingCard,
@@ -402,6 +403,7 @@ function ConfirmView({
           </Button>
         </div>
       )}
+      <PlanChangeOtherCard change={change} />
     </div>
   );
 }

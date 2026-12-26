@@ -376,6 +376,8 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     await press(/and resume/i);
     const reason = await screen.findByRole('alert');
     expect(reason).toHaveTextContent(RESUME_CARD_REFUSED_MESSAGE);
+    // The red of the dark theme is for areas: as text on a dark page nobody can read it.
+    expect(reason).toHaveClass('dark:text-red-300');
     // The reason comes first, in view, and before every way to pay.
     expect(notice().firstElementChild).toBe(reason);
     expect(shown.mock.contexts).toContain(reason);
@@ -437,7 +439,10 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     expect(notice()).toHaveTextContent(
       'To try the card on your plan again, press Pay £79.00 and resume.'
     );
+    // One main way to pay. The other card is a plain choice below it.
     expect(button(/pay £79.00 and resume/i)).toBeEnabled();
+    expect(button(/pay £79.00 and resume/i)).toHaveClass('bg-primary');
+    expect(button(/pay with my other card/i)).not.toHaveClass('bg-primary');
     await press(/pay with my other card/i);
     expect(api.resume).toHaveBeenLastCalledWith({
       ...{ expected: TYPED.expected, otherCardFirst: true },
