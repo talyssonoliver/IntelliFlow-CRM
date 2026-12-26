@@ -169,6 +169,7 @@ export function ComposeClient() {
             gapRuleFor(draftQuery.data, searchParams.get('aurora') === '1') ??
             gapRuleFor(emailQuery.data)
           }
+          isAuroraReply={draftQuery.data?.isAuroraReply === true}
           onDraftSaved={handleDraftSaved}
           onDraftChanged={refreshLists}
           onLeave={handleLeave}

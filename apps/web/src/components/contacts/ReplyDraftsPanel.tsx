@@ -6,6 +6,7 @@
  * and offers Send (from the user's connected mailbox, as Compose sends), Edit (opens it in
  * Compose as an ordinary email draft) and Dismiss. Nothing is sent without the Send click
  * (ADR-037): Aurora only ever writes drafts. Renders nothing when there is no draft to show.
+ * Owner 25/12: a draft with nothing left to fill in is shown as the designed email it will be sent as.
  * MVP-012 PR B: the same panel shows a lead's drafts on its Emails tab (`leadId` instead).
  */
 import { useId, useState } from 'react';
@@ -13,6 +14,7 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@intelliflow/ui';
 import { findUnfilledInPlainText } from '@intelliflow/domain';
 import { trpc } from '@intelliflow/api-client';
+import { DesignedMailFrame } from '@/components/email/DesignedMailFrame';
 import { getEmailSendError } from '@/components/email/send-errors';
 
 export const WAITING_TITLE = 'Reply drafted by Aurora: waiting for you';
@@ -66,6 +68,33 @@ function DraftText({ text, gaps }: Readonly<{ text: string; gaps: readonly strin
     <>
       {parts}
       {rest}
+    </>
+  );
+}
+
+/** The whole reply: as it will arrive, or its text while it has gaps or the design is not there. */
+function WaitingReply({ draft, gaps }: Readonly<{ draft: Draft; gaps: readonly string[] }>) {
+  const complete = gaps.length === 0;
+  const preview = trpc.replyDraft.preview.useQuery(
+    { draftId: draft.id },
+    // Never from memory: the signature or the text may have changed since.
+    { enabled: complete, staleTime: 0, retry: false }
+  );
+  if (complete && preview.data) {
+    return <DesignedMailFrame html={preview.data.html} className="mt-3 h-[26rem]" />;
+  }
+  // An API from before the design has no preview, and sends the text shown here.
+  const failed = complete && preview.isError && !/no procedure/i.test(preview.error.message);
+  return (
+    <>
+      <p className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap text-foreground">
+        <DraftText text={draft.draftBody} gaps={gaps} />
+      </p>
+      {failed && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Only the text is shown: the finished email could not be loaded.
+        </p>
+      )}
     </>
   );
 }
@@ -129,11 +158,7 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
       <p id={titleId} className="mt-1 font-medium text-foreground">
         {draft.draftSubject}
       </p>
-      {waiting && (
-        <p className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap text-foreground">
-          <DraftText text={draft.draftBody} gaps={gaps} />
-        </p>
-      )}
+      {waiting && <WaitingReply draft={draft} gaps={gaps} />}
       {gaps.length > 0 && (
         <div
           id={gapsId}

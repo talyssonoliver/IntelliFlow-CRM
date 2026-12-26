@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   drafts: [] as Draft[],
   leadDrafts: [] as Draft[],
   isLoading: false,
+  preview: vi.fn(),
   leadQueries: [] as unknown[],
   send: { mutateAsync: vi.fn(), isPending: false },
   openInCompose: { mutateAsync: vi.fn(), isPending: false },
@@ -50,6 +51,7 @@ vi.mock('@intelliflow/api-client', () => ({
           };
         },
       },
+      preview: { useQuery: api.preview },
       send: { useMutation: () => api.send },
       openInCompose: { useMutation: () => api.openInCompose },
       dismiss: { useMutation: () => api.dismiss },
@@ -68,6 +70,7 @@ const waiting: Draft = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.preview.mockReturnValue({ data: undefined, isError: false });
   api.drafts = [waiting];
   api.leadDrafts = [];
   api.leadQueries = [];
@@ -114,6 +117,42 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
     for (const name of ['Send', 'Edit', 'Dismiss']) {
       expect(within(item).getByRole('button', { name })).toBeEnabled();
     }
+  });
+
+  it('shows a finished reply as the email that will arrive (owner 25/12)', () => {
+    api.preview.mockReturnValue({ data: { html: '<div>Designed</div>' }, isError: false });
+    renderPanel();
+    const frame = screen.getByTitle('The email as it will arrive');
+    expect(frame.getAttribute('srcdoc')).toContain('Designed');
+    expect(api.preview).toHaveBeenCalledWith(
+      { draftId: 'd1' },
+      expect.objectContaining({ enabled: true })
+    );
+  });
+
+  it('shows the text, and asks for no email, while there are gaps to fill', () => {
+    api.preview.mockReturnValue({ data: { html: '<div>Designed</div>' }, isError: false });
+    api.drafts = [{ ...waiting, draftBody: 'We start on [START DATE].' }];
+    renderPanel();
+    expect(screen.queryByTitle('The email as it will arrive')).toBeNull();
+    expect(screen.getByTestId('reply-draft-item')).toHaveTextContent('We start on [START DATE].');
+    expect(api.preview.mock.calls.every(([, options]) => options.enabled === false)).toBe(true);
+  });
+
+  it('says when only the text could be loaded, but not on a server without the design', () => {
+    api.preview.mockReturnValue({ data: undefined, isError: true, error: new Error('down') });
+    const { unmount } = renderPanel();
+    expect(screen.getByText(/Only the text is shown/)).toBeInTheDocument();
+    expect(screen.getByTestId('reply-draft-item')).toHaveTextContent('Friday at 10 works.');
+    unmount();
+    api.preview.mockReturnValue({
+      data: undefined,
+      isError: true,
+      error: new Error('No procedure found on path "replyDraft.preview"'),
+    });
+    renderPanel();
+    expect(screen.queryByText(/Only the text is shown/)).toBeNull();
+    expect(screen.getByTestId('reply-draft-item')).toHaveTextContent('Friday at 10 works.');
   });
 
   it('sends nothing until Send is clicked', () => {

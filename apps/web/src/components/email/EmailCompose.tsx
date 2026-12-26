@@ -23,6 +23,7 @@ import { SendErrorAlert } from './SendErrorAlert';
 import { GapsDialog } from './GapsDialog';
 import { openGaps, type GapRule } from './gap-rule';
 import { ComposeFrom } from './ComposeFrom';
+import { ReplyDesignPreview } from './ReplyDesignPreview';
 
 type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 
@@ -61,6 +62,8 @@ interface EmailComposeProps {
   initialDraft?: ComposeDraft;
   /** Owner 25/12: a gap such as "[COMPANY NUMBER]" still in the text stops the send, or asks first. */
   gapRule?: GapRule;
+  /** Owner 25/12: a reply Aurora drafted, which is sent in the workspace's design. */
+  isAuroraReply?: boolean;
   /** Told when the draft first gets an id, so the page can come back to it. */
   onDraftSaved?: (draftId: string) => void;
   /** Told after every save, even once the page has gone, so lists can catch up. */
@@ -142,6 +145,12 @@ const hasText = (html: string) => html.replaceAll(/<[^<>]*>/g, '').trim().length
 const fieldsKeyOf = (to: Recipient[], cc: Recipient[], bcc: Recipient[], subject: string) =>
   JSON.stringify([emailsOf(to), emailsOf(cc), emailsOf(bcc), subject]);
 
+/** Which draft is being sent (MVP-012) and whether the person chose to send it without its design. */
+const draftFields = (draftId: string | undefined, asOrdinaryEmail: boolean) => ({
+  ...(draftId ? { draftId } : {}),
+  ...(asOrdinaryEmail ? { asOrdinaryEmail } : {}),
+});
+
 const TRACKED_COMMANDS = [
   'bold',
   'italic',
@@ -157,6 +166,7 @@ export function EmailCompose({
   initialSignatureHtml,
   initialDraft,
   gapRule: openedWithGapRule,
+  isAuroraReply = false,
   onDraftSaved,
   onDraftChanged,
   onLeave,
@@ -239,6 +249,8 @@ export function EmailCompose({
   // send the latest recipients and subject. Once the message is sent, none may run,
   // or a late autosave would bring the draft back.
   const draftIdRef = useRef(initialDraft?.id);
+  // A reply Aurora drafted, sent without its design because the person chose so.
+  const [asOrdinaryEmail, setAsOrdinaryEmail] = useState(false);
   const sentRef = useRef(false);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const latestDraftRef = useRef({ toRecipients, ccRecipients, bccRecipients, subject, threadId });
@@ -455,7 +467,7 @@ export function EmailCompose({
           threadId,
           attachments: uploaded.length > 0 ? uploaded : undefined,
           ...purposeField(isMarketing ? 'MARKETING' : chosen),
-          ...(draftIdRef.current ? { draftId: draftIdRef.current } : {}), // MVP-012
+          ...draftFields(draftIdRef.current, asOrdinaryEmail),
           ...(mode === 'forward' && originalEmail ? { forwardOfId: originalEmail.id } : {}),
           ...(link?.leadId ? { leadId: link.leadId } : {}), // PG-084
           ...(link?.contactId && !link.leadId ? { contactId: link.contactId } : {}),
@@ -483,6 +495,7 @@ export function EmailCompose({
       bccRecipients,
       subject,
       getBodyHtml,
+      asOrdinaryEmail,
       threadId,
       isMarketing,
       removeSentDraft,
@@ -896,6 +909,15 @@ export function EmailCompose({
           </div>
         ) : null}
       </div>
+
+      {isAuroraReply && initialDraft && (
+        <ReplyDesignPreview
+          draftId={initialDraft.id}
+          getBodyHtml={getBodyHtml}
+          ordinary={asOrdinaryEmail}
+          onOrdinaryChange={setAsOrdinaryEmail}
+        />
+      )}
 
       {/* Coded send refusal (PG-207, AC-EM-018) */}
       <GapsDialog

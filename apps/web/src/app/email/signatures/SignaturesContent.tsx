@@ -3,8 +3,8 @@
 /**
  * Email signatures (PG-207, owner rulings Q2/Q5): each user's own signatures
  * and the organisation's, one default per owner. Compose pre-fills the
- * default (user's, else the organisation's) for new messages; the server
- * never appends one. Organisation signatures are managed by admins and
+ * default (user's, else the organisation's) for new messages; the server adds
+ * it only to a reply Aurora drafted (MVP-012). Organisation signatures are managed by admins and
  * managers; everyone can read them.
  */
 import { useEffect, useRef, useState } from 'react';
@@ -22,10 +22,16 @@ import type {
   SignatureSaveInput,
   SignatureSaveResult,
 } from './components/SignatureDialog';
+import type { PhotoSignatureSaveInput } from './components/PhotoSignatureDialog';
 
 // Loaded on demand: it carries the rich-text editor (NF-005).
 const SignatureDialog = dynamic(
   () => import('./components/SignatureDialog').then((m) => m.SignatureDialog),
+  { ssr: false }
+);
+
+const PhotoSignatureDialog = dynamic(
+  () => import('./components/PhotoSignatureDialog').then((m) => m.PhotoSignatureDialog),
   { ssr: false }
 );
 
@@ -46,11 +52,16 @@ function errorText(error: unknown): string {
   return error instanceof Error && error.message ? error.message : 'Please try again.';
 }
 
-function SignaturePreview({ html }: Readonly<{ html: string }>) {
+function SignaturePreview({ html, photo }: Readonly<{ html: string; photo: boolean }>) {
   // Server-sanitised already; sanitised again before it touches the DOM.
   return (
     <div
-      className="prose prose-sm max-w-none text-muted-foreground line-clamp-3 dark:prose-invert"
+      className={
+        // A photo signature is short, brings its own look and is written for a white mail.
+        photo
+          ? 'overflow-hidden rounded-md bg-white p-3'
+          : 'prose prose-sm max-w-none text-muted-foreground line-clamp-3 dark:prose-invert'
+      }
       // A preview only: links in it must not be tabbable behind the clamp.
       inert
       dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }}
@@ -132,7 +143,7 @@ function SignatureList({
               </div>
             )}
           </div>
-          <SignaturePreview html={signature.html} />
+          <SignaturePreview html={signature.html} photo={Boolean(signature.photo)} />
         </li>
       ))}
     </ul>
@@ -140,16 +151,19 @@ function SignatureList({
 }
 
 export default function SignaturesContent() {
-  const { isLoading: authLoading, isAuthenticated } = useRequireAuth();
+  const { isLoading: authLoading, isAuthenticated, user } = useRequireAuth();
   const enabled = isAuthenticated && !authLoading;
   const utils = trpc.useUtils();
   const listQuery = trpc.emailSignatures.list.useQuery(undefined, { enabled });
   const createMutation = trpc.emailSignatures.create.useMutation();
   const updateMutation = trpc.emailSignatures.update.useMutation();
+  const createPhotoMutation = trpc.emailSignatures.createPhoto.useMutation();
+  const updatePhotoMutation = trpc.emailSignatures.updatePhoto.useMutation();
   const deleteMutation = trpc.emailSignatures.delete.useMutation();
   const setDefaultMutation = trpc.emailSignatures.setDefault.useMutation();
 
   const [dialog, setDialog] = useState<SignatureDialogTarget | null>(null);
+  const [photoForm, setPhotoForm] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   // Each opening is a fresh form: the dialog stays mounted while it closes.
   const [dialogInstance, setDialogInstance] = useState(0);
@@ -192,26 +206,19 @@ export default function SignaturesContent() {
     );
   }
 
-  const { mine, org, canManageOrg } = listQuery.data;
+  const { mine, org, canManageOrg, photoSignatures = false } = listQuery.data;
   const busy = deleteMutation.isPending || setDefaultMutation.isPending;
 
-  const openDialog = (target: SignatureDialogTarget) => {
+  const openDialog = (target: SignatureDialogTarget, photo = false) => {
     setDialog(target);
+    setPhotoForm(photo || (target.kind === 'edit' && Boolean(target.signature.photo)));
     setDialogInstance((n) => n + 1);
     setDialogOpen(true);
   };
 
-  const handleSave = async (input: SignatureSaveInput): Promise<SignatureSaveResult> => {
-    if (!dialog) return { ok: false };
+  const saveWith = async (write: () => Promise<{ name: string }>): Promise<SignatureSaveResult> => {
     try {
-      const saved =
-        dialog.kind === 'edit'
-          ? await updateMutation.mutateAsync({
-              id: dialog.signature.id,
-              name: input.name,
-              html: input.html,
-            })
-          : await createMutation.mutateAsync({ scope: dialog.scope, ...input });
+      const saved = await write();
       toast({ title: 'Signature saved', description: saved.name });
       refresh();
       return { ok: true };
@@ -225,6 +232,44 @@ export default function SignaturesContent() {
       return { ok: false };
     }
   };
+
+  const handleSave = async (input: SignatureSaveInput): Promise<SignatureSaveResult> => {
+    if (!dialog) return { ok: false };
+    const { name, html } = input;
+    return saveWith(() =>
+      dialog.kind === 'edit'
+        ? updateMutation.mutateAsync({ id: dialog.signature.id, name, html })
+        : createMutation.mutateAsync({ scope: dialog.scope, ...input })
+    );
+  };
+
+  const handleSavePhoto = async (input: PhotoSignatureSaveInput): Promise<SignatureSaveResult> => {
+    if (!dialog) return { ok: false };
+    const { name, photo } = input;
+    return saveWith(() =>
+      dialog.kind === 'edit'
+        ? updatePhotoMutation.mutateAsync({ id: dialog.signature.id, name, photo })
+        : createPhotoMutation.mutateAsync({ scope: dialog.scope, ...input })
+    );
+  };
+
+  const newButtons = (scope: Scope) => (
+    <div className="flex flex-wrap gap-2">
+      {photoSignatures && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => openDialog({ kind: 'create', scope }, true)}
+        >
+          {scope === 'ORG' ? 'New Organisation Photo Signature' : 'New Photo Signature'}
+        </Button>
+      )}
+      <Button type="button" size="sm" onClick={() => openDialog({ kind: 'create', scope })}>
+        {scope === 'ORG' ? 'New Organisation Signature' : 'New Signature'}
+      </Button>
+    </div>
+  );
 
   const setDefault = async (signature: EmailSignatureDto) => {
     try {
@@ -274,7 +319,11 @@ export default function SignaturesContent() {
         <PageHeader
           breadcrumbs={BREADCRUMBS}
           title="Signatures"
-          description="Added when you write a new email. Replies and forwards start without one."
+          description={
+            photoSignatures
+              ? 'Added when you write a new email, and to the replies Aurora drafts. Your own replies and forwards start without one.'
+              : 'Added when you write a new email. Replies and forwards start without one.'
+          }
           className="mb-6"
         />
 
@@ -294,15 +343,7 @@ export default function SignaturesContent() {
                 focusableTitle
                 headingLevel={2}
                 description="Only you can use these. Your default comes first."
-                action={
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => openDialog({ kind: 'create', scope: 'USER' })}
-                  >
-                    New Signature
-                  </Button>
-                }
+                action={newButtons('USER')}
               />
               <SignatureList
                 scope="USER"
@@ -328,17 +369,7 @@ export default function SignaturesContent() {
                 focusableTitle
                 headingLevel={2}
                 description="Shared with everyone. Used when someone has no default of their own."
-                action={
-                  canManageOrg ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => openDialog({ kind: 'create', scope: 'ORG' })}
-                    >
-                      New Organisation Signature
-                    </Button>
-                  ) : undefined
-                }
+                action={canManageOrg ? newButtons('ORG') : undefined}
               />
               {!canManageOrg && (
                 <p className="mb-3 text-xs text-muted-foreground">
@@ -359,7 +390,18 @@ export default function SignaturesContent() {
           </section>
         </div>
 
-        {dialog && (
+        {dialog && photoForm && (
+          <PhotoSignatureDialog
+            key={dialogInstance}
+            open={dialogOpen}
+            onOpenChange={setDialogOpen}
+            target={dialog}
+            existing={existingForDialog}
+            signInPhoto={user?.avatar}
+            onSave={handleSavePhoto}
+          />
+        )}
+        {dialog && !photoForm && (
           <SignatureDialog
             key={dialogInstance}
             open={dialogOpen}

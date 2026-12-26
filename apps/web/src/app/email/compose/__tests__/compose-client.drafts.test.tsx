@@ -94,6 +94,8 @@ describe('ComposeClient drafts', () => {
     );
     render(<ComposeClient />);
     expect(lastProps().gapRule).toBe(rule);
+    // Only the server's word opens the preview of the design.
+    expect(lastProps().isAuroraReply).toBe(isAuroraReply === true);
   });
 
   it('blocks forwarding an unsent Aurora reply from the bin (owner 25/12)', () => {
