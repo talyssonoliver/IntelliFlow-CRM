@@ -343,7 +343,7 @@ function ConfirmStep({
     <div className="flex flex-col gap-6">
       <div className="flex items-start gap-4 p-5 rounded-xl border border-red-200 dark:border-red-800 bg-red-50/50 dark:bg-red-900/10">
         <span
-          className="material-symbols-outlined text-2xl text-red-600 dark:text-red-400 mt-0.5"
+          className="material-symbols-outlined shrink-0 text-2xl text-red-600 dark:text-red-400 mt-0.5"
           aria-hidden="true"
         >
           warning

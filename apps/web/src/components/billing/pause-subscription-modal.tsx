@@ -139,14 +139,20 @@ export function PauseSubscriptionModal({
           {/* Data safety assurances */}
           <div className="flex flex-col gap-2 mt-2">
             <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
-              <span className="material-symbols-outlined text-lg text-[#2a78f6]" aria-hidden="true">
+              <span
+                className="material-symbols-outlined shrink-0 text-lg text-[#2a78f6]"
+                aria-hidden="true"
+              >
                 shield
               </span>{' '}
               You keep full access until {formatPlanDay(selected.from)}. Your data stays safe during
               the pause.
             </div>
             <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
-              <span className="material-symbols-outlined text-lg text-[#2a78f6]" aria-hidden="true">
+              <span
+                className="material-symbols-outlined shrink-0 text-lg text-[#2a78f6]"
+                aria-hidden="true"
+              >
                 event_repeat
               </span>{' '}
               You can pause once in 12 months.

@@ -137,7 +137,7 @@ function SubscriptionOverviewCard() {
       <CardHeader className="pb-4">
         <div className="flex items-start justify-between">
           <CardTitle className="text-lg font-semibold flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary" aria-hidden="true">
+            <span className="material-symbols-outlined shrink-0 text-primary" aria-hidden="true">
               auto_awesome
             </span>{' '}
             Subscription Overview
@@ -190,7 +190,7 @@ function SubscriptionOverviewCard() {
         {subscription.cancelAtPeriodEnd && (
           <div className="mt-6 flex items-start gap-3 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
             <span
-              className="material-symbols-outlined text-amber-600 dark:text-amber-400"
+              className="material-symbols-outlined shrink-0 text-amber-600 dark:text-amber-400"
               aria-hidden="true"
             >
               warning
@@ -273,7 +273,7 @@ function PaymentMethodSection() {
               className="relative p-4 bg-slate-50 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700"
             >
               {pm.isDefault && (
-                <Badge className="absolute top-2 right-2 bg-primary text-white rounded-full text-xs">
+                <Badge className="mb-2 ml-auto flex w-fit bg-primary text-white rounded-full text-xs">
                   DEFAULT
                 </Badge>
               )}

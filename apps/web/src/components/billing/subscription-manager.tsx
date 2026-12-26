@@ -158,9 +158,9 @@ function CurrentPlanCard({
   return (
     <Card className="border-2 border-[#2a78f6]/20 bg-[#2a78f6]/5 dark:bg-[#2a78f6]/10">
       <CardHeader className="pb-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#2a78f6]/10">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#2a78f6]/10">
               <span className="material-symbols-outlined text-[#2a78f6]">workspace_premium</span>
             </div>
             <div>
@@ -193,7 +193,7 @@ function CurrentPlanCard({
         {subscription.cancelAtPeriodEnd && (
           <div className="rounded-lg bg-amber-50 p-3 dark:bg-amber-900/20">
             <div className="flex items-start gap-2">
-              <span className="material-symbols-outlined text-amber-600 dark:text-amber-400">
+              <span className="material-symbols-outlined shrink-0 text-amber-600 dark:text-amber-400">
                 warning
               </span>
               <div className="text-sm">
