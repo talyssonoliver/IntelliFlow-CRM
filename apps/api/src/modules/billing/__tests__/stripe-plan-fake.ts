@@ -354,6 +354,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       id: state.invoice.id,
       status: state.invoice.status,
       post_payment_credit_notes_amount: state.invoice.givenBack ?? 0,
+      metadata: state.invoice.metadata ?? {},
       payment_intent:
         state.invoice.status === 'draft'
           ? null

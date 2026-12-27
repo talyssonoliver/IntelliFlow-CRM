@@ -119,6 +119,12 @@ function approvalSecret(latestInvoice: unknown): string | undefined {
   return status === 'requires_action' && typeof secret === 'string' ? secret : undefined;
 }
 
+/** What we wrote on a bill about giving it back: see `noteOnBill`. */
+export function noteOf(bill: Record<string, unknown>): string | undefined {
+  const note = (bill.metadata as { givenBack?: unknown } | null | undefined)?.givenBack;
+  return typeof note === 'string' && note ? note : undefined;
+}
+
 function latestInvoiceOf(latestInvoice: unknown): StripeSubscription['latestInvoice'] {
   if (typeof latestInvoice !== 'object' || latestInvoice === null) return undefined;
   const bill = latestInvoice as Record<string, unknown>;
@@ -127,7 +133,8 @@ function latestInvoiceOf(latestInvoice: unknown): StripeSubscription['latestInvo
   const payment = (intent as { status?: unknown } | null | undefined)?.status;
   const paymentStatus = typeof payment === 'string' ? payment : undefined;
   const givenBack = Number(bill.post_payment_credit_notes_amount ?? 0);
-  return { id, status, paymentStatus, ...(givenBack > 0 && { givenBack }) };
+  const note = noteOf(bill);
+  return { id, status, paymentStatus, ...(givenBack > 0 && { givenBack }), ...(note && { note }) };
 }
 
 export function billingCycleOf(price: Record<string, unknown> | undefined) {

@@ -94,6 +94,15 @@ export interface PlannedChange {
   at: Date;
 }
 
+export interface LatestInvoice {
+  id: string;
+  status: string;
+  paymentStatus?: string;
+  givenBack?: number;
+  /** What we did about giving it back, as written on the bill. */
+  note?: string;
+}
+
 export interface StripeSubscription {
   id: string;
   customerId: string;
@@ -136,7 +145,7 @@ export interface StripeSubscription {
   /** Set only while the first payment waits for the customer's bank: the browser confirms it. */
   latestInvoicePaymentIntentClientSecret?: string;
   /** The newest bill and its payment, when Stripe was asked for them. */
-  latestInvoice?: { id: string; status: string; paymentStatus?: string; givenBack?: number };
+  latestInvoice?: LatestInvoice;
 }
 
 export interface StripeInvoiceLineItem {

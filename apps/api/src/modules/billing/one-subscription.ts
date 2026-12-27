@@ -54,7 +54,14 @@ export interface FoundSubscription {
   cancelAtPeriodEnd?: boolean;
   metadata?: Record<string, string>;
   latestInvoicePaymentIntentClientSecret?: string;
-  latestInvoice?: { id: string; status: string; paymentStatus?: string; givenBack?: number };
+  latestInvoice?: {
+    id: string;
+    status: string;
+    paymentStatus?: string;
+    givenBack?: number;
+    /** What we did about giving it back. */
+    note?: string;
+  };
   defaultPaymentMethodId?: string;
 }
 

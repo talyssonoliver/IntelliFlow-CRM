@@ -6,7 +6,7 @@ import { Result, DomainError } from '@intelliflow/domain';
 import type { StripeConfig } from '../types';
 import { StripeConnectionError } from '../errors';
 import { makeRequest } from '../http-client';
-import { refundedOf } from '../mappers';
+import { noteOf, refundedOf } from '../mappers';
 
 /** Amounts are in minor units. */
 export interface RenewalBill {
@@ -39,7 +39,7 @@ function billOf(data: Record<string, unknown>): RenewalBill {
     currency: textIn(data.currency) ?? 'gbp',
     number: textIn(data.number),
     email: textIn(data.customer_email),
-    note: textIn((data.metadata as { givenBack?: unknown } | null | undefined)?.givenBack),
+    note: noteOf(data),
   };
 }
 
