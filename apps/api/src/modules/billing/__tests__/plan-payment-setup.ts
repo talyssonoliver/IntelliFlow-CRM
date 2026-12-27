@@ -12,7 +12,6 @@ import { fakeStripePlan, PRICE_ENV } from './stripe-plan-fake';
 export const STARTER = { price: 'price_starter', quantity: 1 };
 export const PRO = { price: 'price_pro', quantity: 1 };
 /** A plan that was given two seats by hand in Stripe. No change asks for more than one. */
-export const TWO_SEATS = { price: 'price_starter', quantity: 2 };
 /** The middle of the paid period, in which every test starts. */
 const HALF_WAY = 1_898_790_400_000;
 /** Half of the difference between Professional and Starter. */

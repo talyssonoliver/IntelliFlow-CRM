@@ -41,6 +41,7 @@ const phase = (from: number) => ({ start_date: from, items: [{ price: 'price_sta
 const BY_HAND: [string, (plan: Plan) => Plan][] = [
   ['a second item', (plan) => ({ ...plan, items: { data: [...(plan.items as Items).data, {}] } })],
   ['a price of its own', withItem({ price: { id: 'price_by_hand', unit_amount: 5_000 } })],
+  ['more than one of it', withItem({ quantity: 2 })],
   ['another currency', (plan) => ({ ...plan, currency: 'jpy' })],
   ['a tax rate', (plan) => ({ ...plan, default_tax_rates: [{ id: 'txr_1' }] })],
   ['automatic tax', (plan) => ({ ...plan, automatic_tax: { enabled: true } })],
@@ -103,12 +104,6 @@ describe('a plan that can be changed here', () => {
     bought('price_starter_2025');
     stripe.prices.price_starter_2025 = { amount: 2_500, interval: 'month' };
     vi.stubEnv('STRIPE_PRICE_STARTER_OLD', 'price_starter_2025');
-
-    expect(await change(toPro)).toMatchObject({ status: 'changed' });
-  });
-
-  it('is one with two seats given by hand', async () => {
-    startWith({ price: 'price_starter', quantity: 2 });
 
     expect(await change(toPro)).toMatchObject({ status: 'changed' });
   });

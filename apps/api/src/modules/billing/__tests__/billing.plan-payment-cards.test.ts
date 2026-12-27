@@ -28,7 +28,7 @@ import {
   PAY,
   STARTER,
   TODAY,
-  TWO_SEATS,
+  PRO,
   VOID,
   alarms,
   api,
@@ -42,6 +42,7 @@ import {
   states,
   stripe,
   toPro,
+  toProYear,
   toStarter,
   toStarterYear,
   webhook,
@@ -237,10 +238,10 @@ describe('the other card after the bank did not approve', () => {
   });
   /** A smaller plan is planned, and then every card there is was refused for the bigger one. */
   const planSmallerAndBeRefused = async () => {
-    stripe.plan = { ...TWO_SEATS };
+    stripe.plan = { ...PRO };
     await change(toStarter);
     Object.assign(stripe.cards, { pm_plan: 'refused', pm_admin: 'refused' });
-    expect(await change(toPro)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(await change(toProYear)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
     expect(stripe.schedule).toMatchObject({ next: { quantity: 1 } });
     stripe.asked = [];
   };
@@ -318,7 +319,7 @@ describe('the other card after the bank did not approve', () => {
 
   it('brings a smaller plan back with the card it had', async () => {
     await planSmallerAndBeRefused();
-    expect(await change(toPro, OWN)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(await change(toProYear, OWN)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
     expect(stripe.asked).toContain('CARD pm_admin');
     expect(stripe.schedule).toMatchObject({ next: { quantity: 1 }, card: 'pm_plan' });
   });
@@ -347,7 +348,7 @@ describe('the other card after the bank did not approve', () => {
   it('says so, and is tried again, when the card of the plan cannot be put back', async () => {
     await planSmallerAndBeRefused();
     stripe.loseRequest = (request) => request === 'CARD pm_plan';
-    expect(await change(toPro, OWN)).toBe(
+    expect(await change(toProYear, OWN)).toBe(
       `${PLAN_CHANGE_CARD_REFUSED_MESSAGE} ${PLAN_CARD_NOT_BACK_MESSAGE}`
     );
     expect(alarms()).toContain(CARD_BACK);
@@ -370,7 +371,7 @@ describe('the other card after the bank did not approve', () => {
     await planSmallerAndBeRefused();
     stripe.cards.pm_typed = 'refused';
     stripe.loseRequest = (request) => request === 'CARD ';
-    expect(await change(toPro, TYPED)).toContain(PLAN_CARD_NOT_BACK_MESSAGE);
+    expect(await change(toProYear, TYPED)).toContain(PLAN_CARD_NOT_BACK_MESSAGE);
     // A plan that still names the typed card is not given a renewal that would copy it.
     expect(stripe.schedule).toBeNull();
     expect(stripe.asked).not.toContain(DETACH);
@@ -477,7 +478,7 @@ describe('a default card chosen while a change waits at the bank', () => {
   });
 
   it('finds the plan and its planned change again when only one of the two took it', async () => {
-    stripe.plan = { ...TWO_SEATS };
+    stripe.plan = { ...PRO };
     await change(toStarter);
     stripe.loseRequest = (request) => request.startsWith('CARD');
     await choose('pm_admin');

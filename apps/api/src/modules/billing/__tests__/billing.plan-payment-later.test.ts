@@ -23,7 +23,6 @@ import {
   PRO,
   RELEASE,
   STARTER,
-  TWO_SEATS,
   alarms,
   api,
   change,
@@ -264,7 +263,7 @@ describe('a bigger plan just before a planned smaller one starts', () => {
     'The change you planned starts on 20 January 2027. You can change your plan again after that day, or press Keep my plan in Billing first and change it now.';
   const before = (ms: number) => vi.setSystemTime(PERIOD_END - ms);
   beforeEach(async () => {
-    startWith(TWO_SEATS);
+    startWith(PRO);
     vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
     stripe.periodStart = Date.parse('2026-12-20T09:00:00Z') / 1_000;
     stripe.periodEnd = PERIOD_END / 1_000;
@@ -274,25 +273,23 @@ describe('a bigger plan just before a planned smaller one starts', () => {
 
   it('is refused, on the page and at the press, and the planned one stays', async () => {
     before(BEFORE_RENEWAL_MS + 10 * MINUTE);
-    const confirmed = await confirm(toPro);
+    const confirmed = await confirm(toProYear);
     before(BEFORE_RENEWAL_MS);
     expect(await run(confirmed())).toBe(TOO_LATE);
-    for (const bigger of [toPro, toStarterYear]) {
-      await expect(api().previewPlanChange(bigger)).rejects.toThrow(TOO_LATE);
-    }
+    await expect(api().previewPlanChange(toProYear)).rejects.toThrow(TOO_LATE);
     expect(stripe.asked).toEqual([]);
     expect(stripe.schedule).toMatchObject(ONE_SEAT);
   });
 
   it('is made a minute earlier, and once the smaller one is taken back', async () => {
     before(BEFORE_RENEWAL_MS + MINUTE);
-    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+    expect(await change(toProYear)).toMatchObject({ status: 'changed' });
   });
 
   it('is made when the customer has kept their plan first', async () => {
     before(60 * MINUTE);
     await run(api().keepPlan());
-    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+    expect(await change(toProYear)).toMatchObject({ status: 'changed' });
   });
 
   it('is made when nothing is planned, and another smaller plan may still take its place', async () => {
@@ -300,7 +297,7 @@ describe('a bigger plan just before a planned smaller one starts', () => {
     await api().previewPlanChange(toStarter);
     stripe.schedule = null;
     clearBillingCache();
-    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+    expect(await change(toProYear)).toMatchObject({ status: 'changed' });
   });
 
   it('leaves time for the smaller one to come back, whatever goes wrong', () => {
@@ -313,7 +310,7 @@ describe('a bigger plan just before a planned smaller one starts', () => {
   it('comes back in time when the bank was never answered, and starts at the period end', async () => {
     before(BEFORE_RENEWAL_MS + MINUTE);
     stripe.cards.pm_plan = 'asks the bank';
-    expect(await change(toPro)).toMatchObject({ status: 'needs_approval' });
+    expect(await change(toProYear)).toMatchObject({ status: 'needs_approval' });
     expect(stripe.schedule).toBeNull();
     // Stripe gives the payment up after 23 hours, and the hourly look finds that.
     before(3 * 60 * MINUTE);

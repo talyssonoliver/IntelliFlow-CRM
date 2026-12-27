@@ -16,7 +16,7 @@ import {
   MINUTE,
   RELEASE,
   STARTER,
-  TWO_SEATS,
+  PRO,
   VOID,
   alarms,
   api,
@@ -33,6 +33,7 @@ import {
   stripe,
   switchedTo,
   toPro,
+  toProYear,
   toStarter,
   toStarterYear,
   webhook,
@@ -202,12 +203,12 @@ describe('a payment the bank has to approve', () => {
   it.each([
     ['another change', () => change(toStarterYear)],
     ['a smaller plan', () => change(toStarter)],
-    ['the same change by a colleague', () => change(toPro, { person: { userId: 'u2' } })],
-    ['another card', () => change(toPro, { paymentMethodId: 'pm_typed' })],
+    ['the same change by a colleague', () => change(toProYear, { person: { userId: 'u2' } })],
+    ['another card', () => change(toProYear, { paymentMethodId: 'pm_typed' })],
     ['a colleague who keeps the plan', () => run(api({ userId: 'u2' }).keepPlan())],
   ])('is not ended by %s', async (_name, other) => {
-    stripe.plan = { ...TWO_SEATS };
-    await change(toPro);
+    stripe.plan = { ...PRO };
+    await change(toProYear);
     stripe.cards.pm_plan = 'pays';
     expect(await other()).toBe(PLAN_CHANGE_AT_BANK_MESSAGE);
     expect(stripe.asked).toEqual([CHARGE]);
@@ -268,9 +269,9 @@ describe('a change that was left open, and no event comes for it', () => {
   });
 
   it('has its smaller plan put back when the process stopped before the charge', async () => {
-    startWith(TWO_SEATS);
+    startWith(PRO);
     await change(toStarter);
-    const confirmed = await confirm(toPro);
+    const confirmed = await confirm(toProYear);
     let isGone = false;
     stripe.before = (request) => {
       if (request === RELEASE) isGone = true;

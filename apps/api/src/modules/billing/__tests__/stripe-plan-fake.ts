@@ -83,7 +83,7 @@ class Refused extends Error {
  * 25 December 2026.
  */
 export function fakeStripePlan(
-  plan: Target = { price: 'price_starter', quantity: 2 },
+  plan: Target = { price: 'price_starter', quantity: 1 },
   payer = 'cus_1'
 ) {
   const state = {

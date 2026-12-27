@@ -25,7 +25,6 @@ import {
   PRO,
   STARTER,
   TODAY,
-  TWO_SEATS,
   VOID,
   api,
   change,
@@ -117,18 +116,6 @@ describe('a bigger plan', () => {
       subscription: { planId: 'professional', billingCycle: 'annual' },
     });
     expect(stripe.paid).toHaveLength(2);
-  });
-
-  it('is one plan, also for a workspace that was given two seats', async () => {
-    startWith(TWO_SEATS);
-    // Half a month of one Professional plan, less the same of two Starter ones.
-    expect(await api().previewPlanChange(toPro)).toMatchObject({
-      ...{ kind: 'now', amount: 7_900 },
-      amountToday: 1_050,
-    });
-    expect(await change(toPro)).toMatchObject({ status: 'changed' });
-    expect(stripe.paid).toEqual(['pm_plan in_1 1050']);
-    expect(stripe.plan).toEqual(PRO);
   });
 
   it('that is paid by the year starts its year today, and gives back the rest of the month', async () => {

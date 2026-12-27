@@ -18,7 +18,6 @@ import {
   PLAN_LATER,
   RELEASE,
   TODAY,
-  TWO_SEATS,
   api,
   change,
   confirm,
@@ -179,8 +178,7 @@ describe('ending a plan that was to become a smaller one', () => {
 });
 
 describe('work that charges nothing, and is taken over by somebody else meanwhile', () => {
-  // It goes to one seat at the end of the paid period.
-  beforeEach(() => startWith(TWO_SEATS));
+  beforeEach(() => startWith(PRO));
   /** Another process takes the row over at this moment. */
   const takeOverAfter = (request: string) => {
     const answer = stripe.loseAnswerTo;

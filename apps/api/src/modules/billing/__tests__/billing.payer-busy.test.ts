@@ -26,6 +26,7 @@ import {
   stripe,
   switchedTo,
   toPro,
+  toProYear,
   toStarter,
   toStarterYear,
   webhook,
@@ -44,11 +45,11 @@ const cancel = () => run(api().cancelSubscription({ atPeriodEnd: true }));
 
 describe('while the customer who pays is busy', () => {
   it.each([
-    ['a bigger plan', () => change(toPro), PAYER_IS_BUSY_MESSAGE],
+    ['a bigger plan', () => change(toProYear), PAYER_IS_BUSY_MESSAGE],
     ['a smaller plan', () => change(toStarter), PAYER_IS_BUSY_MESSAGE],
     ['a cancellation', cancel, NOT_CANCELLED],
   ])('%s is refused, and the workspace is free again at once', async (_name, work, message) => {
-    startWith({ price: 'price_starter', quantity: 2 });
+    startWith(PRO);
     keepBusy();
     expect(await work()).toBe(message);
     expect(stripe.asked).toEqual([]);

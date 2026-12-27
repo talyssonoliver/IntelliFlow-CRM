@@ -12,7 +12,6 @@ import {
   PRO,
   RELEASE,
   STARTER,
-  TWO_SEATS,
   VOID,
   alarms,
   api,
@@ -25,6 +24,7 @@ import {
   states,
   stripe,
   toPro,
+  toProYear,
   toStarter,
   usePlanPayments,
 } from './plan-payment-setup';
@@ -44,9 +44,9 @@ const NOT_SOLD = 'A plan change was paid, and the plan is not the one that was s
 const STRANGER = 'A plan is charged to a card of somebody else, and its payer has no other';
 const TYPED_STAYS = 'A card typed for one payment could not be removed';
 const count = (message: string) => alarms().filter((alarm) => alarm === message).length;
-const waitAtBank = async () => {
+const waitAtBank = async (choice: typeof toPro | typeof toProYear = toPro) => {
   stripe.cards.pm_plan = 'asks the bank';
-  expect(await change(toPro)).toMatchObject({ status: 'needs_approval' });
+  expect(await change(choice)).toMatchObject({ status: 'needs_approval' });
 };
 
 describe('a change whose bill was paid', () => {
@@ -91,9 +91,9 @@ describe('a change that was not paid', () => {
   });
 
   it('is closed when the plan was changed elsewhere, and nothing is put back', async () => {
-    startWith(TWO_SEATS);
+    startWith(PRO);
     await change(toStarter);
-    await waitAtBank();
+    await waitAtBank(toProYear);
     stripe.pending = null;
     stripe.invoice.status = 'void';
     stripe.plan = { ...YEAR };
@@ -109,14 +109,14 @@ describe('a change that was not paid', () => {
   });
 
   it('leaves a smaller plan off that was planned for another plan than there is now', async () => {
-    startWith(TWO_SEATS);
+    startWith(PRO);
     await change(toStarter);
     let isGone = false;
     stripe.before = (request) => {
       if (request === RELEASE) isGone = true;
       else if (isGone) throw new Error('the process is gone');
     };
-    await change(toPro);
+    await change(toProYear);
     Object.assign(db.attempts.at(-1)!, {
       state: 'ASKING',
       askedAt: null,

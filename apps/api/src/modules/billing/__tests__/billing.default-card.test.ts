@@ -460,6 +460,14 @@ describe('the card a customer pays with', () => {
       expect(JSON.stringify(cards)).not.toContain('t2');
     });
 
+    it('says so also of a plan elsewhere that names none, which the default pays for', async () => {
+      fakeStripe([here('pm_a'), { ...elsewhere, default_payment_method: undefined }]);
+      const cards = await caller().getPaymentMethods();
+      expect(cards.flatMap(({ id, paysElsewhere }) => (paysElsewhere ? [id] : []))).toEqual([
+        'pm_old',
+      ]);
+    });
+
     it.each([
       ['has no plan', []],
       ['has a plan that has ended', [here('pm_a', 'canceled')]],

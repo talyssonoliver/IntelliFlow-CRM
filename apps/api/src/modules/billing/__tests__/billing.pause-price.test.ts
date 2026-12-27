@@ -57,7 +57,7 @@ describe('the first bill after a pause', () => {
   /** Whatever is said for the day after a pause is what is charged on it, to the second. */
   type Off = (typeof t.stripe.offPlan)[number];
   const forEver = { percent: 10 };
-  it.each<[string, { plan?: Off[]; customer?: Off; seats?: number; credit?: number }, number]>([
+  it.each<[string, { plan?: Off[]; customer?: Off; credit?: number }, number]>([
     ['with a discount that ends a second after it', { plan: [{ percent: 20, until: 1 }] }, LESS],
     ['with a discount that ends at that second', { plan: [{ percent: 20, until: 0 }] }, FULL],
     ['with a discount that never ends', { plan: [forEver] }, 7_110],
@@ -76,17 +76,15 @@ describe('the first bill after a pause', () => {
       { plan: [forEver], customer: { percent: 50 } },
       7_110,
     ],
-    ['for three seats', { plan: [{ percent: 20, until: 0 }], seats: 3 }, 23_700],
-    ['for three seats with 33 % off', { plan: [{ percent: 33 }], seats: 3 }, 15_879],
     ['with credit', { plan: [{ percent: 20, until: 0 }], credit: 2_500 }, 5_400],
   ])('is right %s', async (_name, given, amountDue) => {
-    const { plan = [], customer = null, seats = 1, credit = 0 } = given;
+    const { plan = [], customer = null, credit = 0 } = given;
     // The ends are given from the moment of the first bill after the pause.
     const from = ({ until, ...off }: Off): Off =>
       until === undefined ? off : { ...off, until: endOfOff + until };
     t.stripe.offPlan = plan.map(from);
     t.stripe.offCustomer = customer && from(customer);
-    Object.assign(t.stripe, { credit, plan: { ...t.stripe.plan, quantity: seats } });
+    Object.assign(t.stripe, { credit });
     expect((await t.api().previewPause()).choices[1]).toMatchObject({ amountDue });
     await t.pause(2);
     expect(await t.api().getUpcomingInvoice({})).toMatchObject({ amountDue });

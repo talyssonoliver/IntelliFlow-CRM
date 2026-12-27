@@ -91,7 +91,7 @@ describe('billing.releaseHeldCheckout', () => {
     const stripe = fakeStripePlan();
     stripe.planCard = 'pm_admin';
     const change = {
-      ...{ subscriptionId: 'sub_1', itemId: 'si_1', priceId: 'price_pro', quantity: 2 },
+      ...{ subscriptionId: 'sub_1', itemId: 'si_1', priceId: 'price_pro', quantity: 1 },
       ...{ prorationDate: 1, planned: { priceId: 'price_starter', quantity: 1 } },
       ...{ otherCard: 'own', cards: { paying: 'pm_admin', ofPlan: 'pm_plan' } },
     };
@@ -147,8 +147,8 @@ describe('billing.releaseHeldCheckout', () => {
       stripe.refuseRequest = (request) =>
         request.startsWith('POST /subscription_schedules') ? { status: 400 } : undefined;
       const planned = { priceId: 'price_starter', quantity: 1 };
-      const from = { priceId: 'price_starter', quantity: 2 };
-      stripe.plan = { price: 'price_starter', quantity: 2 };
+      const from = { priceId: 'price_starter_year', quantity: 1 };
+      stripe.plan = { price: 'price_starter_year', quantity: 1 };
       db.attempts[0]!.request = requestOf({ ...change, from, planned });
       await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).resolves.toMatchObject({
         released: true,

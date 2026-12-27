@@ -939,16 +939,19 @@ type ShownCard = StripePaymentMethod & {
   paysElsewhere: boolean;
 };
 
-/** The cards that this customer's plans outside this workspace name, or undefined: nobody knows. */
+/**
+ * The cards that pay for this customer's plans outside this workspace, or undefined: nobody knows.
+ * One that names none is charged to the default.
+ */
 async function cardsElsewhere(
   stripe: IStripeAdapter,
   customerId: string,
-  hereId: string | undefined
+  { hereId, defaultCard }: { hereId: string | undefined; defaultCard: string | null | undefined }
 ): Promise<Set<string | undefined> | undefined> {
   const listed = await stripe.listSubscriptions(customerId);
   if (listed.isFailure) return undefined;
   const others = listed.value.filter((plan) => plan.id !== hereId && isCharged(plan));
-  return new Set(others.map((plan) => plan.defaultPaymentMethodId));
+  return new Set(others.map((plan) => plan.defaultPaymentMethodId ?? defaultCard ?? undefined));
 }
 
 /** The card Stripe charges the plan to. */
@@ -1414,7 +1417,10 @@ export const billingRouter = createTRPCRouter({
     });
     const isOwnPlan = !!plan && plan.customerId === user.stripeCustomerId && isCharged(plan);
     const payingCard = isOwnPlan && (plan.defaultPaymentMethodId ?? defaultPaymentMethodId);
-    const elsewhere = await cardsElsewhere(stripe, user.stripeCustomerId, plan?.id);
+    const elsewhere = await cardsElsewhere(stripe, user.stripeCustomerId, {
+      hereId: plan?.id,
+      defaultCard: defaultPaymentMethodId,
+    });
     const own = await withoutTypedCards(ctx.prisma, user.stripeCustomerId, result.value);
     const data = own.map((pm) => ({
       ...pm,
@@ -2404,6 +2410,8 @@ export const billingRouter = createTRPCRouter({
       }
 
       const subscription = input.data.object;
+      // What a client buys from a workspace is not the plan of that workspace.
+      if (subscription.metadata?.tenantSlug) return { handled: false };
       const tenantId = subscription.metadata?.tenantId;
       if (!tenantId) {
         console.warn('[Billing Webhook] No tenantId in subscription metadata');

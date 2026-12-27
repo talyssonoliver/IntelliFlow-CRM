@@ -208,6 +208,7 @@ function handMadeOf(
   const isTaxed = (data.automatic_tax as { enabled?: boolean } | null | undefined)?.enabled;
   const found = {
     'several items': items.length > 1,
+    'a quantity above 1': items.some(({ quantity }) => Number(quantity ?? 1) > 1),
     'another currency': typeof data.currency === 'string' && data.currency.toUpperCase() !== 'GBP',
     'bills that are sent': data.collection_method === 'send_invoice',
     tax:
