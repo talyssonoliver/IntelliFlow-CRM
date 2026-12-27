@@ -67,15 +67,15 @@ function fakeStripe(plans: Plan[], cards = ['pm_old', 'pm_a', 'pm_b']) {
 }
 
 let db: ReturnType<typeof checkoutDb>;
-const caller = () =>
+const caller = (session: { stripeCustomerId?: string } = { stripeCustomerId: 'cus_1' }) =>
   billingRouter.createCaller({
     user: {
       userId: 'u1',
       email: 'a@example.invalid',
       role: 'ADMIN',
       tenantId: 't1',
-      stripeCustomerId: 'cus_1',
       emailVerified: true,
+      ...session,
     },
     prisma: db,
   } as never);
@@ -282,6 +282,33 @@ describe('the card a customer pays with', () => {
     ])('is none when the workspace %s', async (_name, plans) => {
       fakeStripe([elsewhere, ...plans]);
       expect(await paysHere()).toEqual([]);
+    });
+  });
+
+  describe('for someone who became a customer a moment ago, which their session does not know', () => {
+    beforeEach(() => {
+      db.user.findUnique.mockResolvedValue({ stripeCustomerId: 'cus_1' } as never);
+    });
+
+    it('is in the list at once', async () => {
+      fakeStripe([]);
+      expect((await caller({}).getPaymentMethods()).map(({ id }) => id)).toContain('pm_old');
+    });
+
+    it('can be removed at once', async () => {
+      fakeStripe([]);
+      expect(await caller({}).removePaymentMethod({ paymentMethodId: 'pm_a' })).toEqual({
+        success: true,
+      });
+    });
+
+    it('is no reason to ask Stripe when they are none', async () => {
+      db.user.findUnique.mockResolvedValue({ stripeCustomerId: null } as never);
+      vi.stubGlobal('fetch', vi.fn());
+      expect(await caller({}).getPaymentMethods()).toEqual([]);
+      expect(await caller({}).listInvoices({ page: 1, limit: 10 })).toMatchObject({ total: 0 });
+      expect(await caller({}).getBillingInformation()).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
     });
   });
 

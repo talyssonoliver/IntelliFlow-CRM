@@ -802,6 +802,23 @@ async function currentPlanOf(ctx: {
   }
 }
 
+/**
+ * The person asking, with their Stripe customer. The session is kept for a minute, so it does not know
+ * one that was made a moment ago, with their first card or purchase.
+ */
+async function withCustomer<T extends { userId: string; stripeCustomerId?: string | null }>(ctx: {
+  prisma: import('@intelliflow/db').PrismaClient;
+  user: T;
+}): Promise<T> {
+  const { user } = ctx;
+  if (user.stripeCustomerId) return user;
+  const stored = await ctx.prisma.user.findUnique({
+    where: { id: user.userId },
+    select: { stripeCustomerId: true },
+  });
+  return { ...user, stripeCustomerId: stored?.stripeCustomerId ?? undefined };
+}
+
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
 /** What a price is sold as, for the pages: they know plans by name, not by Stripe's ids. */
@@ -1003,9 +1020,9 @@ export const billingRouter = createTRPCRouter({
    * cursor-based pagination (starting_after param) when customers exceed this threshold.
    */
   listInvoices: tenantProcedure.input(listInvoicesInputSchema).query(async ({ ctx, input }) => {
-    const user = ctx.user;
+    const user = await withCustomer(ctx);
 
-    if (!user?.stripeCustomerId) {
+    if (!user.stripeCustomerId) {
       return {
         invoices: [] as StripeInvoice[],
         total: 0,
@@ -1157,9 +1174,9 @@ export const billingRouter = createTRPCRouter({
    * Returns cached data when available.
    */
   getPaymentMethods: tenantProcedure.query(async ({ ctx }) => {
-    const user = ctx.user;
+    const user = await withCustomer(ctx);
 
-    if (!user?.stripeCustomerId) {
+    if (!user.stripeCustomerId) {
       return [] as ShownCard[];
     }
 
@@ -1252,9 +1269,9 @@ export const billingRouter = createTRPCRouter({
   removePaymentMethod: verifiedTenantProcedure
     .input(updatePaymentMethodInputSchema.pick({ paymentMethodId: true }))
     .mutation(async ({ ctx, input }) => {
-      const user = ctx.user;
+      const user = await withCustomer(ctx);
 
-      if (!user?.stripeCustomerId) {
+      if (!user.stripeCustomerId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'No billing account found.',
@@ -1812,9 +1829,9 @@ export const billingRouter = createTRPCRouter({
    * default payment method. Uses server-side cache.
    */
   getBillingInformation: tenantProcedure.query(async ({ ctx }) => {
-    const user = ctx.user;
+    const user = await withCustomer(ctx);
 
-    if (!user?.stripeCustomerId) {
+    if (!user.stripeCustomerId) {
       return null;
     }
 
