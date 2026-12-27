@@ -72,7 +72,7 @@ const mockMutateAsyncUpdate = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 const mockMutateAsyncRemove = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 
 const mockQueryResult = vi.hoisted(() => ({
-  data: null as typeof mockPaymentMethods | null,
+  data: null as ((typeof mockPaymentMethods)[number] & { paysForPlan?: boolean })[] | null,
   isLoading: false,
   error: null as Error | null,
 }));
@@ -278,6 +278,23 @@ describe('PaymentMethods - Primary Rendering', () => {
     expect(screen.getByText(/4242/)).toBeInTheDocument();
     expect(screen.getByText(/5555/)).toBeInTheDocument();
     expect(screen.getByText(/3782/)).toBeInTheDocument();
+  });
+
+  it('says which card pays for the plan, and what a new default card does', () => {
+    const [card, other] = mockPaymentMethods;
+    mockQueryResult.data = [card!, { ...other!, paysForPlan: true }];
+    render(<PaymentMethods />);
+    expect(screen.getAllByText('Pays for this plan')).toHaveLength(1);
+    const text = 'Make a card the default and all your plans are charged to it';
+    expect(screen.getByText(text, { exact: false })).toBeInTheDocument();
+  });
+
+  it('says that the default card takes over when the card that pays is removed', async () => {
+    const [card, other] = mockPaymentMethods;
+    mockQueryResult.data = [card!, { ...other!, paysForPlan: true }];
+    render(<PaymentMethods />);
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove card' })[1]!);
+    expect(screen.getByText(/Your default card will pay for it from then on/)).toBeInTheDocument();
   });
 
   it('shows "Default" badge on isDefault: true card', () => {

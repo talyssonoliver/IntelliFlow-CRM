@@ -45,6 +45,8 @@ export interface BillingPaymentMethod {
     expYear: number;
   };
   isDefault: boolean;
+  /** Whether the plan of this workspace is charged to it. A plan can name another than the default. */
+  paysForPlan?: boolean;
 }
 
 export interface UsageLimitMetric {

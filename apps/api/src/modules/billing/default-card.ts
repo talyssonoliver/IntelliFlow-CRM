@@ -1,14 +1,18 @@
 /**
- * One card pays for everything a person has (#1697): their default in Stripe, and the plans that name
- * a card.
+ * The cards a person pays with (#1697): their default in Stripe, and the one each plan names.
  *
- * A plan names the card it was bought with, so a new default card must reach it too: otherwise the old
- * card is charged at renewal. The card is the person's, so it reaches the plans they pay for in every
- * workspace, but not a client portal's subscription.
+ * A plan names the card it was bought with. Making a card the default is the customer's word for
+ * everything they pay for, so it reaches those plans too, in every workspace, but not a client
+ * portal's subscription. Buying a plan is not: it never changes what another plan is charged to.
  */
 
 import { TRPCError } from '@trpc/server';
 import { valueOf, type Answer } from './one-subscription';
+
+interface CustomerWithCard {
+  defaultPaymentMethodId?: string;
+  metadata?: Record<string, string>;
+}
 
 interface PlanWithCard {
   id: string;
@@ -20,7 +24,8 @@ interface PlanWithCard {
 }
 
 export interface DefaultCardStripe {
-  getCustomer(id: string): Promise<Answer<{ defaultPaymentMethodId?: string } | null>>;
+  getCustomer(id: string): Promise<Answer<CustomerWithCard | null>>;
+  getPaymentMethod(id: string): Promise<Answer<{ customerId?: string } | null>>;
   updateCustomer(id: string, params: { defaultPaymentMethodId: string }): Promise<Answer<unknown>>;
   listSubscriptions(customerId: string): Promise<Answer<PlanWithCard[]>>;
   updateSubscription(
@@ -35,6 +40,7 @@ export interface DefaultCardStripe {
 
 /** Their card is no longer theirs to change: they have ended, or wait for their first payment. */
 const KEEPS_ITS_CARD = new Set(['canceled', 'incomplete_expired', 'incomplete']);
+export const isCharged = ({ status }: { status: string }) => !KEEPS_ITS_CARD.has(status);
 /** Two changes at once need two rounds. More means that someone keeps changing the card. */
 const CARD_ROUNDS = 4;
 
@@ -44,6 +50,12 @@ export async function defaultCardOf(
 ): Promise<string | undefined> {
   return valueOf(await stripe.getCustomer(customerId))?.defaultPaymentMethodId || undefined;
 }
+
+/** The customer makes a card their default. Written down as chosen: a purchase can set one too. */
+export const chosenDefault = (card: string) => ({
+  defaultPaymentMethodId: card,
+  metadata: { defaultCardChosen: card },
+});
 
 type Concerns = (plan: PlanWithCard) => boolean;
 const isNoPortal: Concerns = (plan) => !plan.metadata?.tenantSlug;
@@ -59,7 +71,7 @@ async function movePlansToCard(
   const listed = await stripe.listSubscriptions(customerId);
   if (listed.isFailure) answers.push(listed);
   for (const plan of (!listed.isFailure && listed.value) || []) {
-    if (KEEPS_ITS_CARD.has(plan.status) || !concerns(plan)) continue;
+    if (!isCharged(plan) || !concerns(plan)) continue;
     const { id, scheduleId, plannedChange } = plan;
     const changed = await stripe.updateSubscription(id, { defaultPaymentMethodId: card });
     answers.push(changed);
@@ -147,21 +159,34 @@ export function withoutCardLabel(form: string): URLSearchParams {
 }
 
 /**
- * A purchase is paid. The card that paid becomes the default, unless the customer has chosen another
- * one since they bought: then theirs counts. Whichever it is pays for all their plans, this one too.
- * Only once it is paid: a card that was refused must not replace the one that works. Doing it twice
- * changes nothing.
+ * A purchase is paid. The plan names the card that paid, and goes on with it. That card also becomes
+ * the default when this is the customer's only plan and the default is still the one of that moment.
+ * With another plan the default stays: a purchase changes no other plan's card. Only once it is paid:
+ * a card that was refused must not replace the one that works. Doing it twice changes nothing.
+ *
+ * While the payment waited, the plan could not be moved. So it follows now when the customer has
+ * chosen a default card since, or has removed the card that paid.
  */
 export async function settleCardOfPurchase(
   stripe: DefaultCardStripe,
   customerId: string,
-  { defaultPaymentMethodId: paidWith, metadata = {} }: Omit<PlanWithCard, 'id' | 'status'>
+  { id, defaultPaymentMethodId: paidWith, metadata = {} }: Omit<PlanWithCard, 'status'>
 ): Promise<void> {
   const { defaultCardBefore: before, tenantSlug } = metadata;
-  if (!before || tenantSlug) return;
-  const now = (await defaultCardOf(stripe, customerId)) ?? NO_CARD;
-  if (paidWith && now === before && now !== paidWith) {
+  if (!before || tenantSlug || !paidWith) return;
+  const customer = valueOf(await stripe.getCustomer(customerId));
+  const now = customer?.defaultPaymentMethodId || NO_CARD;
+  if (now === paidWith) return;
+  const isBought: Concerns = (plan) => plan.id === id;
+  const isChosenSince = now !== before && now === customer?.metadata?.defaultCardChosen;
+  const isRemoved = valueOf(await stripe.getPaymentMethod(paidWith))?.customerId !== customerId;
+  if (!isChosenSince && !isRemoved) {
+    if (now !== before) return;
+    const plans = valueOf(await stripe.listSubscriptions(customerId));
+    const isOther = (plan: PlanWithCard) => isNoPortal(plan) && !isBought(plan);
+    if (plans.some((plan) => isOther(plan) && isCharged(plan))) return;
     valueOf(await stripe.updateCustomer(customerId, { defaultPaymentMethodId: paidWith }));
   }
-  await chargePlansToDefault(stripe, customerId);
+  // The customer may choose another card at this very moment: the last default counts.
+  await chargePlansToDefault(stripe, customerId, isBought);
 }

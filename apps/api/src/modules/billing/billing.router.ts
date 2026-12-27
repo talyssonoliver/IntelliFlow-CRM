@@ -62,8 +62,10 @@ import {
 } from './subscription-sync';
 import {
   chargePlansToDefault,
+  chosenDefault,
   defaultCardOf,
   freePlansOfCard,
+  isCharged,
   refuseDefaultCard,
   settleCardOfPurchase,
 } from './default-card';
@@ -759,6 +761,39 @@ async function workspacePlans(
   );
 }
 
+/** The plan of the caller's workspace, kept for a while when it is in use. */
+async function currentPlanOf(ctx: {
+  prisma: import('@intelliflow/db').PrismaClient;
+  user: { tenantId: string; stripeCustomerId?: string | null };
+}): Promise<StripeSubscription | null> {
+  const { tenantId, stripeCustomerId } = ctx.user;
+  const payers = await payersOf(ctx.prisma, ctx.user);
+  for (const customerId of payers) {
+    const cached = getCached<StripeSubscription>(planCacheKey(customerId, tenantId));
+    if (cached) return cached;
+  }
+  if (payers.length === 0) return null;
+  try {
+    const stripe = await getStripeAdapter();
+    const plans = await plansPaidBy(
+      ctx.prisma,
+      tenantId,
+      payers,
+      // With the last bill: it says whether the first one after a pause is taken yet.
+      (customerId) =>
+        callStripeAPI(() => stripe.listSubscriptions(customerId, { withPayment: true })),
+      (error) => mapErrorToTRPCError(error)
+    );
+    const plan = planToShow(plans, stripeCustomerId);
+    // "No plan yet" is not kept: a payment may land any moment, and the customer comes to see it.
+    if (plan && isLive(plan)) setCache(planCacheKey(plan.customerId, tenantId), plan);
+    return plan;
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    throw mapErrorToTRPCError(error);
+  }
+}
+
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
 /** What a price is sold as, for the pages: they know plans by name, not by Stripe's ids. */
@@ -811,6 +846,9 @@ function targetOfChange(
 ): Target {
   return { priceId: planChangePriceId(input) ?? plan.priceId, quantity: 1 };
 }
+
+/** A saved card, and what it is used for. */
+type ShownCard = StripePaymentMethod & { isDefault: boolean; paysForPlan: boolean };
 
 /** The card Stripe charges the plan to. */
 async function cardOfPlan(
@@ -936,35 +974,8 @@ export const billingRouter = createTRPCRouter({
    * Uses server-side cache to avoid hitting Stripe on every page load.
    */
   getSubscription: tenantProcedure.query(async ({ ctx }) => {
-    const { tenantId } = ctx.user;
-    const payers = await payersOf(ctx.prisma, ctx.user);
-    for (const customerId of payers) {
-      const cached = getCached<StripeSubscription>(planCacheKey(customerId, tenantId));
-      if (cached) return shownPlan(cached);
-    }
-    if (payers.length === 0) return null;
-
-    try {
-      const stripe = await getStripeAdapter();
-      const plans = await plansPaidBy(
-        ctx.prisma,
-        tenantId,
-        payers,
-        // With the last bill: it says whether the first one after a pause is taken yet.
-        (customerId) =>
-          callStripeAPI(() => stripe.listSubscriptions(customerId, { withPayment: true })),
-        (error) => mapErrorToTRPCError(error)
-      );
-      const plan = planToShow(plans, ctx.user.stripeCustomerId);
-      // "No plan yet" is not kept: a payment may land any moment, and the customer comes to see it.
-      if (plan && isLive(plan)) setCache(planCacheKey(plan.customerId, tenantId), plan);
-      return plan && shownPlan(plan);
-    } catch (error) {
-      if (error instanceof TRPCError) {
-        throw error;
-      }
-      throw mapErrorToTRPCError(error);
-    }
+    const plan = await currentPlanOf(ctx);
+    return plan && shownPlan(plan);
   }),
 
   /**
@@ -1132,11 +1143,12 @@ export const billingRouter = createTRPCRouter({
     const user = ctx.user;
 
     if (!user?.stripeCustomerId) {
-      return [] as (StripePaymentMethod & { isDefault: boolean })[];
+      return [] as ShownCard[];
     }
 
-    const cacheKey = `${user.stripeCustomerId}:paymentMethods`;
-    const cached = getCached<(StripePaymentMethod & { isDefault: boolean })[]>(cacheKey);
+    // Kept per workspace: which card pays is about the plan of this one.
+    const cacheKey = `${user.stripeCustomerId}:paymentMethods:${user.tenantId}`;
+    const cached = getCached<ShownCard[]>(cacheKey);
     if (cached !== undefined) return cached;
 
     const stripe = await getStripeAdapter();
@@ -1155,11 +1167,14 @@ export const billingRouter = createTRPCRouter({
       ? customerResult.value?.defaultPaymentMethodId
       : null;
 
-    // Map payment methods with isDefault flag
+    const plan = await currentPlanOf(ctx);
+    const isOwnPlan = !!plan && plan.customerId === user.stripeCustomerId && isCharged(plan);
+    const payingCard = isOwnPlan && (plan.defaultPaymentMethodId ?? defaultPaymentMethodId);
     const own = await withoutTypedCards(ctx.prisma, user.stripeCustomerId, result.value);
     const data = own.map((pm) => ({
       ...pm,
       isDefault: pm.id === defaultPaymentMethodId,
+      paysForPlan: pm.id === payingCard,
     }));
 
     setCache(cacheKey, data);
@@ -1190,9 +1205,10 @@ export const billingRouter = createTRPCRouter({
 
       // Set as default payment method if requested
       if (input.setAsDefault) {
-        const updateResult = await stripe.updateCustomer(stripeCustomerId, {
-          defaultPaymentMethodId: input.paymentMethodId,
-        });
+        const updateResult = await stripe.updateCustomer(
+          stripeCustomerId,
+          chosenDefault(input.paymentMethodId)
+        );
 
         if (updateResult.isFailure) {
           throw new TRPCError({

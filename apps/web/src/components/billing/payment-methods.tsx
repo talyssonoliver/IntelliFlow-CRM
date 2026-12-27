@@ -137,13 +137,18 @@ function PaymentMethodCard({
 
       {/* Card Details */}
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-foreground">
             {brandName} {formatMaskedCardNumber(last4).slice(-9)}
           </span>
           {isDefault && (
             <Badge variant="secondary" className="text-xs">
               Default
+            </Badge>
+          )}
+          {paymentMethod.paysForPlan && (
+            <Badge variant="secondary" className="text-xs">
+              Pays for this plan
             </Badge>
           )}
           {status.isExpired && (
@@ -473,6 +478,9 @@ function RemoveCardDialog({
           <AlertDialogTitle>Remove Payment Method?</AlertDialogTitle>
           <AlertDialogDescription>
             Are you sure you want to remove <strong>{displayString}</strong>?
+            {card.paysForPlan &&
+              !card.isDefault &&
+              " It pays for this workspace's plan. Your default card will pay for it from then on."}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
@@ -721,6 +729,12 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
                   isRemoving={removingId === pm.id}
                 />
               ))}
+              {sortedPaymentMethods.length > 1 && (
+                <p className="text-sm text-muted-foreground">
+                  Make a card the default and all your plans are charged to it from then on, in
+                  every workspace you pay for.
+                </p>
+              )}
             </div>
           )}
         </CardContent>

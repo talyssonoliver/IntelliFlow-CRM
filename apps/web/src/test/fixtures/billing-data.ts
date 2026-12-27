@@ -44,6 +44,7 @@ interface MockPaymentMethod {
     funding?: string;
   };
   isDefault: boolean;
+  paysForPlan?: boolean;
   created: Date;
 }
 

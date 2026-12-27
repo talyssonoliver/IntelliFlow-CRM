@@ -37,7 +37,8 @@ const labelsIn = (form: Form) =>
 function fakeStripe(
   outcome: 'paid' | 'declined' | 'bank-approval' = 'paid',
   metadata: Record<string, string> = {},
-  customersCard?: string
+  customersCard?: string,
+  chosenCard?: string
 ) {
   const calls: Call[] = [];
   let defaultCard: string | undefined = customersCard;
@@ -46,10 +47,14 @@ function fakeStripe(
   const customer = () => ({
     id: 'cus_1',
     invoice_settings: { default_payment_method: defaultCard ?? null },
+    metadata: chosenCard ? { defaultCardChosen: chosenCard } : {},
   });
   const read = (path: string) => {
     if (path === '/subscriptions/sub_1') return reply(inStripe);
     if (path === '/customers/cus_1') return reply(customer());
+    if (path === '/payment_methods/pm_card') {
+      return reply({ id: 'pm_card', type: 'card', customer: 'cus_1' });
+    }
     return reply({ data: [...elsewhere, ...(inStripe ? [inStripe] : [])] });
   };
   const fetchMock = vi.fn(async (url: string, init: { method?: string; body?: string }) => {
@@ -161,16 +166,19 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     ...more,
   });
 
-  it('moves the plans of other workspaces to the card that paid, and no client portal', async () => {
-    fakeStripe('paid', {}, 'pm_old');
-    const portal = { metadata: { tenantId: 'tenant_2', tenantSlug: 'acme' } };
-    elsewhere.push(otherPlan('sub_other'), otherPlan('sub_portal', portal));
+  it('leaves the plans of other workspaces on their card, and the default card too', async () => {
+    const calls = fakeStripe('paid', {}, 'pm_old');
+    elsewhere.push(otherPlan('sub_other'));
     await checkout();
-    expect(elsewhere.map((plan) => plan.default_payment_method)).toEqual(['pm_card', 'pm_old']);
+    expect(calls.map(({ path }) => path)).toEqual([
+      '/payment_methods/pm_card/attach',
+      '/subscriptions',
+    ]);
+    expect(calls[1]!.form.default_payment_method).toBe('pm_card');
   });
 
   it('keeps the card the customer chose while the payment was made', async () => {
-    fakeStripe('paid', { defaultCardBefore: 'pm_older' }, 'pm_newest');
+    fakeStripe('paid', { defaultCardBefore: 'pm_older' }, 'pm_newest', 'pm_newest');
     const calls = vi.mocked(fetch).mock.calls as unknown as [string, { body?: string }][];
     await checkout();
     const moved = calls.filter(([url, { body }]) => body && url.endsWith('/subscriptions/sub_1'));

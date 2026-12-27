@@ -311,6 +311,14 @@ describe('BillingPortal', () => {
       expect(screen.getByText('DEFAULT')).toBeInTheDocument();
     });
 
+    it('shows which card pays for the plan of this workspace, when that is not the default', () => {
+      const own = createMockPaymentMethod({ id: 'pm_own', isDefault: false, paysForPlan: true });
+      const data = [createMockPaymentMethod(), own];
+      mockGetPaymentMethods.mockReturnValue({ data, isLoading: false, error: null });
+      render(<BillingPortal />);
+      expect(screen.getAllByText('PAYS FOR THIS PLAN')).toHaveLength(1);
+    });
+
     it('displays masked card number •••• •••• •••• last4', () => {
       render(<BillingPortal />);
       expect(screen.getByText(/•••• •••• •••• 4242/)).toBeInTheDocument();

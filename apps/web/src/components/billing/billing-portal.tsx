@@ -282,6 +282,11 @@ function PaymentMethodSection() {
                   DEFAULT
                 </Badge>
               )}
+              {pm.paysForPlan && (
+                <Badge variant="secondary" className="mb-2 ml-auto flex w-fit rounded-full text-xs">
+                  PAYS FOR THIS PLAN
+                </Badge>
+              )}
               <div className="flex items-start gap-4">
                 <div className="w-12 h-8 flex items-center justify-center border border-slate-200 dark:border-slate-600 rounded bg-white dark:bg-slate-900">
                   <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
