@@ -31,6 +31,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+describe('the plan as it is', () => {
+  it('keeps the label of the price', async () => {
+    const price = { id: 'price_by_hand', metadata: { planTier: 'enterprise' } };
+    replies['GET /subscriptions/sub_1'] = [200, { id: 'sub_1', items: { data: [{ price }] } }];
+    expect((await adapter.getSubscription('sub_1')).value).toMatchObject({
+      priceId: 'price_by_hand',
+      priceMetadata: { planTier: 'enterprise' },
+    });
+  });
+});
+
 describe('what a price costs', () => {
   it.each([
     [{ interval: 'month', interval_count: 1 }, 'monthly'],

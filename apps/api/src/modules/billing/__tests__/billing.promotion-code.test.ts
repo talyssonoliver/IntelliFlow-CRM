@@ -22,6 +22,7 @@ const promo = (over: Record<string, unknown> = {}) => ({
 const stripe = {
   attachPaymentMethod: vi.fn(),
   createSubscription: vi.fn(),
+  getSubscription: vi.fn(),
   findActivePromotionCode: vi.fn(),
   getPriceProductId: vi.fn(),
   createCustomer: vi.fn(),
@@ -37,6 +38,7 @@ class MockStripeAdapter {
   sendSubscription = (form: string) => stripe.createSubscription(JSON.parse(form));
   findActivePromotionCode = stripe.findActivePromotionCode;
   getPriceProductId = stripe.getPriceProductId;
+  getSubscription = stripe.getSubscription;
   createCustomer = stripe.createCustomer;
   updateCustomer = stripe.updateCustomer;
   listSubscriptions = stripe.listSubscriptions;
@@ -85,14 +87,14 @@ describe('createCheckoutSubscription — promotion code (#1220)', () => {
     stripe.attachPaymentMethod.mockResolvedValue(ok({ id: 'pm_1' }));
     stripe.updateCustomer.mockResolvedValue(ok({ id: 'cus_1' }));
     stripe.listSubscriptions.mockResolvedValue(ok([]));
-    stripe.createSubscription.mockResolvedValue(
-      ok({
-        id: 'sub_1',
-        status: 'active',
-        currentPeriodEnd: new Date('2026-12-07T00:00:00Z'),
-        latestInvoicePaymentIntentClientSecret: null,
-      })
-    );
+    const bought = ok({
+      id: 'sub_1',
+      status: 'active',
+      currentPeriodEnd: new Date('2026-12-07T00:00:00Z'),
+      latestInvoicePaymentIntentClientSecret: null,
+    });
+    stripe.createSubscription.mockResolvedValue(bought);
+    stripe.getSubscription.mockResolvedValue(bought);
   });
 
   it('applies a live code to the subscription by its id', async () => {

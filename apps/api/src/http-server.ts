@@ -496,7 +496,7 @@ async function handleStripeWebhookRoute(
     currentSubscription: currentStripeSubscription,
     settleAttempt: (tenantId, made) =>
       settleAttemptOf(prisma as unknown as import('@intelliflow/db').PrismaClient, tenantId, made),
-    paidWithoutWorkspace: reportPaidWithoutWorkspace,
+    workspaceIsGone: reportPaidWithoutWorkspace,
     followPlanChange: (tenantId) =>
       followOpenPlanChange(prisma as unknown as import('@intelliflow/db').PrismaClient, tenantId),
     workspaceExists: async (id) => (await prisma.tenant.count({ where: { id } })) > 0,

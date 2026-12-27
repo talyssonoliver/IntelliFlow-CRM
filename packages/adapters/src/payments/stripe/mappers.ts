@@ -182,6 +182,7 @@ export function mapToSubscription(data: Record<string, unknown>): StripeSubscrip
     status: ((data.status as string | null | undefined) ??
       'incomplete') as StripeSubscription['status'],
     priceId: price ? ((price.id as string | null | undefined) ?? '') : '',
+    priceMetadata: price?.metadata as Record<string, string> | undefined,
     itemId: typeof firstItem.id === 'string' ? firstItem.id : undefined,
     defaultPaymentMethodId:
       typeof data.default_payment_method === 'string' ? data.default_payment_method : undefined,

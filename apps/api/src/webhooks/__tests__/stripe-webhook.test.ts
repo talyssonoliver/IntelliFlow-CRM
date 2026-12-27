@@ -22,6 +22,8 @@ function asCurrent(object: any) {
     customerId: object.customer,
     status: object.status,
     priceId: object.items?.data?.[0]?.price?.id,
+    priceMetadata: object.items?.data?.[0]?.price?.metadata,
+    metadata: object.metadata,
     currentPeriodEnd: new Date((object.current_period_end ?? 0) * 1000),
     cancelAtPeriodEnd: object.cancel_at_period_end ?? false,
   };
@@ -65,7 +67,7 @@ function makeDeps(overrides: Partial<StripeWebhookDeps> = {}) {
     currentSubscription: vi.fn(async () => inStripe),
     workspaceExists: vi.fn(async () => true),
     settleAttempt: vi.fn(async () => undefined),
-    paidWithoutWorkspace: vi.fn(),
+    workspaceIsGone: vi.fn(),
     subscriptionRepository: { upsertFromWebhook } as any,
     portalSync: { pushDelivery } as any,
     moduleAccess: { syncModulesToPlan } as any,
@@ -529,19 +531,69 @@ describe('a paid subscription switches the plan on (#1237)', () => {
       expect(h.upsertFromWebhook).toHaveBeenCalled();
     });
 
-    it('tells us when someone pays for a workspace that is gone, and only then', async () => {
+    it('reports the plan of a workspace that is gone, and no other', async () => {
       const metadata = { ...own.metadata, attemptId: 'attempt_1' };
       const body = subscriptionEvent({ ...own, ...priced('price_pro'), metadata });
       await send(body);
-      expect(h.deps.paidWithoutWorkspace).not.toHaveBeenCalled();
+      expect(h.deps.workspaceIsGone).not.toHaveBeenCalled();
       await send(body, { ...h.deps, workspaceExists: async () => false });
-      expect(h.deps.paidWithoutWorkspace).toHaveBeenCalledWith({
+      expect(h.deps.workspaceIsGone).toHaveBeenCalledWith({
         tenantId: 'tenant_1',
         stripeSubscriptionId: 'sub_1',
         stripeCustomerId: 'cus_1',
         attemptId: 'attempt_1',
         status: 'active',
       });
+    });
+
+    it('gives a plan to the workspace Stripe names now, not the one in a late event', async () => {
+      const late = { metadata: { tenantId: 'tenant_1', attemptId: 'attempt_1' } };
+      const body = subscriptionEvent({ ...late, ...priced('price_pro') });
+      inStripe = { ...inStripe, metadata: { tenantId: 'tenant_2', attemptId: 'attempt_2' } };
+      const followPlanChange = vi.fn(async () => undefined);
+      expect((await send(body, { ...h.deps, followPlanChange })).statusCode).toBe(200);
+      expect(h.syncModulesToPlan.mock.calls).toEqual([['tenant_2', 'PROFESSIONAL']]);
+      expect(h.upsertFromWebhook.mock.calls).toEqual([
+        [expect.objectContaining({ tenantId: 'tenant_2' })],
+      ]);
+      expect(h.deps.settleAttempt).toHaveBeenCalledWith('tenant_2', {
+        ...{ id: 'sub_1', attemptId: 'attempt_2', status: 'active' },
+      });
+      expect(followPlanChange.mock.calls).toEqual([['tenant_2']]);
+    });
+
+    it('gives the plan to the right workspace when that changes while it stores the state', async () => {
+      const body = subscriptionEvent({ ...own, ...priced('price_pro') });
+      const before = inStripe;
+      const after = { ...before, metadata: { tenantId: 'tenant_2' } };
+      const currentSubscription = vi.fn().mockResolvedValueOnce(before).mockResolvedValue(after);
+      await send(body, { ...h.deps, currentSubscription });
+      expect(h.syncModulesToPlan).toHaveBeenLastCalledWith('tenant_2', 'PROFESSIONAL');
+    });
+
+    it('treats a plan as that of a client portal when Stripe names it so now', async () => {
+      const body = subscriptionEvent({ ...own, ...priced('price_pro') });
+      inStripe = { ...inStripe, metadata: { tenantId: 'tenant_1', tenantSlug: 'acme' } };
+      expect((await send(body)).statusCode).toBe(200);
+      expect(h.syncModulesToPlan).not.toHaveBeenCalled();
+      expect(h.pushDelivery).toHaveBeenCalledWith(expect.objectContaining({ slug: 'acme' }));
+    });
+
+    it('reads the label of the current price when a late event has another price', async () => {
+      const body = subscriptionEvent({ ...own, ...priced('price_starter') });
+      inStripe = {
+        ...{ ...inStripe, priceId: 'price_by_hand' },
+        priceMetadata: { planTier: 'enterprise' },
+      };
+      expect((await send(body)).statusCode).toBe(200);
+      expect(h.syncModulesToPlan.mock.calls).toEqual([['tenant_1', 'ENTERPRISE']]);
+    });
+
+    it('stops the events of a workspace that is gone also when Stripe does not know the plan', async () => {
+      const body = subscriptionEvent({ ...own, ...priced('price_pro') });
+      const unknown = { currentSubscription: async () => null, workspaceExists: async () => false };
+      expect((await send(body, { ...h.deps, ...unknown })).statusCode).toBe(200);
+      expect(h.syncModulesToPlan).not.toHaveBeenCalled();
     });
 
     it.each([

@@ -36,9 +36,11 @@ function stripeHas(status: string) {
     items: { data: [{ id: 'si_1', price: { id: 'price_pro' } }] },
     metadata: { tenantId: held.tenantId, attemptId: held.attemptId },
   };
-  vi.mocked(fetch).mockImplementation(
-    async () => new Response(JSON.stringify({ data: [subscription] }))
-  );
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    const isOne = String(url).includes('/subscriptions/sub_1');
+    return new Response(JSON.stringify(isOne ? subscription : { data: [subscription] }));
+  });
+  return subscription;
 }
 
 describe('billing.releaseHeldCheckout', () => {
@@ -109,6 +111,19 @@ describe('billing.releaseHeldCheckout', () => {
       planSwitchedOn: true,
     });
     expect(syncModulesToPlan).toHaveBeenCalledWith(held.tenantId, 'PROFESSIONAL');
+  });
+
+  it('gives the plan Stripe has now when it changes during the release', async () => {
+    vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter');
+    const subscription = stripeHas('active');
+    syncModulesToPlan.mockImplementationOnce(async () => {
+      subscription.items.data[0]!.price.id = 'price_starter';
+      return [];
+    });
+    await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).resolves.toMatchObject({
+      planSwitchedOn: true,
+    });
+    expect(syncModulesToPlan.mock.calls.at(-1)).toEqual([held.tenantId, 'STARTER']);
   });
 
   it('says so when the plan of a paid subscription could not be switched on', async () => {

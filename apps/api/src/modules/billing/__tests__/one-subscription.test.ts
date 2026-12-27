@@ -49,17 +49,25 @@ const made = (attemptId: string): FoundSubscription => ({
 
 function fakeStripe() {
   const inStripe: FoundSubscription[] = [];
+  const sendSubscription = vi.fn();
+  /** What Stripe said it made is there as well. */
+  const answered = () =>
+    sendSubscription.mock.settledResults.flatMap(({ value }) =>
+      value && !value.isFailure ? [value.value as FoundSubscription] : []
+    );
   return {
     inStripe,
     createCustomer: vi.fn(),
     listSubscriptions: vi.fn(async () => ok([...inStripe])),
-    getSubscription: vi.fn(async (id: string) => ok(inStripe.find((s) => s.id === id) ?? null)),
+    getSubscription: vi.fn(async (id: string) =>
+      ok([...inStripe, ...answered()].find((one) => one.id === id) ?? null)
+    ),
     cancelSubscription: vi.fn(async () => ok({})),
     voidInvoice: vi.fn(async () => ok({})),
     attachPaymentMethod: vi.fn(async () => ok({})),
     updateCustomer: vi.fn(async () => ok({})),
     subscriptionForm: vi.fn((order: object) => JSON.stringify(order)),
-    sendSubscription: vi.fn(),
+    sendSubscription,
   };
 }
 
@@ -109,6 +117,49 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     expect(new Set(forms()).size).toBe(1);
     expect(keys()).toHaveLength(2);
     expect(db.attempts).toMatchObject([{ state: 'SETTLED', stripeSubscriptionId: 'sub_1' }]);
+  });
+
+  describe('when Stripe repeats the answer it gave first', () => {
+    const buyAll = async () => {
+      const result = buyPlan(db as never, stripe as never, purchase).catch((e: Error) => e.message);
+      await vi.advanceTimersByTimeAsync(120_000);
+      return result;
+    };
+    /** The first answer is lost. The second one is the same, though the plan has changed since. */
+    const repeatOnce = () =>
+      stripe.sendSubscription
+        .mockImplementationOnce(async (_form: string, key: string) => {
+          stripe.inStripe.push({ ...made(key), priceId: 'price_starter' });
+          return silent;
+        })
+        .mockImplementationOnce(async (_form: string, key: string) =>
+          ok({ ...made(key), status: 'incomplete' })
+        );
+
+    it('returns the plan as it is now', async () => {
+      repeatOnce();
+      expect(await buyAll()).toMatchObject({ status: 'active', priceId: 'price_starter' });
+      expect(db.attempts).toMatchObject([{ state: 'SETTLED' }]);
+    });
+
+    it.each([
+      ['does not answer', async () => silent],
+      ['is not reached', async () => Promise.reject(new Error('network'))],
+      ['does not know it', async () => ok(null)],
+    ])('says that nothing is confirmed when Stripe %s', async (_name, answer) => {
+      repeatOnce();
+      stripe.getSubscription.mockImplementation(answer as never);
+      expect(await buyAll()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+      expect(db.attempts).toMatchObject([{ state: 'SETTLED' }]);
+    });
+
+    it('takes the only answer there was when the plan cannot be read again', async () => {
+      stripe.sendSubscription.mockImplementation(async (_form: string, key: string) =>
+        ok(made(key))
+      );
+      stripe.getSubscription.mockResolvedValue(silent as never);
+      expect(await buyAll()).toMatchObject({ id: 'sub_1', status: 'active' });
+    });
   });
 
   it('finds the subscription when Stripe keeps answering with a failure for that key', async () => {

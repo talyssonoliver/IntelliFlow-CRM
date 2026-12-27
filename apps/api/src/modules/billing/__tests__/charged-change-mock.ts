@@ -14,6 +14,9 @@ const ok = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
  */
 export function chargedChanges(stripe: { listSubscriptions: Mock; updateSubscription: Mock }) {
   let changed: Plan | undefined;
+  /** The last list before it was changed. A newer list says what the plan is after that. */
+  let listedBefore: unknown[] | undefined;
+  const lastList = (): unknown[] | undefined => stripe.listSubscriptions.mock.calls.at(-1);
   const listed = async (id: string): Promise<Plan | undefined> => {
     const answers = await Promise.all(stripe.listSubscriptions.mock.results.map((r) => r.value));
     const plans: Plan[] = answers.flatMap((answer) => answer.value ?? []);
@@ -29,14 +32,16 @@ export function chargedChanges(stripe: { listSubscriptions: Mock; updateSubscrip
     previewNextPeriod: async (_id: string, { quantity }: { quantity: number }) =>
       ok({ total: quantity * 100, currency: 'GBP' }),
     getSubscription: async (id: string) => {
-      const now = changed?.id === id ? changed : await listed(id);
-      changed = undefined;
+      const isChanged = changed?.id === id && listedBefore === lastList();
+      const now = isChanged ? changed : await listed(id);
       return ok(now ?? null);
     },
     chargePlanChange: async (id: string, change: Plan & { itemId: string }) => {
       const { itemId, priceId, quantity } = change;
       const answer = await stripe.updateSubscription(id, { itemId, priceId, quantity });
-      if (answer.isSuccess) changed = { ...(await listed(id)), id, priceId, quantity };
+      if (!answer.isSuccess) return answer;
+      changed = { ...(await listed(id)), id, priceId, quantity };
+      listedBefore = lastList();
       return answer;
     },
   };

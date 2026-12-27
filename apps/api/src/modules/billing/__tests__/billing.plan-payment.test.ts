@@ -65,6 +65,16 @@ describe('a bigger plan', () => {
     expect(states()).toEqual(['SETTLED']);
   });
 
+  it('leaves the newest plan on when another change ends at the same moment', async () => {
+    const switchOn = switchedTo.push.bind(switchedTo);
+    vi.spyOn(switchedTo, 'push').mockImplementationOnce((plan) => {
+      stripe.plan = { ...STARTER };
+      return switchOn(plan);
+    });
+    await change(toPro);
+    expect([...switchedTo]).toEqual(['PROFESSIONAL', 'STARTER']);
+  });
+
   it('stays the old one when the charge is refused, and nobody can pay it later', async () => {
     stripe.cards.pm_plan = 'refused';
     expect(await change(toPro)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);

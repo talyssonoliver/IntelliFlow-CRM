@@ -67,6 +67,7 @@ import {
   releaseHeldAttempt,
   customerOf,
   isSettling,
+  valueOf,
   type CheckoutStripe,
 } from './one-subscription';
 import {
@@ -105,6 +106,7 @@ import {
 } from './plan-offer';
 import { isLive, payersOf, planToShow, plansPaidBy } from './workspace-plan';
 import { resolvePlanState } from './plan-state';
+import { followPlan, switchPlanOn, type ModuleSwitch, type PlanNow } from './settle-plan';
 import {
   billingCycleForPriceId,
   grantsPlan,
@@ -244,6 +246,7 @@ export interface StripeSubscription {
   itemId?: string;
   defaultPaymentMethodId?: string;
   priceId: string;
+  priceMetadata?: Record<string, string>;
   billingCycle?: 'monthly' | 'annual';
   hasPendingUpdate?: boolean;
   scheduleId?: string;
@@ -492,30 +495,35 @@ function planChangePriceId(input: {
 }
 
 /**
- * Give the workspace the plan this price belongs to: its modules and Tenant.plan. The payment has
+ * Gives the workspace the plan it has in Stripe: its modules and Tenant.plan. The payment has
  * already gone through, so a failure is logged, never thrown; the subscription webhook does the
  * same and Stripe repeats it until it works. Says whether the plan is on.
  */
-async function switchPlanOn(
+async function settlePlan(
   ctx: { container?: { get<T>(name: string): T } },
-  tenantId: string | undefined,
-  priceId: string
+  stripe: Pick<IStripeAdapter, 'getSubscription'>,
+  tenantId: string,
+  plan: PlanNow & { id: string }
 ): Promise<boolean> {
-  if (!tenantId) return false;
   try {
-    const moduleAccess =
-      ctx.container?.get<import('@intelliflow/application').ModuleAccessPort>('moduleAccess');
-    if (!moduleAccess) return false;
-    const plan = planTierForPriceId(priceId);
-    if (plan) {
-      await moduleAccess.syncModulesToPlan(tenantId, plan);
-      return true;
-    }
-    console.warn(`[Billing] Price ${priceId} is not a configured plan price`);
-  } catch (err) {
-    console.error('[Billing] Failed to sync modules to the plan:', err);
+    const modules = ctx.container?.get<ModuleSwitch>('moduleAccess');
+    let isOn = false;
+    await followPlan<PlanNow>(
+      plan,
+      async () => {
+        const now = valueOf(await stripe.getSubscription(plan.id));
+        if (!now) throw new Error('Stripe does not know this subscription');
+        return now;
+      },
+      async (now) => {
+        isOn = await switchPlanOn(modules, tenantId, now);
+      }
+    );
+    return isOn;
+  } catch (error) {
+    console.error('[Billing] The plan could not be switched on', { id: plan.id, tenantId, error });
+    return false;
   }
-  return false;
 }
 
 /**
@@ -922,7 +930,7 @@ const cardChoiceOf = (
 
 /** The end of a change, for the page. The new plan goes on only when it is paid. */
 async function changeAnswer(
-  ctx: Parameters<typeof switchPlanOn>[0],
+  ctx: Parameters<typeof settlePlan>[0],
   tenantId: string,
   outcome: ChangeOutcome
 ) {
@@ -930,7 +938,7 @@ async function changeAnswer(
   const plan = outcome.plan as StripeSubscription;
   invalidateBillingCache(plan.customerId);
   if (outcome.status === 'changed' && isLive(plan)) {
-    await switchPlanOn(ctx, tenantId, plan.priceId);
+    await settlePlan(ctx, await getStripeAdapter(), tenantId, plan);
   }
   const cardNotBack = outcome.status === 'changed' && !!outcome.cardStays;
   return { status: outcome.status, subscription: shownPlan(plan), cardNotBack };
@@ -2042,7 +2050,7 @@ export const billingRouter = createTRPCRouter({
       }
       // The webhook switches the plan on too, and is the only one to when the bank approves later.
       // An earlier try may have made this subscription and its plan changed since: its price counts.
-      if (paid) await switchPlanOn(ctx, user.tenantId, subscription.priceId);
+      if (paid) await settlePlan(ctx, stripe, user.tenantId, subscription);
 
       return {
         subscriptionId: subscription.id,
@@ -2089,7 +2097,7 @@ export const billingRouter = createTRPCRouter({
         released,
         stripeSubscriptionId: subscription?.id,
         status: subscription?.status,
-        planSwitchedOn: paid && (await switchPlanOn(ctx, input.tenantId, subscription.priceId)),
+        planSwitchedOn: paid && (await settlePlan(ctx, stripe, input.tenantId, subscription)),
       };
       console.warn('[Billing] A held checkout was ended by hand', {
         ...input,

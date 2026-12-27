@@ -107,6 +107,8 @@ export interface StripeSubscription {
     | 'unpaid'
     | 'paused';
   priceId: string;
+  /** What is written on the price in Stripe: a price made by hand says there which plan it is. */
+  priceMetadata?: Record<string, string>;
   /** The id of the subscription's plan item: a price change must name it, or Stripe adds an item. */
   itemId?: string;
   /** The card this plan is charged to. Without one, the customer's default card pays. */

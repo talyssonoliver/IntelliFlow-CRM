@@ -18,10 +18,18 @@ interface Call {
   form: Form;
 }
 
+/** The subscription as Stripe has it now. */
+let inStripe: Record<string, unknown> | undefined;
+const pricedAt = (id: string) => ({ data: [{ id: 'si_1', quantity: 1, price: { id } }] });
+
 /** A Stripe that charges a new subscription only when it, or the customer, names a card. */
-function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
+function fakeStripe(
+  outcome: 'paid' | 'declined' | 'bank-approval' = 'paid',
+  metadata: Record<string, string> = { tenantId: 'tenant_1' }
+) {
   const calls: Call[] = [];
   let defaultCard: string | undefined;
+  inStripe = undefined;
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const fetchMock = vi.fn(async (url: string, init: { method?: string; body?: string }) => {
     const path = new URL(url).pathname.replace('/v1', '');
@@ -30,6 +38,7 @@ function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
       const recurring = { interval: 'month', interval_count: 1 };
       return reply({ id: path.slice(8), unit_amount: 100, currency: 'gbp', recurring });
     }
+    if (path === '/subscriptions/sub_1') return reply(inStripe);
     if (init.method === 'GET') return reply({ data: [] });
     calls.push({ path, form });
     if (path.startsWith('/payment_methods/')) return reply({ id: 'pm_card', type: 'card' });
@@ -48,15 +57,17 @@ function fakeStripe(outcome: 'paid' | 'declined' | 'bank-approval' = 'paid') {
         'bank-approval': { status: 'requires_action', client_secret: 'pi_1_s' },
       }[outcome];
       const expanded = Object.values(form).includes('latest_invoice.payment_intent');
-      return reply({
+      inStripe = {
         id: 'sub_1',
         customer: 'cus_1',
         default_payment_method: card,
+        metadata,
         status: outcome === 'paid' ? 'active' : 'incomplete',
-        items: { data: [{ id: 'si_1', quantity: 1, price: { id: form['items[0][price]'] } }] },
+        items: pricedAt(form['items[0][price]']!),
         current_period_end: 1_800_000_000,
         latest_invoice: expanded ? { id: 'in_1', payment_intent: intent } : 'in_1',
-      });
+      };
+      return reply(inStripe);
     }
     return reply({ error: { message: `unexpected ${path}` } }, 404);
   });
@@ -151,6 +162,23 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
   });
 
+  it('leaves the newest plan on when another change ends while it switches this one on', async () => {
+    fakeStripe();
+    syncModulesToPlan.mockImplementationOnce(async () => {
+      inStripe = { ...inStripe, items: pricedAt('price_starter') };
+      return [];
+    });
+    await checkout();
+    expect(syncModulesToPlan.mock.calls.at(-1)).toEqual(['tenant_1', 'STARTER']);
+  });
+
+  it('gives no plan to this workspace when Stripe names another one', async () => {
+    fakeStripe('paid', { tenantId: 'tenant_2' });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(checkout()).resolves.toMatchObject({ status: 'active' });
+    expect(syncModulesToPlan).not.toHaveBeenCalled();
+  });
+
   describe('when an earlier try turns out to have made the subscription', () => {
     /** The professional plan was asked for a moment ago; Stripe has it as `now`. */
     function madeBefore(now: { status: string; price: string; invoice?: object }) {
@@ -183,13 +211,16 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
         customer: 'cus_1',
         status: now.status,
         metadata,
-        items: { data: [{ id: 'si_1', quantity: 1, price: { id: now.price } }] },
+        items: pricedAt(now.price),
         current_period_end: 1_800_000_000,
         latest_invoice: now.invoice,
       };
       vi.stubGlobal(
         'fetch',
-        vi.fn(async () => new Response(JSON.stringify({ data: [subscription] })))
+        vi.fn(async (url: string) => {
+          const isOne = url.includes('/subscriptions/sub_1');
+          return new Response(JSON.stringify(isOne ? subscription : { data: [subscription] }));
+        })
       );
       return db;
     }

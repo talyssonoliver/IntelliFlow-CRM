@@ -47,8 +47,10 @@ export interface FoundSubscription {
   id: string;
   status: string;
   priceId: string;
+  priceMetadata?: Record<string, string>;
   quantity?: number;
   currentPeriodEnd: Date;
+  cancelAtPeriodEnd?: boolean;
   metadata?: Record<string, string>;
   latestInvoicePaymentIntentClientSecret?: string;
   latestInvoice?: { id: string; status: string; paymentStatus?: string; givenBack?: number };
@@ -527,14 +529,33 @@ export interface Asked<T> {
   lost(): Promise<T>;
 }
 
+/**
+ * The subscription as it is now. For a key it has seen, Stripe repeats what it said the first time,
+ * and the plan may have been paid or changed since. When it cannot be read, an answer counts only
+ * when the request went out once and this is therefore the first answer to it.
+ */
+async function asItIsNow(
+  stripe: CheckoutStripe,
+  held: Held,
+  answer: FoundSubscription
+): Promise<FoundSubscription> {
+  const now = await stripe.getSubscription(answer.id).catch(() => null);
+  if (now && !now.isFailure && now.value) return now.value;
+  return held.unclear ? refuse(PAYMENT_UNCONFIRMED_MESSAGE) : answer;
+}
+
 /** Asks for the attempt's subscription. */
 function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscription> {
+  let read: FoundSubscription | undefined;
   return askUntilClear(db, held, {
     send: () => stripe.sendSubscription(held.request, held.id),
     // Losing the claim here loses nothing: whoever has it finds the same subscription.
-    answered: (subscription) => settleFound(db, held, subscription),
+    answered: async (subscription) => {
+      await settleFound(db, held, subscription);
+      return subscription === read ? subscription : asItIsNow(stripe, held, subscription);
+    },
     refused: (failure) => endRefused(db, stripe, held, failure),
-    lookFor: () => lookFor(stripe, held),
+    lookFor: async () => (read = await lookFor(stripe, held)),
     lost: () => settledElsewhere(db, stripe, held),
   });
 }
