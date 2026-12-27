@@ -58,6 +58,11 @@ export interface PlanChange extends Target {
   otherCard?: string;
   /** Set while that card is on the plan, because Stripe charges a change to the plan's card only. */
   cards?: CardsOfChange;
+  /**
+   * The payer's last choice of a default card when this began. Another one at the end: they have chosen
+   * since, and could not move this plan while it waited.
+   */
+  choice?: string;
   /** Stripe said that a card was refused for this change. Only then may another one go first. */
   refused?: boolean;
   /** Another card goes first here, after such a refusal of the try before. */

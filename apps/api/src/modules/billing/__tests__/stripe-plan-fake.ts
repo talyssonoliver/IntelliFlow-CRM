@@ -129,6 +129,7 @@ export function fakeStripePlan(
     /** Who has each card saved. A card that was taken off a customer can never be saved again. */
     savedBy: { pm_plan: payer, pm_admin: payer } as Record<string, string | null>,
     defaultCard: 'pm_plan',
+    customerMetadata: {} as Record<string, string>,
     cards: { pm_plan: 'pays', pm_admin: 'pays', pm_typed: 'pays' } as Record<string, CardAnswer>,
     /** Every payment that went through: the card, the invoice and the amount. */
     paid: [] as string[],
@@ -330,6 +331,7 @@ export function fakeStripePlan(
     balance: -state.credit,
     discount: state.offCustomer && discount(state.offCustomer),
     invoice_settings: { default_payment_method: state.defaultCard },
+    metadata: state.customerMetadata,
   });
   const subscription = () => state.byHand(planNow());
   const planNow = () => ({
@@ -542,6 +544,7 @@ export function fakeStripePlan(
   }
   function customer(form: Form) {
     state.defaultCard = form['invoice_settings[default_payment_method]'] ?? state.defaultCard;
+    state.customerMetadata = { ...state.customerMetadata, ...metadataIn(form) };
     return customerNow();
   }
 

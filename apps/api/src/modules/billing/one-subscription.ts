@@ -27,7 +27,7 @@ import {
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
-import { underCustomerLock } from './customer-lock';
+import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import { dbTime, freeSince, readDbClock } from './db-clock';
 import { cardLabel, withoutCardLabel } from './default-card';
 import { isPauseDone, planChangeIn, type PlanChange } from './plan-change-request';
@@ -91,7 +91,9 @@ export interface CheckoutStripe {
   cancelSubscription(subscriptionId: string): Promise<Answer<unknown>>;
   voidInvoice(invoiceId: string): Promise<Answer<unknown>>;
   attachPaymentMethod(paymentMethodId: string, customerId: string): Promise<Answer<unknown>>;
-  getCustomer(id: string): Promise<Answer<{ defaultPaymentMethodId?: string } | null>>;
+  getCustomer(
+    id: string
+  ): Promise<Answer<{ defaultPaymentMethodId?: string; metadata?: Record<string, string> } | null>>;
   subscriptionForm(order: SubscriptionOrder): string;
   sendSubscription(form: string, idempotencyKey: string): Promise<Answer<FoundSubscription>>;
 }
@@ -738,7 +740,14 @@ async function finishAttempt(
   }
   await hold(db, held);
   const today = await formFor(open.id).catch(openAgain);
-  if (sameRequest(today, open.request)) return ask(db, stripe, held);
+  if (sameRequest(today, open.request)) {
+    const again = () => ask(db, stripe, held);
+    return underCustomerLock(db, held.customerId, again, held.id).catch(async (error: unknown) => {
+      if (!(error instanceof CustomerBusyError)) throw error;
+      await leaveOpen(db, held);
+      return refuseUnclear(held);
+    });
+  }
   if (held.stripeFailedAt) return stayHeld();
   await leaveOpen(db, held);
   return refuse(CHECKOUT_RUNNING_MESSAGE);
@@ -839,10 +848,13 @@ export async function open(
 /** Refuses when the workspace has a plan, and closes what was never paid. */
 async function clearTheWay(db: Db, stripe: CheckoutStripe, held: Held): Promise<void> {
   const all: FoundSubscription[] = [];
+  const payerOf = new Map<string, string>();
   const { tenantId, customerId: stripeCustomerId } = held;
   for (const customer of await payersOf(db, { tenantId, stripeCustomerId })) {
     await hold(db, held);
-    all.push(...(await subscriptionsOf(stripe, customer)));
+    const found = await subscriptionsOf(stripe, customer);
+    for (const { id } of found) payerOf.set(id, customer);
+    all.push(...found);
   }
   const { own, unknown } = await sortOut(db, all, held.tenantId);
   if (own.some(({ status }) => TAKEN.has(status))) refuse(ALREADY_SUBSCRIBED_MESSAGE);
@@ -853,7 +865,9 @@ async function clearTheWay(db: Db, stripe: CheckoutStripe, held: Held): Promise<
   }
   for (const plan of own.filter(({ status }) => status === 'incomplete')) {
     await hold(db, held);
-    await closeUnfinished(stripe, plan);
+    // One customer at a time: the buyer's own turn comes after this.
+    const close = () => closeUnfinished(stripe, plan);
+    await underCustomerLock(db, payerOf.get(plan.id) ?? stripeCustomerId, close, held.id);
   }
 }
 
@@ -906,14 +920,19 @@ export async function buyPlan(
   await purchase.checkPrice();
   const label = await cardLabel(stripe, customerId);
   const held = await open(db, { userId, tenantId, customerId }, (id) => formFor(id, label));
-  try {
-    await clearTheWay(db, stripe, held);
+  let isReady = false;
+  const pay = async () => {
     await hold(db, held);
     await useCard(stripe, customerId, paymentMethodId);
+    isReady = true;
+    return mayHaveCharged(namesOf(held), () => ask(db, stripe, held));
+  };
+  try {
+    await clearTheWay(db, stripe, held);
+    return await underCustomerLock(db, customerId, pay, held.id);
   } catch (error) {
     // Stripe was not asked for a subscription yet, so the next try may start at once.
-    await fail(db, held);
+    if (!isReady) await fail(db, held);
     throw error;
   }
-  return mayHaveCharged(namesOf(held), () => ask(db, stripe, held));
 }

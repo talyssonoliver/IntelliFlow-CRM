@@ -4,12 +4,17 @@
  * A plan names the card it was bought with. Making a card the default is the customer's word for
  * everything they pay for, so it reaches those plans too, in every workspace, but not a client
  * portal's subscription. Buying a plan is not: it never changes what another plan is charged to.
+ *
+ * Everything here that changes something runs under the lock of that customer (customer-lock.ts), so
+ * the default that was read is still the default when the plans have it.
  */
 
+import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import { valueOf, type Answer } from './one-subscription';
+import { PLAN_CHANGE_AT_BANK_MESSAGE } from '@intelliflow/validators';
+import { refuse, valueOf, type Answer } from './one-subscription';
 
-interface CustomerWithCard {
+export interface CustomerWithCard {
   defaultPaymentMethodId?: string;
   metadata?: Record<string, string>;
 }
@@ -19,6 +24,7 @@ interface PlanWithCard {
   status: string;
   defaultPaymentMethodId?: string;
   metadata?: Record<string, string>;
+  hasPendingUpdate?: boolean;
   scheduleId?: string;
   plannedChange?: { priceId: string; quantity: number };
 }
@@ -41,81 +47,62 @@ export interface DefaultCardStripe {
 /** Their card is no longer theirs to change: they have ended, or wait for their first payment. */
 const KEEPS_ITS_CARD = new Set(['canceled', 'incomplete_expired', 'incomplete']);
 export const isCharged = ({ status }: { status: string }) => !KEEPS_ITS_CARD.has(status);
-/** Two changes at once need two rounds. More means that someone keeps changing the card. */
-const CARD_ROUNDS = 4;
 
-export async function defaultCardOf(
+const NONE = 'none';
+
+/** The default card, and the name of the customer's last choice of one. */
+export async function defaultOf(
   stripe: Pick<DefaultCardStripe, 'getCustomer'>,
   customerId: string
-): Promise<string | undefined> {
-  return valueOf(await stripe.getCustomer(customerId))?.defaultPaymentMethodId || undefined;
-}
-
-/** The customer makes a card their default. Written down as chosen: a purchase can set one too. */
-export const chosenDefault = (card: string) => ({
-  defaultPaymentMethodId: card,
-  metadata: { defaultCardChosen: card },
-});
-
-type Concerns = (plan: PlanWithCard) => boolean;
-const isNoPortal: Concerns = (plan) => !plan.metadata?.tenantSlug;
-
-/** Moves plans to a card. One that fails does not stop the others: it is thrown after them. */
-async function movePlansToCard(
-  stripe: DefaultCardStripe,
-  customerId: string,
-  card: string,
-  concerns: Concerns
-): Promise<() => void> {
-  const answers: Answer<unknown>[] = [];
-  const listed = await stripe.listSubscriptions(customerId);
-  if (listed.isFailure) answers.push(listed);
-  for (const plan of (!listed.isFailure && listed.value) || []) {
-    if (!isCharged(plan) || !concerns(plan)) continue;
-    const { id, scheduleId, plannedChange } = plan;
-    const changed = await stripe.updateSubscription(id, { defaultPaymentMethodId: card });
-    answers.push(changed);
-    // A change planned for later names the card too, and would bring the old one back with it.
-    if (changed.isFailure || !scheduleId || !plannedChange) continue;
-    const withCard = { id, scheduleId, defaultPaymentMethodId: card };
-    answers.push(await stripe.schedulePlanChange(withCard, plannedChange));
-  }
-  return () => answers.forEach((answer) => valueOf(answer));
+): Promise<{ card?: string; choice: string }> {
+  const customer = valueOf(await stripe.getCustomer(customerId));
+  return {
+    card: customer?.defaultPaymentMethodId || undefined,
+    choice: customer?.metadata?.defaultCardChoice || NONE,
+  };
 }
 
 /**
- * Charges plans to the default card from now on.
- *
- * The default in Stripe decides, not the card of this request: another change may run at the same
- * time. It is read again after the plans were moved, and whoever moves plans last has therefore seen
- * the last default. A plan that was moved once goes on to that one, whatever card it names by then.
- * Returns that card.
+ * The customer makes a card their default. Every choice gets a name of its own, so work that began
+ * before it can tell that there was one, also when it was for the same card. A purchase can set a
+ * default too: that is no choice, and leaves the name alone.
  */
-export async function chargePlansToDefault(
+export const chosenDefault = (card: string) => ({
+  defaultPaymentMethodId: card,
+  metadata: { defaultCardChoice: randomUUID() },
+});
+
+export type Concerns = (plan: PlanWithCard) => boolean;
+const isNoPortal: Concerns = (plan) => !plan.metadata?.tenantSlug;
+
+/**
+ * Charges plans to a card from now on. One that fails does not stop the others: it is thrown after
+ * them. A plan whose change waits at the customer's bank stays as it is, and that change moves it when
+ * it ends. Says whether there was none.
+ */
+export async function chargePlansTo(
   stripe: DefaultCardStripe,
   customerId: string,
+  card: string,
   concerns: Concerns = isNoPortal
-): Promise<string | undefined> {
-  const moved = new Set<string>();
-  const isMoved: Concerns = (plan) => {
-    if (moved.has(plan.id) || concerns(plan)) moved.add(plan.id);
-    return moved.has(plan.id);
-  };
-  let card = await defaultCardOf(stripe, customerId);
-  for (let round = 0; card && round < CARD_ROUNDS; round++) {
-    const throwProblem = await movePlansToCard(stripe, customerId, card, isMoved);
-    const now = await defaultCardOf(stripe, customerId);
-    if (now === card) {
-      throwProblem();
-      return card;
+): Promise<boolean> {
+  const plans = valueOf(await stripe.listSubscriptions(customerId));
+  const all = plans.filter((plan) => isCharged(plan) && concerns(plan));
+  const now = all.filter((plan) => !plan.hasPendingUpdate);
+  const answers: Answer<unknown>[] = [];
+  for (const { id, scheduleId, plannedChange } of now) {
+    // A change planned for later names the card too, and would bring the old one back with it. It goes
+    // first: when it fails, the plan still names the old card, and the next try finds both.
+    if (scheduleId && plannedChange) {
+      const withCard = { id, scheduleId, defaultPaymentMethodId: card };
+      const planned = await stripe.schedulePlanChange(withCard, plannedChange);
+      answers.push(planned);
+      if (planned.isFailure) continue;
     }
-    card = now;
+    answers.push(await stripe.updateSubscription(id, { defaultPaymentMethodId: card }));
   }
-  if (!card) return undefined;
-  throw new TRPCError({
-    code: 'CONFLICT',
-    message: 'Your card is being changed somewhere else. Check Billing, then try again.',
-  });
+  answers.forEach((answer) => valueOf(answer));
+  return now.length === all.length;
 }
 
 export function refuseDefaultCard(): never {
@@ -128,33 +115,35 @@ export function refuseDefaultCard(): never {
 
 /**
  * Before a card is removed: a plan can still name it, and a removed card can never be charged again.
- * The default card pays for that plan from now on. The card may have become the default a moment ago.
+ * The default card pays for that plan from now on.
  */
 export async function freePlansOfCard(
   stripe: DefaultCardStripe,
   customerId: string,
-  card: string
+  { card, instead }: { card: string; instead: string }
 ): Promise<void> {
   const namesIt: Concerns = (plan) => plan.defaultPaymentMethodId === card;
-  if ((await chargePlansToDefault(stripe, customerId, namesIt)) === card) refuseDefaultCard();
+  if (!(await chargePlansTo(stripe, customerId, instead, namesIt))) {
+    refuse(PLAN_CHANGE_AT_BANK_MESSAGE);
+  }
 }
 
 // ─── After a purchase ────────────────────────────────────────────────────────
-
-const NO_CARD = 'none';
 
 /** What a purchase writes on the plan before it is paid: the default card of that moment. */
 export async function cardLabel(
   stripe: Pick<DefaultCardStripe, 'getCustomer'>,
   customerId: string
 ): Promise<Record<string, string>> {
-  return { defaultCardBefore: (await defaultCardOf(stripe, customerId)) ?? NO_CARD };
+  const { card = NONE, choice } = await defaultOf(stripe, customerId);
+  return { defaultCardBefore: card, defaultCardChoice: choice };
 }
 
 /** The request without that label, which says nothing about what is bought. */
 export function withoutCardLabel(form: string): URLSearchParams {
   const values = new URLSearchParams(form);
   values.delete('metadata[defaultCardBefore]');
+  values.delete('metadata[defaultCardChoice]');
   return values;
 }
 
@@ -165,28 +154,31 @@ export function withoutCardLabel(form: string): URLSearchParams {
  * a card that was refused must not replace the one that works. Doing it twice changes nothing.
  *
  * While the payment waited, the plan could not be moved. So it follows now when the customer has
- * chosen a default card since, or has removed the card that paid.
+ * chosen a default card since, or has removed the card that paid. Says whether all of it is done.
  */
 export async function settleCardOfPurchase(
   stripe: DefaultCardStripe,
   customerId: string,
   { id, defaultPaymentMethodId: paidWith, metadata = {} }: Omit<PlanWithCard, 'status'>
-): Promise<void> {
-  const { defaultCardBefore: before, tenantSlug } = metadata;
-  if (!before || tenantSlug || !paidWith) return;
-  const customer = valueOf(await stripe.getCustomer(customerId));
-  const now = customer?.defaultPaymentMethodId || NO_CARD;
-  if (now === paidWith) return;
+): Promise<boolean> {
+  const {
+    defaultCardBefore: before,
+    defaultCardChoice: choiceBefore = NONE,
+    tenantSlug,
+  } = metadata;
+  if (!before || tenantSlug || !paidWith) return true;
+  const { card: now, choice } = await defaultOf(stripe, customerId);
+  if (now === paidWith) return true;
   const isBought: Concerns = (plan) => plan.id === id;
-  const isChosenSince = now !== before && now === customer?.metadata?.defaultCardChosen;
   const isRemoved = valueOf(await stripe.getPaymentMethod(paidWith))?.customerId !== customerId;
-  if (!isChosenSince && !isRemoved) {
-    if (now !== before) return;
-    const plans = valueOf(await stripe.listSubscriptions(customerId));
-    const isOther = (plan: PlanWithCard) => isNoPortal(plan) && !isBought(plan);
-    if (plans.some((plan) => isOther(plan) && isCharged(plan))) return;
+  if (choice !== choiceBefore || isRemoved) {
+    return !now || chargePlansTo(stripe, customerId, now, isBought);
+  }
+  if ((now ?? NONE) !== before) return true;
+  const plans = valueOf(await stripe.listSubscriptions(customerId));
+  const isOther = (plan: PlanWithCard) => isNoPortal(plan) && !isBought(plan);
+  if (!plans.some((plan) => isOther(plan) && isCharged(plan))) {
     valueOf(await stripe.updateCustomer(customerId, { defaultPaymentMethodId: paidWith }));
   }
-  // The customer may choose another card at this very moment: the last default counts.
-  await chargePlansToDefault(stripe, customerId, isBought);
+  return true;
 }

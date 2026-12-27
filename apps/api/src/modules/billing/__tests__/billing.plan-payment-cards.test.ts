@@ -9,11 +9,13 @@ import {
   PAYMENT_UNCONFIRMED_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CARD_NOT_BACK_MESSAGE,
+  PLAN_CHANGE_AT_BANK_MESSAGE,
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
 } from '@intelliflow/validators';
+import { clearBillingCache } from '../billing.router';
 import { requestOf } from '../plan-change-request';
 import {
   ATTACH,
@@ -372,6 +374,69 @@ describe('the other card after the bank did not approve', () => {
   });
 });
 
+describe('a default card chosen while a change waits at the bank', () => {
+  const choose = (paymentMethodId: string) =>
+    run(api().updatePaymentMethod({ paymentMethodId, setAsDefault: true }));
+  const OWN = { otherCardFirst: true };
+
+  it.each([
+    ['another one, and the change is paid', 'pm_admin', true, 'pm_admin'],
+    ['another one, and the change is given up', 'pm_admin', false, 'pm_admin'],
+    ['the same one again', 'pm_plan', true, 'pm_plan'],
+  ])('is on the plan when the change is over: %s', async (_name, card, isPaid, after) => {
+    stripe.cards.pm_plan = 'asks the bank';
+    await change(toPro);
+    stripe.asked = [];
+    expect(await choose(card)).toMatchObject({ success: true });
+    // Stripe would charge the change that waits to a card put on the plan now.
+    expect(stripe.asked.filter((request) => request.startsWith('CARD'))).toEqual([]);
+    if (isPaid) stripe.approve();
+    await finish(!isPaid);
+    expect(stripe.planCard).toBe(after);
+    expect(states()).toEqual([isPaid ? 'SETTLED' : 'FAILED']);
+  });
+
+  it('stays on the plan when the change was paid with that very card', async () => {
+    stripe.cards.pm_plan = 'refused';
+    await change(toPro);
+    stripe.defaultCard = 'pm_admin';
+    stripe.cards.pm_admin = 'asks the bank';
+    await change(toPro, OWN);
+    await choose('pm_admin');
+    stripe.approve();
+    await webhook();
+    expect(stripe.planCard).toBe('pm_admin');
+  });
+
+  it('keeps a card from being removed that the plan still names', async () => {
+    stripe.cards.pm_plan = 'asks the bank';
+    await change(toPro);
+    await choose('pm_admin');
+    expect(await run(api().removePaymentMethod({ paymentMethodId: 'pm_plan' }))).toBe(
+      PLAN_CHANGE_AT_BANK_MESSAGE
+    );
+    expect(stripe.savedBy.pm_plan).toBe('cus_1');
+    stripe.approve();
+    await finish();
+    await run(api().removePaymentMethod({ paymentMethodId: 'pm_plan' }));
+    expect(stripe.savedBy.pm_plan).toBeNull();
+    expect(stripe.planCard).toBe('pm_admin');
+  });
+
+  it('finds the plan and its planned change again when only one of the two took it', async () => {
+    stripe.plan = { ...TWO_SEATS };
+    await change(toStarter);
+    stripe.loseRequest = (request) => request.startsWith('CARD');
+    await choose('pm_admin');
+    expect(stripe.planCard).toBe('pm_plan');
+    stripe.loseRequest = () => false;
+    later(5 * MINUTE);
+    expect(await choose('pm_admin')).toMatchObject({ success: true });
+    expect(stripe.planCard).toBe('pm_admin');
+    expect(stripe.schedule).toMatchObject({ card: 'pm_admin', next: { quantity: 1 } });
+  });
+});
+
 describe('a card typed for one payment', () => {
   const TYPED = { otherCardFirst: true, paymentMethodId: 'pm_typed' };
   const TYPED_STAYS = 'A card typed for one payment could not be removed';
@@ -406,6 +471,13 @@ describe('a card typed for one payment', () => {
       );
     }
     expect(stripe.defaultCard).toBe('pm_plan');
+  });
+
+  it('is not shown by a list that was read just before it was taken off', async () => {
+    await change(toPro, TYPED);
+    stripe.savedBy.pm_typed = 'cus_1';
+    clearBillingCache();
+    expect((await api().getPaymentMethods()).map(({ id }) => id)).toEqual(['pm_plan', 'pm_admin']);
   });
 
   it('is tried again when it could not be taken off', async () => {

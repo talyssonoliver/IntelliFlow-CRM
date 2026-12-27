@@ -49,6 +49,7 @@ import {
   putCardOn,
   refuseWithoutRefusal,
   whenFree,
+  withChoice,
   type CardChoice,
 } from './plan-change';
 import { charge, conclude, endRefused, refusal, refusedMessageOf } from './plan-change-payment';
@@ -164,7 +165,7 @@ export async function resumePlan(
     // An attempt that was open until now has left a bill of its own.
     const plan = await readPlan(stripe, order.plan.id);
     refuseResume(plan);
-    const change = changeFrom(plan);
+    const change = await withChoice(stripe, order, changeFrom(plan));
     return { started: { plan, change, held: await lock(db, order, change, id) } };
   });
   if (earlier) return earlier;

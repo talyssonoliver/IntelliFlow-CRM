@@ -81,6 +81,7 @@ import {
   type Target,
 } from './plan-change-request';
 import { dbTime, freeSince, readDbClock } from './db-clock';
+import { defaultOf } from './default-card';
 import { dateOf } from './pause-dates';
 import { refusePaused } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
@@ -405,6 +406,16 @@ const freeChangeOf = (plan: PlanInStripe, planned?: Target): PlanChange => ({
   planned,
 });
 
+/** The change with the payer's last choice of a default card before it. */
+export async function withChoice<T extends PlanChange>(
+  stripe: PlanChangeStripe,
+  { plan }: PlanOrder,
+  change: T
+): Promise<T> {
+  const { choice } = await defaultOf(stripe, plan.customerId);
+  return { ...change, choice };
+}
+
 /** Written down by work that charges nothing. A change that is paid counts from a real moment. */
 const FREE = 0;
 
@@ -562,14 +573,15 @@ export async function changePlanNow(
     ...(otherCard && { otherCard, refusedBefore: true }),
   };
   const backup = otherCard ? undefined : own;
-  const { earlier, held } = await whenFree(db, order, async () => {
+  const { earlier, held, noted } = await whenFree(db, order, async () => {
     const ended = await clearTheWay(db, stripe, order, { wanted, backup });
     if (ended) return { earlier: ended };
     if (otherCard) await refuseWithoutRefusal(db, order, wanted);
-    return { held: await lock(db, order, wanted) };
+    const noted = await withChoice(stripe, order, wanted);
+    return { noted, held: await lock(db, order, noted) };
   });
   if (earlier) return earlier;
-  return inTurn(db, held, () => payForChange(db, stripe, held, { order, wanted, backup }));
+  return inTurn(db, held, () => payForChange(db, stripe, held, { order, wanted: noted, backup }));
 }
 
 async function payForChange(

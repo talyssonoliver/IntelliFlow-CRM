@@ -9,13 +9,14 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import type { PrismaClient } from '@intelliflow/db';
+import type { Prisma, PrismaClient } from '@intelliflow/db';
 import {
   CARD_FOR_ONE_PAYMENT_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
 } from '@intelliflow/validators';
 import { dbTime } from './db-clock';
+import { defaultOf } from './default-card';
 import { alarm, refuse, valueOf } from './one-subscription';
 import type { PlanChangeStripe, PlanInStripe } from './plan-change-stand';
 import { planChangeIn, type CardsOfChange, type PlanChange } from './plan-change-request';
@@ -95,23 +96,37 @@ export async function useOtherCard(
 }
 
 /**
- * Takes the card that paid for this change off the plan, which renews from its own. A card the
- * customer has put on the plan meanwhile stays. Says whether the plan is as it should be.
+ * The card the plan is to have when the change is over: the default when the payer has chosen one
+ * since, and otherwise its own instead of the one that paid. A card that somebody has put on the plan
+ * meanwhile stays.
  */
-async function restoreCard(
+async function cardToHave(
   stripe: PlanChangeStripe,
-  subscriptionId: string,
-  cards: CardsOfChange
-): Promise<boolean> {
-  if (cards.paying === cards.ofPlan) return true;
-  const isOff = async () => {
+  plan: PlanInStripe,
+  { cards, choice }: PlanChange
+): Promise<string | null> {
+  const now = plan.defaultPaymentMethodId ?? null;
+  if (choice !== undefined) {
+    const payers = await defaultOf(stripe, plan.customerId);
+    if (payers.choice !== choice && payers.card) return payers.card;
+  }
+  return cards && now === cards.paying ? cards.ofPlan : now;
+}
+
+/** Gives the plan the card it is to have. Says whether it has that. */
+async function restoreCard(stripe: PlanChangeStripe, change: PlanChange): Promise<boolean> {
+  const { subscriptionId } = change;
+  const missing = async () => {
     const plan = valueOf(await stripe.getSubscription(subscriptionId));
-    return !plan || hasEnded(plan) || plan.defaultPaymentMethodId !== cards.paying;
+    if (!plan || hasEnded(plan)) return undefined;
+    const card = await cardToHave(stripe, plan, change);
+    return card === (plan.defaultPaymentMethodId ?? null) ? undefined : { card };
   };
   try {
-    if (await isOff()) return true;
-    await stripe.updateSubscription(subscriptionId, { defaultPaymentMethodId: cards.ofPlan });
-    if (await isOff()) return true;
+    const wanted = await missing();
+    if (!wanted) return true;
+    await stripe.updateSubscription(subscriptionId, { defaultPaymentMethodId: wanted.card });
+    if (!(await missing())) return true;
     throw new Error('Stripe did not take the card of the plan back');
   } catch (error) {
     const message = 'The card of a plan could not be put back after a plan change';
@@ -148,36 +163,52 @@ async function removeTypedCard(
 /** Puts the plan's own card back, and then removes the typed one: a plan must not name a lost card. */
 export async function takeCardsBack(
   stripe: PlanChangeStripe,
-  { cards, subscriptionId }: PlanChange,
+  change: PlanChange,
   keepHold: KeepHold
 ): Promise<CardsLeft> {
-  if (!cards) return { cardStays: false, typedStays: false };
+  const { cards, subscriptionId } = change;
+  if (!cards && change.choice === undefined) return { cardStays: false, typedStays: false };
   await keepHold();
-  const cardStays = !(await restoreCard(stripe, subscriptionId, cards));
-  if (!cards.typed || cardStays) return { cardStays, typedStays: !!cards.typed };
+  const cardStays = !(await restoreCard(stripe, change));
+  if (!cards?.typed || cardStays) return { cardStays, typedStays: !!cards?.typed };
   await keepHold();
   return { cardStays, typedStays: !(await removeTypedCard(stripe, subscriptionId, cards)) };
 }
 
-/** The cards that changes still open hold on this Stripe customer, whichever workspace they are for. */
-async function cardsHeld(
+/** The changes still open for this Stripe customer that another card pays for, in any workspace. */
+async function paidWithOther(
   db: Pick<PrismaClient, 'billingCheckoutAttempt'>,
-  stripeCustomerId: string
-): Promise<CardsOfChange[]> {
+  stripeCustomerId: string,
+  isOpen: Prisma.BillingCheckoutAttemptWhereInput = { state: 'ASKING' }
+): Promise<(PlanChange & { cards: CardsOfChange })[]> {
   const rows = await db.billingCheckoutAttempt.findMany({
-    where: { stripeCustomerId, state: 'ASKING' },
+    where: { stripeCustomerId, ...isOpen },
     select: { request: true },
   });
-  return rows.flatMap(({ request }) => planChangeIn(request)?.cards ?? []);
+  return rows.flatMap(({ request }) => {
+    const change = planChangeIn(request);
+    return change?.cards ? [{ ...change, cards: change.cards }] : [];
+  });
 }
 
-/** Leaves out cards typed for one payment: they are not this customer's to see or to use. */
+const cardsHeld = async (...of: Parameters<typeof paidWithOther>): Promise<CardsOfChange[]> =>
+  (await paidWithOther(...of)).map(({ cards }) => cards);
+
+/** Longer than a list of cards is on its way. */
+const JUST_CLOSED_MS = 10 * 60_000;
+
+/**
+ * Leaves out cards typed for one payment: they are not this customer's to see or to use. The list may
+ * have been read before the change was over and its card taken off.
+ */
 export async function withoutTypedCards<T extends { id: string }>(
   db: Pick<PrismaClient, 'billingCheckoutAttempt'>,
   stripeCustomerId: string,
   saved: T[]
 ): Promise<T[]> {
-  const held = await cardsHeld(db, stripeCustomerId);
+  const held = await cardsHeld(db, stripeCustomerId, {
+    OR: [{ state: 'ASKING' }, { settledAt: { gte: dbTime(-JUST_CLOSED_MS) } }],
+  });
   const typed = new Set(held.filter((cards) => cards.typed).map(({ paying }) => paying));
   return saved.filter(({ id }) => !typed.has(id));
 }
@@ -217,19 +248,18 @@ export async function refuseTypedCard(
 }
 
 /**
- * Refuses to move this customer's plans to another card while a change is being paid with one that is
- * on a plan for that only. It would be charged to the wrong card, or go back to an old one. Once
- * nobody works on the change, also while the bank is asked, a new card on the plan is left alone.
+ * Whether a plan's own card is not on it now, because an open change is paid with another. Such a plan
+ * is not given a new card: the change could be charged to that one. It gets it when the change ends.
  */
-export async function refuseWhilePaidWithOther(
+export async function plansWithOtherCard(
   db: Pick<PrismaClient, 'billingCheckoutAttempt'>,
   stripeCustomerId: string
-): Promise<void> {
-  const rows = await db.billingCheckoutAttempt.findMany({
-    where: { stripeCustomerId, state: 'ASKING', workedOnUntil: { gt: dbTime() } },
-    select: { request: true },
-  });
-  if (rows.some(({ request }) => planChangeIn(request)?.cards)) refuse(PLAN_BEING_CHANGED_MESSAGE);
+): Promise<Set<string>> {
+  const open = await paidWithOther(db, stripeCustomerId);
+  // One without a choice was begun before they were written down, and would not find it.
+  return new Set(
+    open.filter(({ choice }) => choice !== undefined).map((change) => change.subscriptionId)
+  );
 }
 
 /** Refuses to remove a card that an open change pays with, or has to put back on the plan. */

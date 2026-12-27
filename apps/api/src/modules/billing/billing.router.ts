@@ -62,9 +62,9 @@ import {
   PortalPushEnqueueError,
 } from './subscription-sync';
 import {
-  chargePlansToDefault,
+  chargePlansTo,
   chosenDefault,
-  defaultCardOf,
+  defaultOf,
   freePlansOfCard,
   isCharged,
   refuseDefaultCard,
@@ -92,7 +92,7 @@ import {
   waitingChange,
   type CardChoice,
 } from './plan-change';
-import { lockGuard } from './customer-lock';
+import { lockGuard, underCustomerLock } from './customer-lock';
 import { putBackByHand } from './plan-change-payment';
 import {
   readPlan,
@@ -114,7 +114,7 @@ import {
   refuseCardInUse,
   refuseTypedCard,
   refuseTypedElsewhere,
-  refuseWhilePaidWithOther,
+  plansWithOtherCard,
   withoutTypedCards,
 } from './plan-change-cards';
 import {
@@ -913,7 +913,7 @@ async function cardOfPlan(
   stripe: IStripeAdapter,
   plan: { customerId: string; defaultPaymentMethodId?: string }
 ) {
-  return plan.defaultPaymentMethodId ?? (await defaultCardOf(stripe, plan.customerId));
+  return plan.defaultPaymentMethodId ?? (await defaultOf(stripe, plan.customerId)).card;
 }
 
 /**
@@ -926,7 +926,7 @@ async function ownBackupCard(
   stripeCustomerId: string | null | undefined
 ): Promise<string | undefined> {
   if (stripeCustomerId !== plan.customerId) return undefined;
-  const own = await defaultCardOf(stripe, plan.customerId);
+  const { card: own } = await defaultOf(stripe, plan.customerId);
   return own === (await cardOfPlan(stripe, plan)) ? undefined : own;
 }
 
@@ -985,17 +985,22 @@ export async function followOpenPlanChange(
   await followPlanChange(db, stripe, tenantId, switchOnWith({ container }, stripe));
 }
 
-/** The bank has approved the first payment of a plan: the customer's card is settled as at checkout. */
+/** A plan was bought and is paid: which card pays from now on. Says whether that is all done. */
 export async function settleCardOf(
   db: import('@intelliflow/db').PrismaClient,
   subscriptionId: string
-): Promise<void> {
+): Promise<boolean> {
   const stripe = await getStripeAdapter();
-  const plan = valueOf(await stripe.getSubscription(subscriptionId));
-  if (!plan) return;
-  await refuseWhilePaidWithOther(db, plan.customerId);
-  await settleCardOfPurchase(stripe, plan.customerId, plan).finally(() =>
-    invalidateBillingCache(plan.customerId)
+  const first = valueOf(await stripe.getSubscription(subscriptionId));
+  if (!first) return true;
+  const { customerId, metadata } = first;
+  const settle = async () => {
+    // Read again: before our turn came, somebody may have chosen another card.
+    const plan = valueOf(await stripe.getSubscription(subscriptionId));
+    return !plan || settleCardOfPurchase(stripe, customerId, plan);
+  };
+  return underCustomerLock(db, customerId, settle, metadata?.attemptId).finally(() =>
+    invalidateBillingCache(customerId)
   );
 }
 
@@ -1010,6 +1015,66 @@ function plansNeedCard(
 ): boolean {
   if (defaultCardId) return cardId === defaultCardId;
   return plans.some((plan) => plan.defaultPaymentMethodId === cardId);
+}
+
+type Db = import('@intelliflow/db').PrismaClient;
+
+/** Saves a card on the customer, and makes it their default when they want that. */
+async function saveCard(
+  db: Db,
+  stripe: IStripeAdapter,
+  customerId: string,
+  { paymentMethodId, setAsDefault }: { paymentMethodId: string; setAsDefault?: boolean }
+) {
+  await refuseTypedCard(db, customerId, paymentMethodId);
+  const saved = await stripe.attachPaymentMethod(paymentMethodId, customerId);
+  if (saved.isFailure) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: saved.error.message });
+  }
+  if (!setAsDefault) return saved.value;
+  valueOf(await stripe.updateCustomer(customerId, chosenDefault(paymentMethodId)));
+  const busy = await plansWithOtherCard(db, customerId);
+  await chargePlansTo(
+    stripe,
+    customerId,
+    paymentMethodId,
+    (plan) => !plan.metadata?.tenantSlug && !busy.has(plan.id)
+  );
+  return saved.value;
+}
+
+/** Takes a card off the customer. Every plan that is charged needs one that can be charged. */
+async function removeCard(
+  db: Db,
+  stripe: IStripeAdapter,
+  customerId: string,
+  paymentMethodId: string
+): Promise<void> {
+  await refuseCardInUse(db, customerId, paymentMethodId);
+  // Also a plan whose last bill is not paid. When Stripe does not answer, nobody knows whether the
+  // card is needed, so it stays.
+  const plans = valueOf(await stripe.listSubscriptions(customerId)).filter(isCharged);
+  if (plans.length > 0) {
+    const { card: defaultCard } = await defaultOf(stripe, customerId);
+    const saved = valueOf(await stripe.listPaymentMethods(customerId));
+    const cards = await withoutTypedCards(db, customerId, saved);
+    if (!cards.some(({ id }) => id !== paymentMethodId)) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Cannot remove your only payment method while you have an active subscription. Please add another payment method first.',
+      });
+    }
+    if (plansNeedCard(paymentMethodId, defaultCard, plans)) refuseDefaultCard();
+    if (defaultCard) {
+      const move = { card: paymentMethodId, instead: defaultCard };
+      await freePlansOfCard(stripe, customerId, move);
+    }
+  }
+  const removed = await stripe.detachPaymentMethod(paymentMethodId);
+  if (removed.isFailure) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: removed.error.message });
+  }
 }
 
 /**
@@ -1275,43 +1340,10 @@ export const billingRouter = createTRPCRouter({
       const stripe = await getStripeAdapter();
       // Someone on a trial has no customer yet: their first card makes it, as checkout does.
       const stripeCustomerId = await customerOf(ctx.prisma, stripe, ctx.user);
-      await refuseTypedCard(ctx.prisma, stripeCustomerId, input.paymentMethodId);
-      if (input.setAsDefault) await refuseWhilePaidWithOther(ctx.prisma, stripeCustomerId);
-
-      // Attach payment method to customer
-      const result = await stripe.attachPaymentMethod(input.paymentMethodId, stripeCustomerId);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
-      }
-
-      // Set as default payment method if requested
-      if (input.setAsDefault) {
-        const updateResult = await stripe.updateCustomer(
-          stripeCustomerId,
-          chosenDefault(input.paymentMethodId)
-        );
-
-        if (updateResult.isFailure) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: updateResult.error.message,
-          });
-        }
-        // The default card has changed by now, also when a plan could not be moved to it.
-        invalidateBillingCache(stripeCustomerId);
-        await chargePlansToDefault(stripe, stripeCustomerId);
-      }
-
-      invalidateBillingCache(stripeCustomerId);
-
-      return {
-        success: true,
-        paymentMethod: result.value,
-      };
+      const paymentMethod = await underCustomerLock(ctx.prisma, stripeCustomerId, () =>
+        saveCard(ctx.prisma, stripe, stripeCustomerId, input)
+      ).finally(() => invalidateBillingCache(stripeCustomerId));
+      return { success: true, paymentMethod };
     }),
 
   /**
@@ -1330,48 +1362,11 @@ export const billingRouter = createTRPCRouter({
       }
 
       const stripe = await getStripeAdapter();
-      await refuseCardInUse(ctx.prisma, user.stripeCustomerId, input.paymentMethodId);
-
-      // Check subscription guard before removing
-      // Every plan that is charged counts, also one whose last bill is not paid. When Stripe does
-      // not answer, nobody knows whether the card is needed, so it stays.
-      const plans = valueOf(await stripe.listSubscriptions(user.stripeCustomerId)).filter(
-        isCharged
+      const { stripeCustomerId } = user;
+      await underCustomerLock(ctx.prisma, stripeCustomerId, () =>
+        removeCard(ctx.prisma, stripe, stripeCustomerId, input.paymentMethodId)
       );
-
-      if (plans.length > 0) {
-        const defaultPaymentMethodId = await defaultCardOf(stripe, user.stripeCustomerId);
-        const isDefault = plansNeedCard(input.paymentMethodId, defaultPaymentMethodId, plans);
-
-        // Check if there are other payment methods
-        const saved = valueOf(await stripe.listPaymentMethods(user.stripeCustomerId));
-        const methods = await withoutTypedCards(ctx.prisma, user.stripeCustomerId, saved);
-        const otherMethods = methods.filter((pm) => pm.id !== input.paymentMethodId);
-
-        if (otherMethods.length === 0) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message:
-              'Cannot remove your only payment method while you have an active subscription. Please add another payment method first.',
-          });
-        }
-
-        if (isDefault) refuseDefaultCard();
-        if (defaultPaymentMethodId) {
-          await freePlansOfCard(stripe, user.stripeCustomerId, input.paymentMethodId);
-        }
-      }
-
-      const result = await stripe.detachPaymentMethod(input.paymentMethodId);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
-      }
-
-      invalidateBillingCache(user.stripeCustomerId);
+      invalidateBillingCache(stripeCustomerId);
       return { success: true };
     }),
 

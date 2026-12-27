@@ -2,8 +2,9 @@
  * One card pays for everything a customer has: their default in Stripe and the plans that name a
  * card, also when it is changed twice at the same moment (#1697). Stripe is faked at the network.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PLAN_BEING_CHANGED_MESSAGE } from '@intelliflow/validators';
+import { PAYER_IS_BUSY_MESSAGE } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache, settleCardOf } from '../billing.router';
 import { requestOf } from '../plan-change-request';
 import { checkoutDb } from './checkout-db';
@@ -13,6 +14,7 @@ interface Plan {
   customer: string;
   status: string;
   default_payment_method?: string;
+  pending_update?: object;
   metadata?: Record<string, string>;
 }
 
@@ -23,7 +25,7 @@ function fakeStripe(plans: Plan[], cards = ['pm_old', 'pm_a', 'pm_b']) {
     cards,
     defaultCard: 'pm_old',
     /** What the last choice of a default card left on the customer. */
-    metadata: {} as Record<string, string>,
+    metadata: { defaultCardChoice: 'choice_1' } as Record<string, string>,
     before: async (_method: string, _path: string) => {},
   };
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -38,8 +40,8 @@ function fakeStripe(plans: Plan[], cards = ['pm_old', 'pm_a', 'pm_b']) {
     }
     if (kind === 'customers') {
       state.defaultCard = form.get('invoice_settings[default_payment_method]') ?? state.defaultCard;
-      const chosen = form.get('metadata[defaultCardChosen]');
-      if (chosen) state.metadata = { defaultCardChosen: chosen };
+      const choice = form.get('metadata[defaultCardChoice]');
+      if (choice) state.metadata = { defaultCardChoice: choice };
       const settings = { default_payment_method: state.defaultCard };
       return reply({ id, invoice_settings: settings, metadata: state.metadata });
     }
@@ -64,6 +66,23 @@ function fakeStripe(plans: Plan[], cards = ['pm_old', 'pm_a', 'pm_b']) {
     return answer(init.method, path, new URLSearchParams(init.body ?? ''));
   });
   return state;
+}
+
+/** What somebody else asks for when Stripe hears of this path, and what they are told. */
+function whileAt(
+  stripe: ReturnType<typeof fakeStripe>,
+  moment: string,
+  ask: () => Promise<unknown>
+) {
+  let heard: unknown;
+  // Another request: it is not part of the work that Stripe is doing at that moment.
+  const elsewhere = AsyncLocalStorage.snapshot();
+  stripe.before = async (method, path) => {
+    if (method !== 'POST' || path !== moment) return;
+    stripe.before = async () => {};
+    heard = await elsewhere(ask).catch((error: Error) => error.message);
+  };
+  return () => heard;
 }
 
 let db: ReturnType<typeof checkoutDb>;
@@ -102,36 +121,39 @@ describe('the card a customer pays with', () => {
   it.each([
     ['before its first plan is moved', '/subscriptions/sub_1'],
     ['between two plans', '/subscriptions/sub_2'],
-  ])('is the same everywhere when another change runs %s', async (_name, moment) => {
+  ])('is the same everywhere: another choice waits its turn %s', async (_name, moment) => {
     const stripe = fakeStripe([plan('sub_1'), plan('sub_2')]);
-    stripe.before = async (method, path) => {
-      if (method !== 'POST' || path !== moment) return;
-      stripe.before = async () => {};
-      await makeDefault('pm_b');
-    };
+    const second = whileAt(stripe, moment, () => makeDefault('pm_b'));
     await makeDefault('pm_a');
-    expect(stripe.defaultCard).toBe('pm_b');
+    expect(second()).toBe(PAYER_IS_BUSY_MESSAGE);
+    expect(stripe.defaultCard).toBe('pm_a');
+    expect(cardsOf(stripe)).toEqual(['pm_a', 'pm_a']);
+    await makeDefault('pm_b');
     expect(cardsOf(stripe)).toEqual(['pm_b', 'pm_b']);
   });
 
-  it('is the newest default, also when another card is removed at the same moment', async () => {
-    const stripe = fakeStripe([{ ...plan('sub_1'), default_payment_method: 'pm_a' }]);
-    stripe.before = async (method, path) => {
-      if (method !== 'POST' || path !== '/subscriptions/sub_1') return;
-      stripe.before = async () => {};
-      await makeDefault('pm_b');
-    };
-    await caller().removePaymentMethod({ paymentMethodId: 'pm_a' });
-    expect(stripe.defaultCard).toBe('pm_b');
-    expect(cardsOf(stripe)).toEqual(['pm_b']);
-  });
-
+  it.each(['pm_a', 'pm_b'])(
+    'is not chosen while a card is removed from the plans: %s',
+    async (chosen) => {
+      const stripe = fakeStripe([{ ...plan('sub_1'), default_payment_method: 'pm_a' }]);
+      const second = whileAt(stripe, '/subscriptions/sub_1', () => makeDefault(chosen));
+      await caller().removePaymentMethod({ paymentMethodId: 'pm_a' });
+      expect(second()).toBe(PAYER_IS_BUSY_MESSAGE);
+      expect(stripe.defaultCard).toBe('pm_old');
+      expect(cardsOf(stripe)).toEqual(['pm_old']);
+      expect(stripe.cards).not.toContain('pm_a');
+    }
+  );
   describe('of a purchase the bank has approved', () => {
     /** The plan was bought with pm_a, when the default card was `before`. */
     const bought = (before?: string, more: Record<string, string> = {}): Plan => ({
       ...plan('sub_new'),
       default_payment_method: 'pm_a',
-      metadata: { tenantId: 't1', ...(before && { defaultCardBefore: before }), ...more },
+      metadata: {
+        ...{ tenantId: 't1', attemptId: 'attempt_new' },
+        ...(before && { defaultCardBefore: before, defaultCardChoice: 'choice_1' }),
+        ...more,
+      },
     });
     const settleCard = () => settleCardOf(db as never, 'sub_new');
 
@@ -181,16 +203,32 @@ describe('the card a customer pays with', () => {
     });
 
     it.each([
-      ['gives way to the one the customer chose meanwhile', 'pm_b', ['pm_b', 'pm_b']],
-      ['stays on its plan when another purchase set the default', undefined, ['pm_a', 'pm_b']],
-    ])('%s', async (_name, chosen, cards) => {
-      const inUse = { ...plan('sub_1'), default_payment_method: 'pm_b' };
+      ['gives way to the one the customer chose meanwhile', 'choice_2', 'pm_b', 'pm_b'],
+      ['gives way to the default chosen once more', 'choice_2', 'pm_old', 'pm_old'],
+      ['stays on its plan when another purchase set the default', 'choice_1', 'pm_b', 'pm_a'],
+    ])('%s', async (_name, choice, now, card) => {
+      const inUse = { ...plan('sub_1'), default_payment_method: now };
       const stripe = fakeStripe([bought('pm_old'), inUse]);
-      stripe.defaultCard = 'pm_b';
-      if (chosen) stripe.metadata = { defaultCardChosen: chosen };
+      stripe.defaultCard = now;
+      stripe.metadata = { defaultCardChoice: choice };
       await settleCard();
-      expect(stripe.defaultCard).toBe('pm_b');
-      expect(cardsOf(stripe)).toEqual(cards);
+      expect(stripe.defaultCard).toBe(now);
+      expect(cardsOf(stripe)).toEqual([card, now]);
+    });
+
+    it('was bought before choices had names, and one was made since', async () => {
+      const stripe = fakeStripe([bought('pm_old', { defaultCardChoice: undefined as never })]);
+      await makeDefault('pm_b');
+      stripe.plans[0]!.default_payment_method = 'pm_a';
+      await settleCard();
+      expect(cardsOf(stripe)).toEqual(['pm_b']);
+    });
+
+    it('is not done while a change of that plan waits at the bank', async () => {
+      const stripe = fakeStripe([{ ...bought('pm_old'), pending_update: { expires_at: 1 } }]);
+      stripe.metadata = { defaultCardChoice: 'choice_2' };
+      expect(await settleCard()).toBe(false);
+      expect(cardsOf(stripe)).toEqual(['pm_a']);
     });
 
     it('was removed meanwhile, so the default card pays for the plan', async () => {
@@ -221,38 +259,23 @@ describe('the card a customer pays with', () => {
   describe('while a plan change is paid with another card', () => {
     const cards = { paying: 'pm_typed', ofPlan: 'pm_old', typed: true };
     const wanted = { itemId: 'si_1', priceId: 'price_pro', quantity: 1, prorationDate: 1 };
-    /** Somebody works on it for `ms` more. */
-    const beingPaid = (ms: number) =>
+    const leftOpen = (choice?: string) =>
       db.attempts.push({
         ...{ id: 'attempt_1', tenantId: 't2', state: 'ASKING', stripeCustomerId: 'cus_1' },
-        request: requestOf({ subscriptionId: 'sub_1', ...wanted, cards }),
-        workedOnUntil: new Date(Date.now() + ms),
+        request: requestOf({ subscriptionId: 'sub_1', ...wanted, cards, choice }),
+        workedOnUntil: new Date(Date.now() - 1_000),
       });
 
-    it('is not put on that plan, and not made the default', async () => {
-      const stripe = fakeStripe([{ ...plan('sub_1'), default_payment_method: 'pm_typed' }]);
-      beingPaid(60_000);
-      await expect(makeDefault('pm_a')).rejects.toThrow(PLAN_BEING_CHANGED_MESSAGE);
-      expect(stripe.defaultCard).toBe('pm_old');
-      expect(cardsOf(stripe)).toEqual(['pm_typed']);
-    });
-
-    it('is not settled for another purchase either: the event is sent again', async () => {
-      const metadata = { tenantId: 't1', defaultCardBefore: 'pm_old' };
-      const stripe = fakeStripe([
-        { ...plan('sub_new'), default_payment_method: 'pm_a', metadata },
-        { ...plan('sub_1'), default_payment_method: 'pm_typed' },
-      ]);
-      beingPaid(60_000);
-      await expect(settleCardOf(db as never, 'sub_new')).rejects.toThrow();
-      expect(cardsOf(stripe)).toEqual(['pm_a', 'pm_typed']);
-    });
-
-    it('can be changed as soon as nobody works on it, also while the bank is asked', async () => {
-      const stripe = fakeStripe([plan('sub_1')]);
-      beingPaid(-1_000);
+    it.each([
+      ['is not put on that plan, which gets it when the change ends', 'choice_1', 'pm_typed'],
+      ['is put on it when the change could not know of the choice', undefined, 'pm_a'],
+    ])('%s', async (_name, choice, card) => {
+      const paid = { ...plan('sub_1'), default_payment_method: 'pm_typed' };
+      const stripe = fakeStripe([paid, plan('sub_2')]);
+      leftOpen(choice);
       await makeDefault('pm_a');
-      expect(cardsOf(stripe)).toEqual(['pm_a']);
+      expect(stripe.defaultCard).toBe('pm_a');
+      expect(cardsOf(stripe)).toEqual([card, 'pm_a']);
     });
   });
 
@@ -339,21 +362,13 @@ describe('the card a customer pays with', () => {
     });
   });
 
-  it('is written down as chosen, together with the default itself', async () => {
+  it('has a new name for every choice, also of the same card', async () => {
     const stripe = fakeStripe([plan('sub_1')]);
     await makeDefault('pm_a');
-    expect(stripe.metadata).toEqual({ defaultCardChosen: 'pm_a' });
-  });
-
-  it('says so when the changes do not come to an end', async () => {
-    const stripe = fakeStripe([plan('sub_1')]);
-    let turn = 0;
-    stripe.before = async (method, path) => {
-      if (method === 'POST' && path === '/subscriptions/sub_1') {
-        stripe.defaultCard = turn++ % 2 ? 'pm_a' : 'pm_b';
-      }
-    };
-    await expect(makeDefault('pm_a')).rejects.toMatchObject({ code: 'CONFLICT' });
+    const { defaultCardChoice: first } = stripe.metadata;
+    await makeDefault('pm_a');
+    expect(first).toMatch(/^[\da-f-]{36}$/);
+    expect(stripe.metadata.defaultCardChoice).not.toBe(first);
   });
 
   it('is changed when a checkout was left unfinished, which Stripe does not let us change', async () => {
@@ -417,19 +432,5 @@ describe('the card a customer pays with', () => {
       await expect(remove('pm_a')).rejects.toThrow('not now');
       expect(stripe.cards).toContain('pm_a');
     });
-  });
-
-  it('is not removed when it becomes the default at that moment', async () => {
-    const stripe = fakeStripe([{ ...plan('sub_1'), default_payment_method: 'pm_a' }]);
-    stripe.before = async (method, path) => {
-      if (method !== 'POST' || path !== '/subscriptions/sub_1') return;
-      stripe.before = async () => {};
-      await makeDefault('pm_a');
-    };
-    await expect(caller().removePaymentMethod({ paymentMethodId: 'pm_a' })).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
-    });
-    expect(stripe.cards).toContain('pm_a');
-    expect(stripe.defaultCard).toBe('pm_a');
   });
 });

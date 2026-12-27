@@ -205,6 +205,8 @@ describeDb('one subscription per workspace (real database)', () => {
     await prisma.user.updateMany({ where: { tenantId }, data: { stripeCustomerId: null } });
     await prisma.billingCheckoutAttempt.deleteMany({ where: { tenantId } });
     await prisma.stripeSubscription.deleteMany({ where: { tenantId } });
+    // Every test starts with a new Stripe, whose customers have the same names again.
+    await prisma.billingCustomerLock.deleteMany({ where: { stripeCustomerId: { contains: TAG } } });
   });
   afterEach(() => {
     vi.unstubAllGlobals();

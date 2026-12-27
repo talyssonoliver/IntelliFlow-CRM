@@ -52,7 +52,7 @@ export interface SkippedBill {
 
 export interface PlanChangeStripe extends Pick<
   CheckoutStripe,
-  'voidInvoice' | 'attachPaymentMethod'
+  'voidInvoice' | 'attachPaymentMethod' | 'getCustomer'
 > {
   /** Null: there is no such card. Without a customer, nobody has it saved. */
   getPaymentMethod(paymentMethodId: string): Promise<Answer<{ customerId?: string } | null>>;

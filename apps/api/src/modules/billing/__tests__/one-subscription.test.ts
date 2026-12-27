@@ -7,6 +7,7 @@ import {
   ALREADY_SUBSCRIBED_MESSAGE,
   CARD_NOT_CHARGED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
+  PAYER_IS_BUSY_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
@@ -673,7 +674,10 @@ describe('buyPlan when Stripe gives no clear answer', () => {
         adapter.subscriptionForm(order)) as never);
       stripe.sendSubscription.mockResolvedValue(silent);
       await buy();
-      stripe.getCustomer.mockResolvedValue(ok({ id: 'cus_1', defaultPaymentMethodId: 'pm_new' }));
+      const chosen = { metadata: { defaultCardChoice: 'choice_2' } };
+      stripe.getCustomer.mockResolvedValue(
+        ok({ id: 'cus_1', defaultPaymentMethodId: 'pm_new', ...chosen })
+      );
       stripe.sendSubscription
         .mockClear()
         .mockImplementation(async (_form: string, key: string) => ok(made(key)));
@@ -710,6 +714,48 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     ])('is not news when it %s', (_name, over) => {
       reportPaidWithoutWorkspace({ ...gone, ...over });
       expect(alarms()).toEqual([]);
+    });
+  });
+
+  describe('beside other work for the customer who pays', () => {
+    const keepBusy = (customer: string) =>
+      void db.customers.set(customer, { holder: '/other', until: Infinity, askedAt: null });
+
+    it('touches no card, and can be tried again at once', async () => {
+      keepBusy('cus_1');
+      expect(await buy()).toBe(PAYER_IS_BUSY_MESSAGE);
+      expect(stripe.attachPaymentMethod).not.toHaveBeenCalled();
+      expect(stripe.sendSubscription).not.toHaveBeenCalled();
+      expect(db.attempts).toMatchObject([{ state: 'FAILED' }]);
+      db.customers.clear();
+      stripe.sendSubscription.mockResolvedValue(ok(made('any')));
+      expect(await buy()).toBe('sub_1');
+    });
+
+    it('still says that nothing is confirmed about a payment without an answer', async () => {
+      stripe.sendSubscription.mockResolvedValue(silent);
+      await buy();
+      stripe.subscriptionForm.mockImplementation(() => db.attempts[0]!.request as string);
+      stripe.sendSubscription.mockClear();
+      keepBusy('cus_1');
+      expect(await buy()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+      expect(stripe.sendSubscription).not.toHaveBeenCalled();
+      expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+    });
+
+    it("closes another payer's unpaid plan in their turn, and then buys in the buyer's", async () => {
+      const latestInvoice = { id: 'in_1', status: 'open' };
+      const unpaid = { ...made('old'), id: 'sub_old', status: 'incomplete', latestInvoice };
+      db.stripeSubscription.findMany.mockResolvedValue([{ stripeCustomerId: 'cus_2' }] as never);
+      const listed = (async (id: string) => ok(id === 'cus_2' ? [unpaid] : [])) as never;
+      stripe.listSubscriptions.mockImplementation(listed);
+      const turns: string[][] = [];
+      const note = async () => (turns.push([...db.customers.keys()]), ok({}));
+      stripe.voidInvoice.mockImplementation(note);
+      stripe.attachPaymentMethod.mockImplementation(note);
+      stripe.sendSubscription.mockResolvedValue(ok(made('any')));
+      expect(await buy()).toBe('sub_1');
+      expect(turns).toEqual([['cus_2'], ['cus_1']]);
     });
   });
 

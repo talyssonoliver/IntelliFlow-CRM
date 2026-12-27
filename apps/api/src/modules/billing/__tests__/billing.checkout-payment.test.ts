@@ -47,7 +47,7 @@ function fakeStripe(
   const customer = () => ({
     id: 'cus_1',
     invoice_settings: { default_payment_method: defaultCard ?? null },
-    metadata: chosenCard ? { defaultCardChosen: chosenCard } : {},
+    metadata: chosenCard ? { defaultCardChoice: 'choice_2' } : {},
   });
   const read = (path: string) => {
     if (path === '/subscriptions/sub_1') return reply(inStripe);
@@ -153,7 +153,6 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
       '/payment_methods/pm_card/attach',
       '/subscriptions',
       '/customers/cus_1',
-      '/subscriptions/sub_1',
     ]);
     expect(calls[1].form.default_payment_method).toBe('pm_card');
     expect(calls[2].form['invoice_settings[default_payment_method]']).toBe('pm_card');
@@ -178,7 +177,8 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
   });
 
   it('keeps the card the customer chose while the payment was made', async () => {
-    fakeStripe('paid', { defaultCardBefore: 'pm_older' }, 'pm_newest', 'pm_newest');
+    const before = { defaultCardBefore: 'pm_older', defaultCardChoice: 'choice_1' };
+    fakeStripe('paid', before, 'pm_newest', 'pm_newest');
     const calls = vi.mocked(fetch).mock.calls as unknown as [string, { body?: string }][];
     await checkout();
     const moved = calls.filter(([url, { body }]) => body && url.endsWith('/subscriptions/sub_1'));

@@ -150,13 +150,30 @@ describeDb('a plan change is charged once (real database)', () => {
       await confirm(toStarter)
     )();
     await tab().keepPlan();
+    await tab().updatePaymentMethod({ paymentMethodId: 'pm_admin', setAsDefault: true });
+    await tab().removePaymentMethod({ paymentMethodId: 'pm_plan' });
     await tab().cancelSubscription({ atPeriodEnd: true });
-    expect(writes).toBeGreaterThan(8);
+    expect(writes).toBeGreaterThan(12);
     expect(wasFree).toEqual([]);
     expect(await prisma.billingCustomerLock.count({ where: { stripeCustomerId: CUSTOMER } })).toBe(
       0
     );
   });
+
+  it.each([0, 60, 150, 400])(
+    'and a default card chosen %d ms into it is the one the plan has at the end',
+    async (ms) => {
+      const confirmed = await confirm(toPro, 1);
+      const choose = pause(ms).then(() =>
+        tab().updatePaymentMethod({ paymentMethodId: 'pm_admin', setAsDefault: true })
+      );
+      const [changed] = await Promise.all([confirmed(), choose]);
+      expect(changed).toMatchObject({ status: 'changed' });
+      expect(stripe.defaultCard).toBe('pm_admin');
+      expect(stripe.planCard).toBe('pm_admin');
+      expect(stripe.paid).toHaveLength(1);
+    }
+  );
 
   it('when two servers look at a paid change at once that no event told of', async () => {
     stripe.cards.pm_plan = 'asks the bank';

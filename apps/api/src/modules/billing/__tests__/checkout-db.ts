@@ -21,14 +21,16 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
     value instanceof Date ? value.toISOString() : String(value ?? null);
   const fits = (value: unknown, wanted: unknown) => {
     if (!wanted || typeof wanted !== 'object') return text(value) === text(wanted);
+    if ('gte' in wanted) return value instanceof Date && text(value) >= text(wanted.gte);
     if ('lte' in wanted) return text(value) <= text(wanted.lte);
     if ('gt' in wanted) return text(value) > text(wanted.gt);
     if ('startsWith' in wanted) return text(value).startsWith(text(wanted.startsWith));
     if ('contains' in wanted) return text(value).includes(text(wanted.contains));
     return text(value) === text(wanted);
   };
-  const matches = (row: Attempt, where: Record<string, unknown>) =>
-    Object.entries(where).every(([field, wanted]) => fits(row[field], wanted));
+  const matches = (row: Attempt, { OR: some, ...where }: Record<string, unknown>): boolean =>
+    Object.entries(where).every(([field, wanted]) => fits(row[field], wanted)) &&
+    (!some || (some as Record<string, unknown>[]).some((one) => matches(row, one)));
   /** The lock of each Stripe customer, as customer-lock.ts writes it. Proven on a real database. */
   const customers = new Map<string, { holder: string; until: number; askedAt: number | null }>();
   const ours = (customer: string, holder: string) =>
