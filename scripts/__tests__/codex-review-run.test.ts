@@ -855,3 +855,72 @@ describe('createGate: the reviewer is named before the review (release binding)'
     expect(g.out()).toMatch(/release guard not installed/);
   });
 });
+
+describe('createGate: LOW findings on a branch marked to keep them local', () => {
+  const localFile = (dir: string) =>
+    path.join(dir, 'artifacts/codex-review/low-findings-feat_x.md');
+  /** The run with Codex answering `findings`, and gh replaced by a recorder (never the real CLI). */
+  function markedGate(dir: string, findings: object[]) {
+    const ghCalls: string[][] = [];
+    const real = spawnIn(dir);
+    const spawn = (cmd: string, args: string[], opts: Record<string, unknown> = {}) => {
+      if (cmd !== 'gh') return real(cmd, args, opts);
+      ghCalls.push(args);
+      if (args[0] === 'issue' && args[1] === 'list') return { status: 0, stdout: '[]', stderr: '' };
+      if (args[0] === 'issue')
+        return { status: 0, stdout: 'https://example.invalid/i/7\n', stderr: '' };
+      return { status: 1, stdout: '', stderr: 'no pull request' };
+    };
+    const g = gate(dir, {
+      spawn,
+      runCodexReviewer: vi.fn(() => ({ status: 0, stdout: answer(...findings), stderr: '' })),
+    });
+    return { ...g, ghCalls };
+  }
+  const low = finding({ severity: 'low', rule: 'tidy-up' });
+
+  it('writes the local file, opens no issue, passes and prints the path with the count', () => {
+    const { dir } = makeRepo({ 'apps/web/src/a.ts': text(A1) });
+    git(dir, 'config', 'branch.feat/x.reviewFindings', 'local');
+    const g = markedGate(dir, [low]);
+    expect(g.run()).toBe(0);
+    expect(g.ghCalls).toEqual([]);
+    expect(g.out()).toContain(`[codex-review] 1 LOW finding(s) in ${localFile(dir)}`);
+    expect(fs.readFileSync(localFile(dir), 'utf8')).toContain('tidy-up');
+    expect(g.out()).toContain('Gate PASS');
+  });
+
+  it('fails and names the file when it cannot be written, with no issue instead', () => {
+    const { dir } = makeRepo({ 'apps/web/src/a.ts': text(A1) });
+    git(dir, 'config', 'branch.feat/x.reviewFindings', 'local');
+    fs.mkdirSync(localFile(dir), { recursive: true }); // a folder where the file should be
+    const g = markedGate(dir, [low]);
+    expect(g.run()).toBe(1);
+    expect(g.ghCalls).toEqual([]);
+    expect(g.errs.join('')).toContain(
+      `Gate FAIL — LOW findings not recorded: could not write ${localFile(dir)}`
+    );
+    expect(g.out()).not.toContain('Gate PASS');
+  });
+
+  it('still stops on HIGH and on MEDIUM', () => {
+    for (const severity of ['high', 'medium']) {
+      const { dir } = makeRepo({ 'apps/web/src/a.ts': text(A1) });
+      git(dir, 'config', 'branch.feat/x.reviewFindings', 'local');
+      const g = markedGate(dir, [finding({ severity }), low]);
+      expect(g.run()).toBe(1);
+      expect(g.errs.join('')).toContain('Gate FAIL — 1 unwaived blocking finding(s).');
+      expect(g.ghCalls).toEqual([]);
+      expect(fs.readFileSync(localFile(dir), 'utf8')).toContain('tidy-up');
+    }
+  });
+
+  it('without the mark files the issue as before and writes no local file', () => {
+    const { dir } = makeRepo({ 'apps/web/src/a.ts': text(A1) });
+    const g = markedGate(dir, [low]);
+    expect(g.run()).toBe(0);
+    expect(g.ghCalls.some((a) => a[0] === 'issue' && a[1] === 'create')).toBe(true);
+    expect(g.out()).toContain('LOW findings recorded in https://example.invalid/i/7');
+    expect(fs.existsSync(localFile(dir))).toBe(false);
+  });
+});

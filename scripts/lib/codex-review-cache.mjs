@@ -16,7 +16,10 @@
  *
  * - SEVERITY. Unwaived critical, high and medium findings block. Unwaived LOW
  *   findings do not: they are written to one follow-up issue per branch (created
- *   the first time, then extended), and the gate passes. A finding with any other
+ *   the first time, then extended), and the gate passes. On a branch whose git
+ *   config has `branch.<name>.reviewFindings local` they go to a file in the
+ *   ignored output folder instead, and the run fails if that file cannot be
+ *   written; the verdict is the same either way. A finding with any other
  *   severity value blocks, so a reviewer that drops the field cannot slip one
  *   through.
  */
@@ -201,6 +204,58 @@ export function recordLowFindings({ gh, branch, head, findings, writeBodyFile })
   }
   const where = issue ? `#${issue.number}` : oneLine(r.stdout);
   return { ok: true, message: `LOW findings recorded in ${where}` };
+}
+
+// ── LOW findings in a local file, for a branch marked so ─────────────────
+
+/** Per-branch git config variable: `git config branch.<name>.reviewFindings local`. */
+export const LOW_FINDINGS_KEY = 'reviewFindings';
+
+/**
+ * Where a branch's LOW findings go: 'issue' (the default, unchanged) or 'local'
+ * when the branch's git config says `local`. Any other value, or a git config that
+ * cannot be read, is an error: a mistyped mark never falls back to an issue.
+ * `spawn` is spawnSync-like; git exits 1 when the variable is not set.
+ * @returns {{mode: 'issue' | 'local'} | {error: string}}
+ */
+export function lowFindingsMode(spawn, cwd, branch) {
+  if (!branch || branch === 'HEAD') return { mode: 'issue' };
+  const key = `branch.${branch}.${LOW_FINDINGS_KEY}`;
+  const r = spawn('git', ['config', '--get', key], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.status === 1 && !r.error) return { mode: 'issue' };
+  if (r.status !== 0 || r.error) {
+    return { error: `could not read git config ${key}: ${oneLine(r.stderr || r.error)}` };
+  }
+  const value = String(r.stdout).trim();
+  if (value === 'local') return { mode: 'local' };
+  return {
+    error: `git config ${key} is "${oneLine(value, 40)}"; the only value it takes is local`,
+  };
+}
+
+/** The local file for a branch's LOW findings, in the (ignored) review output folder. */
+export function localFindingsPath(outDir, branch) {
+  return path.join(outDir, `low-findings-${branch.replace(/[^A-Za-z0-9._-]/g, '_')}.md`);
+}
+
+/**
+ * Create or extend the local findings file. Never throws and never opens an
+ * issue: returns { ok, message }; a file that cannot be read or written is not ok.
+ */
+export function recordLowFindingsLocally({ fs, filePath, branch, head, findings }) {
+  const where = `${findings.length} LOW finding(s) in ${filePath}`;
+  try {
+    const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+    const body = followupBody({ existing, branch, pr: null, head, findings });
+    if (body !== null) fs.writeFileSync(filePath, body, 'utf8');
+    return { ok: true, message: where };
+  } catch (e) {
+    return { ok: false, message: `could not write ${filePath}: ${oneLine(e?.message ?? e)}` };
+  }
 }
 
 /**
@@ -411,11 +466,20 @@ export function makeReviewIo({
     });
     fs.writeFileSync(file('findings.json'), JSON.stringify(report.artifact, null, 2));
     fs.writeFileSync(file('summary.txt'), report.summary);
-    if (report.low.length > 0) {
+    if (report.low.length > 0) recordLow(report);
+    return report;
+  }
+
+  /** Files the LOW findings: the follow-up issue, or the local file on a marked branch. */
+  function recordLow(report) {
+    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    const head = git(['rev-parse', 'HEAD']);
+    const mode = lowFindingsMode(spawn, repoRoot, branch);
+    if (mode.mode === 'issue') {
       const result = recordLowFindings({
         gh: ghRunner(spawn, repoRoot),
-        branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
-        head: git(['rev-parse', 'HEAD']),
+        branch,
+        head,
         findings: report.low,
         writeBodyFile: (body) => {
           fs.writeFileSync(file('low-followup.md'), body, 'utf8');
@@ -423,8 +487,23 @@ export function makeReviewIo({
         },
       });
       report.lowLine = lowFindingsLine(result, path.relative(repoRoot, file('summary.txt')));
+      return;
     }
-    return report;
+    const result = mode.error
+      ? { ok: false, message: mode.error }
+      : recordLowFindingsLocally({
+          fs,
+          filePath: localFindingsPath(outDir, branch),
+          branch,
+          head,
+          findings: report.low,
+        });
+    if (result.ok) {
+      report.lowLine = `[codex-review] ${result.message}\n`;
+    } else {
+      report.lowError = result.message;
+      report.lowLine = `[codex-review] ERROR: LOW findings not recorded: ${result.message}\n`;
+    }
   }
 
   return { lookup, complete };
