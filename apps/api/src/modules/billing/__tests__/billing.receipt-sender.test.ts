@@ -62,6 +62,11 @@ describe('the sender of a receipt', () => {
       { BILLING_FROM_EMAIL: 'bills@example.invalid' },
       { email: 'bills@example.invalid', name: 'IntelliFlow CRM' },
     ],
+    [
+      'settings that are there but empty',
+      { RESEND_FROM_EMAIL: '', EMAIL_FROM_ADDRESS: '', BILLING_FROM_EMAIL: '' },
+      { email: 'crm@leangency.com', name: 'IntelliFlow CRM' },
+    ],
     ['nothing at all', {}, { email: 'crm@leangency.com', name: 'IntelliFlow CRM' }],
   ])('is right with %s', async (_case, settings, from) => {
     for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);

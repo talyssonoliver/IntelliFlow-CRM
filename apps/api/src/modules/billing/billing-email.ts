@@ -22,7 +22,7 @@ export async function sendBillingEmail({ to, ...email }: BillingEmail): Promise<
   // The sender of all our emails: Resend rejects a domain that is not verified.
   const { fromAddress, fromName = 'IntelliFlow CRM' } = senderIdentityFromEnv(
     process.env,
-    process.env.BILLING_FROM_EMAIL
+    process.env.BILLING_FROM_EMAIL || undefined
   );
   const sent = await sender.sendEmail({
     from: { email: fromAddress, name: fromName },
