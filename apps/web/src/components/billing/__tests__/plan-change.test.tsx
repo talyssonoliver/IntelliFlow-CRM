@@ -32,7 +32,8 @@ const api = vi.hoisted(() => ({
   invalidate: vi.fn(async () => undefined),
   addCard: vi.fn(),
   waiting: null as unknown,
-  people: 1,
+  people: 1 as number | null,
+  isCounting: false,
   ended: null as unknown,
   isFetching: false,
   bill: vi.fn(),
@@ -84,7 +85,14 @@ vi.mock('@/lib/trpc', () => {
         getWaitingPlanChange: { useQuery: () => answer(api.waiting) },
         getEndedPlanChange: { useQuery: () => answer(api.ended) },
         getUsageMetrics: {
-          useQuery: () => answer({ planLimits: { activeUsers: { current: api.people } } }),
+          useQuery: (_input: unknown, { enabled }: { enabled: boolean }) => ({
+            ...answer(
+              !enabled || api.people === null || api.isCounting
+                ? undefined
+                : { planLimits: { activeUsers: { current: api.people } } }
+            ),
+            isLoading: enabled && api.isCounting,
+          }),
         },
         previewPause: { useQuery: () => answer(undefined) },
         pauseSubscription: { useMutation: () => ({ ...idle, mutate: vi.fn() }) },
@@ -167,6 +175,7 @@ beforeEach(() => {
   api.bill.mockReturnValue({ data: { amountDue: 7_900, currency: 'GBP' }, error: null });
   Object.assign(api, { offer: TODAY, previewError: null, keepError: null, asked: [], search: '' });
   Object.assign(api, { waiting: null, ended: null, isFetching: false, people: 1 });
+  api.isCounting = false;
   // Stripe's own price id, which no page can know: the server names the plan.
   api.subscription = {
     ...createMockSubscription({ priceId: 'price_1AbC', quantity: 1 }),
@@ -186,6 +195,39 @@ describe('a plan for fewer people than the workspace has', () => {
       'Starter is for up to 5 people, and your workspace has 12. Everyone keeps access, but on that plan you cannot add anyone until there are fewer than 5.';
     expect(screen.queryAllByText(text)).toHaveLength(times);
     expect(screen.getByRole('button', { name: /confirm/i })).toBeEnabled();
+  });
+});
+
+describe('the number of people before Confirm', () => {
+  const open = () => {
+    api.search = 'plan=starter&cycle=monthly';
+    render(<UpgradeFlow />);
+  };
+  const confirmButton = () => screen.getByRole('button', { name: /confirm/i });
+
+  it('is waited for', () => {
+    api.isCounting = true;
+    open();
+    expect(screen.getByText('Checking how many people you have…')).toBeInTheDocument();
+    expect(confirmButton()).toBeDisabled();
+  });
+
+  it('keeps nobody from the plan when it is not known, and the page says what may follow', async () => {
+    api.people = null;
+    open();
+    expect(screen.getByText(/^We could not check how many people/)).toHaveTextContent(
+      'We could not check how many people your workspace has. Starter is for up to 5. If you have more, everyone keeps access, but on that plan you cannot add anyone until there are fewer than 5.'
+    );
+    await press(/confirm/i);
+    expect(api.update).toHaveBeenCalledOnce();
+  });
+
+  it('is not asked for a plan without a limit', async () => {
+    Object.assign(api, { people: null, isCounting: true });
+    render(<SubscriptionManager />);
+    await press(/upgrade to enterprise/i);
+    expect(screen.queryByText(/how many people/)).toBeNull();
+    expect(confirmButton()).toBeEnabled();
   });
 });
 

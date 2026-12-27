@@ -81,6 +81,7 @@ vi.mock('@/lib/trpc', () => ({
     }),
     billing: {
       getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUsageMetrics: { useQuery: () => ({ data: undefined, isLoading: false }) },
       getEndedPlanChange: { useQuery: () => ({ data: null }) },
       getUpcomingInvoice: { useQuery: () => mockGetUpcomingInvoice() },
       previewPlanChange: { useQuery: () => ({ data: undefined, isFetching: false, error: null }) },

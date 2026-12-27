@@ -121,6 +121,11 @@ export function usePlanChange(
     // An amount for today is good for this visit only.
     { enabled: choice !== null, staleTime: 0, gcTime: 0, retry: 1, refetchOnWindowFocus: false }
   );
+  const usage = trpc.billing.getUsageMetrics.useQuery(undefined, {
+    enabled: !!getPlanById(choice?.planId ?? '')?.maxUsers,
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
   const update = trpc.billing.updateSubscription.useMutation();
   const finish = trpc.billing.finishPlanChange.useMutation();
   const [phase, setPhase] = useState<Phase>('choosing');
@@ -237,7 +242,10 @@ export function usePlanChange(
       preview.data.kind !== 'none' &&
       !preview.data.isEnding &&
       !preview.isFetching &&
+      !usage.isLoading &&
       !waiting,
+    /** How many people the workspace has, for a plan with a limit. Missing when nobody could say. */
+    people: { isCounting: usage.isLoading, current: usage.data?.planLimits.activeUsers.current },
     /** A payment that waits for the bank. Nothing else is changed until it has ended. */
     waiting,
     endWaiting,
@@ -274,15 +282,24 @@ function ChangeStart({
   return `The new plan is on as soon as this is paid. After that you pay ${price}.`;
 }
 
-/** The new plan is for fewer people than the workspace has: what that means for them. */
-function PeopleNote({ planId }: Readonly<{ planId: string }>) {
-  const { data: usage } = trpc.billing.getUsageMetrics.useQuery(undefined, {
-    staleTime: 5 * 60_000,
-    retry: 1,
-  });
+/** The new plan is for fewer people than the workspace has, or may be: what that means for them. */
+function PeopleNote({
+  planId,
+  people: { isCounting, current: people },
+}: Readonly<{ planId: string; people: PlanChangeInProgress['people'] }>) {
   const { name, maxUsers } = getPlanById(planId) ?? {};
-  const people = usage?.planLimits.activeUsers.current ?? 0;
-  if (!maxUsers || people <= maxUsers) return null;
+  if (!maxUsers) return null;
+  if (isCounting) return <output className="block">Checking how many people you have…</output>;
+  if (people === undefined) {
+    return (
+      <p>
+        We could not check how many people your workspace has. {name} is for up to {maxUsers}. If
+        you have more, everyone keeps access, but on that plan you cannot add anyone until there are
+        fewer than {maxUsers}.
+      </p>
+    );
+  }
+  if (people <= maxUsers) return null;
   return (
     <p>
       {name} is for up to {maxUsers} people, and your workspace has {people}. Everyone keeps access,
@@ -293,7 +310,7 @@ function PeopleNote({ planId }: Readonly<{ planId: string }>) {
 
 /** What the customer agrees to with Confirm: what is charged now, what comes later, on which card. */
 export function PlanChangeTerms({
-  change: { preview, cardRefused },
+  change: { preview, cardRefused, people },
   planId,
   billingCycle,
 }: Readonly<{ change: PlanChangeInProgress } & PlanChoice>) {
@@ -336,7 +353,7 @@ export function PlanChangeTerms({
       )}
       {offer.hasBackupCard && !cardRefused && <p>{BACKUP_CARD_TEXT}</p>}
       {offer.replacesPlanned && <p>This replaces the change you had planned.</p>}
-      <PeopleNote planId={planId} />
+      <PeopleNote planId={planId} people={people} />
     </div>
   );
 }

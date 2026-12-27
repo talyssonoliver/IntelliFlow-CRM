@@ -69,6 +69,7 @@ vi.mock('@/lib/trpc', () => ({
     billing: {
       getSubscription: { useQuery: () => mockGetSubscription() },
       getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUsageMetrics: { useQuery: () => ({ data: undefined, isLoading: false }) },
       previewPlanChange: { useQuery: () => ({ data: undefined, error: null }) },
       finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       cancelSubscription: {
