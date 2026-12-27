@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
+  PAUSE_IS_OFF_MESSAGE,
   PLAN_MANAGERS_ONLY_MESSAGE,
 } from '@intelliflow/validators';
 import {
@@ -100,6 +101,45 @@ describe('a pause', () => {
     t.stripe.anchor = seconds(on('2026-11-20', '10:00:00'));
     expect(await t.run(t.api().previewPause())).toContain('could not work out the dates');
     expect(t.alarms()).toEqual(['The dates of a pause do not fit the plan']);
+  });
+});
+
+describe('while pausing is switched off', () => {
+  const order = { durationMonths: 1, until: on('2027-02-20') } as const;
+
+  it.each([undefined, '', 'false', '1'])(
+    'nobody can start one: the switch is %j',
+    async (value) => {
+      vi.stubEnv('BILLING_PAUSE_ENABLED', value);
+      expect(await t.run(t.api().pauseSubscription(order))).toBe(PAUSE_IS_OFF_MESSAGE);
+      expect(t.stripe.asked).toEqual([]);
+      expect(t.states()).toEqual([]);
+      expect(t.published).toEqual([]);
+    }
+  );
+
+  it('the page is offered nothing and told nothing, also when Stripe does not answer', async () => {
+    vi.stubEnv('BILLING_PAUSE_ENABLED', undefined);
+    t.stripe.loseRequest = () => true;
+    expect(await t.run(t.api().previewPause())).toEqual({
+      ...{ isOffered: false, reason: null, choices: [], currency: null },
+    });
+  });
+
+  it('the plan is cancelled as always', async () => {
+    vi.stubEnv('BILLING_PAUSE_ENABLED', undefined);
+    const ended = await t.run(t.api().cancelSubscription({ atPeriodEnd: true }));
+    expect(ended).toMatchObject({ cancelAtPeriodEnd: true });
+  });
+
+  it('a pause that was made before can still be taken off', async () => {
+    await t.pause();
+    vi.stubEnv('BILLING_PAUSE_ENABLED', undefined);
+    expect(await t.run(t.api().removePause())).toMatchObject({ pause: null });
+  });
+
+  it('the refusal for other people does not speak of a pause', () => {
+    expect(PLAN_MANAGERS_ONLY_MESSAGE).not.toMatch(/paus/i);
   });
 });
 

@@ -271,7 +271,10 @@ export const PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE =
 
 /** Anyone with a confirmed email may buy a plan; only these people may do anything else to it. */
 export const PLAN_MANAGERS_ONLY_MESSAGE =
-  "Only the workspace's owner and admins can change, pause or cancel the plan.";
+  "Only the workspace's owner and admins can change or cancel the plan.";
+
+/** Pausing is behind a switch that is off (BILLING_PAUSE_ENABLED). The page offers no pause then. */
+export const PAUSE_IS_OFF_MESSAGE = 'This plan cannot be paused. Nothing was changed.';
 
 /** The charge for a plan change failed. Stripe then leaves the subscription as it was. */
 export const PLAN_CHANGE_CARD_REFUSED_MESSAGE =

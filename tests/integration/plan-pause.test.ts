@@ -49,6 +49,7 @@ describeDb('a pause is made once and ended once (real database)', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     clearBillingCache();
     for (const [name, value] of Object.entries(PRICE_ENV)) vi.stubEnv(name, value);
+    vi.stubEnv('BILLING_PAUSE_ENABLED', 'true');
     await prisma.billingCheckoutAttempt.deleteMany({ where: { tenantId } });
     stripe = fakeStripePlan({ price: 'price_pro', quantity: 1 });
     stripe.metadata = { tenantId };

@@ -27,6 +27,7 @@ export function pauseSetup() {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   clearBillingCache();
   for (const [name, value] of Object.entries(PRICE_ENV)) vi.stubEnv(name, value);
+  vi.stubEnv('BILLING_PAUSE_ENABLED', 'true');
   const db = checkoutDb();
   const stripe = fakeStripePlan({ price: 'price_pro', quantity: 1 });
   stripe.anchor = seconds(on('2026-11-20'));

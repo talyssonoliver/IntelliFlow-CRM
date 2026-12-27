@@ -45,6 +45,7 @@ import {
   PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_ISSUE_SUBSCRIPTION_STATUSES,
   PAUSE_DURATIONS,
+  PAUSE_IS_OFF_MESSAGE,
   PLAN_MANAGERS_ONLY_MESSAGE,
   promotionCodeSchema,
   CARD_NOT_CHARGED_MESSAGE,
@@ -100,7 +101,7 @@ import {
 import { endedForPerson } from './plan-change-people';
 import type { Target } from './plan-change-request';
 import { endPlan, keepGoing, removedChangeMarks } from './plan-ending';
-import { pauseChoices, pausePlan, removePause, whyNoPause } from './plan-pause';
+import { isPauseOn, pauseChoices, pausePlan, removePause, whyNoPause } from './plan-pause';
 import { addMonths, pauseOf } from './pause-dates';
 import { monthPrices, type MonthPriceStripe, type NextBill } from './pause-price';
 import { refusePaused, whyNeverPaused } from './pause-refusals';
@@ -1476,6 +1477,7 @@ export const billingRouter = createTRPCRouter({
 
   /** How the plan can be paused, with the days and the amount, or why it cannot be now. */
   previewPause: planManagerProcedure.query(async ({ ctx }) => {
+    if (!isPauseOn()) return { isOffered: false, reason: null, choices: [], currency: null };
     const stripe = await getStripeAdapter();
     const { id } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
     // With its last bill, which the list does not have.
@@ -1500,6 +1502,9 @@ export const billingRouter = createTRPCRouter({
   pauseSubscription: planManagerProcedure
     .input(pauseSubscriptionInputSchema)
     .mutation(async ({ ctx, input }) => {
+      if (!isPauseOn()) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: PAUSE_IS_OFF_MESSAGE });
+      }
       const { userId, tenantId } = ctx.user;
       const stripe = await getStripeAdapter();
       const { id, customerId } = livePlan(await workspacePlans(ctx, stripe, ctx.user));

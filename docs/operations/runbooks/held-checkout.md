@@ -142,3 +142,11 @@ subscription is ended.
 
 Before you delete a workspace, cancel its subscription in Stripe and make sure
 it has no checkout in the last 24 hours. Then this alert does not come.
+
+## Pausing a plan is switched off
+
+Nobody can start a pause unless `BILLING_PAUSE_ENABLED` is `true` on the api.
+While it is off the cancel page goes straight to the end of the plan and offers
+no pause, and the server refuses one. A pause that exists already can still be
+taken off or ended by the customer. Do not switch it on before what a paused
+workspace may do has been settled.

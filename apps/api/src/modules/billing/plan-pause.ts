@@ -35,6 +35,12 @@ import {
 } from './plan-change-stand';
 import { PAUSE_MARK, planChangeIn } from './plan-change-request';
 
+/**
+ * Whether anyone may start a pause. Off unless it is switched on: what the workspace may do while it
+ * is paused has to be settled first. A pause that was made before can still be taken off or ended.
+ */
+export const isPauseOn = (): boolean => process.env.BILLING_PAUSE_ENABLED === 'true';
+
 /** One pause in so many months, counted from the day it starts. */
 const ONE_PAUSE_IN_MONTHS = 12;
 

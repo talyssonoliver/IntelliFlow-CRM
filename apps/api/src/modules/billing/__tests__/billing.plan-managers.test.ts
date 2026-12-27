@@ -152,6 +152,7 @@ beforeEach(() => {
   clearBillingCache();
   vi.unstubAllEnvs();
   vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro_monthly');
+  vi.stubEnv('BILLING_PAUSE_ENABLED', 'true');
   syncModulesToPlan.mockResolvedValue([]);
   payers = [];
   inStripe = [plan('sub_mine', 'cus_1', 'tenant_1')];

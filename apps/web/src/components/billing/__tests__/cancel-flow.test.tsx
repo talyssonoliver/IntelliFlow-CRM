@@ -55,6 +55,12 @@ const mockPauseOffer = {
   ],
 };
 
+/** What the server says about a pause, and whether it has answered yet. */
+const pauseQuery: { data?: object; isLoading: boolean } = {
+  data: mockPauseOffer,
+  isLoading: false,
+};
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({
@@ -89,7 +95,7 @@ vi.mock('@/lib/trpc', () => ({
           error: problem.reactivate,
         }),
       },
-      previewPause: { useQuery: () => ({ data: mockPauseOffer }) },
+      previewPause: { useQuery: () => pauseQuery },
       pauseSubscription: {
         useMutation: (opts?: Record<string, unknown>) => ({
           mutate: (...args: unknown[]) => {
@@ -134,6 +140,7 @@ describe('CancelFlow', () => {
     mockRefetch.mockResolvedValue(undefined);
     mockInvalidate.mockResolvedValue(undefined);
     mockCancelIsSuccess.value = false;
+    Object.assign(pauseQuery, { data: mockPauseOffer, isLoading: false });
     Object.assign(problem, { cancel: null, reactivate: null });
     mockGetSubscription.mockReturnValue({
       data: mockSubscription,
@@ -462,6 +469,25 @@ describe('CancelFlow', () => {
     // Click "Pause Subscription" in modal
     fireEvent.click(screen.getByRole('button', { name: /pause subscription/i }));
     expect(mockPauseMutate).toHaveBeenCalledWith({ durationMonths: 2, until: MARCH });
+  });
+
+  describe('while pausing is switched off', () => {
+    const off = { isOffered: false, reason: null, choices: [], currency: null };
+
+    it('cancels with the first click and says nothing of a pause', () => {
+      pauseQuery.data = off;
+      const { container } = render(<CancelFlow />);
+      const saysNothing = () => expect(container.ownerDocument.body).not.toHaveTextContent(/paus/i);
+      saysNothing();
+      fireEvent.click(screen.getByText('Continue Cancellation'));
+      saysNothing();
+      fireEvent.click(screen.getByDisplayValue('too_expensive'));
+      fireEvent.click(screen.getByText('Next Step'));
+      saysNothing();
+      fireEvent.click(screen.getByRole('button', { name: /confirm cancellation/i }));
+      saysNothing();
+      expect(mockCancelMutate).toHaveBeenCalledWith({ atPeriodEnd: true, reason: 'too_expensive' });
+    });
   });
 
   function openPauseModalAndPause() {
