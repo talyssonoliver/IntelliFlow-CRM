@@ -261,6 +261,10 @@ export const updateSubscriptionInputSchema = z
   .refine((data) => data.planId || data.priceId || data.cancelAtPeriodEnd !== undefined, {
     message: 'Either planId, priceId, or cancelAtPeriodEnd must be provided',
   })
+  // One of the two would be left out without a word.
+  .refine((data) => !(data.planId || data.priceId) || data.cancelAtPeriodEnd === undefined, {
+    message: 'Change the plan or set it to end, not both at once',
+  })
   .refine((data) => !(data.planId && data.priceId), {
     message: 'Give either planId or priceId, not both',
   });

@@ -970,6 +970,14 @@ describe('updateSubscriptionInputSchema — plan changes (#1239)', () => {
     ).toBe(false);
   });
 
+  it.each([true, false])('refuses a plan together with cancelAtPeriodEnd %s', (ends) => {
+    for (const change of [{ planId: 'professional' }, { priceId: 'price_x' }]) {
+      const both = updateSubscriptionInputSchema.safeParse({ ...change, cancelAtPeriodEnd: ends });
+      expect(both.success).toBe(false);
+    }
+    expect(updateSubscriptionInputSchema.safeParse({ cancelAtPeriodEnd: ends }).success).toBe(true);
+  });
+
   it('still refuses an empty change', () => {
     expect(updateSubscriptionInputSchema.safeParse({}).success).toBe(false);
   });
