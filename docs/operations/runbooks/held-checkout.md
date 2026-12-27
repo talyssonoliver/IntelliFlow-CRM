@@ -188,6 +188,8 @@ shows or charges something else:
 
 - change or remove `tenantId`, `attemptId` or another label on a subscription;
 - delete a customer who has a plan;
+- point the webhook of one Stripe account at an api that has the key of another:
+  its events for our workspaces are refused, and a paid plan is not switched on;
 - change a plan, or answer its open payment, while the customer is changing it;
 - mark a bill as paid outside Stripe;
 - void a bill that was not tried yet;
