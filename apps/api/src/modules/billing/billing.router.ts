@@ -1201,7 +1201,13 @@ export const billingRouter = createTRPCRouter({
       ? customerResult.value?.defaultPaymentMethodId
       : null;
 
-    const plan = await currentPlanOf(ctx);
+    let isPlanRead = true;
+    const plan = await currentPlanOf(ctx).catch((error: unknown) => {
+      // The cards are there all the same. Only the word on which one pays is missing.
+      console.warn('[billing] could not read the plan for the cards', { error });
+      isPlanRead = false;
+      return null;
+    });
     const isOwnPlan = !!plan && plan.customerId === user.stripeCustomerId && isCharged(plan);
     const payingCard = isOwnPlan && (plan.defaultPaymentMethodId ?? defaultPaymentMethodId);
     const own = await withoutTypedCards(ctx.prisma, user.stripeCustomerId, result.value);
@@ -1211,7 +1217,7 @@ export const billingRouter = createTRPCRouter({
       paysForPlan: pm.id === payingCard,
     }));
 
-    setCache(cacheKey, data);
+    if (isPlanRead) setCache(cacheKey, data);
     return data;
   }),
 

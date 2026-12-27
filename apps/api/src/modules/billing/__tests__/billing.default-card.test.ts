@@ -285,6 +285,21 @@ describe('the card a customer pays with', () => {
     });
   });
 
+  it('is in the list when only the plan cannot be read, and that list is not kept', async () => {
+    const stripe = fakeStripe([
+      { ...plan('sub_here'), ...{ default_payment_method: 'pm_a', metadata: { tenantId: 't1' } } },
+    ]);
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    db.stripeSubscription.findMany.mockRejectedValueOnce(new Error('lost'));
+    const shown = async () =>
+      (await caller().getPaymentMethods()).map(({ id, paysForPlan }) => [id, paysForPlan]);
+    const all = stripe.cards;
+    expect(await shown()).toEqual(all.map((id) => [id, false]));
+    expect(logged).toHaveBeenCalled();
+    expect(await shown()).toEqual(all.map((id) => [id, id === 'pm_a']));
+    logged.mockRestore();
+  });
+
   describe('for someone who became a customer a moment ago, which their session does not know', () => {
     beforeEach(() => {
       db.user.findUnique.mockResolvedValue({ stripeCustomerId: 'cus_1' } as never);
