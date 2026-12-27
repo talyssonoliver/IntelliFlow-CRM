@@ -26,7 +26,7 @@ import {
 } from './plan-change-stand';
 import { hasEnded } from './plan-change-cards';
 import { NO_PAUSE_MARKS, pauseOf } from './pause-dates';
-import { planChangeIn, requestOf } from './plan-change-request';
+import { planChangeIn, requestOf, type Target } from './plan-change-request';
 import { isTimeBefore } from './pause-refusals';
 import { askAboutPause, removalOf } from './plan-pause';
 
@@ -35,17 +35,31 @@ const TRY_LATER_MESSAGE =
 
 /** The one request to Stripe, and how its result looks there. */
 interface Ending {
-  ask: (plan: PlanInStripe) => Promise<Answer<unknown>>;
+  ask: (plan: PlanInStripe, removed?: Target) => Promise<Answer<unknown>>;
   isDone: (plan: PlanInStripe) => boolean;
+}
+
+/**
+ * What an ending plan says of the change that was planned for its end and had to go, so that the
+ * customer hears of it when they keep the plan after all. Taken off again then. Nothing to say, and
+ * nothing to take off: no marks.
+ */
+export function removedChangeMarks(
+  { metadata }: Pick<PlanInStripe, 'metadata'>,
+  removed?: Target
+): { removedChange: string } | undefined {
+  if (!removed && !metadata?.removedChange) return undefined;
+  return { removedChange: removed?.priceId ?? '' };
 }
 
 /** Asks, and believes what Stripe shows afterwards: an answer can be lost on its way. */
 async function askAndRead(
   stripe: PlanChangeStripe,
   plan: PlanInStripe,
-  { ask, isDone }: Ending
+  { ask, isDone }: Ending,
+  removed?: Target
 ): Promise<PlanInStripe> {
-  const answer = await ask(plan);
+  const answer = await ask(plan, removed);
   const after = await readPlan(stripe, plan.id);
   if (isDone(after)) return after;
   throw new TRPCError({ code: 'BAD_REQUEST', message: failureOf(answer).message });
@@ -64,7 +78,7 @@ async function endAfterPlanned(
   try {
     const free = await removePlanned(stripe, plan);
     await held.keepHold();
-    return await askAndRead(stripe, free, ending);
+    return await askAndRead(stripe, free, ending, planned);
   } catch (error) {
     const { id: subscriptionId, itemId = '' } = plan;
     const before = { subscriptionId, itemId, ...targetOf(plan), prorationDate: 0, planned };

@@ -99,7 +99,7 @@ import {
 } from './plan-change-stand';
 import { endedForPerson } from './plan-change-people';
 import type { Target } from './plan-change-request';
-import { endPlan, keepGoing } from './plan-ending';
+import { endPlan, keepGoing, removedChangeMarks } from './plan-ending';
 import { pauseChoices, pausePlan, removePause, whyNoPause } from './plan-pause';
 import { addMonths, pauseOf } from './pause-dates';
 import { monthPrices, type MonthPriceStripe, type NextBill } from './pause-price';
@@ -422,6 +422,7 @@ interface IStripeAdapter
     params: {
       cancelAtPeriodEnd?: boolean;
       defaultPaymentMethodId?: string | null;
+      metadata?: Record<string, string>;
     }
   ): Promise<StripeResult<StripeSubscription>>;
   cancelSubscription(
@@ -804,7 +805,8 @@ const planIdOf = (priceId: string) => planTierForPriceId(priceId)?.toLowerCase()
  * pays stays here: their Stripe customer, their card, and who they are.
  */
 function shownPlan(plan: StripeSubscription) {
-  const { plannedChange } = plan;
+  const { plannedChange, metadata } = plan;
+  const removed = plan.cancelAtPeriodEnd && metadata?.removedChange;
   return {
     id: plan.id,
     status: plan.status,
@@ -824,6 +826,10 @@ function shownPlan(plan: StripeSubscription) {
       planId: planIdOf(plannedChange.priceId),
       billingCycle: billingCycleForPriceId(plannedChange.priceId),
     },
+    /** What was planned for the end of the period before the plan was set to end. */
+    removedChange: removed
+      ? { planId: planIdOf(removed), billingCycle: billingCycleForPriceId(removed) }
+      : undefined,
     /** Every page goes by this one: Stripe's status stays `active` during a pause. */
     pause: pauseOf(plan),
   };
@@ -1344,7 +1350,13 @@ export const billingRouter = createTRPCRouter({
         const { cancelAtPeriodEnd } = input;
         const { userId, tenantId } = user;
         const order = { userId, tenantId, plan };
-        const ask = ({ id }: PlanInStripe) => stripe.updateSubscription(id, { cancelAtPeriodEnd });
+        const ask = (now: PlanInStripe, removed?: Target) => {
+          const metadata = removedChangeMarks(now, removed);
+          return stripe.updateSubscription(now.id, {
+            cancelAtPeriodEnd,
+            ...(metadata && { metadata }),
+          });
+        };
         const work = cancelAtPeriodEnd
           ? endPlan(prismaWithTenant, stripe, order, { ask, atPeriodEnd: true })
           : keepGoing(prismaWithTenant, stripe, order, ask);
@@ -1436,7 +1448,12 @@ export const billingRouter = createTRPCRouter({
       const { atPeriodEnd } = input;
       const { userId, tenantId } = user;
       const order = { userId, tenantId, plan: activeSubscription };
-      const ask = ({ id }: PlanInStripe) => stripe.cancelSubscription(id, atPeriodEnd);
+      const ask = (plan: PlanInStripe, removed?: Target) => {
+        const metadata = atPeriodEnd && removedChangeMarks(plan, removed);
+        return metadata
+          ? stripe.updateSubscription(plan.id, { cancelAtPeriodEnd: true, metadata })
+          : stripe.cancelSubscription(plan.id, atPeriodEnd);
+      };
       const canceled = (await endPlan(ctx.prismaWithTenant, stripe, order, {
         ask,
         atPeriodEnd,

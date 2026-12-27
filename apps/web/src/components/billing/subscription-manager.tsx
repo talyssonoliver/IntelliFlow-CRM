@@ -63,12 +63,14 @@ import { isPauseShown, PlanPause } from './plan-pause';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 import {
   doneMessage,
+  keptWithoutChange,
   PlanChangeDone,
   PlanChangeOtherCard,
   PlanChangeProblem,
   PlanChangeTerms,
   isTypingCard,
   PlannedChange,
+  PlannedChangeGoes,
   usePlanChange,
   WaitingPlanChange,
   type PlanChangeInProgress,
@@ -94,6 +96,8 @@ interface Subscription {
   planId?: string;
   billingCycle?: BillingInterval;
   plannedChange?: { planId?: string; billingCycle?: BillingInterval; at: string };
+  /** What was planned before the plan was set to end. */
+  removedChange?: { planId?: string } | null;
   pause?: ShownPause | null;
   quantity: number;
   currency: string;
@@ -140,6 +144,7 @@ function CurrentPlanCard({
   const nextBillDay = getNextBillDay(subscription);
   const nextInvoice = nextBillDay ? formatBillingDate(nextBillDay) : '--';
   const currentPlan = getPlanOfSubscription(subscription);
+  const lostChange = keptWithoutChange(subscription);
 
   const badgeVariantMap: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
     success: 'default',
@@ -200,6 +205,9 @@ function CurrentPlanCard({
                     isPlanPaused(subscription)
                   )}
                 </p>
+                {lostChange && (
+                  <p className="mt-1 text-amber-700 dark:text-amber-300">{lostChange}</p>
+                )}
               </div>
             </div>
             {canManage && (
@@ -594,6 +602,8 @@ function CancelDialog({
             </p>
           </div>
 
+          <PlannedChangeGoes planned={subscription.plannedChange} />
+
           <div className="text-sm text-slate-600 dark:text-slate-400">
             <p className="mb-2">You'll lose access to:</p>
             <ul className="list-inside list-disc space-y-1">
@@ -755,8 +765,10 @@ export function SubscriptionManager({
       onPlanChange?.();
     }
   );
+  const lostChange = keptWithoutChange(subscription);
   const resume = trpc.billing.updateSubscription.useMutation({
     onSuccess: () => {
+      setDone(lostChange);
       onPlanChange?.();
       return utils.billing.invalidate();
     },

@@ -46,7 +46,7 @@ import {
   type PauseChoice,
   type PauseOffer,
 } from './pause-subscription-modal';
-import { PaymentAtBank } from './plan-change';
+import { keptWithoutChange, PaymentAtBank, PlanChangeDone, PlannedChangeGoes } from './plan-change';
 import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 
 // ============================================
@@ -328,6 +328,8 @@ interface ConfirmStepProps {
   noPause?: string | null;
   planName: string;
   periodEnd: string;
+  /** The smaller plan that was to start then. */
+  planned?: { planId?: string; at: Date | string } | null;
   reason: string;
   feedback: string;
 }
@@ -377,6 +379,7 @@ function ConfirmStep({
   noPause,
   planName,
   periodEnd,
+  planned,
   reason,
   feedback,
 }: Readonly<ConfirmStepProps>) {
@@ -400,6 +403,8 @@ function ConfirmStep({
           </p>
         </div>
       </div>
+
+      <PlannedChangeGoes planned={planned} />
 
       {reason && (
         <div className="text-sm text-slate-600 dark:text-slate-400">
@@ -580,8 +585,14 @@ export function CancelFlow() {
     },
   });
 
+  const lostChange = keptWithoutChange(subscription);
+  /** What did not come back with a plan this person has just kept. */
+  const [kept, setKept] = React.useState<string | null>(null);
   const reactivateMutation = trpc.billing.updateSubscription.useMutation({
-    onSuccess: () => refetch(),
+    onSuccess: () => {
+      setKept(lostChange);
+      return refetch();
+    },
   });
 
   const handleStepClick = (step: Step) => {
@@ -667,6 +678,9 @@ export function CancelFlow() {
             Your subscription will end on {formatBillingDate(subscription.currentPeriodEnd)}. You
             can reactivate to keep your plan active.
           </p>
+          {lostChange && (
+            <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">{lostChange}</p>
+          )}
           {reactivateMutation.error && (
             <ErrorMessage>{reactivateMutation.error.message}</ErrorMessage>
           )}
@@ -767,6 +781,7 @@ export function CancelFlow() {
       {/* Step Content */}
       <div className="p-4 sm:p-8">
         <div className="flex flex-col gap-8">
+          {kept && <PlanChangeDone>{kept}</PlanChangeDone>}
           {/* It keeps the plan from being cancelled, so it comes before the steps. */}
           <PaymentAtBank plan={subscription} />
 
@@ -798,6 +813,7 @@ export function CancelFlow() {
               noPause={noPause}
               planName={planName}
               periodEnd={subscription.currentPeriodEnd}
+              planned={subscription.plannedChange}
               reason={reason}
               feedback={feedback}
             />

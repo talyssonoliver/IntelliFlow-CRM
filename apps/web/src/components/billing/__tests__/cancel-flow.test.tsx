@@ -364,6 +364,40 @@ describe('CancelFlow', () => {
     expect(screen.getByText('Pause Your Subscription')).toBeInTheDocument();
   });
 
+  describe('with a smaller plan planned for the end of the period', () => {
+    const show = (more: Partial<typeof mockSubscription>) =>
+      mockGetSubscription.mockReturnValue({
+        ...{ isLoading: false, error: null, refetch: mockRefetch },
+        data: { ...mockSubscription, planId: 'professional', billingCycle: 'monthly', ...more },
+      });
+    const LOST = /The change you had planned .* was removed.*Professional is £79(\.00)? a month/;
+
+    it('says before the last click that the change goes too', () => {
+      show({ plannedChange: { planId: 'starter', billingCycle: 'monthly', at: futureDate } });
+      render(<CancelFlow />);
+      fireEvent.click(screen.getByRole('button', { name: /continue cancellation/i }));
+      fireEvent.click(screen.getAllByRole('radio')[0]!);
+      fireEvent.click(screen.getByRole('button', { name: /next step/i }));
+      expect(screen.getByText(/Your change to Starter on .* will be removed/)).toBeInTheDocument();
+    });
+
+    it('says it again, with the price, before and after the customer keeps the plan', () => {
+      show({ cancelAtPeriodEnd: true, removedChange: { planId: 'starter' } });
+      const { rerender } = render(<CancelFlow />);
+      expect(screen.getByText(LOST)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /reactivate/i }));
+      show({ cancelAtPeriodEnd: false });
+      rerender(<CancelFlow />);
+      expect(screen.getByText(LOST)).toBeInTheDocument();
+    });
+
+    it('says nothing of it when no change was planned', () => {
+      show({ cancelAtPeriodEnd: true });
+      render(<CancelFlow />);
+      expect(screen.queryByText(LOST)).toBeNull();
+    });
+  });
+
   // --- Reactivation ---
 
   it('shows reactivation option when cancelAtPeriodEnd is true', () => {

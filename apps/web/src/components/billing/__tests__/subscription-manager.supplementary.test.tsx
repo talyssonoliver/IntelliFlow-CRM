@@ -19,7 +19,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 // Polyfill pointer capture methods for Radix UI Select in jsdom
@@ -166,6 +166,7 @@ vi.mock('@/lib/billing/stripe-portal', async (importOriginal) => ({
         name: 'Professional',
         description: 'Advanced plan',
         priceId,
+        priceMonthly: 7_900,
         currency: 'gbp',
         features: [],
         popular: true,
@@ -802,6 +803,30 @@ describe('SubscriptionManager', () => {
       await user.click(screen.getByRole('button', { name: /reactivate subscription/i }));
 
       expect(mockMutateUpdate).toHaveBeenCalledWith({ cancelAtPeriodEnd: false });
+    });
+  });
+
+  describe('A smaller plan that was planned', () => {
+    const LOST = /The change you had planned .* was removed.*Professional is £79\.00 a month/;
+
+    it('is named in the cancel dialog, because it goes too', async () => {
+      const plannedChange = { planId: 'starter', at: '2025-02-01T00:00:00Z' };
+      render(<SubscriptionManager subscription={{ ...mockActiveSubscription, plannedChange }} />);
+      expect(screen.queryByText(/will be removed/)).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: /cancel subscription/i }));
+      expect(screen.getByText(/Your change to Starter on .* will be removed/)).toBeInTheDocument();
+    });
+
+    it('is named again, with the price, before and after the plan is kept', async () => {
+      const ending = { ...mockActiveSubscription, cancelAtPeriodEnd: true };
+      const { rerender } = render(
+        <SubscriptionManager subscription={{ ...ending, removedChange: { planId: 'starter' } }} />
+      );
+      expect(screen.getByText(LOST)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: /reactivate subscription/i }));
+      await act(async () => (mockUpdateSubscription as any)._opts.onSuccess());
+      rerender(<SubscriptionManager subscription={mockActiveSubscription} />);
+      expect(screen.getByText(LOST)).toBeInTheDocument();
     });
   });
 

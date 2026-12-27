@@ -140,6 +140,28 @@ describe('ending the plan', () => {
   });
 });
 
+describe('ending a plan that was to become a smaller one', () => {
+  const cancel = () => run(api().cancelSubscription({ atPeriodEnd: true }));
+  const keepOn = () => run(api().updateSubscription({ cancelAtPeriodEnd: false }));
+  const removed = { planId: 'starter', billingCycle: 'monthly' };
+
+  it('says what was removed until the customer keeps the plan', async () => {
+    startWith(PRO);
+    await change(toStarter);
+    expect(await cancel()).toMatchObject({ cancelAtPeriodEnd: true, removedChange: removed });
+    expect(await api().getSubscription()).toMatchObject({ removedChange: removed });
+    expect(await keepOn()).toMatchObject({ subscription: { cancelAtPeriodEnd: false } });
+    expect((await api().getSubscription())?.removedChange).toBeUndefined();
+    // Nothing of it is left for a later ending.
+    expect(await cancel()).toMatchObject({ cancelAtPeriodEnd: true });
+    expect((await api().getSubscription())?.removedChange).toBeUndefined();
+  });
+
+  it('says nothing of a change when none was planned', async () => {
+    expect((await cancel()) as object).toMatchObject({ removedChange: undefined });
+  });
+});
+
 describe('work that charges nothing, and is taken over by somebody else meanwhile', () => {
   // It goes to one seat at the end of the paid period.
   beforeEach(() => startWith(TWO_SEATS));

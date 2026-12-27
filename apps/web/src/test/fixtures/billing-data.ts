@@ -23,6 +23,11 @@ interface MockSubscription {
     | 'unpaid'
     | 'paused';
   priceId: string;
+  planId?: string;
+  billingCycle?: 'monthly' | 'annual';
+  /** The smaller plan that starts at the end of the period, and one that had to go. */
+  plannedChange?: { planId: string; billingCycle: 'monthly' | 'annual'; at: Date };
+  removedChange?: { planId: string };
   quantity: number;
   currency: string;
   currentPeriodStart: Date;
