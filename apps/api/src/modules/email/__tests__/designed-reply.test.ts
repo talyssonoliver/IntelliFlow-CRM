@@ -92,6 +92,26 @@ describe('buildDesignedEmail', () => {
     ],
     ['when that line is loose text', `${MESSAGE}${WROTE}<br /><blockquote>Quoted</blockquote>`],
     [
+      'when that line ends the block of the last words',
+      `${MESSAGE}<div>See you there.<br />${WROTE}</div><blockquote>Quoted</blockquote>`,
+    ],
+    [
+      'when that line runs over two lines',
+      `${MESSAGE}<p>On Mon, 21 Dec 2026 at 10:00, Robert<br />&lt;robert@example.invalid&gt; wrote:</p><blockquote>Quoted</blockquote>`,
+    ],
+    [
+      'when the source breaks that line',
+      `${MESSAGE}<p>On Mon, 21 Dec 2026,\nRobert\nwrote:</p><blockquote>Quoted</blockquote>`,
+    ],
+    [
+      'when that line has the name last',
+      `${MESSAGE}<p>Am Mo., 21. Dez. 2026 schrieb Robert:</p><blockquote>Quoted</blockquote>`,
+    ],
+    [
+      'when it comes in two pieces',
+      `${MESSAGE}<blockquote>Quoted</blockquote><br /><blockquote>Older</blockquote>`,
+    ],
+    [
       'when the words and the quote share one wrapper',
       `<div>${MESSAGE}<div>${WROTE}</div><blockquote>Quoted</blockquote></div>`,
     ],
@@ -113,6 +133,17 @@ describe('buildDesignedEmail', () => {
       design
     );
     expect(html.indexOf('it is fine.')).toBeLessThan(html.indexOf(signatureHtml));
+  });
+
+  it('stays quick on a mail with very many empty lines', () => {
+    const started = performance.now();
+    const { html } = buildDesignedEmail(
+      `${MESSAGE}<blockquote>Quoted</blockquote>${'<br />'.repeat(200_000)}`,
+      design
+    );
+    expect(html.indexOf('Quoted')).toBeGreaterThan(html.indexOf(signatureHtml));
+    // Cleaning every line took 4 to 6 seconds.
+    expect(performance.now() - started).toBeLessThan(3000);
   });
 
   it('leaves a design that is quoted or forwarded in the list preview', () => {
@@ -239,6 +270,8 @@ describe('photo signature', () => {
     expect(htmlToText(link('tel:02079460000', '020 7946 0000'))).toBe('See 020 7946 0000.');
     expect(htmlToText(link('#top', 'the top'))).toBe('See the top.');
     expect(htmlToText('<p>No <a>address</a></p>')).toBe('No address');
+    // A list preview has room for the words only.
+    expect(htmlToText(link(site, 'our work'), { links: false })).toBe('See our work.');
   });
 
   it('starts a line where a block starts, though the words before it have no block', () => {

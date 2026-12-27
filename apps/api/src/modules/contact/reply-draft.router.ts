@@ -38,6 +38,13 @@ const composedInput = z.object({
   htmlBody: z.string().max(EMAIL_LIMITS.maxHtmlBodyBytes),
 });
 
+/** The mail as Send would build it; `html` is null for an ordinary email or one that is gone. */
+export interface ComposedPreview {
+  html: string | null;
+  signed: boolean;
+  missing: boolean;
+}
+
 /** What a reply draft can be: written by Aurora, then acted on once by the user. */
 export type ReplyDraftStatus = 'DRAFT' | 'SENDING' | 'SENT' | 'EDITED' | 'DISMISSED';
 
@@ -296,20 +303,21 @@ export const replyDraftRouter = createTRPCRouter({
 
   /**
    * The same for one opened in Compose, from the text now in the editor. Null when that draft is an
-   * ordinary email, which goes out as written. A mutation only because the text may be long.
+   * ordinary email, which goes out as written, or is no longer there (`missing`). A mutation only
+   * because the text may be long.
    */
   previewComposed: tenantProcedure
     .input(composedInput)
-    .mutation(async ({ ctx, input }): Promise<{ html: string | null; signed: boolean }> => {
+    .mutation(async ({ ctx, input }): Promise<ComposedPreview> => {
       const c = ctx as unknown as EmailRouterCtx;
       const record: { metadata: unknown } | null = await c.prismaWithTenant.emailRecord.findFirst({
         where: { id: input.emailDraftId, tenantId: c.tenant.tenantId, userId: c.tenant.userId },
         select: { metadata: true },
       });
-      if (!replyDraftIdOf(record?.metadata)) return { html: null, signed: false };
+      if (!replyDraftIdOf(record?.metadata)) return { html: null, signed: false, missing: !record };
       const design = await loadReplyDesign(c);
       const { html } = buildDesignedEmail(cleanMessageHtml(input.htmlBody), design);
-      return { html, signed: design.signatureHtml !== null };
+      return { html, signed: design.signatureHtml !== null, missing: false };
     }),
 
   /** Sends the draft as written, in its design, from the user's connected mailbox (same path as Compose). */

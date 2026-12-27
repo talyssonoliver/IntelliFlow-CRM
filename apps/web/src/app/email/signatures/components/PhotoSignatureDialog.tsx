@@ -6,7 +6,7 @@
  * its round photo when it is cleaned. Uploading a photo comes with the uploads work: until then it is
  * a web address the receiver can open, and the sign-in photo is offered, never filled in unasked.
  */
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Button,
   Checkbox,
@@ -94,7 +94,11 @@ function usePhotoBroken(address: string): boolean {
   return broken !== null && broken === address;
 }
 
-function Preview({ values, broken }: Readonly<{ values: Record<Field, string>; broken: boolean }>) {
+function Preview({
+  values,
+  broken,
+  emptyName,
+}: Readonly<{ values: Record<Field, string>; broken: boolean; emptyName: string }>) {
   const photo = photoSignatureSchema.shape.photoUrl.safeParse(values.photoUrl);
   const role = values.role.trim();
   const company = values.company.trim();
@@ -119,7 +123,7 @@ function Preview({ values, broken }: Readonly<{ values: Record<Field, string>; b
         <span className="h-14 w-14 shrink-0 rounded-full bg-slate-200" aria-hidden="true" />
       )}
       <div className="min-w-0 break-words">
-        <p className="text-[15px] font-bold leading-5">{values.name.trim() || 'Your name'}</p>
+        <p className="text-[15px] font-bold leading-5">{values.name.trim() || emptyName}</p>
         {(role || company) && (
           <p className="mt-0.5 text-sm leading-5 text-slate-600">
             {role}
@@ -156,6 +160,8 @@ export function PhotoSignatureDialog({
   const [saving, setSaving] = useState(false);
   const photoBroken = usePhotoBroken(values.photoUrl);
   const [focusField, setFocusField] = useState<Field | null>(null);
+  /** The button that opened the form: the page opens it, so the dialog does not know it. */
+  const openerRef = useRef<Element | null>(null);
 
   useEffect(() => {
     if (!focusField) return;
@@ -205,18 +211,33 @@ export function PhotoSignatureDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+      <DialogContent
+        className="max-h-[90svh] overflow-y-auto sm:max-w-lg"
+        onOpenAutoFocus={() => {
+          openerRef.current = document.activeElement;
+        }}
+        onCloseAutoFocus={(event) => {
+          const opener = openerRef.current;
+          if (!(opener instanceof HTMLElement) || !opener.isConnected) return;
+          event.preventDefault();
+          opener.focus();
+        }}
+      >
         <form noValidate onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           <DialogHeader>
             <DialogTitle>{editing ? 'Edit photo signature' : 'New photo signature'}</DialogTitle>
             <DialogDescription>
               {scope === 'ORG'
-                ? 'Everyone in the organisation can use this signature.'
+                ? 'Everyone in the organisation can use this signature. As the default it signs for everyone who has none of their own, so use the name of the company or team.'
                 : 'Only you can use this signature.'}
             </DialogDescription>
           </DialogHeader>
 
-          <Preview values={values} broken={photoBroken} />
+          <Preview
+            values={values}
+            broken={photoBroken}
+            emptyName={scope === 'ORG' ? 'Company or team name' : 'Your name'}
+          />
 
           {FIELDS.map(({ field, label, hint, url }) => {
             const id = idOf(field);
@@ -225,7 +246,9 @@ export function PhotoSignatureDialog({
             );
             return (
               <div key={field} className="space-y-1.5">
-                <Label htmlFor={id}>{label}</Label>
+                <Label htmlFor={id}>
+                  {field === 'name' && scope === 'ORG' ? 'Company or team name' : label}
+                </Label>
                 <Input
                   id={id}
                   type={url ? 'url' : 'text'}

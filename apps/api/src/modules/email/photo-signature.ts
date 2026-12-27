@@ -115,18 +115,23 @@ function linesAtMarks(line: string): string {
 
 /**
  * HTML as the plain text part of a mail: one line per block, no tags, entities as characters, and
- * a blank line between paragraphs unless `tight` (a signature).
+ * a blank line between paragraphs unless `tight` (a signature). `links: false` leaves the addresses
+ * of links out (a short preview).
  */
-export function htmlToText(html: string, { tight = false } = {}): string {
+export function htmlToText(html: string, { tight = false, links = true } = {}): string {
   const lines = html
+    // A line break in the source is a space, as in any mail program.
+    .replaceAll(/[\t\r\n]+/g, ' ')
     .replaceAll(BLOCK_START_MARK, '')
     .replaceAll(BLOCK_START, (tag) => `${BLOCK_START_MARK}${tag}`)
     .replaceAll(PARAGRAPH_END, tight ? '</p>\n' : '</p>\n\n')
     .replaceAll(CELL_END, (tag) => `${tag} `)
     .replaceAll(BLOCK_END, (tag) => `${tag}\n`);
   // First with its links, each now in the one form the cleaner writes; then without any tag.
-  const linked = sanitizeHtml(lines, { allowedTags: ['a'], allowedAttributes: { a: ['href'] } });
-  const text = sanitizeHtml(spellOutLinks(linked), { allowedTags: [], allowedAttributes: {} });
+  const linked = links
+    ? spellOutLinks(sanitizeHtml(lines, { allowedTags: ['a'], allowedAttributes: { a: ['href'] } }))
+    : lines;
+  const text = sanitizeHtml(linked, { allowedTags: [], allowedAttributes: {} });
   return unescapeHtml(text)
     .replaceAll('\u00a0', ' ')
     .split('\n')

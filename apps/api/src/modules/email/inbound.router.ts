@@ -1368,7 +1368,9 @@ export const inboundEmailRouter = createTRPCRouter({
           // The first words as text, read from the start of the body only: a mail can be 2 MB.
           const bodyText =
             typeof e.body === 'string'
-              ? htmlToText(withoutDesignHeader(e.body).slice(0, PREVIEW_SOURCE_LENGTH))
+              ? htmlToText(withoutDesignHeader(e.body).slice(0, PREVIEW_SOURCE_LENGTH), {
+                  links: false,
+                })
                   .replaceAll(/\n+/g, ' ')
                   .slice(0, 60)
               : '';

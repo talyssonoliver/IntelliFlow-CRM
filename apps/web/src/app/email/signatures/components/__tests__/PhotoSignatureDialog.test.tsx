@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { EmailSignatureDto } from '@intelliflow/validators';
 import { PhotoSignatureDialog, type PhotoSignatureDialogProps } from '../PhotoSignatureDialog';
@@ -99,6 +100,40 @@ describe('the photo signature form (owner 25/12)', () => {
     save();
     await waitFor(() => expect(screen.getByLabelText('Signature name')).toHaveFocus());
     expect(props.onSave).not.toHaveBeenCalled();
+  });
+
+  it('asks for the company or team name in one everybody signs with', () => {
+    open({ target: { kind: 'create', scope: 'ORG' } });
+    expect(screen.getByLabelText('Company or team name')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Your name')).toBeNull();
+    expect(screen.getByText(/it signs for everyone who has none of their own/)).toBeInTheDocument();
+  });
+
+  it('gives the keyboard back to the button that opened it', async () => {
+    function Page() {
+      const [shown, setShown] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setShown(true)}>
+            New
+          </button>
+          <PhotoSignatureDialog
+            open={shown}
+            onOpenChange={setShown}
+            target={{ kind: 'create', scope: 'USER' }}
+            existing={[]}
+            onSave={vi.fn(async () => ({ ok: true }))}
+          />
+        </>
+      );
+    }
+    render(<Page />);
+    const opener = screen.getByRole('button', { name: 'New' });
+    opener.focus();
+    fireEvent.click(opener);
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 
   it('opens a stored one with its values', () => {

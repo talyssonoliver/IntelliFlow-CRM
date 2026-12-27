@@ -9,7 +9,7 @@
  * Owner 25/12: a draft with nothing left to fill in is shown as the designed email it will be sent as.
  * MVP-012 PR B: the same panel shows a lead's drafts on its Emails tab (`leadId` instead).
  */
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@intelliflow/ui';
 import { findUnfilledInPlainText } from '@intelliflow/domain';
@@ -79,9 +79,15 @@ function useFinishedReply(draftId: string, complete: boolean) {
     // Asked again each time: the signature or the text may have changed since.
     { enabled: complete, staleTime: 0, retry: false }
   );
+  // Remembered while it is asked again, when the query itself forgets: "Try again" must not go away
+  // under the person's finger.
+  const problemRef = useRef<string | null>(null);
+  if (preview.isError) problemRef.current = preview.error.message;
+  else if (preview.data) problemRef.current = null;
+  const problem = problemRef.current;
   // An API from before the design has no preview, and sends the text shown here.
-  const oldApi = preview.isError && /no procedure/i.test(preview.error.message);
-  const failed = complete && preview.isError && !oldApi;
+  const oldApi = problem !== null && /no procedure/i.test(problem);
+  const failed = complete && problem !== null && !oldApi;
   return {
     html: complete && !preview.isError ? preview.data?.html : undefined,
     failed,
@@ -100,16 +106,26 @@ interface WaitingReplyProps {
 
 /** The whole reply: as it will arrive, or its text while it has gaps or the design is not there. */
 function WaitingReply({ draft, gaps, finished, noteId }: Readonly<WaitingReplyProps>) {
+  const placeRef = useRef<HTMLDivElement>(null);
+  const retriedRef = useRef(false);
+  const { failed } = finished;
+  useEffect(() => {
+    if (failed || !retriedRef.current) return;
+    retriedRef.current = false;
+    // "Try again" went away because it worked: the keyboard goes on from the reply.
+    if (document.activeElement === document.body) placeRef.current?.focus();
+  }, [failed]);
+
   if (finished.html !== undefined) {
     return (
-      <>
+      <div ref={placeRef} tabIndex={-1} className="focus:outline-none">
         <DesignedMailFrame html={finished.html} className="mt-3 h-[26rem]" />
         {finished.loading && (
           <p id={noteId} className="mt-2 text-xs text-muted-foreground">
             Checking that this is still how it will arrive…
           </p>
         )}
-      </>
+      </div>
     );
   }
   return (
@@ -131,7 +147,9 @@ function WaitingReply({ draft, gaps, finished, noteId }: Readonly<WaitingReplyPr
             aria-disabled={finished.loading}
             className="aria-disabled:cursor-progress aria-disabled:opacity-50"
             onClick={() => {
-              if (!finished.loading) finished.retry();
+              if (finished.loading) return;
+              retriedRef.current = true;
+              finished.retry();
             }}
           >
             Try again
@@ -161,6 +179,8 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
   const gaps = waiting ? findUnfilledInPlainText(draft.draftSubject, draft.draftBody) : [];
   const finished = useFinishedReply(draft.id, waiting && gaps.length === 0);
   const unseen = finished.loading || finished.failed;
+  // Shown before and only checked again (back from another window): Send keeps the keyboard's place.
+  const rechecking = finished.loading && finished.html !== undefined;
   const noteId = useId();
   let sendNoteId: string | undefined;
   if (gaps.length > 0) sendNoteId = gapsId;
@@ -238,9 +258,11 @@ function DraftItem({ draft, onChanged }: Readonly<{ draft: Draft; onChanged: () 
           <Button
             type="button"
             size="sm"
-            disabled={busy || gaps.length > 0 || unseen}
+            disabled={busy || gaps.length > 0 || (unseen && !rechecking)}
+            aria-disabled={rechecking || undefined}
+            className="aria-disabled:cursor-progress aria-disabled:opacity-50"
             aria-describedby={sendNoteId}
-            onClick={() => void onSend()}
+            onClick={() => (rechecking ? undefined : void onSend())}
           >
             {send.isPending ? 'Sending…' : 'Send'}
           </Button>

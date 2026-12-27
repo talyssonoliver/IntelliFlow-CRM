@@ -99,7 +99,7 @@ describe('EmailCompose: the look of a reply Aurora drafted', () => {
     await sent();
     const service = await screen.findByRole('button', { name: 'Send as a service email' });
     expect(service).toBeEnabled();
-    build.mockResolvedValue({ html: null, signed: false });
+    build.mockResolvedValue({ html: null, signed: false, missing: true });
     fireEvent.click(screen.getByRole('button', { name: 'Preview email' }));
     await waitFor(() => expect(service).toBeDisabled());
     fireEvent.click(screen.getByRole('button', { name: 'Send as ordinary email' }));

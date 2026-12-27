@@ -36,7 +36,7 @@ export interface ReplyDesignPreviewProps {
   disabled: boolean;
 }
 
-/** `plain`: nothing to say about it. `gone`: there was a design, and now the server has no such draft. */
+/** `plain`: nothing to say about it. `gone`: the server no longer has this draft. */
 type Look = 'checking' | 'plain' | 'gone' | 'designed' | 'failed';
 
 const isOldApi = (error: unknown) => error instanceof Error && /no procedure/i.test(error.message);
@@ -74,8 +74,12 @@ export function ReplyDesignPreview({
   const [loading, setLoading] = useState(false);
   const [html, setHtml] = useState<string | null>(null);
   const previewRef = useRef<HTMLButtonElement>(null);
+  const noteRef = useRef<HTMLDivElement>(null);
+  /** A pressed button may go away with the answer; the note then takes the keyboard's place. */
+  const pressedRef = useRef(false);
 
   const build = {
+    disabled,
     text: getBodyHtml,
     ask: (htmlBody: string) => mutateAsync({ emailDraftId: draftId, htmlBody }),
   };
@@ -91,7 +95,7 @@ export function ReplyDesignPreview({
     setLoading(true);
     try {
       let text: string;
-      let built: { html: string | null; signed: boolean };
+      let built: { html: string | null; signed: boolean; missing: boolean };
       do {
         text = buildRef.current.text();
         built = await buildRef.current.ask(text);
@@ -99,12 +103,13 @@ export function ReplyDesignPreview({
       } while (show && isCurrent() && built.html !== null && text !== buildRef.current.text());
       if (!isCurrent()) return;
       if (built.html === null) {
-        setLook(show ? 'gone' : 'plain');
+        setLook(built.missing ? 'gone' : 'plain');
         return;
       }
       setSigned(built.signed);
       setLook('designed');
-      if (show) setHtml(built.html);
+      // Not over a mail that is being sent meanwhile.
+      if (show && !buildRef.current.disabled) setHtml(built.html);
     } catch (error) {
       if (isCurrent()) setLook(isOldApi(error) ? 'plain' : 'failed');
     } finally {
@@ -126,6 +131,12 @@ export function ReplyDesignPreview({
     return () => onLook('none');
   }, [said, onLook]);
 
+  useEffect(() => {
+    if (loading || !pressedRef.current) return;
+    pressedRef.current = false;
+    if (document.activeElement === document.body) noteRef.current?.focus();
+  }, [loading, look, ordinary]);
+
   if (look === 'plain') return null;
 
   const problem = ordinary ? undefined : PROBLEMS[look];
@@ -146,18 +157,21 @@ export function ReplyDesignPreview({
   };
   const chooseOrdinary = () => {
     settle();
+    pressedRef.current = true;
     setOrdinary(true);
   };
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-4 py-2 text-xs text-muted-foreground">
-      {problem ? (
-        <span role="alert" className="text-red-700 dark:text-red-300">
-          {problem}
-        </span>
-      ) : (
-        <output>{noteFor(look, ordinary, signed)}</output>
-      )}
+      <div ref={noteRef} tabIndex={-1} className="focus:outline-none">
+        {problem ? (
+          <span role="alert" className="text-red-700 dark:text-red-300">
+            {problem}
+          </span>
+        ) : (
+          <output>{noteFor(look, ordinary, signed)}</output>
+        )}
+      </div>
       {canPreview && (
         <Button
           ref={previewRef}
@@ -169,7 +183,9 @@ export function ReplyDesignPreview({
           aria-disabled={loading}
           className="aria-disabled:cursor-progress aria-disabled:opacity-50"
           onClick={() => {
-            if (!loading) ask(true).catch(() => setLook('failed'));
+            if (loading) return;
+            pressedRef.current = true;
+            ask(true).catch(() => setLook('failed'));
           }}
         >
           {look === 'failed' ? 'Try again' : 'Preview email'}
@@ -198,7 +214,18 @@ export function ReplyDesignPreview({
           if (!open) setHtml(null);
         }}
       >
-        <DialogContent className="sm:max-w-3xl">
+        <DialogContent
+          className="sm:max-w-3xl"
+          // The dialog itself, not the mail's frame: Escape does not reach the page from in there.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            previewRef.current?.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Preview email</DialogTitle>
             <DialogDescription>This is what the person receives.</DialogDescription>

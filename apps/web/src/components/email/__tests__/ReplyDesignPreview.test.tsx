@@ -54,7 +54,7 @@ describe('the design of an Aurora reply in Compose (owner 25/12)', () => {
   });
 
   it('shows nothing for an ordinary draft, or on a server without the design', async () => {
-    build.mockResolvedValueOnce({ html: null, signed: false });
+    build.mockResolvedValueOnce({ html: null, signed: false, missing: false });
     const ordinary = open();
     await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(ordinary.container).toBeEmptyDOMElement());
@@ -133,7 +133,7 @@ describe('the design of an Aurora reply in Compose (owner 25/12)', () => {
   it('says so when the draft is gone by the time it is previewed', async () => {
     build
       .mockResolvedValueOnce({ html: '<p>x</p>', signed: true })
-      .mockResolvedValueOnce({ html: null, signed: false });
+      .mockResolvedValueOnce({ html: null, signed: false, missing: true });
     open();
     fireEvent.click(await screen.findByRole('button', { name: 'Preview email' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/draft was removed/);
@@ -181,6 +181,55 @@ describe('the design of an Aurora reply in Compose (owner 25/12)', () => {
     const frame = await screen.findByTitle('The email as it will arrive');
     expect(frame.getAttribute('srcdoc')).toContain('Typed meanwhile');
     expect(build).toHaveBeenCalledTimes(3);
+  });
+
+  it('says so when the draft was already gone at the first check: never plain in silence', async () => {
+    build.mockResolvedValueOnce({ html: null, signed: false, missing: true });
+    open();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/draft was removed/);
+    expect(onLook).toHaveBeenLastCalledWith('undecided');
+  });
+
+  it('gives the keyboard back to "Preview email" when the preview closes', async () => {
+    build.mockResolvedValue({ html: '<p>x</p>', signed: true });
+    open();
+    const ask = await screen.findByRole('button', { name: 'Preview email' });
+    ask.focus();
+    fireEvent.click(ask);
+    const dialog = await screen.findByRole('dialog');
+    // Not in the mail's frame, where Escape would not close it.
+    await waitFor(() => expect(dialog).toHaveFocus());
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(ask).toHaveFocus());
+  });
+
+  it('keeps the keyboard\u2019s place when the button pressed goes away', async () => {
+    build
+      .mockResolvedValueOnce({ html: '<p>x</p>', signed: true })
+      .mockResolvedValueOnce({ html: null, signed: false, missing: true });
+    open();
+    const ask = await screen.findByRole('button', { name: 'Preview email' });
+    ask.focus();
+    fireEvent.click(ask);
+    const alert = await screen.findByRole('alert');
+    await waitFor(() => expect(alert.parentElement).toHaveFocus());
+    const ordinary = screen.getByRole('button', { name: 'Send as ordinary email' });
+    ordinary.focus();
+    fireEvent.click(ordinary);
+    await waitFor(() => expect(screen.getByRole('status').parentElement).toHaveFocus());
+  });
+
+  it('opens nothing over a mail that is being sent meanwhile', async () => {
+    build.mockResolvedValueOnce({ html: '<p>x</p>', signed: true });
+    const { rerender } = open();
+    const ask = await screen.findByRole('button', { name: 'Preview email' });
+    let answer: (value: object) => void = () => undefined;
+    build.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(ask);
+    rerender(<Host disabled />);
+    await act(async () => answer({ html: '<p>late</p>', signed: true, missing: false }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('cannot be changed while the mail is being sent', async () => {

@@ -39,6 +39,7 @@ beforeEach(() => {
   // The Compose draft came from an AI draft (Edit).
   (prismaMock.emailRecord.findFirst as any).mockImplementation(async ({ where }: any) => {
     if (where.id === 'compose-1') return { metadata: { isDraft: true, replyDraftId: 'draft-l1' } };
+    if (where.id === 'compose-other') return { metadata: { isDraft: true } };
     // The sent email, as linking re-reads it under its row lock.
     if (where.id?.startsWith('email-')) return { contactId: null, metadata: {} };
     return null;
@@ -214,7 +215,7 @@ describe('sendComposedEmail (MVP-012)', () => {
     const { html, signed } = await preview();
     expect(signed).toBe(true);
     // The saved draft holds only the message, so a second look builds the same mail.
-    expect(await preview()).toEqual({ html, signed });
+    expect(await preview()).toEqual({ html, signed, missing: false });
     await sendComposedEmail(ctx(), draft, deps);
 
     const sent = dispatch.mock.calls[0]![1];
@@ -234,7 +235,7 @@ describe('sendComposedEmail (MVP-012)', () => {
       replyDraftRouter
         .createCaller(ctx())
         .previewComposed({ emailDraftId: 'compose-other', htmlBody: '<p>x</p>' })
-    ).resolves.toEqual({ html: null, signed: false });
+    ).resolves.toEqual({ html: null, signed: false, missing: false });
   });
 
   it('previews only the caller\u2019s own draft, with the caller\u2019s own signature or the workspace\u2019s', async () => {
@@ -254,6 +255,15 @@ describe('sendComposedEmail (MVP-012)', () => {
       isDefault: true,
       OR: [{ scope: 'USER', userId: TEST_UUIDS.user1 }, { scope: 'ORG' }],
     });
+  });
+
+  it('says when the draft to preview is no longer there', async () => {
+    (prismaMock.emailRecord.findFirst as any).mockResolvedValue(null);
+    await expect(
+      replyDraftRouter
+        .createCaller(ctx())
+        .previewComposed({ emailDraftId: 'compose-gone', htmlBody: '<p>x</p>' })
+    ).resolves.toEqual({ html: null, signed: false, missing: true });
   });
 
   it('finds a gap that only shows once the message is cleaned', async () => {

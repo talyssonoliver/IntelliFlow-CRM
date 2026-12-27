@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import axe from 'axe-core';
 
 type Draft = { id: string; draftSubject: string; draftBody: string; status: string };
@@ -163,7 +164,11 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
     renderPanel();
     expect(screen.getByTitle('The email as it will arrive')).toBeInTheDocument();
     const send = screen.getByRole('button', { name: 'Send' });
-    expect(send).toBeDisabled();
+    // Off, but still there for the keyboard: it was on a moment ago.
+    expect(send).toBeEnabled();
+    expect(send).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(send);
+    expect(api.send.mutateAsync).not.toHaveBeenCalled();
     expect(send).toHaveAccessibleDescription(/Checking that this is still how it will arrive/);
   });
 
@@ -191,6 +196,34 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
     renderPanel();
     expect(screen.queryByText(/Only the text is shown/)).toBeNull();
     expect(screen.getByTestId('reply-draft-item')).toHaveTextContent('Friday at 10 works.');
+  });
+
+  it('keeps the keyboard\u2019s place while and after "Try again" (with a real query)', async () => {
+    let answer: (value: { html: string }) => void = () => undefined;
+    const load = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('down'))
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    api.preview.mockImplementation((_input: unknown, options: { enabled: boolean }) =>
+      useQuery({ queryKey: ['preview'], queryFn: load, enabled: options.enabled, retry: false })
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ReplyDraftsPanel contactId="c-1" enabled />
+      </QueryClientProvider>
+    );
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    again.focus();
+    fireEvent.click(again);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    // The query forgets its error while it asks again; the button stays under the finger.
+    expect(again).toHaveFocus();
+    expect(again).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    answer({ html: '<div>Designed</div>' });
+    const frame = await screen.findByTitle('The email as it will arrive');
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toContainElement(frame);
   });
 
   it('sends nothing until Send is clicked', () => {
