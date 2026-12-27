@@ -417,6 +417,16 @@ export function reportPaidWithoutWorkspace(made: {
   alarm('A plan is paid for a workspace that no longer exists: end it and refund it', names);
 }
 
+/** Someone changed in Stripe which workspace a plan is for. Only a person can say what was meant. */
+export function reportOtherWorkspace(names: {
+  before: string;
+  tenantId?: string;
+  stripeSubscriptionId: string;
+  stripeCustomerId: string;
+}): void {
+  alarm('A plan was moved to another workspace in Stripe: check who pays for what', names);
+}
+
 async function lookFor(
   stripe: CheckoutStripe,
   { id, customerId }: Pick<Held, 'id' | 'customerId'>

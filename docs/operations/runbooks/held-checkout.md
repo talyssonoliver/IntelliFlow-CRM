@@ -143,6 +143,61 @@ subscription is ended.
 Before you delete a workspace, cancel its subscription in Stripe and make sure
 it has no checkout in the last 24 hours. Then this alert does not come.
 
+## A plan that was moved to another workspace
+
+The alert is
+`A plan was moved to another workspace in Stripe: check who pays for what`, with
+the workspace of `before` and the new one (`tenantId`, empty when the label was
+removed). Someone changed the label of the subscription in Stripe. The new
+workspace gets the plan. The old one keeps what it had, and nobody pays for it.
+
+1. Find out who changed it, and whether it was meant.
+2. If it was a mistake, set `tenantId` in the metadata back to the workspace of
+   `before`. The alert then comes once more, the other way round.
+3. If it was meant, agree with the owner what the old workspace is to have.
+
+## A plan that was set up by hand
+
+The alert is `A customer wants to change a plan that was set up by hand`, with
+the subscription and what it has that no plan of ours has. The customer was told
+to write to us. The alert comes once for each plan until the api starts again.
+
+1. Wait for the customer's message, or write to them.
+2. Make the change in Stripe, and check the amount of the next bill there.
+3. When the plan then has only what "What we sell" lists, the customer can
+   change it alone from then on.
+
+## What we sell, and what not to do by hand
+
+A plan the pages can change has all of this:
+
+- one item, at a configured price (`STRIPE_PRICE_<PLAN>_<MONTHLY|ANNUAL>`, or
+  one no longer sold in `STRIPE_PRICE_<PLAN>_OLD`), in GBP, charged to a card;
+- no tax rate and no automatic tax;
+- a discount on the subscription or the customer, not on the item;
+- at most one planned change;
+- nothing added to the customer's next bill.
+
+The quantity can be more than one. A trial works too, except that no smaller
+plan can be planned while it runs.
+
+Every plan can be cancelled in the product, however it was set up.
+
+Do not do this in Stripe by hand. The product cannot see what was meant, and
+shows or charges something else:
+
+- change or remove `tenantId`, `attemptId` or another label on a subscription;
+- delete a customer who has a plan;
+- change a plan, or answer its open payment, while the customer is changing it;
+- mark a bill as paid outside Stripe;
+- void a bill that was not tried yet;
+- give back a part of a bill, or give one back twice in two ways: refund the
+  whole bill once;
+- refund a bill of a paused plan: that is done by the product, see "A bill that
+  is not back yet";
+- make a coupon for certain products and put it on a plan that may move to
+  another product. As a promotion code for a purchase it is checked.
+
 ## Pausing a plan is switched off
 
 Nobody can start a pause unless `BILLING_PAUSE_ENABLED` is `true` on the api.

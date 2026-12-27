@@ -114,6 +114,16 @@ export interface StripeWebhookDeps {
     attemptId?: string;
     status?: string;
   }): void;
+  /**
+   * Reports a subscription that is for another workspace than before, or for none: nothing of ours
+   * changes that label. The old workspace keeps its plan, and nobody is told that it is not paid for.
+   */
+  workspaceIsChanged(made: {
+    before: string;
+    tenantId?: string;
+    stripeSubscriptionId: string;
+    stripeCustomerId: string;
+  }): void;
   /** Decides which card pays from now on, once the bank has approved the first payment of a plan. */
   settleCard?(subscriptionId: string): Promise<void>;
   /** Ends an open plan change of this workspace that was paid or given up in Stripe. */
@@ -188,19 +198,32 @@ export function buildStripeWebhookHandler(deps: StripeWebhookDeps): WebhookHandl
     // WebhookHandler maps `payload = parsed.data`, so the subscription is at .object.
     const { object: obj, previous_attributes: before } = event.payload as {
       object?: StripeSubscriptionObject;
-      previous_attributes?: { status?: string };
+      previous_attributes?: { status?: string; metadata?: { tenantId?: string | null } };
     };
     if (!obj) {
       logger.warn({ eventId: event.id }, '[stripe-webhook] no data.object on event');
       return;
     }
 
+    reportOtherWorkspace(deps, obj, before?.metadata?.tenantId);
     const stored = { syncSubscription, storeOnly };
     const paid = await followSubscription(deps, event.type, obj, stored, logger);
     if (paid && before?.status === 'incomplete') await deps.settleCard?.(obj.id);
   });
 
   return handler;
+}
+
+/** Stripe names what an event changed as it was before. */
+function reportOtherWorkspace(
+  deps: StripeWebhookDeps,
+  { id, customer, metadata }: StripeSubscriptionObject,
+  before: string | null | undefined
+): void {
+  const tenantId = metadata?.tenantId;
+  if (!before || before === tenantId) return;
+  const names = { stripeSubscriptionId: id, stripeCustomerId: customer };
+  deps.workspaceIsChanged({ before, tenantId, ...names });
 }
 
 type Logger = NonNullable<StripeWebhookDeps['logger']>;

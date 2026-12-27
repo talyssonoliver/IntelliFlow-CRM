@@ -486,7 +486,7 @@ async function handleStripeWebhookRoute(
   const { prisma } = await import('@intelliflow/db');
   const { currentStripeSubscription, followOpenPlanChange, settleCardOf } =
     await import('./modules/billing/billing.router.js');
-  const { settleAttemptOf, reportPaidWithoutWorkspace } =
+  const { settleAttemptOf, reportPaidWithoutWorkspace, reportOtherWorkspace } =
     await import('./modules/billing/one-subscription.js');
   const { createEndedSubscriptionExportHook } =
     await import('./modules/workspace-export/ended-subscription-export.js');
@@ -497,6 +497,7 @@ async function handleStripeWebhookRoute(
     settleAttempt: (tenantId, made) =>
       settleAttemptOf(prisma as unknown as import('@intelliflow/db').PrismaClient, tenantId, made),
     workspaceIsGone: reportPaidWithoutWorkspace,
+    workspaceIsChanged: reportOtherWorkspace,
     settleCard: (id) =>
       settleCardOf(prisma as unknown as import('@intelliflow/db').PrismaClient, id),
     followPlanChange: (tenantId) =>

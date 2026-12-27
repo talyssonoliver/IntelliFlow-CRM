@@ -68,6 +68,7 @@ function makeDeps(overrides: Partial<StripeWebhookDeps> = {}) {
     workspaceExists: vi.fn(async () => true),
     settleAttempt: vi.fn(async () => undefined),
     workspaceIsGone: vi.fn(),
+    workspaceIsChanged: vi.fn(),
     subscriptionRepository: { upsertFromWebhook } as any,
     portalSync: { pushDelivery } as any,
     moduleAccess: { syncModulesToPlan } as any,
@@ -573,6 +574,33 @@ describe('a paid subscription switches the plan on (#1237)', () => {
         attemptId: 'attempt_1',
         status: 'active',
       });
+    });
+
+    it.each([
+      ['another workspace', { tenantId: 'tenant_2' }, 'tenant_2'],
+      ['no workspace', {}, undefined],
+    ])('reports a plan whose label was changed by hand to %s', async (_to, metadata, tenantId) => {
+      const body = subscriptionEvent({ ...priced('price_pro'), metadata });
+      const event = JSON.parse(body);
+      event.data.previous_attributes = { metadata: { tenantId: 'tenant_1' } };
+      expect((await send(JSON.stringify(event))).statusCode).toBe(200);
+      expect(vi.mocked(h.deps.workspaceIsChanged).mock.calls).toEqual([
+        [
+          {
+            before: 'tenant_1',
+            tenantId,
+            stripeSubscriptionId: 'sub_1',
+            stripeCustomerId: 'cus_1',
+          },
+        ],
+      ]);
+    });
+
+    it('reports no other change of the labels', async () => {
+      const event = JSON.parse(subscriptionEvent({ ...own, ...priced('price_pro') }));
+      event.data.previous_attributes = { metadata: { pauseId: null } };
+      await send(JSON.stringify(event));
+      expect(h.deps.workspaceIsChanged).not.toHaveBeenCalled();
     });
 
     it('gives a plan to the workspace Stripe names now, not the one in a late event', async () => {
