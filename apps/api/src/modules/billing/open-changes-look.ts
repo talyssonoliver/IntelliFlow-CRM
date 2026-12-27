@@ -106,7 +106,7 @@ export function startOpenChangesLook({
     if (isStopped || timers.has(slot)) return;
     const timer = setTimeout(() => {
       timers.delete(slot);
-      look().finally(then);
+      look().then(then, then);
     }, ms);
     timer.unref();
     timers.set(slot, timer);

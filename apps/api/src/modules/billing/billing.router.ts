@@ -1405,7 +1405,7 @@ export const billingRouter = createTRPCRouter({
       const stripe = await getStripeAdapter();
       // Someone on a trial has no customer yet: their first card makes it, as checkout does.
       const stripeCustomerId = await customerOf(ctx.prisma, stripe, ctx.user);
-      const paymentMethod = await underCustomerLock(ctx.prisma, stripeCustomerId, () =>
+      const paymentMethod = await underCustomerLock(ctx.prismaWithTenant, stripeCustomerId, () =>
         saveCard(ctx.prisma, stripe, stripeCustomerId, input)
       ).finally(() => invalidateBillingCache(stripeCustomerId));
       return { success: true, paymentMethod };
@@ -1428,7 +1428,7 @@ export const billingRouter = createTRPCRouter({
 
       const stripe = await getStripeAdapter();
       const { stripeCustomerId } = user;
-      await underCustomerLock(ctx.prisma, stripeCustomerId, () =>
+      await underCustomerLock(ctx.prismaWithTenant, stripeCustomerId, () =>
         removeCard(ctx.prisma, stripe, stripeCustomerId, input.paymentMethodId)
       );
       invalidateBillingCache(stripeCustomerId);

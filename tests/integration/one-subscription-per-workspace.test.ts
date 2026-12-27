@@ -138,6 +138,7 @@ function fakeStripe(firstPayment: Answer = 'paid') {
         return reply({ id, product: 'prod_1', unit_amount: 100, currency: 'gbp', recurring });
       },
       payment_methods: () => reply({ id, type: 'card' }),
+      invoiceitems: () => reply({ data: [] }),
     };
     // Once per key, however often it is asked.
     const before = key ? answered.get(key) : undefined;
