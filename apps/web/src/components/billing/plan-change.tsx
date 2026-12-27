@@ -274,11 +274,29 @@ function ChangeStart({
   return `The new plan is on as soon as this is paid. After that you pay ${price}.`;
 }
 
+/** The new plan is for fewer people than the workspace has: what that means for them. */
+function PeopleNote({ planId }: Readonly<{ planId: string }>) {
+  const { data: usage } = trpc.billing.getUsageMetrics.useQuery(undefined, {
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+  const { name, maxUsers } = getPlanById(planId) ?? {};
+  const people = usage?.planLimits.activeUsers.current ?? 0;
+  if (!maxUsers || people <= maxUsers) return null;
+  return (
+    <p>
+      {name} is for up to {maxUsers} people, and your workspace has {people}. Everyone keeps access,
+      but on that plan you cannot add anyone until there are fewer than {maxUsers}.
+    </p>
+  );
+}
+
 /** What the customer agrees to with Confirm: what is charged now, what comes later, on which card. */
 export function PlanChangeTerms({
   change: { preview, cardRefused },
+  planId,
   billingCycle,
-}: Readonly<{ change: PlanChangeInProgress; billingCycle: BillingCycle }>) {
+}: Readonly<{ change: PlanChangeInProgress } & PlanChoice>) {
   const offer = preview.data;
   if (preview.error) {
     return <p className="text-sm text-muted-foreground">No amount can be shown right now.</p>;
@@ -309,8 +327,8 @@ export function PlanChangeTerms({
       </p>
       {offer.fromCredit > 0 && (
         <p>
-          {money(offer.fromCredit)} more comes from your credit. If another of your plans uses it
-          first, your card pays that part.
+          {money(offer.fromCredit)} more comes from the credit of the person who pays for this plan.
+          If another plan of theirs uses it first, their card pays that part.
         </p>
       )}
       {offer.credit > 0 && (
@@ -318,6 +336,7 @@ export function PlanChangeTerms({
       )}
       {offer.hasBackupCard && !cardRefused && <p>{BACKUP_CARD_TEXT}</p>}
       {offer.replacesPlanned && <p>This replaces the change you had planned.</p>}
+      <PeopleNote planId={planId} />
     </div>
   );
 }
@@ -372,18 +391,26 @@ export function BankStep({ change }: Readonly<{ change: PlanChangeInProgress }>)
   );
 }
 
+const PAY_BY = { monthly: 'by the month', annual: 'by the year' } as const;
+
+/** The plan, and the period it is paid for: a change may be of the period alone. */
+function planAndPeriod(of: { planId?: string | null; billingCycle?: BillingCycle | null }): string {
+  const name = getPlanById(of.planId ?? '')?.name ?? 'another plan';
+  return of.billingCycle ? `${name} paid ${PAY_BY[of.billingCycle]}` : name;
+}
+
 /** Whose payment waits, what for, and what holds until the bank has answered. */
 function waitingText(waiting: NonNullable<PlanChangeInProgress['waiting']>): string {
-  const { isMine, startedBy, resumes, planId } = waiting;
+  const { isMine, startedBy, resumes } = waiting;
   if (resumes) {
     return isMine
       ? 'The payment to resume your plan still waits for your bank. Nothing is charged and your plan stays paused until your bank approves it.'
-      : `A payment to resume the plan, started by ${startedBy}, is waiting for the bank. End it first to change or cancel the plan.`;
+      : `A payment to resume the plan, started by ${startedBy}, is waiting for the bank. End it first to change the plan.`;
   }
-  const name = getPlanById(planId ?? '')?.name ?? 'another plan';
+  const name = planAndPeriod(waiting);
   return isMine
     ? `The payment for your change to ${name} still waits for your bank. Nothing is charged and your plan stays as it is until your bank approves it.`
-    : `A payment for ${name}, started by ${startedBy}, is waiting for the bank. End it first to change or cancel the plan.`;
+    : `A payment for ${name}, started by ${startedBy}, is waiting for the bank. End it first to change the plan.`;
 }
 
 /**
@@ -465,15 +492,12 @@ export function EndedPlanChange() {
     retry: 1,
   });
   if (!ended) return null;
-  const name = getPlanById(ended.planId ?? '')?.name ?? 'another plan';
   return (
     <output className="block rounded-lg border border-border p-4 text-sm">
-      {ended.by} ended your payment for {name}. Your plan has not changed.
+      {ended.by} ended your payment for {planAndPeriod(ended)}. Your plan has not changed.
     </output>
   );
 }
-
-const PAY_BY = { monthly: 'by the month', annual: 'by the year' } as const;
 
 /** What the customer has after a change of the plan `before`, and what is still to be put right. */
 export function doneMessage(

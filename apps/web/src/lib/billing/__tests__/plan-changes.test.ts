@@ -409,33 +409,21 @@ describe('formatPriceDifference', () => {
 
 describe('canChangeToPlan', () => {
   it('returns not allowed for invalid target plan', () => {
-    const result = canChangeToPlan('starter', 'nonexistent', 3);
+    const result = canChangeToPlan('starter', 'nonexistent');
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe('Invalid plan selected');
   });
 
-  it('returns not allowed when user count exceeds plan limit', () => {
-    const result = canChangeToPlan('enterprise', 'starter', 10);
-    expect(result.allowed).toBe(false);
-    expect(result.reason).toContain('only supports 5 users');
-    expect(result.reason).toContain('currently have 10');
-  });
-
   it('returns not allowed when switching to same plan', () => {
-    const result = canChangeToPlan('starter', 'starter', 3);
+    const result = canChangeToPlan('starter', 'starter');
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe('You are already on this plan');
   });
 
-  it('allows changing to a plan with sufficient user capacity', () => {
-    const result = canChangeToPlan('starter', 'professional', 3);
+  it('allows changing to another plan', () => {
+    const result = canChangeToPlan('starter', 'professional');
     expect(result.allowed).toBe(true);
     expect(result.reason).toBeUndefined();
-  });
-
-  it('allows changing to enterprise (unlimited users)', () => {
-    const result = canChangeToPlan('starter', 'enterprise', 100);
-    expect(result.allowed).toBe(true);
   });
 });
 

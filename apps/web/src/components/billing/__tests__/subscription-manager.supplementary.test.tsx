@@ -85,6 +85,9 @@ vi.mock('@/lib/trpc', () => ({
     }),
     billing: {
       getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUsageMetrics: {
+        useQuery: () => ({ data: { planLimits: { activeUsers: { current: 1 } } } }),
+      },
       previewPlanChange: {
         useQuery: () => ({ data: mockOffer, isFetching: false, error: null }),
       },
@@ -229,7 +232,7 @@ vi.mock('@/lib/billing/plan-changes', () => ({
     isSwitch: false,
     direction: planId && id === 'starter' ? 'downgrade' : 'upgrade',
   }),
-  canChangeToPlan: (_currentId: string | null, _targetId: string, _quantity: number) => ({
+  canChangeToPlan: (_currentId: string | null, _targetId: string) => ({
     allowed: mockCanChangeAllowed.value,
     reason: mockCanChangeAllowed.value ? null : 'User limit exceeded',
   }),

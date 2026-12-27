@@ -302,7 +302,7 @@ describe('PaymentMethods - Primary Rendering', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Set as default' }));
     act(() => void (mockUpdateMutation as any)._onSuccess({}, { setAsDefault: true }));
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'All your plans are charged to it from now on'
+      'Your plans are charged to it from now on, and a plan with a payment under way once that is done.'
     );
   });
 

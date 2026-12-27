@@ -639,7 +639,7 @@ describe('PaymentMethods', () => {
       // Trigger success callback
       const successCb = (mockUpdateMutation as any)._onSuccess;
       successCb({}, { setAsDefault: true });
-      expect(await screen.findByText(/^Default card changed\. All your plans/)).toBeInTheDocument();
+      expect(await screen.findByText(/^Default card changed\. Your plans/)).toBeInTheDocument();
 
       // The same request saves a new card, which changes no plan.
       successCb({}, { setAsDefault: false });

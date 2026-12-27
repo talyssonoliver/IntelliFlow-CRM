@@ -45,7 +45,8 @@ describe('ending the plan', () => {
   const END = 'POST /subscriptions/sub_1';
   const cancel = () => run(api().cancelSubscription({ atPeriodEnd: true }));
   const keepOn = () => run(api().updateSubscription({ cancelAtPeriodEnd: false }));
-  const TRY_LATER = 'Not cancelled yet. Try again in a few minutes.';
+  const TRY_LATER =
+    'Something else is still being finished for this plan, so it was not cancelled yet. Try again in a few minutes.';
   /** Stripe failed on the charge, and nobody knows whether it will still be made. */
   async function changeWithoutResult() {
     const confirmed = await confirm(toPro);

@@ -40,7 +40,8 @@ vi.mock('../../../tracing/sentry', async (original) => ({
 
 usePlanPayments();
 
-const NOT_CANCELLED = 'Not cancelled yet. Try again in a few minutes.';
+const NOT_CANCELLED =
+  'Something else is still being finished for this plan, so it was not cancelled yet. Try again in a few minutes.';
 const cancel = () => run(api().cancelSubscription({ atPeriodEnd: true }));
 
 describe('while the customer who pays is busy', () => {

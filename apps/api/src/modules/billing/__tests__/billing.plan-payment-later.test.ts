@@ -235,7 +235,7 @@ describe('a smaller plan', () => {
     // While the request may still arrive, nothing is planned: Stripe would not end the plan then.
     expect(stripe.schedule).toBeNull();
     stripe.loseRequest = () => false;
-    expect(await cancel()).toBe('Not cancelled yet. Try again in a few minutes.');
+    expect(await cancel()).toContain('so it was not cancelled yet');
     later(6 * MINUTE);
     await look();
     expect(stripe.schedule).toMatchObject({ next: STARTER });

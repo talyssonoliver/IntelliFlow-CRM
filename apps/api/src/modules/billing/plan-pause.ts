@@ -39,7 +39,7 @@ export const isPauseOn = (): boolean => process.env.BILLING_PAUSE_ENABLED === 't
 const ONE_PAUSE_IN_MONTHS = 12;
 
 const NOT_WORKED_OUT_MESSAGE =
-  'We could not work out the dates of your pause, so nothing was changed. Write to us and we will help.';
+  'We could not work out the dates of your pause, so nothing was changed. Write to crm@leangency.com and we will help.';
 const PAUSE_BEGUN_MESSAGE =
   'Your pause is about to start. You can resume your plan once it has started.';
 

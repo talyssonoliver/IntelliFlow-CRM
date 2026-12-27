@@ -542,7 +542,8 @@ function RemoveCardDialog({
 // Main Component
 // ============================================
 
-const DEFAULT_CHANGED = 'Default card changed. All your plans are charged to it from now on.';
+const DEFAULT_CHANGED =
+  'Default card changed. Your plans are charged to it from now on, and a plan with a payment under way once that is done.';
 
 export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
   const { isAuthenticated, isLoading: authLoading } = useAuth();

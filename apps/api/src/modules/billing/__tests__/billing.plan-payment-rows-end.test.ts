@@ -267,7 +267,7 @@ describe('whoever has to wait for an open change', () => {
   it.each([PAYMENT_HELD_MESSAGE, PLAN_CHANGE_NOT_CLOSED_MESSAGE])(
     'reads until when, and how to write to us: %s',
     (message) => {
-      expect(message).toMatch(/up to a day/);
+      expect(message).toMatch(/a day/);
       expect(message).toContain('crm@leangency.com');
     }
   );

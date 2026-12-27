@@ -32,6 +32,7 @@ const api = vi.hoisted(() => ({
   invalidate: vi.fn(async () => undefined),
   addCard: vi.fn(),
   waiting: null as unknown,
+  people: 1,
   ended: null as unknown,
   isFetching: false,
   bill: vi.fn(),
@@ -82,6 +83,9 @@ vi.mock('@/lib/trpc', () => {
         getBillingInformation: { useQuery: () => answer(null) },
         getWaitingPlanChange: { useQuery: () => answer(api.waiting) },
         getEndedPlanChange: { useQuery: () => answer(api.ended) },
+        getUsageMetrics: {
+          useQuery: () => answer({ planLimits: { activeUsers: { current: api.people } } }),
+        },
         previewPause: { useQuery: () => answer(undefined) },
         pauseSubscription: { useMutation: () => ({ ...idle, mutate: vi.fn() }) },
         getUpcomingInvoice: { useQuery: () => api.bill() },
@@ -162,12 +166,27 @@ beforeEach(() => {
   api.finish.mockResolvedValue(changed);
   api.bill.mockReturnValue({ data: { amountDue: 7_900, currency: 'GBP' }, error: null });
   Object.assign(api, { offer: TODAY, previewError: null, keepError: null, asked: [], search: '' });
-  Object.assign(api, { waiting: null, ended: null, isFetching: false });
+  Object.assign(api, { waiting: null, ended: null, isFetching: false, people: 1 });
   // Stripe's own price id, which no page can know: the server names the plan.
   api.subscription = {
     ...createMockSubscription({ priceId: 'price_1AbC', quantity: 1 }),
     ...{ planId: 'professional', billingCycle: 'monthly' },
   };
+});
+
+describe('a plan for fewer people than the workspace has', () => {
+  it.each([
+    [5, 0],
+    [12, 1],
+  ])('says what that means for them, and may be chosen: %d people', async (people, times) => {
+    api.people = people;
+    api.search = 'plan=starter&cycle=monthly';
+    render(<UpgradeFlow />);
+    const text =
+      'Starter is for up to 5 people, and your workspace has 12. Everyone keeps access, but on that plan you cannot add anyone until there are fewer than 5.';
+    expect(screen.queryAllByText(text)).toHaveLength(times);
+    expect(screen.getByRole('button', { name: /confirm/i })).toBeEnabled();
+  });
 });
 
 describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
@@ -210,7 +229,7 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
       await open();
       expect(screen.getByText('To pay today').parentElement).toHaveTextContent('£60.32');
       const text =
-        '£10.00 more comes from your credit. If another of your plans uses it first, your card pays that part.';
+        '£10.00 more comes from the credit of the person who pays for this plan. If another plan of theirs uses it first, their card pays that part.';
       expect(screen.queryAllByText(text)).toHaveLength(times);
     }
   );
@@ -604,7 +623,9 @@ describe('a payment that waits for the bank, on a page loaded later', () => {
       api.finish.mockResolvedValueOnce({ status: 'cancelled', subscription: {} });
       render(page());
       expect(
-        screen.getByText(/a payment for enterprise, started by ana souza, is waiting for the bank/i)
+        screen.getByText(
+          /a payment for enterprise paid by the month, started by ana souza, is waiting for the bank. end it first to change the plan/i
+        )
       ).toBeVisible();
       expect(screen.queryByRole('button', { name: backToBank })).not.toBeInTheDocument();
       await press(/end this payment/i);
@@ -621,10 +642,15 @@ describe('a payment that waits for the bank, on a page loaded later', () => {
     await press(backToBank);
     expect(await screen.findByRole('alert')).toHaveTextContent(byLima);
     unmount();
-    Object.assign(api, { waiting: null, ended: { by: 'Ana Lima', planId: 'enterprise' } });
+    Object.assign(api, {
+      waiting: null,
+      ended: { by: 'Ana Lima', planId: 'enterprise', billingCycle: 'annual' },
+    });
     render(<BillingPortal />);
     expect(
-      screen.getByText('Ana Lima ended your payment for Enterprise. Your plan has not changed.')
+      screen.getByText(
+        'Ana Lima ended your payment for Enterprise paid by the year. Your plan has not changed.'
+      )
     ).toBeVisible();
   });
 

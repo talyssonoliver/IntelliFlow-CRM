@@ -466,7 +466,7 @@ function ChangePlanDialog({
 
         <div className="space-y-4 py-4">
           {change ? (
-            <PlanChangeTerms change={change} billingCycle={interval} />
+            <PlanChangeTerms change={change} planId={targetPlan.id} billingCycle={interval} />
           ) : (
             <div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800">
               <div className="flex items-center justify-between">
@@ -871,11 +871,7 @@ export function SubscriptionManager({
 
           <div className="grid gap-6 md:grid-cols-3">
             {plansWithState.map((plan) => {
-              const validation = canChangeToPlan(
-                currentPlanId,
-                plan.id,
-                subscription?.quantity ?? 1
-              );
+              const validation = canChangeToPlan(currentPlanId, plan.id);
 
               const option = getPlanOption(plan.id, interval, {
                 planId: currentPlanId,

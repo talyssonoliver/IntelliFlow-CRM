@@ -113,7 +113,7 @@ export function PlanComparison() {
           });
           const priceInfo = getPlanPriceForInterval(plan, interval);
           const savings = getAnnualSavingsPercent(plan);
-          const changeCheck = canChangeToPlan(currentPlanId, plan.id, subscription?.quantity ?? 0);
+          const changeCheck = canChangeToPlan(currentPlanId, plan.id);
 
           return (
             <PlanCard

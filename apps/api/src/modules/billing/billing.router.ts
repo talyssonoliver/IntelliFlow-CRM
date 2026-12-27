@@ -1592,7 +1592,9 @@ export const billingRouter = createTRPCRouter({
   getEndedPlanChange: planManagerProcedure.query(async ({ ctx }) => {
     const { tenantId, userId } = ctx.user;
     const ended = await endedForPerson(ctx.prismaWithTenant, { tenantId, userId });
-    return ended && { by: ended.by, planId: planIdOf(ended.priceId) };
+    if (!ended) return null;
+    const { by, priceId } = ended;
+    return { by, planId: planIdOf(priceId), billingCycle: billingCycleForPriceId(priceId) };
   }),
 
   /** Takes back what was planned for the end of the paid period. */

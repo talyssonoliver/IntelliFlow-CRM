@@ -151,7 +151,11 @@ describe('a payment the bank has to approve', () => {
       await endIt();
       expect(await finish()).toBe(`${shown} ended this payment. Your plan has not changed.`);
       expect(await finish(true)).toBe(`${shown} ended this payment. Your plan has not changed.`);
-      expect(await api().getEndedPlanChange()).toEqual({ by: shown, planId: 'professional' });
+      expect(await api().getEndedPlanChange()).toEqual({
+        by: shown,
+        planId: 'professional',
+        billingCycle: 'monthly',
+      });
       // Only the person who started it, for a week, and not after the next change.
       expect(await colleague().getEndedPlanChange()).toBeNull();
       expect(await api({ tenantId: 't2' }).getEndedPlanChange()).toBeNull();

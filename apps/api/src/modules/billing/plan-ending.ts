@@ -39,7 +39,8 @@ import { isTimeBefore } from './pause-refusals';
 import { askAboutPause, removalOf } from './plan-pause';
 
 /** Something else is still under way for the customer who pays, and may undo what we do now. */
-const NOT_CANCELLED_YET_MESSAGE = 'Not cancelled yet. Try again in a few minutes.';
+const NOT_CANCELLED_YET_MESSAGE =
+  'Something else is still being finished for this plan, so it was not cancelled yet. Try again in a few minutes.';
 
 /** The one request to Stripe, and how its result looks there. */
 interface Ending {

@@ -329,7 +329,7 @@ export const PLAN_CHANGE_AT_BANK_MESSAGE =
 
 /** The cards of the last change are not as they were yet: it is tried again before anything new. */
 export const PLAN_CHANGE_NOT_CLOSED_MESSAGE =
-  'Your last plan change is still being finished, so nothing was changed or charged now. This can take up to a day. Write to crm@leangency.com if you need your next change sooner.';
+  'Your last plan change is still being finished, so nothing was changed or charged now. This can take a day. Write to crm@leangency.com if it takes longer, or if you need your next change sooner.';
 
 /** Another card was to go first, and no card was refused for this change. */
 export const OTHER_CARD_TOO_EARLY_MESSAGE =
@@ -368,7 +368,7 @@ export const PLAN_BEING_CHANGED_MESSAGE =
 
 /** Something else is under way for the customer who pays: in another workspace of theirs, or with a card. */
 export const PAYER_IS_BUSY_MESSAGE =
-  'Another change to this plan or to its cards is not finished yet, so nothing was changed or charged now. Try again in a few minutes.';
+  'Something else is being changed for the person who pays, or for their cards, so nothing was changed or charged now. Try again in a few minutes.';
 
 /** What was planned could not be removed, so nothing new was started. */
 export const PLANNED_CHANGE_STAYS_MESSAGE =
@@ -606,7 +606,7 @@ export const CHECKOUT_RUNNING_MESSAGE =
   'A payment for this workspace is still being confirmed. Do not pay again. Check Billing in a few minutes.';
 /** Stripe has a paid subscription for this customer that our records cannot place. */
 export const UNKNOWN_SUBSCRIPTION_MESSAGE =
-  'We found a subscription we cannot match to a workspace. Your card was not charged. Contact us and we will sort it out.';
+  'We found a subscription we cannot match to a workspace. Your card was not charged. Write to crm@leangency.com and we will sort it out.';
 export const PLAN_NOT_SOLD_MESSAGE =
   'This plan cannot be bought right now. Your card was not charged.';
 
@@ -633,6 +633,7 @@ export const CHECKOUT_REFUSALS: readonly string[] = [
   PAYMENT_UNCONFIRMED_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYER_IS_BUSY_MESSAGE,
+  PLAN_CHANGE_NOT_CLOSED_MESSAGE,
   PRICE_CHANGED_MESSAGE,
   PURCHASE_BY_HAND_MESSAGE,
 ];

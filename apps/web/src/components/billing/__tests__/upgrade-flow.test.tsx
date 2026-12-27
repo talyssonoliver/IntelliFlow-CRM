@@ -41,6 +41,9 @@ vi.mock('@/lib/trpc', () => ({
     }),
     billing: {
       getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUsageMetrics: {
+        useQuery: () => ({ data: { planLimits: { activeUsers: { current: 1 } } } }),
+      },
       previewPlanChange: {
         useQuery: () => ({ data: offer, isFetching: false, error: mockUpdateError }),
       },

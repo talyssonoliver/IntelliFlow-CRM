@@ -330,12 +330,11 @@ export function formatPriceDifference(
 // ============================================
 
 /**
- * Check if a plan change is allowed
+ * Check if a plan change is allowed. A plan for fewer people than there are is: see PeopleNote.
  */
 export function canChangeToPlan(
   currentPlanId: string | null,
-  targetPlanId: string,
-  currentUsers: number
+  targetPlanId: string
 ): {
   allowed: boolean;
   reason?: string;
@@ -343,14 +342,6 @@ export function canChangeToPlan(
   const targetPlan = getPlanById(targetPlanId);
   if (!targetPlan) {
     return { allowed: false, reason: 'Invalid plan selected' };
-  }
-
-  // Check user limits
-  if (targetPlan.maxUsers !== null && currentUsers > targetPlan.maxUsers) {
-    return {
-      allowed: false,
-      reason: `This plan only supports ${targetPlan.maxUsers} users. You currently have ${currentUsers} users.`,
-    };
   }
 
   // Can't switch to same plan

@@ -24,6 +24,7 @@ import {
   PAYER_IS_BUSY_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
+  PLAN_CHANGE_NOT_CLOSED_MESSAGE,
   PURCHASE_BY_HAND_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
@@ -744,7 +745,7 @@ async function finishOpenAttempt(
       const left = await db.billingCheckoutAttempt.findFirst({
         where: { id: open.id, tenantId, state: 'ASKING' },
       });
-      return left ? refuse(CHECKOUT_RUNNING_MESSAGE) : undefined;
+      return left ? refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE) : undefined;
     }
     await endUnmade(db, heldFrom(open));
     return undefined;

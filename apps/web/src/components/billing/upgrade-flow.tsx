@@ -78,7 +78,6 @@ interface PlanSelectionViewProps {
   currentPlanId: string | null;
   /** The period the workspace pays for now. */
   currentCycle?: 'monthly' | 'annual';
-  subscriptionQuantity: number;
   /** The workspace has a plan, and this person may not change it. */
   locked: boolean;
   /** Nobody changes a plan while a pause is planned or on. */
@@ -90,7 +89,6 @@ interface PlanSelectionViewProps {
 function PlanSelectionView({
   currentPlanId,
   currentCycle,
-  subscriptionQuantity,
   locked,
   paused,
   pauseNote,
@@ -143,7 +141,7 @@ function PlanSelectionView({
           });
           const priceInfo = getPlanPriceForInterval(plan, interval);
           const savings = getAnnualSavingsPercent(plan);
-          const changeCheck = canChangeToPlan(currentPlanId, plan.id, subscriptionQuantity);
+          const changeCheck = canChangeToPlan(currentPlanId, plan.id);
 
           return (
             <PlanCard
@@ -338,7 +336,7 @@ function ConfirmView({
             <CardTitle className="text-base font-semibold">What you pay</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <PlanChangeTerms change={change} billingCycle={cycle} />
+            <PlanChangeTerms change={change} planId={targetPlan.id} billingCycle={cycle} />
           </CardContent>
         </Card>
       )}
@@ -583,7 +581,6 @@ export function UpgradeFlow() {
         <PlanSelectionView
           currentPlanId={currentPlanId}
           currentCycle={liveSubscription?.billingCycle}
-          subscriptionQuantity={liveSubscription?.quantity ?? 0}
           locked={locked}
           paused={isPauseSet(liveSubscription)}
           pauseNote={pauseBlocks(liveSubscription)}
