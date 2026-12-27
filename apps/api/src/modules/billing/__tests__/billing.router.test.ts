@@ -104,6 +104,7 @@ class MockStripeAdapter {
   listInvoices = mockStripeAdapterMethods.listInvoices;
   listPaymentMethods = mockStripeAdapterMethods.listPaymentMethods;
   getCustomer = mockStripeAdapterMethods.getCustomer;
+  hasWaitingItem = async () => ({ isSuccess: true, isFailure: false, value: false });
   attachPaymentMethod = mockStripeAdapterMethods.attachPaymentMethod;
   detachPaymentMethod = mockStripeAdapterMethods.detachPaymentMethod;
   updateSubscription = mockStripeAdapterMethods.updateSubscription;

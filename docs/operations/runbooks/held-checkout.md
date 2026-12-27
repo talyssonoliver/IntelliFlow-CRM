@@ -275,6 +275,20 @@ does not cause this alert: the payer pays the same in all.
 4. If the discount had not ended, somebody changed something in Stripe. Find out
    what before the next customer pays.
 
+## A purchase that was refused because of an amount to settle
+
+The alert is `A customer wants to buy a plan and has an amount to settle first`,
+with the workspace and the Stripe customer (`stripeCustomerId`). The customer
+has a balance to pay, or somebody added something to their next bill. The first
+bill of the plan would have taken it too. Nothing was charged, the card was not
+saved, and the customer was told to write to us. The alert comes once for each
+customer until the api starts again.
+
+1. Open the customer in Stripe and look at the balance and the pending items.
+2. Agree with the customer how it is settled. Then bill it on its own, or remove
+   what is not owed.
+3. Tell the customer that they can buy the plan now.
+
 ## What we sell, and what not to do by hand
 
 A plan the pages can change has all of this:

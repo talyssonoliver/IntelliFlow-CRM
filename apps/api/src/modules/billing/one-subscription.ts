@@ -23,6 +23,7 @@ import {
   CHECKOUT_RUNNING_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
+  PURCHASE_BY_HAND_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
@@ -94,9 +95,16 @@ export interface CheckoutStripe {
   cancelSubscription(subscriptionId: string): Promise<Answer<unknown>>;
   voidInvoice(invoiceId: string): Promise<Answer<unknown>>;
   attachPaymentMethod(paymentMethodId: string, customerId: string): Promise<Answer<unknown>>;
-  getCustomer(
-    id: string
-  ): Promise<Answer<{ defaultPaymentMethodId?: string; metadata?: Record<string, string> } | null>>;
+  getCustomer(id: string): Promise<
+    Answer<{
+      defaultPaymentMethodId?: string;
+      metadata?: Record<string, string>;
+      /** More than zero: the customer owes it, and the next bill takes it too. */
+      balance?: number;
+    } | null>
+  >;
+  /** Somebody added an amount to the next bill of this customer. */
+  hasWaitingItem(customerId: string): Promise<Answer<boolean>>;
   subscriptionForm(order: SubscriptionOrder): string;
   sendSubscription(form: string, idempotencyKey: string): Promise<Answer<FoundSubscription>>;
 }
@@ -913,6 +921,26 @@ async function clearTheWay(db: Db, stripe: CheckoutStripe, held: Held): Promise<
   }
 }
 
+/** The customers we were told of since the start: they may press again and again. */
+const toldOwing = new Set<string>();
+
+/**
+ * The first bill would also take what the customer owes, or what somebody added by hand: more than the
+ * price they confirmed. Credit makes it lower, and is fine.
+ */
+async function refuseOwing(
+  stripe: CheckoutStripe,
+  { customerId, tenantId }: { customerId: string; tenantId: string }
+): Promise<void> {
+  const balance = valueOf(await stripe.getCustomer(customerId))?.balance ?? 0;
+  if (balance <= 0 && !valueOf(await stripe.hasWaitingItem(customerId))) return;
+  if (!toldOwing.has(customerId)) {
+    toldOwing.add(customerId);
+    const names = { tenantId, stripeCustomerId: customerId };
+    alarm('A customer wants to buy a plan and has an amount to settle first', names);
+  }
+  refuse(PURCHASE_BY_HAND_MESSAGE);
+}
 /** The entered card belongs to the customer: Stripe charges no other. */
 async function useCard(stripe: CheckoutStripe, customerId: string, card: string): Promise<void> {
   const answer = await stripe.attachPaymentMethod(card, customerId);
@@ -964,6 +992,8 @@ export async function buyPlan(
   const held = await open(db, { userId, tenantId, customerId }, (id) => formFor(id, label));
   let isReady = false;
   const pay = async () => {
+    await hold(db, held);
+    await refuseOwing(stripe, purchase);
     await hold(db, held);
     await useCard(stripe, customerId, paymentMethodId);
     isReady = true;

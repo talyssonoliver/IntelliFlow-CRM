@@ -552,6 +552,7 @@ export function fakeStripePlan(
   function answer(method: string, path: string, form: Form): unknown {
     const [, kind, id, action = ''] = path.split('/');
     if (kind === 'prices') return price(id!);
+    if (path === '/invoiceitems') return { data: state.oneOff ? [{ amount: state.oneOff }] : [] };
     if (path === '/invoices/create_preview') return preview(form);
     if (kind === 'invoices') return id ? invoiceAction(id, action, form) : invoices(form);
     if (kind === 'credit_notes') return creditNote(form);

@@ -53,6 +53,7 @@ import {
   previewNextPeriod as previewNextPeriodHandler,
   previewNextBill as previewNextBillHandler,
   getReductions as getReductionsHandler,
+  hasWaitingItem as hasWaitingItemHandler,
   previewNewPeriod as previewNewPeriodHandler,
   startNewPeriod as startNewPeriodHandler,
   chargePlanChange as chargePlanChangeHandler,
@@ -301,6 +302,10 @@ export class StripeAdapter implements PaymentServicePort {
 
   getReductions(subscriptionId: string) {
     return getReductionsHandler(this.config, subscriptionId);
+  }
+
+  hasWaitingItem(customerId: string) {
+    return hasWaitingItemHandler(this.config, customerId);
   }
 
   previewNewPeriod(subscriptionId: string) {

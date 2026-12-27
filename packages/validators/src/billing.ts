@@ -610,6 +610,10 @@ export const PAYMENT_UNCONFIRMED_MESSAGE =
 export const PAYMENT_HELD_MESSAGE =
   'We could not confirm your payment and are checking it. Do not pay again: this can take up to a day. Write to crm@leangency.com if you need your plan sooner.';
 
+/** A purchase whose first bill would hold more than the plan: something a person has set up. */
+export const PURCHASE_BY_HAND_MESSAGE =
+  'There is an amount on your account that still has to be settled, so nothing was charged. Write to crm@leangency.com and we will set up your plan with you.';
+
 /** The messages checkout shows as they are: each says what happened and what to do. */
 export const CHECKOUT_REFUSALS: readonly string[] = [
   INVALID_PROMOTION_CODE_MESSAGE,
@@ -622,6 +626,7 @@ export const CHECKOUT_REFUSALS: readonly string[] = [
   PAYMENT_HELD_MESSAGE,
   PAYER_IS_BUSY_MESSAGE,
   PRICE_CHANGED_MESSAGE,
+  PURCHASE_BY_HAND_MESSAGE,
 ];
 
 export const createCheckoutInputSchema = z.object({

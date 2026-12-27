@@ -10,6 +10,7 @@ import {
   PAYER_IS_BUSY_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
+  PURCHASE_BY_HAND_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { StripeAdapter } from '@intelliflow/adapters';
@@ -67,6 +68,7 @@ function fakeStripe() {
     ),
     cancelSubscription: vi.fn(async () => ok({})),
     voidInvoice: vi.fn(async () => ok({})),
+    hasWaitingItem: vi.fn(async () => ok(false)),
     attachPaymentMethod: vi.fn(async () => ok({})),
     getCustomer: vi.fn(
       async (id: string): Promise<{ isFailure: false; value: object }> => ok({ id })
@@ -124,6 +126,13 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     expect(db.attempts).toMatchObject([{ state: 'SETTLED', stripeSubscriptionId: 'sub_1' }]);
   });
 
+  it('tells us once of a customer who has an amount to settle, however often they press', async () => {
+    stripe.hasWaitingItem.mockResolvedValue(ok(true));
+    const press = () => buy({ customerId: 'cus_owes' });
+    expect([await press(), await press()]).toEqual(Array(2).fill(PURCHASE_BY_HAND_MESSAGE));
+    expect(alarms()).toEqual(['A customer wants to buy a plan and has an amount to settle first']);
+    expect(stripe.attachPaymentMethod).not.toHaveBeenCalled();
+  });
   describe('when Stripe repeats the answer it gave first', () => {
     const buyAll = async () => {
       const result = buyPlan(db as never, stripe as never, purchase).catch((e: Error) => e.message);

@@ -42,6 +42,7 @@ class MockStripeAdapter {
   createCustomer = stripe.createCustomer;
   updateCustomer = stripe.updateCustomer;
   getCustomer = async (id: string) => ok({ id });
+  hasWaitingItem = async () => ok(false);
   listSubscriptions = stripe.listSubscriptions;
 }
 

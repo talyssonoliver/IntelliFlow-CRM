@@ -396,7 +396,7 @@ interface StripeResult<T> {
 // Mock StripeAdapter interface for type safety
 interface IStripeAdapter
   extends
-    Pick<CheckoutStripe, 'subscriptionForm' | 'sendSubscription'>,
+    Pick<CheckoutStripe, 'subscriptionForm' | 'sendSubscription' | 'hasWaitingItem'>,
     Pick<
       PlanChangeStripe,
       | 'chargePlanChange'

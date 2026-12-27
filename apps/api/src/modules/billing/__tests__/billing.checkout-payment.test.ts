@@ -6,7 +6,11 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StripeAdapter } from '@intelliflow/adapters';
-import { PAYMENT_UNCONFIRMED_MESSAGE, PRICE_CHANGED_MESSAGE } from '@intelliflow/validators';
+import {
+  PAYMENT_UNCONFIRMED_MESSAGE,
+  PRICE_CHANGED_MESSAGE,
+  PURCHASE_BY_HAND_MESSAGE,
+} from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import type { UserSession } from '../../../context';
 import { captureException } from '../../../tracing/sentry';
@@ -30,6 +34,9 @@ let inStripe: Record<string, unknown> | undefined;
 let elsewhere: { id: string; default_payment_method: string }[] = [];
 /** What the first bill comes to, before credit. */
 let firstBill = 100;
+/** What the customer has to pay, less than zero for credit, and what was added to their next bill. */
+let balance = 0;
+let waiting: object[] | undefined = [];
 const pricedAt = (id: string) => ({ data: [{ id: 'si_1', quantity: 1, price: { id } }] });
 
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -55,12 +62,14 @@ function fakeStripe(
   elsewhere = [];
   const customer = () => ({
     id: 'cus_1',
+    balance,
     invoice_settings: { default_payment_method: defaultCard ?? null },
     metadata: chosenCard ? { defaultCardChoice: 'choice_2' } : {},
   });
   const read = (path: string) => {
     if (path === '/subscriptions/sub_1') return reply(inStripe);
     if (path === '/customers/cus_1') return reply(customer());
+    if (path === '/invoiceitems') return reply({ data: waiting });
     if (path === '/payment_methods/pm_card') {
       return reply({ id: 'pm_card', type: 'card', customer: 'cus_1' });
     }
@@ -153,6 +162,8 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     vi.clearAllMocks();
     clearBillingCache();
     firstBill = 100;
+    balance = 0;
+    waiting = [];
     syncModulesToPlan.mockResolvedValue([]);
     // Never reaches Stripe: the network is faked above.
     vi.stubEnv('STRIPE_SECRET_KEY', 'x'.repeat(16));
@@ -251,6 +262,39 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     }
   );
 
+  it.each([
+    ['an amount to pay', 500, []],
+    ['something added to the next bill', 0, [{ amount: 500, subscription: null }]],
+  ])(
+    'sells nothing to a customer who has %s, before the card is touched',
+    async (_n, owed, items) => {
+      const calls = fakeStripe();
+      balance = owed;
+      waiting = items;
+      const db = checkoutDb();
+      await expect(checkout('professional', db)).rejects.toThrow(PURCHASE_BY_HAND_MESSAGE);
+      expect(PURCHASE_BY_HAND_MESSAGE).toContain('crm@leangency.com');
+      expect(calls).toEqual([]);
+      expect(db.attempts).toMatchObject([{ state: 'FAILED' }]);
+      // The next try does not have to wait.
+      balance = 0;
+      waiting = [];
+      await expect(checkout('professional', db)).resolves.toMatchObject({ status: 'active' });
+    }
+  );
+
+  it('sells to a customer who has credit', async () => {
+    fakeStripe();
+    balance = -500;
+    await expect(checkout()).resolves.toMatchObject({ status: 'active' });
+  });
+
+  it('charges nothing when Stripe does not say what the customer owes', async () => {
+    const calls = fakeStripe();
+    waiting = undefined;
+    await expect(checkout()).rejects.toThrow();
+    expect(calls).toEqual([]);
+  });
   it('switches the plan on as soon as the payment went through', async () => {
     fakeStripe();
     await checkout();
@@ -267,6 +311,21 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     expect(syncModulesToPlan.mock.calls.at(-1)).toEqual(['tenant_1', 'STARTER']);
   });
 
+  it('never takes the plan of a workspace away while a new one replaces one that ended', async () => {
+    const old = { status: 'canceled', items: pricedAt('price_starter') };
+    const mine = otherPlan('sub_old', { ...old, metadata: { tenantId: 'tenant_1' } });
+    fakeStripe('bank-approval');
+    elsewhere.push(mine);
+    const db = checkoutDb();
+    await expect(checkout('professional', db)).resolves.toMatchObject({ status: 'incomplete' });
+    // The export of the workspace starts with the event of an end only: nothing here asks for one.
+    expect(syncModulesToPlan).not.toHaveBeenCalled();
+    fakeStripe();
+    elsewhere.push(mine);
+    await checkout('professional', checkoutDb());
+    const levels = syncModulesToPlan.mock.calls.map(([, level]) => level);
+    expect(new Set(levels)).toEqual(new Set(['PROFESSIONAL']));
+  });
   it('gives no plan to this workspace when Stripe names another one', async () => {
     fakeStripe('paid', { tenantId: 'tenant_2' });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

@@ -49,7 +49,7 @@ export type { CreateInvoiceItemParams, CreateInvoiceParams } from './invoices';
 export { listRenewalBills, giveBillBack, noteOnBill } from './renewal-bills';
 export type { BillNotes, RenewalBill } from './renewal-bills';
 
-export { getReductions } from './discounts';
+export { getReductions, hasWaitingItem } from './discounts';
 export type { PlanDiscount, PlanReductions } from './discounts';
 
 export { findActivePromotionCode, getPriceProductId } from './promotion-codes';

@@ -84,6 +84,11 @@ describe('the guard of the Stripe adapter', () => {
         }),
       'read POST /invoices/create_preview',
     ],
+    [
+      'what waits for the next bill',
+      (s: StripeAdapter) => s.hasWaitingItem('cus_1'),
+      'read GET /invoiceitems',
+    ],
     ['a void', (s: StripeAdapter) => s.voidInvoice('in_1'), 'write POST /invoices/in_1/void'],
     [
       'a cancellation at once',

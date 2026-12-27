@@ -217,6 +217,29 @@ describe('the discounts of a plan', () => {
   });
 });
 
+describe('what waits for the next bill of a customer', () => {
+  const waiting = (data: unknown, more: object = {}) => {
+    replies['GET /invoiceitems'] = [200, { data, ...more }];
+    return adapter.hasWaitingItem('cus_1');
+  };
+
+  it.each([
+    ['nothing', [], false],
+    ['an amount', [{ amount: 500, subscription: null }], true],
+    ['only something that makes it cheaper', [{ amount: -500 }], false],
+    ['only an item of another subscription', [{ amount: 500, subscription: 'sub_1' }], false],
+  ])('is %s', async (_name, items, expected) => {
+    const fetches = vi.spyOn(globalThis, 'fetch');
+    expect((await waiting(items)).value).toBe(expected);
+    const { searchParams } = new URL(String(fetches.mock.calls[0]![0]));
+    expect(Object.fromEntries(searchParams)).toMatchObject({ customer: 'cus_1', pending: 'true' });
+  });
+
+  it('counts when there are more than one page, and is a failure without a list', async () => {
+    expect((await waiting([], { has_more: true })).value).toBe(true);
+    expect((await waiting(undefined)).isFailure).toBe(true);
+  });
+});
 describe('who has a card', () => {
   it('reads the card and its customer', async () => {
     replies['GET /payment_methods/pm_1'] = [
@@ -320,6 +343,7 @@ describe('a change that is charged now', () => {
     ['previewNextPeriod', () => adapter.previewNextPeriod('sub_1', change)],
     ['previewNextBill', () => adapter.previewNextBill({ id: 'sub_1' })],
     ['getReductions', () => adapter.getReductions('sub_1')],
+    ['hasWaitingItem', () => adapter.hasWaitingItem('cus_1')],
     ['getPaymentMethod', () => adapter.getPaymentMethod('pm_1')],
     ['schedulePlanChange', () => adapter.schedulePlanChange({ id: 'sub_1' }, change)],
     ['releaseSchedule', () => adapter.releaseSchedule('sched_1')],

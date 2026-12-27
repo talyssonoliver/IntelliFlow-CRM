@@ -1,6 +1,6 @@
 /**
  * What makes a bill of a subscription cheaper than its price (#1697): the discounts of the plan and of
- * its customer, with the moment each one ends, and the customer's credit.
+ * its customer, with the moment each one ends, and the customer's credit. And what makes it dearer.
  */
 
 import { Result, DomainError } from '@intelliflow/domain';
@@ -62,6 +62,31 @@ interface StripeCustomer {
   discount?: string | StripeDiscount | null;
 }
 
+/**
+ * Whether the next bill of the customer, whatever it is for, takes an amount that somebody added by
+ * hand. An item of a subscription goes on the bills of that one only.
+ */
+export async function hasWaitingItem(
+  config: StripeConfig,
+  customerId: string
+): Promise<Result<boolean, DomainError>> {
+  try {
+    const query = new URLSearchParams({ customer: customerId, pending: 'true', limit: '100' });
+    const response = await makeRequest(config, 'GET', `/invoiceitems?${query}`);
+    if (response.isFailure) return Result.fail(response.error);
+    const { data, has_more: hasMore } = response.value as {
+      data?: { amount?: number; subscription?: string | null }[];
+      has_more?: boolean;
+    };
+    if (!data) throw new Error('Stripe did not say what waits for the next bill');
+    const counts = data.some(({ amount = 0, subscription }) => amount > 0 && !subscription);
+    return Result.ok(counts || hasMore === true);
+  } catch (error) {
+    return Result.fail(
+      new StripeConnectionError(error instanceof Error ? error.message : 'Unknown error')
+    );
+  }
+}
 /** Asked on its own: only the price of a later bill depends on when a discount ends. */
 export async function getReductions(
   config: StripeConfig,
