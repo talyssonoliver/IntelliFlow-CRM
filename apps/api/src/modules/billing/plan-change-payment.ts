@@ -13,10 +13,12 @@ import {
 } from '@intelliflow/validators';
 import { dbTime, freeSince } from './db-clock';
 import {
+  IN_FLIGHT_MS,
   alarm,
   askUntilClear,
   change as writeDown,
   hold,
+  isWithin,
   leaveOpen,
   leaveUnclear,
   pause,
@@ -124,12 +126,14 @@ export async function endRefused(
   const keepHold = () => hold(db, held);
   const { plannedLost, ...left } = await putBack(stripe, change, { attemptId: held.id, keepHold });
   const byBank = change.refused;
-  if (left.cardStays || left.typedStays || left.pauseLeft) {
-    const planned = plannedLost ? change.planned : undefined;
+  const { removalAsked } = change;
+  const mayBeRemoved = !!removalAsked && isWithin(IN_FLIGHT_MS, new Date(removalAsked));
+  if (left.cardStays || left.typedStays || left.pauseLeft || mayBeRemoved) {
+    const planned = plannedLost || mayBeRemoved ? change.planned : undefined;
     const request = requestOf({ ...change, planned, over: true });
     await writeDown(db, held, { request, workedOnUntil: freeSince(), stripeFailedAt: null });
     lookAgainSoon();
-    return { status: 'refused', plannedLost, byBank, ...left };
+    return { status: 'refused', plannedLost, byBank, isOpen: mayBeRemoved, ...left };
   }
   await writeDown(db, held, {
     state: 'FAILED',

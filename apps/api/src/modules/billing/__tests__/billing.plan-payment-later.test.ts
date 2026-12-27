@@ -13,6 +13,7 @@ import {
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
 } from '@intelliflow/validators';
 import { clearBillingCache } from '../billing.router';
+import { NOT_CONFIRMED_MESSAGE } from '../plan-change';
 import { HELD_AFTER_FAILURE_MS, IN_FLIGHT_MS } from '../one-subscription';
 import { BEFORE_RENEWAL_MS } from '../before-renewal';
 import {
@@ -149,8 +150,14 @@ describe('a smaller plan', () => {
     expect(await change(toProYear)).toBe(PLANNED_CHANGE_STAYS_MESSAGE);
     expect(stripe.asked).not.toContain(CHARGE);
     expect(stripe.schedule).toMatchObject(BY_YEAR);
-    later(5 * MINUTE);
-    expect(await run(api().keepPlan())).toBe(PLANNED_CHANGE_STAYS_MESSAGE);
+    // The request may still arrive, so what was planned is looked at again before the row ends.
+    expect(states()).toEqual(['SETTLED', 'ASKING']);
+    stripe.schedule = null;
+    later(6 * MINUTE);
+    stripe.loseRequest = () => false;
+    await look();
+    expect(stripe.schedule).toMatchObject(BY_YEAR);
+    expect(states()).toEqual(['SETTLED', 'FAILED']);
   });
 
   it('is planned once when the answer of the first request was lost', async () => {
@@ -216,21 +223,23 @@ describe('a smaller plan', () => {
   });
 
   it('says so when Stripe does not take it', async () => {
-    stripe.loseRequest = (request) => request === PLAN_LATER;
-    expect(await change(toStarter)).toBe('lost on the way');
+    stripe.refuseRequest = (request) => (request === PLAN_LATER ? { status: 400 } : undefined);
+    expect(await change(toStarter)).toBe('Stripe does not do it');
     expect(states()).toEqual(['FAILED']);
   });
 
   it('gives way to a cancellation, and comes back when that fails', async () => {
     await change(toStarter);
     stripe.loseRequest = (request) => request === CHARGE;
-    expect(await run(api().cancelSubscription({ atPeriodEnd: true }))).toBe('lost on the way');
-    expect(stripe.schedule).toMatchObject({ next: STARTER });
+    const cancel = () => run(api().cancelSubscription({ atPeriodEnd: true }));
+    expect(await cancel()).toBe(NOT_CONFIRMED_MESSAGE);
+    // While the request may still arrive, nothing is planned: Stripe would not end the plan then.
+    expect(stripe.schedule).toBeNull();
     stripe.loseRequest = () => false;
-    expect(await run(api().cancelSubscription({ atPeriodEnd: true }))).toBe(
-      'Not cancelled yet. Try again in a few minutes.'
-    );
-    later(5 * MINUTE);
+    expect(await cancel()).toBe('Not cancelled yet. Try again in a few minutes.');
+    later(6 * MINUTE);
+    await look();
+    expect(stripe.schedule).toMatchObject({ next: STARTER });
     await run(api().cancelSubscription({ atPeriodEnd: true }));
     expect(stripe.schedule).toBeNull();
     expect(stripe.cancelAtPeriodEnd).toBe(true);

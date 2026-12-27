@@ -11,7 +11,6 @@
  * action reads at Stripe how it ended: nothing is sent a second time then.
  */
 
-import { TRPCError } from '@trpc/server';
 import { PLAN_CHANGED_MEANWHILE_MESSAGE } from '@intelliflow/validators';
 import { dayOf } from './before-renewal';
 import { REFUSALS, alarm, failureOf, refuse, type Answer, type Db } from './one-subscription';
@@ -26,13 +25,8 @@ import {
   type PauseDates,
 } from './pause-dates';
 import { cannot, isTimeBefore, whyNotPaused } from './pause-refusals';
-import { NotConfirmedError, underLock, type Free } from './plan-change';
-import {
-  readPlan,
-  type PlanChangeStripe,
-  type PlanInStripe,
-  type PlanOrder,
-} from './plan-change-stand';
+import { readAfter, underLock, type Free } from './plan-change';
+import type { PlanChangeStripe, PlanInStripe, PlanOrder } from './plan-change-stand';
 import { PAUSE_MARK, planChangeIn } from './plan-change-request';
 
 /**
@@ -108,8 +102,7 @@ export async function askAboutPause(
   await noteAsked();
   check?.();
   let answer = await send(attemptId);
-  const isRefused = () => answer.isFailure && REFUSALS.has(failureOf(answer).code ?? '');
-  if (answer.isFailure && !isRefused()) {
+  if (answer.isFailure && !REFUSALS.has(failureOf(answer).code ?? '')) {
     // No answer is not a refusal. With the same key, asking again does it once.
     try {
       await noteAsked();
@@ -119,12 +112,7 @@ export async function askAboutPause(
       console.error('[Billing] A request about a pause was not sent again', { attemptId, error });
     }
   }
-  const after = await readPlan(stripe, plan.id).catch((error: unknown) => {
-    throw isRefused() ? error : new NotConfirmedError(error);
-  });
-  if (isDone(after)) return after;
-  if (!isRefused()) throw new NotConfirmedError();
-  throw new TRPCError({ code: 'BAD_REQUEST', message: failureOf(answer).message });
+  return readAfter(stripe, plan.id, answer, isDone);
 }
 
 /** Sets the pause the customer confirmed: these dates, or none. */

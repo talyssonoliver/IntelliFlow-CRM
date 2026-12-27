@@ -45,8 +45,15 @@ export type PauseWork =
   | { kind: 'set'; id: string; from: number; until: number }
   | { kind: 'remove'; id: string; of: string };
 
+/** What work that charges nothing is for. `later` plans the target for the end of the paid period. */
+export type FreeAim =
+  | { kind: 'later'; to: Target }
+  /** Takes back what is planned, ends the plan at the period's end or at once, or keeps it going. */
+  | { kind: 'keep' | 'end' | 'endNow' | 'goOn' };
+
 export interface PlanChange extends Target {
-  /** Work on a pause of the plan. First, so that its rows can be found. */
+  /** The change charges nothing: the target is the plan as it was. */
+  free?: FreeAim; /** Work on a pause of the plan. First, so that its rows can be found. */
   pause?: PauseWork;
   subscriptionId: string;
   itemId: string;
@@ -54,6 +61,8 @@ export interface PlanChange extends Target {
   prorationDate: number;
   /** What was planned for the end of the period before. It comes back when this change fails. */
   planned?: Target;
+  /** Database time in ms: when Stripe was asked to remove that, and gave no clear answer. */
+  removalAsked?: number;
   /** The customer's other card, which pays instead of the plan's own: `own` default, or a typed one. */
   otherCard?: string;
   /** Set while that card is on the plan, because Stripe charges a change to the plan's card only. */

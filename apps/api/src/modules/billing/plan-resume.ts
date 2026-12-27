@@ -41,6 +41,7 @@ import { cannot } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
 import { cardsFor, type OwnCard } from './plan-change-cards';
 import {
+  afterError,
   changeOf,
   clearTheWay,
   inTurn,
@@ -209,7 +210,7 @@ async function payForMonth(
     }
   } catch (error) {
     // Stripe was not asked to charge anything yet.
-    const ended = await endRefused(db, stripe, held, change);
+    const ended = await endRefused(db, stripe, held, afterError(change, error));
     const isLeft = ended.pauseLeft || ended.cardStays || ended.typedStays;
     if (other && !isLeft) return { status: 'price_changed', month: other };
     if (!isLeft) throw error;

@@ -15,8 +15,14 @@ import {
   type FoundSubscription,
   type Held,
 } from './one-subscription';
-import type { CardsLeft } from './plan-change-cards';
-import { isPauseDone, type PlanChange, type ResumeWork, type Target } from './plan-change-request';
+import { hasEnded, type CardsLeft } from './plan-change-cards';
+import {
+  isPauseDone,
+  type FreeAim,
+  type PlanChange,
+  type ResumeWork,
+  type Target,
+} from './plan-change-request';
 import { secondsOf, type PauseMarks } from './pause-dates';
 
 export interface PlanInStripe extends FoundSubscription {
@@ -127,6 +133,8 @@ export interface Refused extends Partial<CardsLeft> {
   status: 'refused';
   /** The pause that was to end is not on again yet, or a bill it skips was taken and is not back. */
   pauseLeft?: boolean;
+  /** The request to remove what was planned may still arrive, so the row is not over. */
+  isOpen?: boolean;
   plannedLost: boolean;
   /**
    * Stripe has no payment from a card it asked: refused, or the bank's window was closed. Otherwise the
@@ -170,7 +178,7 @@ const sameResume = ({ pause: a }: PlanChange, { pause: b }: PlanChange) =>
   a.currency === b.currency;
 /** What a customer wants with both is the same, whatever they were shown as its price. */
 export const sameAim = (a: PlanChange, b: PlanChange) =>
-  a.pause || b.pause ? sameResume(a, b) : sameTarget(a, b);
+  a.pause || b.pause ? sameResume(a, b) : !a.free && !b.free && sameTarget(a, b);
 /** The same change at the same amount. What was planned before says nothing about that. */
 export const sameChange = (a: PlanChange, b: PlanChange) =>
   sameAim(a, b) &&
@@ -189,8 +197,20 @@ const hasOwnBill = (plan: PlanInStripe, work: ResumeWork) =>
 /** `gone`: the subscription has the old plan, and nothing waits to change it. */
 export type Stand = 'changed' | 'approval' | 'settling' | 'refused' | 'gone';
 
-export function standOf(plan: PlanInStripe, change: Target & Pick<PlanChange, 'pause'>): Stand {
-  const { pause: work } = change;
+/** Whether Stripe shows what the work was for. */
+export function isFreeDone(plan: PlanInStripe, aim: FreeAim): boolean {
+  if (aim.kind === 'later') return samePlanned(plan.plannedChange, aim.to);
+  if (aim.kind === 'keep') return !plan.scheduleId;
+  if (aim.kind === 'goOn') return !plan.cancelAtPeriodEnd;
+  return hasEnded(plan) || (aim.kind === 'end' && plan.cancelAtPeriodEnd);
+}
+
+export function standOf(
+  plan: PlanInStripe,
+  change: Target & Pick<PlanChange, 'pause' | 'free'>
+): Stand {
+  const { pause: work, free } = change;
+  if (free) return isFreeDone(plan, free) ? 'changed' : 'gone';
   if (work ? isPauseDone(plan, work) : sameTarget(plan, change)) return 'changed';
   if (work && work.kind !== 'resume') return 'gone';
   const { status: invoice, paymentStatus: payment = '' } = plan.latestInvoice ?? {};

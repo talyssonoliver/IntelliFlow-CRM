@@ -4,12 +4,10 @@
  * done.
  */
 
-import { TRPCError } from '@trpc/server';
 import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import { dbTime } from './db-clock';
 import {
   IN_FLIGHT_MS,
-  failureOf,
   isWithin,
   openRow,
   refuse,
@@ -17,17 +15,24 @@ import {
   type Db,
   type OpenAttempt,
 } from './one-subscription';
-import { removePlanned, underLock, type Free } from './plan-change';
+import {
+  NotConfirmedError,
+  isFreeWork,
+  plannedOf,
+  readAfter,
+  removeFirst,
+  underLock,
+  type Free,
+} from './plan-change';
 import { refusal, restorePlanned } from './plan-change-payment';
 import {
+  isFreeDone,
   readPlan,
-  standOf,
   targetOf,
   type PlanChangeStripe,
   type PlanInStripe,
   type PlanOrder,
 } from './plan-change-stand';
-import { hasEnded } from './plan-change-cards';
 import { NO_PAUSE_MARKS, pauseOf } from './pause-dates';
 import { planChangeIn, requestOf, type Target } from './plan-change-request';
 import { isTimeBefore } from './pause-refusals';
@@ -58,45 +63,52 @@ export function removedChangeMarks(
 /** Asks, and believes what Stripe shows afterwards: an answer can be lost on its way. */
 async function askAndRead(
   stripe: PlanChangeStripe,
-  plan: PlanInStripe,
+  { plan, noteAsked }: Free,
   { ask, isDone }: Ending,
   removed?: Target
 ): Promise<PlanInStripe> {
-  const answer = await ask(plan, removed);
-  const after = await readPlan(stripe, plan.id);
-  if (isDone(after)) return after;
-  throw new TRPCError({ code: 'BAD_REQUEST', message: failureOf(answer).message });
+  await noteAsked();
+  return readAfter(stripe, plan.id, await ask(plan, removed), isDone);
 }
 
 /**
  * Stripe does not end a plan at the period's end while another change is planned for it, so that goes
- * first. Should the ending fail, it is put back.
+ * first. Should the ending fail, it is put back. While nobody knows whether it did, it is not: whoever
+ * finds the row afterwards does that.
  */
 async function endAfterPlanned(
   stripe: PlanChangeStripe,
   ending: Ending,
-  { plan, ...held }: Free
+  step: Free
 ): Promise<PlanInStripe> {
-  const planned = plan.plannedChange && targetOf(plan.plannedChange);
+  const { plan } = step;
+  const planned = plannedOf(plan);
   try {
-    const free = await removePlanned(stripe, plan);
-    await held.keepHold();
-    return await askAndRead(stripe, free, ending, planned);
+    const free = await removeFirst(stripe, step);
+    return await askAndRead(stripe, { ...step, plan: free }, ending, planned);
   } catch (error) {
+    if (error instanceof NotConfirmedError) throw error;
     const { id: subscriptionId, itemId = '' } = plan;
     const before = { subscriptionId, itemId, ...targetOf(plan), prorationDate: 0, planned };
-    if (await restorePlanned(stripe, before, held)) throw error;
+    if (await restorePlanned(stripe, before, step)) throw error;
     const message = error instanceof Error ? error.message : '';
     return refusal({ status: 'refused', plannedLost: true }, message);
   }
+}
+
+/** Earlier work that charges nothing, whose end nobody knows yet. */
+function isWorkUnclear(row: OpenAttempt | null): boolean {
+  if (!row?.askedAt || row.workedOnUntil > dbTime()) return false;
+  const change = planChangeIn(row.request);
+  return !!change && isFreeWork(change);
 }
 
 /** A payment that is not over, and nobody works on it: it waits for the bank, or its end is not known. */
 function isPaymentOpen(row: OpenAttempt | null): row is OpenAttempt {
   if (!row?.askedAt || row.workedOnUntil > dbTime()) return false;
   const change = planChangeIn(row.request);
-  // Setting a pause charges nothing: it is clear in a few minutes.
-  return !change?.pause || change.pause.kind === 'resume';
+  // Work that charges nothing is clear in a few minutes.
+  return !change || !isFreeWork(change);
 }
 
 /**
@@ -183,7 +195,8 @@ async function endNow(
 ): Promise<PlanInStripe> {
   const { plan, tenantId } = order;
   const { ask, atPeriodEnd } = how;
-  const isDone = (now: PlanInStripe) => hasEnded(now) || (atPeriodEnd && now.cancelAtPeriodEnd);
+  const aim = { kind: atPeriodEnd ? 'end' : 'endNow' } as const;
+  const isDone = (now: PlanInStripe) => isFreeDone(now, aim);
   const ending = { ask, isDone };
   const work = (free: Free) => endAfterPlanned(stripe, ending, free);
   if (atPeriodEnd && isPauseAhead(plan)) {
@@ -195,9 +208,11 @@ async function endNow(
     }
   }
   try {
-    return await underLock(db, stripe, order, { work, isDone, endsPlanned: true });
+    return await underLock(db, stripe, order, { work, isDone, aim, endsPlanned: true });
   } catch (error) {
+    if (error instanceof NotConfirmedError) throw error;
     const row = await openRow(db, tenantId);
+    if (isWorkUnclear(row)) refuse(NOT_CANCELLED_YET_MESSAGE);
     if (!isPaymentOpen(row)) throw error;
     const beside = () => endBesidePayment(db, stripe, ending, { row, plan });
     return underCustomerLock(db, plan.customerId, beside);
@@ -211,7 +226,8 @@ export function keepGoing(
   order: PlanOrder,
   ask: Ending['ask']
 ): Promise<PlanInStripe> {
-  const isDone = ({ cancelAtPeriodEnd }: PlanInStripe) => !cancelAtPeriodEnd;
-  const work = ({ plan }: Free) => askAndRead(stripe, plan, { ask, isDone });
-  return underLock(db, stripe, order, { work, isDone });
+  const aim = { kind: 'goOn' } as const;
+  const isDone = (plan: PlanInStripe) => isFreeDone(plan, aim);
+  const work = (free: Free) => askAndRead(stripe, free, { ask, isDone });
+  return underLock(db, stripe, order, { work, isDone, aim });
 }

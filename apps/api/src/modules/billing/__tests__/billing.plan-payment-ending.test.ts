@@ -6,9 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CHECKOUT_RUNNING_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
+  PLANNED_CHANGE_STAYS_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../../tracing/sentry';
+import { NOT_CONFIRMED_MESSAGE } from '../plan-change';
 import {
   PRO,
   CHARGE,
@@ -22,6 +24,7 @@ import {
   confirm,
   db,
   later,
+  look,
   run,
   startWith,
   states,
@@ -97,7 +100,7 @@ describe('ending the plan', () => {
     expect(await cancel()).toMatchObject({ cancelAtPeriodEnd: true });
     later(5 * MINUTE);
     stripe.loseRequest = (request) => request === END;
-    expect(await keepOn()).toBe('lost on the way');
+    expect(await keepOn()).toBe(NOT_CONFIRMED_MESSAGE);
     expect(stripe.cancelAtPeriodEnd).toBe(true);
   });
 
@@ -206,7 +209,88 @@ describe('work that charges nothing, and is taken over by somebody else meanwhil
         stripe.loseRequest = (lost) => lost.startsWith('POST /subscription_schedules');
       }
     };
-    expect(await run(planned())).toBe(CHECKOUT_RUNNING_MESSAGE);
+    expect(await run(planned())).toBe(PLAN_BEING_CHANGED_MESSAGE);
     expect(stripe.schedule).toBeNull();
+  });
+});
+
+describe('work that charges nothing, and has no clear answer', () => {
+  beforeEach(() => startWith(PRO));
+  const planned = async () => void (await change(toStarter));
+  const ended = async () => void (stripe.cancelAtPeriodEnd = true);
+  const isPlanned = () => stripe.schedule?.next?.price === 'price_starter';
+  const steps = [
+    ['a smaller plan', async () => {}, () => change(toStarter), PLAN_LATER, isPlanned],
+    ['a plan kept', planned, () => run(api().keepPlan()), RELEASE, () => !stripe.schedule],
+    [
+      'an ending',
+      async () => {},
+      () => run(api().cancelSubscription({ atPeriodEnd: true })),
+      CHARGE,
+      () => stripe.cancelAtPeriodEnd,
+    ],
+    [
+      'an ending taken back',
+      ended,
+      () => run(api().updateSubscription({ cancelAtPeriodEnd: false })),
+      CHARGE,
+      () => !stripe.cancelAtPeriodEnd,
+    ],
+  ] as const;
+
+  it.each(steps)('%s: stays open when the request was lost', async (...step) => {
+    const [, before, work, request, isDone] = step;
+    await before();
+    stripe.loseRequest = (now) => now === request;
+    expect(await work()).toBe(NOT_CONFIRMED_MESSAGE);
+    expect(states().at(-1)).toBe('ASKING');
+    later(MINUTE);
+    await look();
+    expect(states().at(-1)).toBe('ASKING');
+    // Nothing of it can be on its way any more: it was not done.
+    later(5 * MINUTE);
+    await look();
+    expect(states().at(-1)).toBe('FAILED');
+    expect(isDone()).toBe(false);
+  });
+
+  it.each(steps)(
+    '%s: is found when the answer and the look after it were lost',
+    async (...step) => {
+      const [, before, work, first, isDone] = step;
+      // A schedule is made first, and says what it is for in the request after that.
+      const request = first === PLAN_LATER ? `${PLAN_LATER}/sched_1` : first;
+      await before();
+      const [from, start] = [stripe.asked.length, stripe.loseRequest];
+      stripe.loseAnswerTo = (now) => now === request;
+      stripe.loseRequest = (now) =>
+        now === 'GET /subscriptions/sub_1' && stripe.asked.slice(from).includes(request);
+      expect(await work()).toBe(NOT_CONFIRMED_MESSAGE);
+      expect(states().at(-1)).toBe('ASKING');
+      Object.assign(stripe, { loseRequest: start, loseAnswerTo: () => false });
+      later(6 * MINUTE);
+      await look();
+      expect(states().at(-1)).toBe('SETTLED');
+      expect(isDone()).toBe(true);
+    }
+  );
+
+  it.each(steps)('%s: ends at a clear no, in the words of Stripe', async (...step) => {
+    const [, before, work, request, isDone] = step;
+    await before();
+    stripe.refuseRequest = (now) => (now === request ? { status: 400 } : undefined);
+    expect([PLANNED_CHANGE_STAYS_MESSAGE, 'Stripe does not do it']).toContain(await work());
+    expect(states().at(-1)).toBe('FAILED');
+    expect(isDone()).toBe(false);
+  });
+
+  it('is never a payment that a colleague hears of', async () => {
+    stripe.loseRequest = (now) => now === PLAN_LATER;
+    await change(toStarter);
+    expect(await api().getWaitingPlanChange()).toBeNull();
+    later(5 * MINUTE);
+    stripe.loseRequest = () => false;
+    expect(await change(toStarter)).toMatchObject({ status: 'planned' });
+    expect(states()).toEqual(['FAILED', 'SETTLED']);
   });
 });

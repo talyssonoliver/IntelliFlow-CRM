@@ -1887,7 +1887,7 @@ describe('billingRouter', () => {
       mockStripeAdapterMethods.cancelSubscription.mockResolvedValue({
         isSuccess: false,
         isFailure: true,
-        error: { message: 'Subscription already canceled' },
+        error: { message: 'Subscription already canceled', code: 'STRIPE_INVALID_REQUEST' },
       });
 
       const mockContext = {
