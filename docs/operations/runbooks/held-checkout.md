@@ -91,6 +91,20 @@ customer, and one customer may pay for several workspaces.
    cancelled one. Resend the latest event of the subscription you kept, and
    check that the workspace shows that plan.
 
+## A bill that Stripe does not give back
+
+The alert is
+`A paused plan was charged on its old day, and Stripe does not give the money back: settle it by hand`,
+with the ids of the bill and the subscription. The customer paid for a month
+that was paused, and Stripe refuses the refund for good, for example because the
+customer disputes that payment at their bank. The workspace is not held, and the
+alert comes once.
+
+1. Open the bill in Stripe. If its payment is disputed, accept the dispute: the
+   month was not owed. The bank then returns the money.
+2. Otherwise give the money back another way, and write to the customer. We have
+   not told them anything.
+
 ## A payment for a workspace that is gone
 
 The alert is

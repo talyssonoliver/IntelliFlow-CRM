@@ -14,6 +14,9 @@ vi.mock('../billing-email', () => ({ sendBillingEmail: vi.fn() }));
 
 const NOTE = 'POST /credit_notes';
 const GIVEN_BACK = 'A paused plan was charged on its old day, and the money was given back';
+const NOT_BACK = 'A paused plan was charged on its old day, and the money is not back yet';
+const BY_HAND =
+  'A paused plan was charged on its old day, and Stripe does not give the money back: settle it by hand';
 
 let t: ReturnType<typeof pauseSetup>;
 const mails = () => vi.mocked(sendBillingEmail).mock.calls.map(([mail]) => mail);
@@ -79,5 +82,30 @@ describe('the customer', () => {
       GIVEN_BACK,
       'A customer could not be told that a bill was given back',
     ]);
+  });
+});
+
+describe('a bill that Stripe never gives back', () => {
+  it.each(['charge_disputed', 'refund_disputed_payment'])(
+    'ends the work with one alarm, and the plan can be used: %s',
+    async (code) => {
+      t.stripe.refuseRequest = (request) => (request === NOTE ? { status: 400, code } : undefined);
+      await t.look();
+      expect(t.states()).toEqual(['SETTLED', 'FAILED']);
+      expect(t.alarms()).toEqual([BY_HAND]);
+      expect(mails()).toEqual([]);
+      await t.look();
+      expect(t.alarms()).toHaveLength(1);
+      await t.goTo(on('2027-02-22', '09:00:00'));
+      expect(await resume()).toMatchObject({ status: 'changed' });
+    }
+  );
+
+  it('is tried again when our Stripe balance was only too low', async () => {
+    const low = { status: 400, code: 'balance_insufficient' };
+    t.stripe.refuseRequest = (request) => (request === NOTE ? low : undefined);
+    await t.look();
+    expect(t.states()).toEqual(['SETTLED', 'ASKING']);
+    expect(t.alarms()).toEqual([NOT_BACK]);
   });
 });

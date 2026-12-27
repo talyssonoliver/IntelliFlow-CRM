@@ -6,7 +6,7 @@
  */
 
 import { sendBillingEmail } from './billing-email';
-import { alarm, failureOf, valueOf } from './one-subscription';
+import { REFUSALS, alarm, failureOf, valueOf, type StripeFailure } from './one-subscription';
 import { dateOf } from './pause-dates';
 import type { KeepHold } from './plan-change-cards';
 import type { PlanChange } from './plan-change-request';
@@ -24,11 +24,32 @@ interface Work {
 
 const wasPaid = ({ status, total }: SkippedBill) => status === 'paid' && total > 0;
 /** Whoever has given a part of it back already was a person. */
-const isPaid = (bill: SkippedBill) => wasPaid(bill) && bill.givenBack === 0;
+const isPaid = (bill: SkippedBill) => wasPaid(bill) && bill.givenBack === 0 && !bill.note;
 /** Given back in full, and its customer has not heard of it: an answer was lost, or this process. */
 const isUntold = (bill: SkippedBill) => wasPaid(bill) && bill.givenBack >= bill.total && !bill.note;
 /** Stripe goes on asking the card for it. */
 const isOpen = ({ status }: SkippedBill) => status === 'open' || status === 'uncollectible';
+
+/**
+ * Stripe has said no and will not say yes later, as for a payment the customer disputes at their
+ * bank. What it lacks only for now is asked for again.
+ */
+const isFinal = ({ code = '', reason = '' }: StripeFailure) =>
+  REFUSALS.has(code) && !FOR_NOW.has(reason);
+const FOR_NOW = new Set(['balance_insufficient', 'lock_timeout']);
+
+/** A person settles this bill from here on: it holds the workspace no longer, and we are told once. */
+async function leaveToPerson(
+  stripe: Bills,
+  invoiceId: string,
+  subscriptionId: string,
+  why: string
+) {
+  const what =
+    'A paused plan was charged on its old day, and Stripe does not give the money back: settle it by hand';
+  alarm(what, { subscriptionId, invoiceId }, new Error(why));
+  await stripe.noteOnBill(invoiceId, { givenBack: 'refused' });
+}
 
 /**
  * Tells the customer that a bill was given back. Stripe is not asked to: it does not say when its own
@@ -71,7 +92,12 @@ async function takeOff(
   }
   if (isPaid(bill)) {
     const answer = await stripe.giveBillBack(bill, `${attemptId}-${bill.id}`);
-    if (answer.isFailure) throw new Error(failureOf(answer).message);
+    if (answer.isFailure) {
+      const failure = failureOf(answer);
+      if (!isFinal(failure)) throw new Error(failure.message);
+      await leaveToPerson(stripe, bill.id, subscriptionId, failure.message);
+      return;
+    }
   }
   await tellCustomer(stripe, bill, subscriptionId);
 }

@@ -99,7 +99,7 @@ export interface PlanChangeStripe extends Pick<
   /** Gives a paid bill back in full, to the card and the credit that paid it. */
   giveBillBack(bill: SkippedBill, idempotencyKey: string): Promise<Answer<unknown>>;
   /** Writes on a bill what we did about it: it lasts. */
-  noteOnBill(invoiceId: string, notes: { givenBack: 'told' }): Promise<Answer<unknown>>;
+  noteOnBill(invoiceId: string, notes: { givenBack: 'told' | 'refused' }): Promise<Answer<unknown>>;
   /** Charges it. The plan has the new month, and these names, only once that is paid. */
   startNewPeriod(
     subscriptionId: string,
