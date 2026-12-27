@@ -279,6 +279,19 @@ describe('a change that is charged now', () => {
     ]);
   });
 
+  it('says what its bill comes to before credit, and what it was made for', async () => {
+    const bill = {
+      id: 'in_1',
+      status: 'paid',
+      total: 7_900,
+      billing_reason: 'subscription_create',
+    };
+    replies['GET /subscriptions/sub_1'] = [200, { id: 'sub_1', latest_invoice: bill }];
+    const { value } = await adapter.getSubscription('sub_1');
+    expect(value?.latestInvoice).toMatchObject({
+      ...{ total: 7_900, billingReason: 'subscription_create' },
+    });
+  });
   it.each([
     ['pm_1', 'pm_1'],
     [null, ''],

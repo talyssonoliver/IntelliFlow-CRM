@@ -82,7 +82,7 @@ const purchase = {
   customerId: 'cus_1',
   priceId: 'price_pro',
   paymentMethodId: 'pm_1',
-  checkPrice: async () => {},
+  checkPrice: async () => 7_900,
   endPlanChange: async () => {},
   planTier: 'PROFESSIONAL',
 };

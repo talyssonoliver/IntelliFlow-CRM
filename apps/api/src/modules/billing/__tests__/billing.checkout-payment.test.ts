@@ -9,8 +9,14 @@ import { StripeAdapter } from '@intelliflow/adapters';
 import { PAYMENT_UNCONFIRMED_MESSAGE, PRICE_CHANGED_MESSAGE } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import type { UserSession } from '../../../context';
+import { captureException } from '../../../tracing/sentry';
 import { SHOWN_PRICE } from './charged-change-mock';
 import { checkoutDb } from './checkout-db';
+
+vi.mock('../../../tracing/sentry', async (original) => ({
+  ...(await original<object>()),
+  captureException: vi.fn(),
+}));
 
 type Form = Record<string, string>;
 interface Call {
@@ -22,6 +28,8 @@ interface Call {
 let inStripe: Record<string, unknown> | undefined;
 /** What the same person pays for in other workspaces. */
 let elsewhere: { id: string; default_payment_method: string }[] = [];
+/** What the first bill comes to, before credit. */
+let firstBill = 100;
 const pricedAt = (id: string) => ({ data: [{ id: 'si_1', quantity: 1, price: { id } }] });
 
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -33,6 +41,7 @@ const labelsIn = (form: Form) =>
     })
   );
 
+const BILL = { paid: 'paid', declined: 'open', 'bank-approval': 'open' };
 /** A Stripe that charges a new subscription only when it, or the customer, names a card. */
 function fakeStripe(
   outcome: 'paid' | 'declined' | 'bank-approval' = 'paid',
@@ -96,7 +105,16 @@ function fakeStripe(
         status: outcome === 'paid' ? 'active' : 'incomplete',
         items: pricedAt(form['items[0][price]']!),
         current_period_end: 1_800_000_000,
-        latest_invoice: expanded ? { id: 'in_1', payment_intent: intent } : 'in_1',
+        latest_invoice: expanded
+          ? {
+              ...{
+                id: 'in_1',
+                status: BILL[outcome],
+                payment_intent: intent,
+              },
+              ...{ billing_reason: 'subscription_create', total: firstBill },
+            }
+          : 'in_1',
       };
       return reply(inStripe);
     }
@@ -134,6 +152,7 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     clearBillingCache();
+    firstBill = 100;
     syncModulesToPlan.mockResolvedValue([]);
     // Never reaches Stripe: the network is faked above.
     vi.stubEnv('STRIPE_SECRET_KEY', 'x'.repeat(16));
@@ -158,6 +177,23 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     expect(calls[2].form['invoice_settings[default_payment_method]']).toBe('pm_card');
   });
 
+  it.each([
+    ['higher than', 130, ['A bill was higher than the customer confirmed']],
+    ['the same as', 100, []],
+    ['lower, with a promotion code, than', 80, []],
+  ] as const)('tells us when the first bill is %s the price shown', async (_name, total, told) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    firstBill = total;
+    const calls = fakeStripe();
+    await expect(checkout()).resolves.toMatchObject({ status: 'active' });
+    expect(created(calls)[0]!.form['metadata[confirmedTotal]']).toBe('100');
+    const said = vi.mocked(captureException).mock.calls;
+    expect(said.map(([error]) => (error as Error).message)).toEqual(told);
+    if (told.length === 0) return;
+    for (const part of ['tenant_1', 'in_1', '100', '130']) {
+      expect(JSON.stringify(said[0]!.slice(1))).toContain(part);
+    }
+  });
   /** A plan the same person pays for in another workspace. */
   const otherPlan = (id: string, more: object = {}) => ({
     ...{ id, customer: 'cus_1', status: 'active', default_payment_method: 'pm_old' },

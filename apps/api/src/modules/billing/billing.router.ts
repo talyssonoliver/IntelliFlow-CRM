@@ -79,6 +79,7 @@ import {
   customerOf,
   isCardOpen,
   isSettling,
+  compareFirstBill,
   noteCardSettled,
   payersOf,
   valueOf,
@@ -1033,7 +1034,8 @@ export async function settleCardOf(
     if (plan) return plan;
     throw new Error('Stripe does not know this subscription');
   };
-  const { status, customerId, metadata } = await read();
+  const bought = await read();
+  const { status, customerId, metadata } = bought;
   if (status === 'incomplete') return false;
   // Read again: before our turn came, somebody may have chosen another card.
   const settle = async () => settleCardOfPurchase(stripe, customerId, await read());
@@ -1042,7 +1044,7 @@ export async function settleCardOf(
     (await underCustomerLock(db, customerId, settle, metadata?.attemptId).finally(() =>
       invalidateBillingCache(customerId)
     ));
-  if (isDone) await noteCardSettled(db, subscriptionId);
+  if (isDone && (await noteCardSettled(db, subscriptionId))) compareFirstBill(bought);
   return isDone;
 }
 
@@ -1498,8 +1500,11 @@ export const billingRouter = createTRPCRouter({
       const target = targetOfChange(plan, input);
       const { expected } = input;
       const prorationDate = expected?.prorationDate ?? 0;
-      const checkPrice = async (current: PlanInStripe) =>
-        refuseOtherPrice(await offerFor(stripe, current, target, prorationDate), expected);
+      const checkPrice = async (current: PlanInStripe) => {
+        const offer = await offerFor(stripe, current, target, prorationDate);
+        refuseOtherPrice(offer, expected);
+        return offer.total;
+      };
       refuseUnseenPlan(plan, expected?.replaces);
       const { kind } = await kindFor(stripe, plan, target);
       if (kind !== 'none') refuseOtherStart(kind, expected);

@@ -5,6 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PAYER_IS_BUSY_MESSAGE } from '@intelliflow/validators';
+import { captureException } from '../../../tracing/sentry';
 import {
   billingRouter,
   clearBillingCache,
@@ -14,12 +15,18 @@ import {
 import { requestOf } from '../plan-change-request';
 import { checkoutDb } from './checkout-db';
 
+vi.mock('../../../tracing/sentry', async (original) => ({
+  ...(await original<object>()),
+  captureException: vi.fn(),
+}));
+
 interface Plan {
   id: string;
   customer: string;
   status: string;
   default_payment_method?: string;
   pending_update?: object;
+  latest_invoice?: object;
   metadata?: Record<string, string>;
 }
 
@@ -268,6 +275,25 @@ describe('the card a customer pays with', () => {
         expect(settledAt()).toBeInstanceOf(Date);
       });
 
+      it.each([
+        ['is told once when its first bill was higher than confirmed', 'subscription_create', 1],
+        ['is not measured by the bill of a later change', 'subscription_update', 0],
+      ])('and %s', async (_name, reason, times) => {
+        vi.mocked(captureException).mockClear();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const latest_invoice = {
+          ...{ id: 'in_1', status: 'paid', billing_reason: reason, total: 8_900 },
+        };
+        fakeStripe([{ ...bought('pm_old', { confirmedTotal: '7900' }), latest_invoice }]);
+        row();
+        keepBusy();
+        await news();
+        expect(captureException).not.toHaveBeenCalled();
+        db.customers.clear();
+        await news();
+        await news();
+        expect(captureException).toHaveBeenCalledTimes(times);
+      });
       it('later while a change of that plan waits at the bank', async () => {
         const stripe = fakeStripe([{ ...bought('pm_old'), pending_update: { expires_at: 1 } }]);
         stripe.metadata = { defaultCardChoice: 'choice_2' };

@@ -28,7 +28,7 @@ import {
 import { captureException } from '../../tracing/sentry';
 import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import { dbTime, freeSince, readDbClock } from './db-clock';
-import { cardLabel, withoutCardLabel } from './default-card';
+import { cardLabel, withoutLabels } from './default-card';
 import { lookAgainSoon } from './look-again';
 import { PLAN_CHANGE_MARK, planChangeIn } from './plan-change-request';
 
@@ -64,6 +64,9 @@ export interface FoundSubscription {
     status: string;
     paymentStatus?: string;
     givenBack?: number;
+    /** Before credit, in minor units. */
+    total?: number;
+    billingReason?: string;
     /** What we did about giving it back. */
     note?: string;
   };
@@ -421,17 +424,38 @@ export async function isCardOpen(
   return (await db.billingCheckoutAttempt.findFirst({ where, select: { id: true } })) !== null;
 }
 
+/** Says whether it was still open: only one of those who ask hears that. */
 export async function noteCardSettled(
   db: Pick<Db, 'billingCheckoutAttempt' | '$queryRaw'>,
   stripeSubscriptionId: string
-): Promise<void> {
+): Promise<boolean> {
   await readDbClock(db);
-  await db.billingCheckoutAttempt.updateMany({
+  const { count } = await db.billingCheckoutAttempt.updateMany({
     where: cardOpenOf(stripeSubscriptionId),
     data: { cardSettledAt: dbTime() },
   });
+  return count > 0;
 }
 
+export const BILL_TOO_HIGH = 'A bill was higher than the customer confirmed';
+
+/**
+ * The first bill of a purchase against the price the customer confirmed. A promotion code makes it
+ * lower. Before credit, as for a plan change: which bill uses the credit first changes nothing of
+ * what a customer pays in all.
+ */
+export function compareFirstBill({
+  id,
+  latestInvoice,
+  metadata = {},
+}: Pick<FoundSubscription, 'id' | 'latestInvoice' | 'metadata'>): void {
+  const { tenantId, attemptId, confirmedTotal: confirmed } = metadata;
+  const { id: invoiceId, total = 0, billingReason } = latestInvoice ?? {};
+  // The bill of a later change is compared with that change.
+  if (!confirmed || billingReason !== 'subscription_create' || total <= Number(confirmed)) return;
+  const names = { tenantId, attemptId, stripeSubscriptionId: id, invoiceId };
+  alarm(BILL_TOO_HIGH, { ...names, confirmed, charged: String(total) });
+}
 /**
  * A subscription came for a workspace that no longer exists. Its attempt went with the workspace, so
  * nothing here can settle it, and the customer pays for a plan nobody has. The alarm comes with
@@ -648,12 +672,12 @@ type FormFor = (attemptId: string) => Promise<string>;
 
 /** The very same request, whatever the default card was at the time. */
 const sameRequest = (form: string, other: string): boolean =>
-  withoutCardLabel(form).toString() === withoutCardLabel(other).toString();
+  withoutLabels(form).toString() === withoutLabels(other).toString();
 
 /** The same buyer, plan and code. The card differs on every try: the form makes a new id each time. */
 function samePurchase(form: string, other: string): boolean {
   const withoutCard = (text: string) => {
-    const values = withoutCardLabel(text);
+    const values = withoutLabels(text);
     values.delete('default_payment_method');
     return values.toString();
   };
@@ -913,8 +937,8 @@ export async function buyPlan(
     paymentMethodId: string;
     /** Looks the typed code up, and refuses one that cannot be used. */
     promotionCodeId?: () => Promise<string | undefined>;
-    /** Refuses when Stripe would charge another price than the customer was shown. */
-    checkPrice: () => Promise<void>;
+    /** Refuses when Stripe would charge another price than the customer was shown. Returns it. */
+    checkPrice: () => Promise<number>;
     planTier: string;
     /** Ends the open change of a plan that is gone, with the cards it holds. */
     endPlanChange: () => Promise<void>;
@@ -935,8 +959,8 @@ export async function buyPlan(
   const earlier = await finishOpenAttempt(db, stripe, tenantId, { formFor: forNow, endPlanChange });
   if (earlier) return earlier;
 
-  await purchase.checkPrice();
-  const label = await cardLabel(stripe, customerId);
+  const confirmedTotal = String(await purchase.checkPrice());
+  const label = { ...(await cardLabel(stripe, customerId)), confirmedTotal };
   const held = await open(db, { userId, tenantId, customerId }, (id) => formFor(id, label));
   let isReady = false;
   const pay = async () => {

@@ -13,6 +13,7 @@ import {
 } from '@intelliflow/validators';
 import { dbTime, freeSince } from './db-clock';
 import {
+  BILL_TOO_HIGH,
   IN_FLIGHT_MS,
   alarm,
   askUntilClear,
@@ -206,6 +207,21 @@ async function tellPaidAfterEnd(
   await writeDown(db, held, { request: requestOf(change) }).catch(() => false);
 }
 
+/**
+ * What was taken against what the customer confirmed, both before credit: the credit of a payer goes to
+ * whichever of their bills comes first, and changes nothing of what they pay in all. When it is more, a
+ * person gives the difference back.
+ */
+function compareBill(held: Held, change: PlanChange, { latestInvoice: bill }: PlanInStripe): void {
+  const { confirmedTotal: confirmed, invoiceId, pause } = change;
+  const before = pause?.kind === 'resume' ? pause.billBefore : change.billBefore;
+  if (!bill || confirmed === undefined || bill.total === undefined) return;
+  const isOurs = invoiceId ? bill.id === invoiceId : before !== undefined && bill.id !== before;
+  if (!isOurs || bill.total <= confirmed) return;
+  const { tenantId, id: attemptId } = held;
+  const amounts = { confirmed: String(confirmed), charged: String(bill.total) };
+  tellOnce(change, BILL_TOO_HIGH, { tenantId, attemptId, invoiceId: bill.id, ...amounts });
+}
 export async function endChanged(
   db: Db,
   stripe: PlanChangeStripe,
@@ -214,6 +230,7 @@ export async function endChanged(
   plan: PlanInStripe
 ): Promise<Ended> {
   const change = { ...paid, endedMeanwhile: undefined };
+  compareBill(held, change, plan);
   if (paid.endedMeanwhile) await tellPaidAfterEnd(db, held, change, plan);
   // The customer has paid and has the plan: whatever goes wrong from here on is not theirs to hear.
   const left = await takeCardsBack(stripe, change, () => hold(db, held)).catch(

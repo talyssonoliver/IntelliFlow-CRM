@@ -134,7 +134,14 @@ function latestInvoiceOf(latestInvoice: unknown): StripeSubscription['latestInvo
   const paymentStatus = typeof payment === 'string' ? payment : undefined;
   const givenBack = Number(bill.post_payment_credit_notes_amount ?? 0);
   const note = noteOf(bill);
-  return { id, status, paymentStatus, ...(givenBack > 0 && { givenBack }), ...(note && { note }) };
+  const { total, billing_reason: reason } = bill;
+  return {
+    ...{ id, status, paymentStatus },
+    ...(typeof total === 'number' && { total }),
+    ...(typeof reason === 'string' && { billingReason: reason }),
+    ...(givenBack > 0 && { givenBack }),
+    ...(note && { note }),
+  };
 }
 
 export function billingCycleOf(price: Record<string, unknown> | undefined) {

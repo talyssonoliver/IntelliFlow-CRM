@@ -363,6 +363,7 @@ export function fakeStripePlan(
     latest_invoice: {
       id: state.invoice.id,
       status: state.invoice.status,
+      total: totalOf(state.invoice),
       post_payment_credit_notes_amount: state.invoice.givenBack ?? 0,
       metadata: state.invoice.metadata ?? {},
       payment_intent:

@@ -129,6 +129,27 @@ describe('ending a pause while it runs', () => {
     expect(t.alarms()).toEqual([]);
   });
 
+  it.each([
+    [
+      'is told when the bill is higher than confirmed',
+      1_000,
+      0,
+      ['A bill was higher than the customer confirmed'],
+    ],
+    ['says nothing when another plan used the credit first', 0, 2_000, []],
+  ] as const)('%s', async (_name, extra, credit, told) => {
+    t.stripe.credit = credit;
+    t.stripe.before = (request) => {
+      if (request !== 'NEW MONTH') return;
+      t.stripe.extra = extra;
+      t.stripe.credit = 0;
+    };
+    const expected = { amount: 7_900 - credit, currency: 'GBP' };
+    expect(await t.run(t.api().resumePlan({ expected }))).toMatchObject({ status: 'changed' });
+    expect(t.stripe.paid).toEqual([`pm_plan in_2 ${7_900 + extra}`]);
+    await t.look();
+    expect(t.alarms()).toEqual(told);
+  });
   it('counts as the pause of these twelve months', async () => {
     await resume();
     const { reason } = await t.api().previewPause();

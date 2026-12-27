@@ -139,11 +139,12 @@ export async function cardLabel(
   return { defaultCardBefore: card, defaultCardChoice: choice };
 }
 
-/** The request without that label, which says nothing about what is bought. */
-export function withoutCardLabel(form: string): URLSearchParams {
+/** The request without what is noted on it at that moment, which says nothing about what is bought. */
+export function withoutLabels(form: string): URLSearchParams {
   const values = new URLSearchParams(form);
   values.delete('metadata[defaultCardBefore]');
   values.delete('metadata[defaultCardChoice]');
+  values.delete('metadata[confirmedTotal]');
   return values;
 }
 

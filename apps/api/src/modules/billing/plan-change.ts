@@ -610,6 +610,12 @@ export async function refuseWithoutRefusal(
   throw new TRPCError({ code: 'BAD_REQUEST', message: OTHER_CARD_TOO_EARLY_MESSAGE });
 }
 
+/** Written down before Stripe is asked for anything of it. */
+export async function writeRequest(db: Db, held: Held, change: PlanChange): Promise<void> {
+  held.request = requestOf(change);
+  if (!(await writeDown(db, held, { request: held.request }))) throw running();
+}
+
 /**
  * Puts the card that pays on the plan, and takes away what is planned for it. Whatever it touches is
  * written down before that.
@@ -621,8 +627,7 @@ export async function putCardOn(
   { plan, change }: { plan: PlanInStripe; change: PlanChange }
 ): Promise<void> {
   const keepHold = () => hold(db, held);
-  held.request = requestOf(change);
-  if (!(await writeDown(db, held, { request: held.request }))) throw running();
+  await writeRequest(db, held, change);
   await keepHold();
   await saveTypedCard(stripe, plan.customerId, change);
   await keepHold();
@@ -643,14 +648,14 @@ async function prepare(
   const plan = await planToChange(db, stripe, held, order.plan);
   refuseHalted(plan);
   await keepHold();
-  await order.checkPrice(plan);
+  const confirmedTotal = await order.checkPrice(plan);
   await keepHold();
   const { otherCard } = order;
   refuseBeforePlanned(plan);
   if (otherCard) refuseOtherCard(plan);
   const cards = otherCard ? await cardsFor(stripe, plan, { ...order, otherCard }) : undefined;
   const before = { from: targetOf(plan), billBefore: plan.latestInvoice?.id ?? '' };
-  const change = { ...wanted, ...before, cards, planned: plannedOf(plan) };
+  const change = { ...wanted, ...before, confirmedTotal, cards, planned: plannedOf(plan) };
   note(change);
   await putCardOn(db, stripe, held, { plan, change });
 }

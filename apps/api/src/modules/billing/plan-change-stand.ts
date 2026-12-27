@@ -165,8 +165,11 @@ export interface PlanOrder {
 
 export interface Order extends PlanOrder {
   target: Target;
-  /** Refuses when Stripe would charge another price than the customer was shown. */
-  checkPrice: (plan: PlanInStripe) => Promise<void>;
+  /**
+   * Refuses when Stripe would charge another price than the customer was shown. Returns what today's
+   * bill comes to before credit.
+   */
+  checkPrice: (plan: PlanInStripe) => Promise<number>;
 }
 
 export const sameTarget = (a: Target, b: Target) =>

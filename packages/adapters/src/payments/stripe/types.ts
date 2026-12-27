@@ -119,6 +119,10 @@ export interface LatestInvoice {
   status: string;
   paymentStatus?: string;
   givenBack?: number;
+  /** Before credit, in minor units: what the card pays can be less. */
+  total?: number;
+  /** Why Stripe made it, such as `subscription_create` for the first one. */
+  billingReason?: string;
   /** What we did about giving it back, as written on the bill. */
   note?: string;
 }

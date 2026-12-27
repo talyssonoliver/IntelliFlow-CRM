@@ -254,6 +254,27 @@ Each alert comes once for each change:
   make it the default. The hourly look then moves the plan to it and removes the
   other one.
 
+## A bill that was higher than confirmed
+
+The alert is `A bill was higher than the customer confirmed`, with the workspace
+(`tenantId`), the bill (`invoiceId`) and both amounts in pence: `confirmed` and
+`charged`. Both are before the customer's credit. It comes once for each
+purchase, change or resumed month. The payment went through and the plan is on.
+Nothing was given back, and the customer was not told.
+
+The usual cause is a discount that ended in the seconds between our last look at
+the price and the payment. Credit that another plan of the same payer used first
+does not cause this alert: the payer pays the same in all.
+
+1. Open the bill in Stripe and compare its lines with the amount the customer
+   confirmed.
+2. Give back `charged` less `confirmed`, once: make a credit note for that
+   amount on this bill, paid to the card. What the credit paid of it goes back
+   to the credit.
+3. Write to the customer: what was taken, what came back, and why.
+4. If the discount had not ended, somebody changed something in Stripe. Find out
+   what before the next customer pays.
+
 ## What we sell, and what not to do by hand
 
 A plan the pages can change has all of this:
@@ -281,7 +302,8 @@ shows or charges something else:
 - mark a bill as paid outside Stripe;
 - void a bill that was not tried yet;
 - give back a part of a bill, or give one back twice in two ways: refund the
-  whole bill once;
+  whole bill once. The only part that is given back is the one in "A bill that
+  was higher than confirmed";
 - refund a bill of a paused plan: that is done by the product, see "A bill that
   is not back yet";
 - make a coupon for certain products and put it on a plan that may move to

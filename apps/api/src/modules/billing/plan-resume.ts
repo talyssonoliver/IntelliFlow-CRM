@@ -52,6 +52,7 @@ import {
   refuseWithoutRefusal,
   whenFree,
   withChoice,
+  writeRequest,
   type CardChoice,
 } from './plan-change';
 import { charge, conclude, endRefused, refusal, refusedMessageOf } from './plan-change-payment';
@@ -129,16 +130,14 @@ function workOf(
   };
 }
 
-/** What the month costs now that the pause is off, when that is not what the page showed. */
-async function otherPrice(
-  stripe: PlanChangeStripe,
-  planId: string,
-  expected: MonthShown
-): Promise<PriceChanged['month'] | undefined> {
+/** What the month costs now that the pause is off. `total` is the bill before credit. */
+async function priceNow(stripe: PlanChangeStripe, planId: string) {
   const { amountDue: amount, total, currency } = valueOf(await stripe.previewNewPeriod(planId));
-  if (amount === expected.amount && currency === expected.currency) return undefined;
-  return { amount, fromCredit: Math.max(0, total - amount), currency };
+  return { month: { amount, fromCredit: Math.max(0, total - amount), currency }, total };
 }
+
+const isSamePrice = (a: MonthShown, b: MonthShown) =>
+  a.amount === b.amount && a.currency === b.currency;
 
 type ResumeChange = PlanChange & { pause: ResumeWork };
 
@@ -201,13 +200,15 @@ async function payForMonth(
     await keepHold();
     await turnPauseOff(stripe, plan.id, keepHold);
     await keepHold();
-    other = await otherPrice(stripe, plan.id, expected);
-    if (other) refuse(PRICE_CHANGED_MESSAGE);
-    if (cards) {
-      await keepHold();
-      change = { ...change, cards };
-      await putCardOn(db, stripe, held, { plan: now, change });
+    const { month, total } = await priceNow(stripe, plan.id);
+    if (!isSamePrice(month, expected)) {
+      other = month;
+      refuse(PRICE_CHANGED_MESSAGE);
     }
+    await keepHold();
+    change = { ...change, cards, confirmedTotal: total };
+    if (cards) await putCardOn(db, stripe, held, { plan: now, change });
+    else await writeRequest(db, held, change);
   } catch (error) {
     // Stripe was not asked to charge anything yet.
     const ended = await endRefused(db, stripe, held, afterError(change, error));

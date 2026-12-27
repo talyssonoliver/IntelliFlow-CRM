@@ -63,6 +63,8 @@ export interface PlanChange extends Target {
   from?: Target;
   /** The newest bill at that moment, empty when there was none. Every newer one that waits is ours. */
   billBefore?: string;
+  /** What the bill comes to as the customer confirmed it, before credit, in minor units. */
+  confirmedTotal?: number;
   /** The bill of this change, from the moment we have seen it. */
   invoiceId?: string;
   /** Somebody changed the plan elsewhere meanwhile: nothing is put back on it but the cards. */
