@@ -15,6 +15,8 @@ export interface CardsOfChange {
   ofPlan: string | null;
   /** Typed for this payment only: it is taken off the customer again when the change is over. */
   typed?: boolean;
+  /** The Stripe customer a typed card is saved on for that: it is only taken off this one. */
+  savedOn?: string;
 }
 
 /**

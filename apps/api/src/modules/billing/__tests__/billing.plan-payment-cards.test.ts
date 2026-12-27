@@ -14,6 +14,7 @@ import {
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
 } from '@intelliflow/validators';
+import { requestOf } from '../plan-change-request';
 import {
   ATTACH,
   CARD_BACK,
@@ -46,6 +47,19 @@ import {
 vi.mock('../../../tracing/sentry', async (original) => ({
   ...(await original<object>()),
   captureException: vi.fn(),
+}));
+
+/** As in production: what works for one workspace reads the attempts of that workspace only. */
+vi.mock('../../../security/tenant-context', async (original) => ({
+  ...(await original<object>()),
+  createTenantScopedPrisma: (all: typeof db, { tenantId }: { tenantId: string }) => ({
+    ...all,
+    billingCheckoutAttempt: {
+      ...all.billingCheckoutAttempt,
+      findMany: ({ where }: { where: Record<string, unknown> }) =>
+        all.billingCheckoutAttempt.findMany({ where: { ...where, tenantId } }),
+    },
+  }),
 }));
 
 usePlanPayments();
@@ -414,6 +428,40 @@ describe('a card typed for one payment', () => {
     expect(stripe.savedBy.pm_typed).toBeNull();
     expect(stripe.asked).not.toContain(CHARGE);
   });
+
+  it('stays with whoever saved it at the moment it was typed here', async () => {
+    stripe.before = (request) => {
+      if (request === ATTACH) stripe.savedBy.pm_typed = 'cus_2';
+    };
+    stripe.refuseRequest = (request) => (request === ATTACH ? { status: 400 } : undefined);
+    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+    expect(stripe.savedBy.pm_typed).toBe('cus_2');
+    expect(stripe.asked).not.toContain(DETACH);
+    expect(states()).toEqual(['FAILED', 'FAILED']);
+  });
+
+  it.each([
+    ['the same payer', 'cus_1', 'cus_1', false],
+    ['another payer', 'cus_2', 'cus_2', false],
+    ['another payer, before Stripe has saved it', 'cus_2', null, false],
+    ['another payer, who has only just begun', 'cus_2', null, true],
+  ])(
+    'is not taken for a second change beside one of %s',
+    async (_name, customer, savedBy, isNew) => {
+      const cards = isNew ? undefined : { paying: 'pm_typed', ofPlan: 'pm_theirs', typed: true };
+      const wanted = { itemId: 'si_2', priceId: 'price_pro', quantity: 1, prorationDate: 1 };
+      db.attempts.unshift({
+        ...{ id: 'attempt_t2', tenantId: 't2', state: 'ASKING', stripeCustomerId: customer },
+        request: requestOf({ subscriptionId: 'sub_2', ...wanted, otherCard: 'pm_typed', cards }),
+        workedOnUntil: new Date(Date.now() - 1),
+      });
+      stripe.savedBy.pm_typed = savedBy;
+      expect(await change(toPro, TYPED)).toBe(CARD_FOR_ONE_PAYMENT_MESSAGE);
+      expect(stripe.asked).toEqual([]);
+      expect(stripe.savedBy.pm_typed).toBe(savedBy);
+      expect(states()).toEqual(['ASKING', 'FAILED', 'FAILED']);
+    }
+  );
 
   it('may be followed by another one when it is refused, too', async () => {
     stripe.cards.pm_typed = 'refused';

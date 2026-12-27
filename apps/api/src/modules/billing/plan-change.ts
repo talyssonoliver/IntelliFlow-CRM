@@ -65,6 +65,7 @@ import {
   useOtherCard,
   type KeepHold,
   type OwnCard,
+  type RefuseTyped,
 } from './plan-change-cards';
 import { endedByMessage, endedByOther, nameOf } from './plan-change-people';
 import {
@@ -396,6 +397,7 @@ export interface CardChoice {
   otherCard?: string;
   /** The plan is paid by the person who changes it. */
   isPayer: boolean;
+  refuseTyped: RefuseTyped;
 }
 
 export interface OrderNow extends Order, CardChoice {

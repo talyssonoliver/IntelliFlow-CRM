@@ -36,6 +36,9 @@ export const hasEnded = ({ status }: PlanInStripe): boolean => ENDED.has(status)
 /** The administrator's own card, when it is another one than the plan's, or undefined. */
 export type OwnCard = (plan: PlanInStripe) => Promise<string | undefined>;
 
+/** Refuses a card that an open change of any other workspace holds for its own payment. */
+export type RefuseTyped = (card: string) => Promise<void>;
+
 /** Before any payment is tried, so nobody reads that one did not go through. */
 const refuseCard = (): never => {
   throw new TRPCError({ code: 'BAD_REQUEST', message: PLAN_CHANGE_CARD_UNUSABLE_MESSAGE });
@@ -48,13 +51,21 @@ const refuseCard = (): never => {
 export async function cardsFor(
   stripe: PlanChangeStripe,
   plan: PlanInStripe,
-  { otherCard, own, isPayer }: { otherCard: string; own: OwnCard; isPayer: boolean }
+  {
+    otherCard,
+    own,
+    isPayer,
+    refuseTyped,
+  }: { otherCard: string; own: OwnCard; isPayer: boolean; refuseTyped: RefuseTyped }
 ): Promise<CardsOfChange> {
   const ofPlan = plan.defaultPaymentMethodId ?? null;
   if (otherCard === 'own') return { paying: (await own(plan)) ?? refuseCard(), ofPlan };
+  await refuseTyped(otherCard);
   const card = valueOf(await stripe.getPaymentMethod(otherCard));
   if (!card) return refuseCard();
-  if (!card.customerId) return { paying: otherCard, ofPlan, typed: true };
+  if (!card.customerId) {
+    return { paying: otherCard, ofPlan, typed: true, savedOn: plan.customerId };
+  }
   // Someone has saved this one, so it stays saved. Nobody picks the card of another person.
   if (!isPayer || card.customerId !== plan.customerId) return refuseCard();
   return { paying: otherCard, ofPlan };
@@ -108,13 +119,20 @@ async function restoreCard(
   }
 }
 
-/** Takes a card typed for one payment off the customer again. Says whether nobody has it now. */
+/**
+ * Takes a card typed for one payment off the customer again. Says whether that customer is without it:
+ * one that somebody else has saved is theirs, and stays with them.
+ */
 async function removeTypedCard(
   stripe: PlanChangeStripe,
   subscriptionId: string,
-  card: string
+  { paying: card, savedOn }: CardsOfChange
 ): Promise<boolean> {
-  const isOff = async () => !valueOf(await stripe.getPaymentMethod(card))?.customerId;
+  const isOff = async () => {
+    const has = valueOf(await stripe.getPaymentMethod(card))?.customerId;
+    // Rows written before it was kept do not say who it is saved on.
+    return !has || (!!savedOn && has !== savedOn);
+  };
   try {
     if (await isOff()) return true;
     await stripe.detachPaymentMethod(card);
@@ -137,7 +155,7 @@ export async function takeCardsBack(
   const cardStays = !(await restoreCard(stripe, subscriptionId, cards));
   if (!cards.typed || cardStays) return { cardStays, typedStays: !!cards.typed };
   await keepHold();
-  return { cardStays, typedStays: !(await removeTypedCard(stripe, subscriptionId, cards.paying)) };
+  return { cardStays, typedStays: !(await removeTypedCard(stripe, subscriptionId, cards)) };
 }
 
 /** The cards that changes still open hold on this Stripe customer, whichever workspace they are for. */
@@ -161,6 +179,28 @@ export async function withoutTypedCards<T extends { id: string }>(
   const held = await cardsHeld(db, stripeCustomerId);
   const typed = new Set(held.filter((cards) => cards.typed).map(({ paying }) => paying));
   return saved.filter(({ id }) => !typed.has(id));
+}
+
+/**
+ * `RefuseTyped` for one workspace: the other change takes the card off again. Two that begin together
+ * have both written down the card they want before either looks here, so at most one goes on. `db` must
+ * see every workspace: the one a request is limited to would never find the other change.
+ */
+export async function refuseTypedElsewhere(
+  db: Pick<PrismaClient, 'billingCheckoutAttempt'>,
+  tenantId: string,
+  card: string
+): Promise<void> {
+  const rows = await db.billingCheckoutAttempt.findMany({
+    where: { state: 'ASKING', request: { contains: card } },
+    select: { tenantId: true, request: true },
+  });
+  const isHeld = rows.some((row) => {
+    const change = row.tenantId === tenantId ? undefined : planChangeIn(row.request);
+    const { cards, otherCard } = change ?? {};
+    return cards ? cards.typed && cards.paying === card : otherCard === card;
+  });
+  if (isHeld) refuse(CARD_FOR_ONE_PAYMENT_MESSAGE);
 }
 
 /** Refuses to keep a card that was typed for one payment. */

@@ -24,6 +24,7 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
     if ('lte' in wanted) return text(value) <= text(wanted.lte);
     if ('gt' in wanted) return text(value) > text(wanted.gt);
     if ('startsWith' in wanted) return text(value).startsWith(text(wanted.startsWith));
+    if ('contains' in wanted) return text(value).includes(text(wanted.contains));
     return text(value) === text(wanted);
   };
   const matches = (row: Attempt, where: Record<string, unknown>) =>
