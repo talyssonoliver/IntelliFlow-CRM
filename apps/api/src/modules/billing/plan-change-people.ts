@@ -4,6 +4,7 @@
  * plan. The person who started it hears whose doing it was.
  */
 
+import { tenantUserWhere } from '@intelliflow/db';
 import { isWithin, type Db } from './one-subscription';
 import { planChangeIn, type PlanChange } from './plan-change-request';
 
@@ -11,10 +12,10 @@ const NOBODY_KNOWN = 'Another administrator';
 /** How long the person who started it reads that it was ended, unless the plan changes before. */
 const TOLD_FOR_MS = 7 * 24 * 60 * 60_000;
 
-/** A person's name, for people of the same workspace only. */
+/** A person's name, while they are in the workspace. */
 export async function nameOf(db: Db, tenantId: string, userId: string): Promise<string> {
   const person = await db.user.findFirst({
-    where: { id: userId, OR: [{ tenantId }, { memberships: { some: { tenantId } } }] },
+    where: { id: userId, ...tenantUserWhere(tenantId) },
     select: { name: true },
   });
   return person?.name?.trim() || NOBODY_KNOWN;

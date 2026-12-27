@@ -2,6 +2,7 @@
  * A plan change that waits for the customer's bank, or that nobody finished (#1697). The set-up says
  * what is real and what is replaced.
  */
+import { tenantUserWhere } from '@intelliflow/db';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   OTHER_CARD_TOO_EARLY_MESSAGE,
@@ -125,12 +126,8 @@ describe('a payment the bank has to approve', () => {
         startedBy: 'Ana Souza',
       });
       expect(db.user.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            id: 'u1',
-            OR: [{ tenantId: 't1' }, { memberships: { some: { tenantId: 't1' } } }],
-          },
-        })
+        // Somebody who left the workspace is not named to the people who are still in it.
+        expect.objectContaining({ where: { id: 'u1', ...tenantUserWhere('t1') } })
       );
       expect(await endIt(false)).toBe(PLAN_CHANGE_AT_BANK_MESSAGE);
       expect(stripe.invoice.status).toBe('open');
