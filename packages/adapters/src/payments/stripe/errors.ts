@@ -22,6 +22,15 @@ export class StripeCardError extends DomainError {
   }
 }
 
+/** The request was held back on our side. Stripe has not seen it, so nothing can come of it. */
+export class StripeNotSentError extends DomainError {
+  readonly code = 'STRIPE_NOT_SENT';
+
+  constructor() {
+    super('The request was not sent to Stripe');
+  }
+}
+
 export class StripeRateLimitError extends DomainError {
   readonly code = 'STRIPE_RATE_LIMIT';
   readonly retryAfterSeconds: number;

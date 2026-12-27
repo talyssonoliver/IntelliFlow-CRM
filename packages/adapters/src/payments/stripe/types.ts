@@ -6,6 +6,26 @@ export interface StripeConfig {
   secretKey: string;
   webhookSecret?: string;
   apiVersion?: string;
+  /** Asked before every request, and told what became of it. Without one, requests go straight out. */
+  guard?: StripeGuard;
+}
+
+/** One request. Sent again with the same key, it is the same one: Stripe does it once. */
+export interface StripeRequest {
+  id: string;
+  /** It may change something at Stripe. Decided by what is asked for: a preview is sent by POST. */
+  isWrite: boolean;
+  method: string;
+  endpoint: string;
+}
+
+/** `unknown`: nobody can say whether Stripe did it, or will do it yet. */
+export type StripeOutcome = 'done' | 'refused' | 'unknown';
+
+/** Lets the caller decide, right before each request, whether it may still go out. */
+export interface StripeGuard {
+  mayAsk(request: StripeRequest): Promise<boolean>;
+  answered(request: StripeRequest, outcome: StripeOutcome): void;
 }
 
 export interface StripeCustomer {
