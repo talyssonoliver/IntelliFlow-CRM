@@ -44,7 +44,9 @@ function fakeStripe(plans: Plan[], cards = ['pm_old', 'pm_a', 'pm_b']) {
     if (plan.status === 'incomplete' || plan.status === 'canceled') {
       return reply({ error: { message: `A subscription that is ${plan.status} cannot` } }, 400);
     }
-    plan.default_payment_method = form.get('default_payment_method')!;
+    plan.default_payment_method = form.get('default_payment_method') ?? plan.default_payment_method;
+    const label = form.get('metadata[defaultCardBefore]');
+    if (label !== null) plan.metadata = { ...plan.metadata, defaultCardBefore: label };
     return reply(plan);
   };
   vi.stubGlobal('fetch', async (input: string, init: { method: string; body?: string }) => {
@@ -120,7 +122,7 @@ describe('the card a customer pays with', () => {
   });
 
   describe('of a purchase the bank has approved', () => {
-    /** The plan was bought with pm_a, when the default card was efore. */
+    /** The plan was bought with pm_a, when the default card was `before`. */
     const bought = (before?: string, more: Record<string, string> = {}): Plan => ({
       ...plan('sub_new'),
       default_payment_method: 'pm_a',
@@ -133,9 +135,30 @@ describe('the card a customer pays with', () => {
       await settleCard();
       expect(stripe.defaultCard).toBe('pm_a');
       expect(cardsOf(stripe)).toEqual(['pm_a', 'pm_a']);
-      // An event that comes twice changes nothing more.
+    });
+
+    it('is settled once: the same event again does not undo what the customer chose', async () => {
+      const stripe = fakeStripe([bought('pm_old'), plan('sub_1')]);
+      await settleCard();
+      await makeDefault('pm_old');
+      await settleCard();
+      expect(stripe.defaultCard).toBe('pm_old');
+      expect(cardsOf(stripe)).toEqual(['pm_old', 'pm_old']);
+    });
+
+    it('is settled when the event comes again after one plan could not be moved', async () => {
+      const stripe = fakeStripe([bought('pm_old'), plan('sub_1')]);
+      const real = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: string, init: RequestInit) =>
+        input.endsWith('/subscriptions/sub_1')
+          ? new Response(JSON.stringify({ error: { message: 'not now' } }), { status: 500 })
+          : real(input, init)
+      );
+      await expect(settleCard()).rejects.toThrow('not now');
+      vi.stubGlobal('fetch', real);
       await settleCard();
       expect(stripe.defaultCard).toBe('pm_a');
+      expect(cardsOf(stripe)).toEqual(['pm_a', 'pm_a']);
     });
 
     it('gives way to the one the customer chose meanwhile', async () => {
@@ -167,7 +190,7 @@ describe('the card a customer pays with', () => {
   describe('while a plan change is paid with another card', () => {
     const cards = { paying: 'pm_typed', ofPlan: 'pm_old', typed: true };
     const wanted = { itemId: 'si_1', priceId: 'price_pro', quantity: 1, prorationDate: 1 };
-    /** Somebody works on it for ms more. */
+    /** Somebody works on it for `ms` more. */
     const beingPaid = (ms: number) =>
       db.attempts.push({
         ...{ id: 'attempt_1', tenantId: 't2', state: 'ASKING', stripeCustomerId: 'cus_1' },
