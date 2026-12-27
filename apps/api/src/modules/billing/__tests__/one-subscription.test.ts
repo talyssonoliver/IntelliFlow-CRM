@@ -780,6 +780,19 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     expect(db.attempts).toMatchObject([{ state: 'FAILED' }]);
   });
 
+  it.each([
+    ['the card', 'attachPaymentMethod'],
+    ['the purchase', 'sendSubscription'],
+  ] as const)('starts nothing when the request for %s was held back', async (_name, request) => {
+    const heldBack = failed('STRIPE_NOT_SENT', { message: 'The request was not sent to Stripe' });
+    stripe[request].mockResolvedValue(heldBack as never);
+    expect(await buy()).toBe(PAYER_IS_BUSY_MESSAGE);
+    // Nothing was asked, so nobody waits for an answer.
+    expect(stripe.sendSubscription.mock.calls.length).toBeLessThan(2);
+    expect(db.attempts).toMatchObject([{ state: 'FAILED' }]);
+    expect(alarms()).toEqual([]);
+  });
+
   it('gives the result when the webhook settled the attempt between two tries', async () => {
     stripe.sendSubscription.mockImplementation(async (_form: string, key: string) => {
       stripe.inStripe.push(made(key));

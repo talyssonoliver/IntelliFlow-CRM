@@ -21,6 +21,7 @@ import {
   ALREADY_SUBSCRIBED_MESSAGE,
   CARD_NOT_CHARGED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
+  PAYER_IS_BUSY_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PURCHASE_BY_HAND_MESSAGE,
@@ -160,8 +161,13 @@ export function failureOf(answer: Answer<unknown>): StripeFailure {
   return ('error' in answer && answer.error) || { message: 'Stripe did not answer' };
 }
 
+/** The lock was lost before the request went out, so Stripe never heard of it. */
+export const isNotSent = ({ code }: Pick<StripeFailure, 'code'>): boolean =>
+  code === 'STRIPE_NOT_SENT';
+
 export function valueOf<T>(answer: Answer<T>): T {
   if (answer.isFailure) {
+    if (isNotSent(failureOf(answer))) refuse(PAYER_IS_BUSY_MESSAGE);
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: failureOf(answer).message });
   }
   return answer.value as T;
@@ -648,6 +654,12 @@ function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscript
   });
 }
 
+/** What to end the attempt with, when it is sure that this try did nothing. */
+function clearNoIn(failure: StripeFailure): StripeFailure | undefined {
+  if (isNotSent(failure)) return { ...failure, message: PAYER_IS_BUSY_MESSAGE };
+  return REFUSALS.has(failure.code ?? '') ? failure : undefined;
+}
+
 /**
  * Asks Stripe. No answer is not a refusal: it is asked again with the same key, then looked for, and
  * otherwise the attempt stays open.
@@ -659,8 +671,9 @@ export async function askUntilClear<T>(db: Db, held: Held, asked: Asked<T>): Pro
     const answer = await asked.send();
     if (!answer.isFailure) return asked.answered(answer.value as T);
     const failure = failureOf(answer);
-    if (REFUSALS.has(failure.code ?? '')) {
-      if (!held.unclear) return asked.refused(failure);
+    const no = clearNoIn(failure);
+    if (no) {
+      if (!held.unclear) return asked.refused(no);
       // This refusal is only about the later try (a code the first one has used up, for example).
       break;
     }
@@ -955,6 +968,7 @@ async function useCard(stripe: CheckoutStripe, customerId: string, card: string)
   if (!answer.isFailure) return;
   const { code, message } = failureOf(answer);
   if (REFUSALS.has(code ?? '')) refuseCard();
+  if (isNotSent({ code })) refuse(PAYER_IS_BUSY_MESSAGE);
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 }
 

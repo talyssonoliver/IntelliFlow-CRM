@@ -52,6 +52,7 @@ import {
   CARD_NOT_SAVED_MESSAGE,
   INVALID_PROMOTION_CODE_MESSAGE,
   NO_SUCH_CARD_MESSAGE,
+  PAYER_IS_BUSY_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
   PRICE_UNREADABLE_MESSAGE,
@@ -83,8 +84,10 @@ import {
   isCardOpen,
   isSettling,
   compareFirstBill,
+  isNotSent,
   noteCardSettled,
   payersOf,
+  refuse,
   valueOf,
   type CheckoutStripe,
 } from './one-subscription';
@@ -1100,6 +1103,7 @@ async function saveCard(
   const saved = await stripe.attachPaymentMethod(paymentMethodId, customerId);
   if (saved.isFailure) {
     const { code, message } = saved.error;
+    if (isNotSent({ code })) refuse(PAYER_IS_BUSY_MESSAGE);
     const isUnusable = code === 'STRIPE_INVALID_REQUEST';
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -1152,6 +1156,7 @@ async function removeCard(
   }
   const removed = await stripe.detachPaymentMethod(paymentMethodId);
   if (removed.isFailure) {
+    if (isNotSent(removed.error)) refuse(PAYER_IS_BUSY_MESSAGE);
     throw new TRPCError({ code: 'BAD_REQUEST', message: removed.error.message });
   }
 }
