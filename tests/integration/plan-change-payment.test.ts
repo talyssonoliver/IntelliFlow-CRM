@@ -25,7 +25,10 @@ const describeDb = process.env.DATABASE_URL ? describe : describe.skip;
 const TAG = `planpay_${Date.now()}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const toPro = { planId: 'professional', billingCycle: 'monthly' } as const;
+const toProYear = { planId: 'professional', billingCycle: 'annual' } as const;
 const toStarter = { planId: 'starter', billingCycle: 'monthly' } as const;
+const toStarterYear = { planId: 'starter', billingCycle: 'annual' } as const;
+const DAY_S = 24 * 3_600;
 
 describeDb('a plan change is charged once (real database)', () => {
   let prisma: any;
@@ -52,7 +55,10 @@ describeDb('a plan change is charged once (real database)', () => {
     clearBillingCache();
     for (const [name, value] of Object.entries(PRICE_ENV)) vi.stubEnv(name, value);
     await prisma.billingCheckoutAttempt.deleteMany({ where: { tenantId } });
-    stripe = fakeStripePlan();
+    stripe = fakeStripePlan({ price: 'price_starter', quantity: 1 });
+    // Today is in the middle of the paid period.
+    const now = Math.floor(Date.now() / 1_000);
+    Object.assign(stripe, { periodStart: now - 15 * DAY_S, periodEnd: now + 15 * DAY_S });
     stripe.metadata = { tenantId };
     // Every answer takes a moment, so that requests really cross.
     stripe.before = () => pause(20);
@@ -75,7 +81,7 @@ describeDb('a plan change is charged once (real database)', () => {
       prisma,
       container: { get: () => ({ syncModulesToPlan: async () => [] }) },
     } as never);
-  type Choice = { planId?: string; billingCycle?: 'monthly'; quantity?: number };
+  type Choice = { planId: string; billingCycle: 'monthly' | 'annual' };
   async function confirm(
     choice: Choice,
     person = 0,
@@ -103,7 +109,7 @@ describeDb('a plan change is charged once (real database)', () => {
   });
 
   it('when two administrators choose different changes at once', async () => {
-    const [first, second] = [await confirm(toPro, 0), await confirm({ quantity: 9 }, 1)];
+    const [first, second] = [await confirm(toPro, 0), await confirm(toProYear, 1)];
     const answers = await Promise.all([first(), second()]);
     expect(answers).toContainEqual(expect.objectContaining({ status: 'changed' }));
     expect(answers).toContainEqual(expect.any(String));
@@ -111,8 +117,8 @@ describeDb('a plan change is charged once (real database)', () => {
   });
 
   it('when a bigger and a smaller change cross', async () => {
-    stripe.plan = { price: 'price_pro', quantity: 2 };
-    const [bigger, smaller] = [await confirm({ quantity: 3 }, 0), await confirm(toStarter, 1)];
+    stripe.plan = { price: 'price_pro', quantity: 1 };
+    const [bigger, smaller] = [await confirm(toProYear, 0), await confirm(toStarter, 1)];
     const answers = await Promise.all([bigger(), smaller()]);
     // One of them is made. The other is refused, and leaves nothing behind.
     expect(answers.filter((answer) => typeof answer === 'string')).toHaveLength(1);
@@ -175,7 +181,7 @@ describeDb('a plan change is charged once (real database)', () => {
     const { changeId } = (await tab(1).getWaitingPlanChange())!;
     expect(await tab(1).getWaitingPlanChange()).toMatchObject({ isMine: false });
     const theirs = await Promise.all([
-      (await confirm({ quantity: 9 }, 1))(),
+      (await confirm(toProYear, 1))(),
       tab(1)
         .finishPlanChange({ changeId })
         .catch((error: Error) => error.message),
@@ -233,8 +239,8 @@ describeDb('a plan change is charged once (real database)', () => {
   });
 
   it('when two administrators plan a smaller plan at the same moment', async () => {
-    stripe.plan = { price: 'price_pro', quantity: 2 };
-    const [first, second] = [await confirm(toStarter, 0), await confirm({ quantity: 1 }, 1)];
+    stripe.plan = { price: 'price_pro', quantity: 1 };
+    const [first, second] = [await confirm(toStarter, 0), await confirm(toStarterYear, 1)];
     const answers = await Promise.all([first(), second()]);
     expect(answers).toContainEqual(expect.objectContaining({ status: 'planned' }));
     expect(answers).toContain(PLAN_BEING_CHANGED_MESSAGE);

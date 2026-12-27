@@ -125,12 +125,15 @@ describeDb('a pause is made once and ended once (real database)', () => {
 
   it('when a pause and a bigger plan cross', async () => {
     const paused = await pause(0);
-    const offer = await tab(1).previewPlanChange({ quantity: 3 });
+    const toProYear = { planId: 'professional', billingCycle: 'annual' } as const;
+    const offer = await tab(1).previewPlanChange(toProYear);
     const { amount, currency, amountToday, prorationDate, replaces } = offer;
     const expected = { amount, currency, amountToday, prorationDate, replaces };
     const answers = await Promise.all([
       paused(),
-      tab(1).updateSubscription({ quantity: 3, expected }).catch(said),
+      tab(1)
+        .updateSubscription({ ...toProYear, expected })
+        .catch(said),
     ]);
     expect(answers.filter((answer) => typeof answer === 'string')).toHaveLength(1);
     const isPaused = !!(await goTo(on('2027-01-06')))?.pause;
