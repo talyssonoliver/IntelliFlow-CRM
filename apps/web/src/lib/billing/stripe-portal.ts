@@ -217,8 +217,8 @@ export const getPlanStatusDisplay = (plan: PausablePlan & { status: string }): S
 export function getNextBillDay(
   plan: PausablePlan & { currentPeriodEnd: Date | string; cancelAtPeriodEnd: boolean }
 ): Date | string | null {
-  if (!isPauseSet(plan)) return plan.currentPeriodEnd;
-  return plan.cancelAtPeriodEnd ? null : (plan.pause?.until ?? null);
+  if (plan.cancelAtPeriodEnd) return null;
+  return isPauseSet(plan) ? (plan.pause?.until ?? null) : plan.currentPeriodEnd;
 }
 
 /**

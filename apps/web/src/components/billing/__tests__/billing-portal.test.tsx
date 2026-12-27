@@ -169,14 +169,18 @@ describe('BillingPortal', () => {
     it.each([
       ['there is none', null, false],
       ['the plan ends before it', undefined, true],
-    ])('names no amount when %s', (_name, data, cancelAtPeriodEnd) => {
-      mockGetUpcomingInvoice.mockReturnValue({ data, error: null });
-      const ending = { ...mockSubscription, cancelAtPeriodEnd };
-      mockGetSubscription.mockReturnValue({ data: ending, isLoading: false, error: null });
-      render(<BillingPortal />);
-      expect(screen.getByText('Next Billing Date')).toBeInTheDocument();
-      expect(screen.queryByText(/Amount due/)).not.toBeInTheDocument();
-    });
+    ])(
+      'names no amount when %s, and no day for a plan that ends',
+      (_name, data, cancelAtPeriodEnd) => {
+        mockGetUpcomingInvoice.mockReturnValue({ data, error: null });
+        const ending = { ...mockSubscription, cancelAtPeriodEnd };
+        mockGetSubscription.mockReturnValue({ data: ending, isLoading: false, error: null });
+        render(<BillingPortal />);
+        const day = screen.getByText('Next Billing Date').nextElementSibling;
+        expect(day?.textContent === '--').toBe(cancelAtPeriodEnd);
+        expect(screen.queryByText(/Amount due/)).not.toBeInTheDocument();
+      }
+    );
   });
 
   // ============================================
