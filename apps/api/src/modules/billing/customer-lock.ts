@@ -88,10 +88,16 @@ function holdOf(
   /** Writes without a known result. True: one try of it had no answer, so a refusal says nothing. */
   const open = new Map<string, boolean>(isAsked ? [['before', true]] : []);
   let isOver = false;
+  let isTold = false;
 
-  const lose = () => {
-    if (!isOver)
+  /** Whatever was under way has stopped halfway, so a person hears of it, once. */
+  const tell = () => {
+    if (!isTold)
       alarm('The lock of a customer was lost during work at Stripe', { stripeCustomerId });
+    isTold = true;
+  };
+  const lose = () => {
+    if (!isOver) tell();
     isOver = true;
   };
 
@@ -115,6 +121,8 @@ function holdOf(
       });
       if (kept === 0) lose();
       const isInTime = kept === 1 && clock() - started <= HOLD_MS - NEEDED_MS;
+      // Nobody has it, but the work stops all the same.
+      if (!isInTime && isWrite) tell();
       if (!isInTime && isNew) open.delete(id);
       return isInTime;
     },

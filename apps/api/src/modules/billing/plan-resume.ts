@@ -26,15 +26,7 @@ import {
   PRICE_CHANGED_MESSAGE,
 } from '@intelliflow/validators';
 import { BEFORE_RENEWAL_MS, dayOf } from './before-renewal';
-import {
-  hold,
-  mayHaveCharged,
-  namesOf,
-  refuse,
-  valueOf,
-  type Db,
-  type Held,
-} from './one-subscription';
+import { hold, mayHaveCharged, refuse, valueOf, type Db, type Held } from './one-subscription';
 import { pauseOf, secondsOf } from './pause-dates';
 import type { MonthPrice } from './pause-price';
 import { cannot } from './pause-refusals';
@@ -217,7 +209,7 @@ async function payForMonth(
     if (!isLeft) throw error;
     return refusal(ended, error instanceof Error ? error.message : '');
   }
-  const ended = await mayHaveCharged(namesOf(held), async () => {
+  const ended = await mayHaveCharged(held, async () => {
     await charge(db, stripe, held, change);
     return conclude(db, stripe, held, change, backup);
   });

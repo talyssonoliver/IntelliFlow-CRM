@@ -11,6 +11,7 @@
 import { TRPCError } from '@trpc/server';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
 import {
+  CARD_UNCLEAR_MESSAGE,
   PAYER_IS_BUSY_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
@@ -26,6 +27,7 @@ import {
   isNotSent,
   isWithin,
   refuse,
+  refuseNotSent,
   valueOf,
   type Answer,
 } from './one-subscription';
@@ -63,7 +65,7 @@ const refuseCard = (): never => {
  */
 export class CardUnclearError extends TRPCError {
   constructor() {
-    super({ code: 'CONFLICT', message: PAYER_IS_BUSY_MESSAGE });
+    super({ code: 'CONFLICT', message: CARD_UNCLEAR_MESSAGE });
   }
 }
 
@@ -72,7 +74,8 @@ function refuseFor(answer: Answer<unknown>): never {
   const failure = failureOf(answer);
   const { code = '' } = failure;
   if (REFUSALS.has(code)) return refuseCard();
-  if (NOT_TAKEN.has(code) || isNotSent(failure)) return refuse(PAYER_IS_BUSY_MESSAGE);
+  if (isNotSent(failure)) return refuseNotSent();
+  if (NOT_TAKEN.has(code)) return refuse(PAYER_IS_BUSY_MESSAGE);
   throw new CardUnclearError();
 }
 

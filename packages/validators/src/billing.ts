@@ -331,6 +331,14 @@ export const PLAN_CHANGE_AT_BANK_MESSAGE =
 export const PLAN_CHANGE_NOT_CLOSED_MESSAGE =
   'Your last plan change is still being finished, so nothing was changed or charged now. This can take a day. Write to crm@leangency.com if it takes longer, or if you need your next change sooner.';
 
+/** The same for somebody who buys a plan after it: the change may have been a colleague's. */
+export const EARLIER_CHANGE_NOT_CLOSED_MESSAGE =
+  "The last change to this workspace's plan is still being finished, so nothing was charged. This can take a day. Write to crm@leangency.com if it takes longer.";
+
+/** Nobody knows yet whether Stripe has saved the card, or put it on the plan. No payment was tried. */
+export const CARD_UNCLEAR_MESSAGE =
+  'We did not hear back about your card, so nothing was charged. Try again in a few minutes.';
+
 /** Another card was to go first, and no card was refused for this change. */
 export const OTHER_CARD_TOO_EARLY_MESSAGE =
   'The card on your plan is charged first, so nothing was charged now. You can pay with another card if that one is refused.';
@@ -633,7 +641,7 @@ export const CHECKOUT_REFUSALS: readonly string[] = [
   PAYMENT_UNCONFIRMED_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYER_IS_BUSY_MESSAGE,
-  PLAN_CHANGE_NOT_CLOSED_MESSAGE,
+  EARLIER_CHANGE_NOT_CLOSED_MESSAGE,
   PRICE_CHANGED_MESSAGE,
   PURCHASE_BY_HAND_MESSAGE,
 ];

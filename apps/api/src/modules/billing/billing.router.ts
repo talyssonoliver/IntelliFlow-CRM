@@ -53,7 +53,6 @@ import {
   INVALID_PROMOTION_CODE_MESSAGE,
   NO_SUCH_CARD_MESSAGE,
   PAID_FOR_OTHER_PLAN_MESSAGE,
-  PAYER_IS_BUSY_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
   PRICE_UNREADABLE_MESSAGE,
@@ -87,6 +86,7 @@ import {
   compareFirstBill,
   isCardSettled,
   isNotSent,
+  refuseNotSent,
   noteCardSettled,
   payersOf,
   refuse,
@@ -1118,7 +1118,7 @@ async function saveCard(
   const saved = await stripe.attachPaymentMethod(paymentMethodId, customerId);
   if (saved.isFailure) {
     const { code, message } = saved.error;
-    if (isNotSent({ code })) refuse(PAYER_IS_BUSY_MESSAGE);
+    if (isNotSent({ code })) refuseNotSent();
     const isUnusable = code === 'STRIPE_INVALID_REQUEST';
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -1171,7 +1171,7 @@ async function removeCard(
   }
   const removed = await stripe.detachPaymentMethod(paymentMethodId);
   if (removed.isFailure) {
-    if (isNotSent(removed.error)) refuse(PAYER_IS_BUSY_MESSAGE);
+    if (isNotSent(removed.error)) refuseNotSent();
     throw new TRPCError({ code: 'BAD_REQUEST', message: removed.error.message });
   }
 }

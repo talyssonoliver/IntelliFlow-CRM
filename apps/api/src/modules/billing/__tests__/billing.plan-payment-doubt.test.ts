@@ -5,6 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CARD_UNCLEAR_MESSAGE,
   PAID_FOR_OTHER_PLAN_MESSAGE,
   PAYER_IS_BUSY_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
@@ -85,6 +86,30 @@ describe('a request that was held back because the lock was lost', () => {
     );
     expect(stripe.asked).toEqual([]);
   });
+
+  describe('after a payment was asked for', () => {
+    const LOCK_LOST = 'The lock of a customer was lost during work at Stripe';
+    /** Something happens to the lock as the charge is sent, so nothing that follows it is. */
+    const afterCharge = (happens: () => void) => {
+      stripe.before = (request) => void (request === CHARGE && happens());
+    };
+    beforeEach(() => void (stripe.cards.pm_plan = 'refused'));
+
+    it.each([
+      ['somebody else has the lock', () => db.customers.clear()],
+      [
+        'the database does not answer',
+        () => void db.$executeRaw.mockRejectedValue(new Error('no answer')),
+      ],
+    ])('is no clear no, and we are told: %s', async (_name, happens) => {
+      afterCharge(happens);
+      expect(await change(toPro)).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+      // Its bill could not be made void, so the row stays and the next look does it.
+      expect(stripe.asked).toEqual([CHARGE]);
+      expect(states()).toEqual(['ASKING']);
+      expect(alarms()).toContain(LOCK_LOST);
+    });
+  });
 });
 
 describe('another card whose request had no answer', () => {
@@ -99,7 +124,7 @@ describe('another card whose request had no answer', () => {
     ['put on the plan', 'CARD pm_typed', () => void (stripe.planCard = 'pm_typed')],
   ])('is taken off again when it is %s after all', async (_name, lost, arrive) => {
     stripe.loseRequest = (request) => request === lost;
-    expect(await change(toPro, TYPED)).toBe(PAYER_IS_BUSY_MESSAGE);
+    expect(await change(toPro, TYPED)).toBe(CARD_UNCLEAR_MESSAGE);
     expect(stripe.asked).not.toContain(CHARGE);
     expect(states()).toEqual(['FAILED', 'ASKING']);
     stripe.loseRequest = () => false;

@@ -52,7 +52,6 @@ import {
   keepToAsk,
   leaveOpen,
   mayHaveCharged,
-  namesOf,
   open,
   openRow,
   pause,
@@ -357,7 +356,7 @@ export async function clearTheWay(
   // Without the same wish the person is nobody here: a waiting payment is not theirs to go on with.
   const work = () =>
     resume(db, stripe, row, change, { ...resumed, switchOn, userId: wanted && userId });
-  const ended = await mayHaveCharged(namesOf(heldFrom(row)), work);
+  const ended = await mayHaveCharged(heldFrom(row), work);
   // A second click on a change that is paid hears of that, whatever is still to be put right.
   const isAnswer = ended.status === 'changed' && !!wanted && sameAim(wanted, change);
   if (!isAnswer) refuseLeft(ended);
@@ -668,7 +667,7 @@ async function payForChange(
     if (!ended.plannedLost && !ended.cardStays) throw error;
     return refusal(ended, error instanceof Error ? error.message : '');
   }
-  const ended = await mayHaveCharged(namesOf(held), async () => {
+  const ended = await mayHaveCharged(held, async () => {
     await charge(db, stripe, held, change);
     return conclude(db, stripe, held, change, backup);
   });
@@ -940,7 +939,7 @@ export async function finishPlanChange(
     if (closed) return closed;
     if (row.workedOnUntil <= dbTime()) {
       const work = () => resume(db, stripe, row, change, { userId, gaveUp, switchOn });
-      const ended = await mayHaveCharged(namesOf(heldFrom(row)), work).catch(waitWhenTaken);
+      const ended = await mayHaveCharged(heldFrom(row), work).catch(waitWhenTaken);
       if (ended) return outcomeAtBank(stripe, change, ended, gaveUp);
     }
     await pause(wait);

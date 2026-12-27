@@ -14,6 +14,7 @@
  * its workspace or user.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { Prisma, type PrismaClient } from '@intelliflow/db';
@@ -21,10 +22,10 @@ import {
   ALREADY_SUBSCRIBED_MESSAGE,
   CARD_NOT_CHARGED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
+  EARLIER_CHANGE_NOT_CLOSED_MESSAGE,
   PAYER_IS_BUSY_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
-  PLAN_CHANGE_NOT_CLOSED_MESSAGE,
   PURCHASE_BY_HAND_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
@@ -33,6 +34,7 @@ import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import { dbTime, freeSince, readDbClock } from './db-clock';
 import { cardLabel, mayUseCard, withoutLabels } from './default-card';
 import { lookAgainSoon } from './look-again';
+import { isTypedCard } from './plan-change-cards';
 import { PLAN_CHANGE_MARK, planChangeIn } from './plan-change-request';
 
 export type Db = Pick<
@@ -166,9 +168,22 @@ export function failureOf(answer: Answer<unknown>): StripeFailure {
 export const isNotSent = ({ code }: Pick<StripeFailure, 'code'>): boolean =>
   code === 'STRIPE_NOT_SENT';
 
+/** The payment that the work of this moment is about, once it may have been asked for. */
+const payments = new AsyncLocalStorage<Held>();
+
+/**
+ * The one place that says what a request that was held back means for the customer. Stripe never heard
+ * of it, so nothing was charged. That is so only until a request that may charge has gone out for this
+ * payment: after it, nobody may say so, and `mayHaveCharged` raises the alarm.
+ */
+export function refuseNotSent(): never {
+  if (payments.getStore()?.charged) throw new Error('A request was held back after a payment');
+  return refuse(PAYER_IS_BUSY_MESSAGE);
+}
+
 export function valueOf<T>(answer: Answer<T>): T {
   if (answer.isFailure) {
-    if (isNotSent(failureOf(answer))) refuse(PAYER_IS_BUSY_MESSAGE);
+    if (isNotSent(failureOf(answer))) refuseNotSent();
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: failureOf(answer).message });
   }
   return answer.value as T;
@@ -332,6 +347,8 @@ export interface Held {
   told: boolean;
   /** A request went out and nobody knows what became of it: a refusal of a later one says nothing. */
   unclear: boolean;
+  /** A request that may have charged went out. Unlike `unclear` it stays, whatever Stripe says next. */
+  charged: boolean;
   /** An operator ends it, who has checked Stripe: nothing is waited for any more. */
   byHand?: boolean;
 }
@@ -560,19 +577,19 @@ interface AttemptNames {
   stripeCustomerId: string;
 }
 
-export const namesOf = ({ id, tenantId, customerId }: Held): AttemptNames => ({
+const namesOf = ({ id, tenantId, customerId }: Held): AttemptNames => ({
   tenantId,
   attemptId: id,
   stripeCustomerId: customerId,
 });
 
 /** Once Stripe may have charged, an error of ours never reads as "try again". */
-export async function mayHaveCharged<T>(names: AttemptNames, work: () => Promise<T>): Promise<T> {
+export async function mayHaveCharged<T>(held: Held, work: () => Promise<T>): Promise<T> {
   try {
-    return await work();
+    return await payments.run(held, work);
   } catch (error) {
     if (error instanceof TRPCError && error.code !== 'INTERNAL_SERVER_ERROR') throw error;
-    alarm('A checkout ended without a known result', { ...names }, error);
+    alarm('A checkout ended without a known result', { ...namesOf(held) }, error);
     return refuse(PAYMENT_UNCONFIRMED_MESSAGE);
   }
 }
@@ -613,7 +630,10 @@ async function endRefused(
 
 /** What a try without a result means for the attempt. It is written down with the next step. */
 function noteFailure(held: Held, failure: StripeFailure): void {
-  if (!NOT_TAKEN.has(failure.code ?? '')) held.unclear = true;
+  if (!NOT_TAKEN.has(failure.code ?? '')) {
+    held.unclear = true;
+    held.charged = true;
+  }
   if (!failure.stripeFailed) return;
   tellHeld(held);
   // The day counts from Stripe's last failure, and the time still says that we were told.
@@ -664,10 +684,17 @@ function ask(db: Db, stripe: CheckoutStripe, held: Held): Promise<FoundSubscript
   });
 }
 
-/** What to end the attempt with, when it is sure that this try did nothing. */
-function clearNoIn(failure: StripeFailure): StripeFailure | undefined {
-  if (isNotSent(failure)) return { ...failure, message: PAYER_IS_BUSY_MESSAGE };
-  return REFUSALS.has(failure.code ?? '') ? failure : undefined;
+/**
+ * What this try ends the asking with: a clear no, or `unclear` when an earlier request may have done
+ * something. Undefined: it is asked again.
+ */
+function endOfAsking(held: Held, failure: StripeFailure): StripeFailure | 'unclear' | undefined {
+  if (isNotSent(failure)) {
+    return held.charged ? 'unclear' : { ...failure, message: PAYER_IS_BUSY_MESSAGE };
+  }
+  if (!REFUSALS.has(failure.code ?? '')) return undefined;
+  // This refusal is only about the later try (a code the first one has used up, for example).
+  return held.unclear ? 'unclear' : failure;
 }
 
 /**
@@ -679,14 +706,14 @@ export async function askUntilClear<T>(db: Db, held: Held, asked: Asked<T>): Pro
   for (let wait = 1_000; ; wait = Math.min(wait * 2, 8_000)) {
     if (!(await keepToAsk(db, held))) return asked.lost();
     const answer = await asked.send();
-    if (!answer.isFailure) return asked.answered(answer.value as T);
-    const failure = failureOf(answer);
-    const no = clearNoIn(failure);
-    if (no) {
-      if (!held.unclear) return asked.refused(no);
-      // This refusal is only about the later try (a code the first one has used up, for example).
-      break;
+    if (!answer.isFailure) {
+      held.charged = true;
+      return asked.answered(answer.value as T);
     }
+    const failure = failureOf(answer);
+    const end = endOfAsking(held, failure);
+    if (end === 'unclear') break;
+    if (end) return asked.refused(end);
     noteFailure(held, failure);
     const askedToWait = failure.retryAfterSeconds ?? 0;
     const rest = Math.max(wait, Math.min(askedToWait * 1_000, 10_000));
@@ -745,13 +772,13 @@ async function finishOpenAttempt(
       const left = await db.billingCheckoutAttempt.findFirst({
         where: { id: open.id, tenantId, state: 'ASKING' },
       });
-      return left ? refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE) : undefined;
+      return left ? refuse(EARLIER_CHANGE_NOT_CLOSED_MESSAGE) : undefined;
     }
     await endUnmade(db, heldFrom(open));
     return undefined;
   }
   const finish = () => finishAttempt(db, stripe, open, formFor);
-  return open.askedAt ? mayHaveCharged(namesOf(heldFrom(open)), finish) : finish();
+  return open.askedAt ? mayHaveCharged(heldFrom(open), finish) : finish();
 }
 
 export type OpenAttempt = Prisma.BillingCheckoutAttemptGetPayload<object>;
@@ -772,6 +799,7 @@ export const heldFrom = (open: OpenAttempt): Held => ({
   stripeFailedAt: open.stripeFailedAt,
   told: !!open.stripeFailedAt && open.stripeFailedAt.getTime() !== open.askedAt?.getTime(),
   unclear: !!open.askedAt,
+  charged: !!open.askedAt,
 });
 
 export const isWithin = (ms: number, since: Date | null) =>
@@ -899,7 +927,8 @@ export async function open(
   await readDbClock(db);
   const held: Held = {
     ...{ id, tenantId, customerId, request, until: dbTime(HOLD_MS) },
-    ...{ askedAt: null, stripeFailedAt: null, told: false, unclear: false },
+    ...{ askedAt: null, stripeFailedAt: null, told: false },
+    ...{ unclear: false, charged: false },
   };
   try {
     await db.billingCheckoutAttempt.create({
@@ -972,13 +1001,20 @@ const refuseCard = (): never => {
 };
 
 /** The entered card belongs to the customer: Stripe charges no other. */
-async function useCard(stripe: CheckoutStripe, customerId: string, card: string): Promise<void> {
+async function useCard(
+  db: Db,
+  stripe: CheckoutStripe,
+  customerId: string,
+  card: string
+): Promise<void> {
+  // One typed for a plan change that is still open is for that payment only.
+  if (await isTypedCard(db, customerId, card)) refuseCard();
   if (!(await mayUseCard(stripe, customerId, { card, orNew: true }))) refuseCard();
   const answer = await stripe.attachPaymentMethod(card, customerId);
   if (!answer.isFailure) return;
   const { code, message } = failureOf(answer);
   if (REFUSALS.has(code ?? '')) refuseCard();
-  if (isNotSent({ code })) refuse(PAYER_IS_BUSY_MESSAGE);
+  if (isNotSent({ code })) refuseNotSent();
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 }
 
@@ -1024,9 +1060,9 @@ export async function buyPlan(
     await hold(db, held);
     await refuseOwing(stripe, purchase);
     await hold(db, held);
-    await useCard(stripe, customerId, paymentMethodId);
+    await useCard(db, stripe, customerId, paymentMethodId);
     isReady = true;
-    return mayHaveCharged(namesOf(held), () => ask(db, stripe, held));
+    return mayHaveCharged(held, () => ask(db, stripe, held));
   };
   try {
     await clearTheWay(db, stripe, held);

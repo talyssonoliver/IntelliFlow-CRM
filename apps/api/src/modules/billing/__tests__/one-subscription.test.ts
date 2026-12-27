@@ -7,6 +7,7 @@ import {
   ALREADY_SUBSCRIBED_MESSAGE,
   CARD_NOT_CHARGED_MESSAGE,
   CHECKOUT_RUNNING_MESSAGE,
+  EARLIER_CHANGE_NOT_CLOSED_MESSAGE,
   PAYER_IS_BUSY_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
@@ -17,11 +18,14 @@ import { StripeAdapter } from '@intelliflow/adapters';
 import {
   buyPlan,
   customerOf,
+  mayHaveCharged,
   reportPaidWithoutWorkspace,
   settleAttemptOf,
+  valueOf,
   type FoundSubscription,
   type SubscriptionOrder,
 } from '../one-subscription';
+import { requestOf } from '../plan-change-request';
 import { releaseByHand } from '../plan-change-release';
 import { captureException } from '../../../tracing/sentry';
 import { checkoutDb } from './checkout-db';
@@ -778,6 +782,59 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     expect(await buy()).toBe(CARD_NOT_CHARGED_MESSAGE);
     expect(stripe.sendSubscription).not.toHaveBeenCalled();
     expect(db.attempts).toMatchObject([{ state: 'FAILED' }]);
+  });
+
+  describe('what an open plan change holds', () => {
+    const wanted = { itemId: 'si_1', priceId: 'price_pro', quantity: 1, prorationDate: 1 };
+    const cards = { paying: 'pm_1', ofPlan: 'pm_old', typed: true };
+    const openChange = (tenantId: string) =>
+      db.attempts.push({
+        ...{ id: 'change_1', tenantId, state: 'ASKING', stripeCustomerId: 'cus_1' },
+        ...{ askedAt: null, stripeFailedAt: null, workedOnUntil: new Date(0) },
+        request: requestOf({ subscriptionId: 'sub_old', ...wanted, cards }),
+      });
+
+    it('is not paid with: the card typed for it buys nothing in another workspace', async () => {
+      openChange('t2');
+      expect(await buy()).toBe(CARD_NOT_CHARGED_MESSAGE);
+      expect(stripe.attachPaymentMethod).not.toHaveBeenCalled();
+      expect(stripe.sendSubscription).not.toHaveBeenCalled();
+      expect(db.attempts).toMatchObject([{ state: 'ASKING' }, { state: 'FAILED' }]);
+    });
+
+    it('is named without saying whose it was, when a purchase has to wait for it', async () => {
+      openChange('t1');
+      expect(await buy()).toBe(EARLIER_CHANGE_NOT_CLOSED_MESSAGE);
+      expect(stripe.sendSubscription).not.toHaveBeenCalled();
+      expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+    });
+  });
+
+  describe('a request that was held back', () => {
+    const heldBack = failed('STRIPE_NOT_SENT', { message: 'The request was not sent to Stripe' });
+    const payment = (charged: boolean) => ({
+      ...{ id: 'attempt_1', tenantId: 't1', customerId: 'cus_1', request: '', until: new Date(0) },
+      ...{ askedAt: null, stripeFailedAt: null, told: false, unclear: false, charged },
+    });
+
+    it.each([
+      ['a clear no before anything could charge', false, PAYER_IS_BUSY_MESSAGE, 0],
+      ['no clear no once a payment was asked for', true, PAYMENT_UNCONFIRMED_MESSAGE, 1],
+    ])('is %s', async (_name, charged, message, times) => {
+      const work = mayHaveCharged(payment(charged), async () => valueOf(heldBack));
+      await expect(work).rejects.toThrow(message);
+      const told = alarms().filter((one) => one === 'A checkout ended without a known result');
+      expect(told).toHaveLength(times);
+    });
+
+    it('says nothing about the earlier request for the same payment', async () => {
+      stripe.sendSubscription.mockResolvedValue(silent);
+      await buy();
+      stripe.subscriptionForm.mockImplementation(() => db.attempts[0]!.request as string);
+      stripe.sendSubscription.mockResolvedValue(heldBack);
+      expect(await buy()).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+      expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+    });
   });
 
   it.each([

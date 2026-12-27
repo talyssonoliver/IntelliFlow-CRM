@@ -14,7 +14,7 @@ import {
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
-  PAYER_IS_BUSY_MESSAGE,
+  CARD_UNCLEAR_MESSAGE,
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
 } from '@intelliflow/validators';
 import { clearBillingCache } from '../billing.router';
@@ -551,7 +551,7 @@ describe('a card typed for one payment', () => {
 
   it('is written down before Stripe saves it, so a lost answer leaves nothing behind', async () => {
     stripe.loseAnswerTo = (request) => request === ATTACH;
-    expect(await change(toPro, TYPED)).toBe(PAYER_IS_BUSY_MESSAGE);
+    expect(await change(toPro, TYPED)).toBe(CARD_UNCLEAR_MESSAGE);
     expect(stripe.savedBy.pm_typed).toBeNull();
     expect(stripe.asked).not.toContain(CHARGE);
   });
