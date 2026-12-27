@@ -11,6 +11,7 @@
  * conditional update, so the second leaves it alone. No database connection is held while Stripe
  * answers. Without an open change it is one small query, and Stripe is not asked.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { dbTime, readDbClock } from './db-clock';
 import { CustomerBusyError } from './customer-lock';
 import { looking, onLeftOpen } from './look-again';
@@ -60,6 +61,9 @@ export async function lookAtOpenChanges(
   }
 }
 
+/** Plans of which it could not be settled which card pays: told once, until it can be. */
+const cardsTold = new Set<string>();
+
 /** The same for purchases: which card pays for the plan from now on. */
 export async function lookAtPurchases(
   db: Pick<Db, 'billingCheckoutAttempt'>,
@@ -75,8 +79,12 @@ export async function lookAtPurchases(
   });
   for (const { tenantId, stripeSubscriptionId } of bought) {
     if (!stripeSubscriptionId) continue;
-    await settleCard(stripeSubscriptionId).catch((error: unknown) => {
-      if (error instanceof CustomerBusyError) return;
+    const settled = settleCard(stripeSubscriptionId).then(
+      () => void cardsTold.delete(stripeSubscriptionId)
+    );
+    await settled.catch((error: unknown) => {
+      if (error instanceof CustomerBusyError || cardsTold.has(stripeSubscriptionId)) return;
+      cardsTold.add(stripeSubscriptionId);
       const names = { tenantId, stripeSubscriptionId };
       alarm('Which card pays for a plan could not be settled', names, error);
     });
@@ -102,12 +110,16 @@ export function startOpenChangesLook({
       .catch((error: unknown) => alarm('The look at open plan changes failed', {}, error));
     return last;
   };
+  // Work that holds a lock may ask for a look. That one has to take its own: when it starts, the lock
+  // of that work is long given back.
+  const outside = AsyncLocalStorage.snapshot();
   const lookAfter = (ms: number, slot: number, then: () => void) => {
     if (isStopped || timers.has(slot)) return;
-    const timer = setTimeout(() => {
+    const start = () => {
       timers.delete(slot);
       look().then(then, then);
-    }, ms);
+    };
+    const timer = outside(() => setTimeout(start, ms));
     timer.unref();
     timers.set(slot, timer);
   };

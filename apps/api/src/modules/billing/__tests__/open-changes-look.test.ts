@@ -1,6 +1,7 @@
+import { AsyncResource } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { captureException } from '../../../tracing/sentry';
-import { CustomerBusyError } from '../customer-lock';
+import { CustomerBusyError, type CustomerLock, underCustomerLock } from '../customer-lock';
 import { lookAgainSoon } from '../look-again';
 import {
   lookAtOpenChanges,
@@ -107,6 +108,21 @@ describe('the look at purchases (#1697)', () => {
     expect(settleCard.mock.calls).toEqual([['sub_a'], ['sub_b'], ['sub_c']]);
     expect(alarms()).toEqual(['Which card pays for a plan could not be settled']);
   });
+
+  it('tells us once of the one that fails at every look, until it could be settled', async () => {
+    const db = checkoutDb();
+    db.attempts.push(bought('again'));
+    const settleCard = vi.fn(async (_id: string) => true);
+    const look = () => lookAtPurchases(db as never, settleCard);
+    settleCard.mockRejectedValue(new Error('Stripe did not answer'));
+    await look();
+    await look();
+    expect(alarms()).toHaveLength(1);
+    settleCard.mockResolvedValueOnce(true);
+    await look();
+    await look();
+    expect(alarms()).toHaveLength(2);
+  });
 });
 
 describe('when it looks', () => {
@@ -172,6 +188,32 @@ describe('when it looks', () => {
     expect(run).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(40 * MINUTE);
     expect(run).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it('takes its own locks, also when it was asked for by work that has one', async () => {
+    // A real timer runs in the setting it was started in. The replaced one does not.
+    const start = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((then: () => void, ms?: number) =>
+      start(AsyncResource.bind(then), ms)) as typeof setTimeout);
+    const db = checkoutDb() as never;
+    const locks: [string, CustomerLock][] = [];
+    const take = (id: string) =>
+      underCustomerLock(db, id, async (lock) => void locks.push([id, lock]));
+    const run = vi.fn(async () => {
+      if (locks.length !== 1) return;
+      await take('cus_2');
+      await take('cus_1');
+    });
+    const stop = await started(run);
+    await underCustomerLock(db, 'cus_1', async (lock) => {
+      locks.push(['cus_1', lock]);
+      lookAgainSoon();
+    });
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect(alarms()).toEqual([]);
+    expect(locks.map(([id]) => id)).toEqual(['cus_1', 'cus_2', 'cus_1']);
+    expect(locks[2]![1]).not.toBe(locks[0]![1]);
     stop();
   });
 
