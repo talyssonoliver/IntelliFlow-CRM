@@ -388,6 +388,18 @@ describe('a change planned for the end of the period', () => {
     expect(sent.at(-1)!.path).toBe('/subscription_schedules/sched_1/release');
   });
 
+  it.each([
+    ['failed on it', [500, {}]],
+    ['is still working on it', [409, { error: { message: 'busy' } }]],
+    ['had too many requests', [429, {}]],
+  ] as [string, Reply][])('keeps the schedule when Stripe %s', async (_name, reply) => {
+    replies['POST /subscription_schedules'] = [200, schedule];
+    replies['POST /subscription_schedules/sched_1'] = reply;
+    const answer = await adapter.schedulePlanChange({ id: 'sub_1' }, target);
+    expect(answer.isFailure).toBe(true);
+    expect(sent.at(-1)!.path).toBe('/subscription_schedules/sched_1');
+  });
+
   it('is shown with the plan', async () => {
     const plan = (value: unknown) => [200, { id: 'sub_1', schedule: value }] as Reply;
     const read = async (value: unknown) => {

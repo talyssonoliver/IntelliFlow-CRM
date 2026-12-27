@@ -5,7 +5,7 @@
 
 import { Result, DomainError } from '@intelliflow/domain';
 import type { StripeConfig, StripeSubscription } from '../types';
-import { StripeConnectionError } from '../errors';
+import { StripeCardError, StripeConnectionError, StripeInvalidRequestError } from '../errors';
 import { makeRequest } from '../http-client';
 import { billingCycleOf, mapToSubscription } from '../mappers';
 
@@ -309,8 +309,12 @@ export function schedulePlanChange(
       keyFor('phases')
     );
     if (written.isSuccess) return Result.ok({ id: schedule.id });
-    // An empty schedule changes nothing, but it stands in the way of a cancellation.
-    if (!plan.scheduleId) await releaseSchedule(config, schedule.id);
+    // An empty schedule changes nothing, but it stands in the way of a cancellation. Without a clear no
+    // it may be written, so it stays: the caller looks at the plan.
+    const isRefused =
+      written.error instanceof StripeInvalidRequestError ||
+      written.error instanceof StripeCardError;
+    if (!plan.scheduleId && isRefused) await releaseSchedule(config, schedule.id);
     return Result.fail(written.error);
   });
 }
