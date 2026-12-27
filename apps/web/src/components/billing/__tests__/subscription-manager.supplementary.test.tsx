@@ -64,6 +64,7 @@ const mockCancelSubscription = vi.hoisted(() => ({
 
 const mockShown = vi.hoisted(() => ({
   ...{ amount: 19_900, currency: 'GBP', amountToday: 750, prorationDate: 1_798_200_000 },
+  ...{ replaces: null, kind: 'now', at: null },
 }));
 const mockOffer = vi.hoisted(() => ({ ...mockShown, kind: 'now', credit: 0 }));
 

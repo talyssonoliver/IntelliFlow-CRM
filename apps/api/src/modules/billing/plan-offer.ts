@@ -7,6 +7,7 @@
 import { TRPCError } from '@trpc/server';
 import type { PlanTier } from '@intelliflow/domain';
 import {
+  PLAN_CHANGED_MEANWHILE_MESSAGE,
   PRICE_CHANGED_MESSAGE,
   PRICE_UNREADABLE_MESSAGE,
   type ShownPlanChange,
@@ -37,9 +38,11 @@ export interface OfferStripe {
   ): Promise<Answer<{ total: number; currency: string; hasOneOff?: true }>>;
 }
 
-export interface Offer extends ShownPlanChange {
+export interface Offer extends Omit<ShownPlanChange, 'replaces'> {
   /** `none`: the workspace has this plan already. */
   kind: 'now' | 'later' | 'none';
+  /** The day a later change starts. */
+  at: Date | null;
   billingCycle?: 'monthly' | 'annual';
   /** What is left of the old plan beyond today's price. It pays for the next bills. */
   credit: number;
@@ -133,7 +136,8 @@ export async function offerFor(
 ): Promise<Offer> {
   const price = await kindFor(stripe, plan, target);
   const { kind } = price;
-  const none = { ...price, amount: 0, prorationDate, amountToday: 0, credit: 0 };
+  const at = kind === 'later' ? plan.currentPeriodEnd : null;
+  const none = { ...price, amount: 0, prorationDate, amountToday: 0, credit: 0, at };
   if (kind === 'none') return none;
   // A trial is not in the steps we plan, so planning one would end it.
   const isTrialLost = kind === 'later' && plan.status === 'trialing';
@@ -164,9 +168,21 @@ function isRecent(prorationDate: number): boolean {
   return age <= SHOWN_FOR_S && age >= -CLOCKS_DIFFER_BY_S;
 }
 
+/** Refuses a change that would start at another time than the customer saw. */
+export function refuseOtherStart(kind: Offer['kind'], shown: ShownPlanChange | undefined): void {
+  if (shown?.kind === undefined || shown.kind === kind) return;
+  throw new TRPCError({ code: 'CONFLICT', message: PLAN_CHANGED_MEANWHILE_MESSAGE });
+}
+
+/** Whether the page said all that is compared here. One from before it had to did not. */
+const isComplete = ({ replaces, kind, at }: ShownPlanChange) =>
+  replaces !== undefined && kind !== undefined && at !== undefined;
+
 /** Refuses, before anything is charged, an offer that is not the one the customer saw. */
 export function refuseOtherPrice(offer: Offer, shown: ShownPlanChange | undefined): void {
-  if (!shown || !isRecent(shown.prorationDate)) return priceChanged();
+  if (!shown || !isComplete(shown) || !isRecent(shown.prorationDate)) return priceChanged();
+  const isSameDay = offer.at?.getTime() === shown.at?.getTime();
+  refuseOtherStart(isSameDay ? offer.kind : 'none', shown);
   const same =
     offer.amount === shown.amount &&
     offer.currency === shown.currency &&

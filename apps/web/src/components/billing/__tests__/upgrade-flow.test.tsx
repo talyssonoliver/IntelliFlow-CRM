@@ -26,7 +26,10 @@ const mockGetSubscription = vi.fn<() => MockQueryReturn<typeof mockSubscription>
 }));
 
 const mockMutate = vi.fn();
-const shown = { amount: 19_900, currency: 'GBP', amountToday: 750, prorationDate: 1_798_200_000 };
+const shown = {
+  ...{ amount: 19_900, currency: 'GBP', amountToday: 750, prorationDate: 1_798_200_000 },
+  ...{ replaces: null, kind: 'now', at: null },
+};
 const offer = { ...shown, kind: 'now', credit: 0 };
 let mockUpdateError: { message: string } | null = null;
 const mockPush = vi.fn();

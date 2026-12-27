@@ -27,6 +27,7 @@ import {
   api,
   change,
   confirm,
+  db,
   finish,
   later,
   look,
@@ -113,6 +114,23 @@ describe('a smaller plan', () => {
     expect(await run(smaller())).toBe(PLAN_CHANGED_MEANWHILE_MESSAGE);
     expect(stripe.schedule).toMatchObject(BY_YEAR);
     expect(stripe.paid).toEqual([]);
+  });
+
+  it.each([
+    ['a bigger one', async () => run((await confirm(toProYear))())],
+    ['an ended plan', () => run(api().cancelSubscription({ atPeriodEnd: true }))],
+  ])('stays when a colleague planned it at the moment of %s that fails', async (_name, work) => {
+    await change(toStarter);
+    const rows: unknown[] = [];
+    stripe.before = (request) => {
+      if (request !== 'GET /subscriptions/sub_1' || rows.length) return;
+      rows.push(db.attempts.at(-1)!.request);
+      stripe.schedule!.next = BY_YEAR.next;
+    };
+    expect(await work()).toBe(PLAN_CHANGED_MEANWHILE_MESSAGE);
+    expect(stripe.schedule).toMatchObject(BY_YEAR);
+    // Should we stop there, whoever finds the row puts nothing back that was not taken away.
+    expect(rows[0]).not.toContain('"planned"');
   });
 
   it('is missed aloud when it cannot be put back', async () => {

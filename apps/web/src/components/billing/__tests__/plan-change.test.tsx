@@ -115,11 +115,11 @@ import { UpgradeFlow } from '../upgrade-flow';
 /** What the server charges for the change, and what the page sends back with Confirm. */
 const SHOWN = {
   ...{ amount: 19_900, currency: 'GBP', amountToday: 6_032 },
-  ...{ prorationDate: 1_798_200_000, replaces: null },
+  ...{ prorationDate: 1_798_200_000, replaces: null, kind: 'now', at: null },
 };
 const TODAY = {
   ...SHOWN,
-  ...{ kind: 'now', credit: 0, at: null, replacesPlanned: false, hasBackupCard: false },
+  ...{ credit: 0, replacesPlanned: false, hasBackupCard: false },
 };
 const TO_ENTERPRISE = { planId: 'enterprise', billingCycle: 'monthly' };
 /** What our server answers with: the message, and data beside it. */

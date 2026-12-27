@@ -185,7 +185,6 @@ async function endNow(
   const { ask, atPeriodEnd } = how;
   const isDone = (now: PlanInStripe) => hasEnded(now) || (atPeriodEnd && now.cancelAtPeriodEnd);
   const ending = { ask, isDone };
-  const plannedBefore = plan.plannedChange && targetOf(plan.plannedChange);
   const work = (free: Free) => endAfterPlanned(stripe, ending, free);
   if (atPeriodEnd && isPauseAhead(plan)) {
     try {
@@ -196,7 +195,7 @@ async function endNow(
     }
   }
   try {
-    return await underLock(db, stripe, order, { work, isDone, plannedBefore });
+    return await underLock(db, stripe, order, { work, isDone, endsPlanned: true });
   } catch (error) {
     const row = await openRow(db, tenantId);
     if (!isPaymentOpen(row)) throw error;

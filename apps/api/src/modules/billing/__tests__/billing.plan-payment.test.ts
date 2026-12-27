@@ -34,6 +34,7 @@ import {
   db,
   later,
   run,
+  shownOf,
   startWith,
   states,
   stripe,
@@ -208,7 +209,7 @@ describe('Confirm pressed twice', () => {
     };
     expect(await run(first())).toMatchObject({ status: 'changed' });
     expect(answerOfSecond).toBe(CHECKOUT_RUNNING_MESSAGE);
-    expect(await run(second())).toBe(PRICE_CHANGED_MESSAGE);
+    expect(await run(second())).toBe(PLAN_CHANGED_MEANWHILE_MESSAGE);
     expect(stripe.paid).toHaveLength(1);
   });
 
@@ -267,9 +268,11 @@ describe('the price the page shows', () => {
     ['another currency', { currency: 'EUR' }],
     ['another amount for today', { amountToday: 1 }],
     ['an amount from hours ago', { prorationDate: 1_700_000_000 }],
+    ['nothing said of when it starts', { kind: undefined }],
+    ['nothing said of the day', { at: undefined }],
+    ['nothing said of what it replaces', { replaces: undefined }],
   ])('is the one that is charged: refused with %s', async (_name, other) => {
-    const { amount, currency, amountToday, prorationDate } = await api().previewPlanChange(toPro);
-    const expected = { amount, currency, amountToday, prorationDate, ...other };
+    const expected = { ...shownOf(await api().previewPlanChange(toPro)), ...other };
     expect(await run(api().updateSubscription({ ...toPro, expected }))).toBe(PRICE_CHANGED_MESSAGE);
     expect(stripe.asked).toEqual([]);
   });
@@ -359,6 +362,43 @@ describe('a plan that is not as the page showed it', () => {
     stripe.cancelAtPeriodEnd = true;
     expect(await change(toPro)).toBe(ENDING_BLOCKS_PLAN_CHANGE_MESSAGE);
     expect(await change(toStarterYear)).toBe(ENDING_BLOCKS_PLAN_CHANGE_MESSAGE);
+    expect(stripe.asked).toEqual([]);
+  });
+
+  it.each([
+    ['is not charged for a bigger plan', STARTER, toPro],
+    ['is not planned to be smaller', PRO, toStarter],
+  ] as const)('%s when a colleague sets it to end at that moment', async (_name, plan, choice) => {
+    startWith(plan);
+    const confirmed = await confirm(choice);
+    stripe.before = (request) => {
+      if (request === 'GET /subscriptions/sub_1') stripe.cancelAtPeriodEnd = true;
+    };
+    expect(await run(confirmed())).toBe(ENDING_BLOCKS_PLAN_CHANGE_MESSAGE);
+    expect(stripe.asked).toEqual([]);
+    expect(states()).toEqual(['FAILED']);
+  });
+
+  it('is not planned to be smaller a period later than the page said', async () => {
+    startWith(PRO);
+    vi.setSystemTime(stripe.periodEnd * 1_000 - 10 * MINUTE);
+    const confirmed = await confirm(toStarter);
+    vi.setSystemTime(stripe.periodEnd * 1_000 + 10 * MINUTE);
+    clearBillingCache();
+    expect(await run(confirmed())).toBe(PLAN_CHANGED_MEANWHILE_MESSAGE);
+    expect(stripe.schedule).toBeNull();
+    expect(await change(toStarter)).toMatchObject({ status: 'planned' });
+  });
+
+  it.each([
+    ['later, and would be now', STARTER, toPro, 'later'],
+    ['now, and would be later', PRO, toStarter, 'now'],
+  ] as const)('is not changed when the page said %s', async (_name, plan, choice, kind) => {
+    startWith(plan);
+    const expected = { ...shownOf(await api().previewPlanChange(choice)), kind };
+    expect(await run(api().updateSubscription({ ...choice, expected }))).toBe(
+      PLAN_CHANGED_MEANWHILE_MESSAGE
+    );
     expect(stripe.asked).toEqual([]);
   });
 

@@ -130,6 +130,7 @@ import {
   offerFor,
   refuseOtherCheckoutPrice,
   refuseOtherPrice,
+  refuseOtherStart,
   type OfferStripe,
 } from './plan-offer';
 import { isLive, planToShow, plansPaidBy } from './workspace-plan';
@@ -1451,7 +1452,6 @@ export const billingRouter = createTRPCRouter({
           : undefined;
       return {
         ...offer,
-        at: offer.kind === 'later' ? plan.currentPeriodEnd : null,
         /** This change takes the place of the one planned for the end of the period. */
         replacesPlanned: !!plan.plannedChange,
         replaces: plannedWord(plan),
@@ -1503,6 +1503,7 @@ export const billingRouter = createTRPCRouter({
         refuseOtherPrice(await offerFor(stripe, current, target, prorationDate), expected);
       refuseUnseenPlan(plan, expected?.replaces);
       const { kind } = await kindFor(stripe, plan, target);
+      if (kind !== 'none') refuseOtherStart(kind, expected);
       const order = { ...orderFor(ctx, stripe, plan), target, checkPrice };
       const change = (): Promise<ChangeOutcome> => {
         if (kind === 'none') return Promise.resolve({ status: 'changed', plan });

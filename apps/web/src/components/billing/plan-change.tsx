@@ -152,8 +152,8 @@ export function usePlanChange(
   }
 
   function change(offer: NonNullable<typeof preview.data>, card: Card): Promise<StepEnd> {
-    const { amount, currency, amountToday, prorationDate, replaces } = offer;
-    const expected = { amount, currency, amountToday, prorationDate, replaces };
+    const { amount, currency, amountToday, prorationDate, replaces, kind, at } = offer;
+    const expected = { amount, currency, amountToday, prorationDate, replaces, kind, at };
     return send(update.mutateAsync({ ...choice, expected, ...card }), choice ?? {});
   }
 

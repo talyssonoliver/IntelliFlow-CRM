@@ -92,8 +92,8 @@ describeDb('a plan change is charged once (real database)', () => {
     more: { otherCardFirst?: boolean; paymentMethodId?: string } = {}
   ) {
     const offer = await tab(person).previewPlanChange(choice);
-    const { amount, currency, amountToday, prorationDate, replaces } = offer;
-    const expected = { amount, currency, amountToday, prorationDate, replaces };
+    const { amount, currency, amountToday, prorationDate, replaces, kind, at } = offer;
+    const expected = { amount, currency, amountToday, prorationDate, replaces, kind, at };
     return () =>
       tab(person)
         .updateSubscription({ ...choice, ...more, expected })

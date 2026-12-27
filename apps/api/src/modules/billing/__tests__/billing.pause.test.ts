@@ -24,6 +24,7 @@ import {
 } from '../pause-refusals';
 import { IN_FLIGHT_MS } from '../one-subscription';
 import { DAY, HOUR, MINUTE, on, pauseSetup, pauseTeardown, seconds } from './pause-setup';
+import { shownOf } from './plan-payment-setup';
 
 vi.mock('../../../tracing/sentry', async (original) => ({
   ...(await original<object>()),
@@ -417,10 +418,7 @@ describe('while a pause is planned or running', () => {
   it.each([toProYear, toStarter])(
     'refuses a change to %o also when the pause came after the first look',
     async (choice) => {
-      const { amount, currency, amountToday, prorationDate, replaces } = await t
-        .api()
-        .previewPlanChange(choice);
-      const expected = { amount, currency, amountToday, prorationDate, replaces };
+      const expected = shownOf(await t.api().previewPlanChange(choice));
       let reads = 0;
       t.stripe.before = (request) => {
         if (request !== 'GET /subscriptions/sub_1' || ++reads > 1) return;

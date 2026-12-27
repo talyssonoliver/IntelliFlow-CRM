@@ -46,6 +46,7 @@ import {
   inTurn,
   lock,
   planToChange,
+  plannedOf,
   putCardOn,
   refuseWithoutRefusal,
   whenFree,
@@ -193,6 +194,7 @@ async function payForMonth(
   try {
     const now = await planToChange(db, stripe, held, plan);
     refuseMoved(now, change.pause);
+    change = { ...change, planned: plannedOf(now) };
     await keepHold();
     const cards = otherCard ? await cardsFor(stripe, now, { ...order, otherCard }) : undefined;
     await keepHold();

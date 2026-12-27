@@ -71,14 +71,20 @@ export async function run<T>(work: Promise<T>): Promise<T | string> {
 }
 export const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
+type Offer = Awaited<ReturnType<ReturnType<typeof api>['previewPlanChange']>>;
+/** What the page sends back of an offer: all that the customer was shown. */
+export const shownOf = (offer: Offer) => {
+  const { amount, currency, amountToday, prorationDate, replaces, kind, at } = offer;
+  return { amount, currency, amountToday, prorationDate, replaces, kind, at };
+};
+
 /** What the page does: shows the offer, and sends back what it showed. */
 type More = { paymentMethodId?: string; otherCardFirst?: boolean; person?: Person };
 export async function confirm(choice: Choice, more: More = {}) {
   const { person, ...input } = more;
   const offer = await api(person).previewPlanChange(choice);
-  const { amount, currency, amountToday, prorationDate, replaces } = offer;
-  shownToday = amountToday;
-  const expected = { amount, currency, amountToday, prorationDate, replaces };
+  shownToday = offer.amountToday;
+  const expected = shownOf(offer);
   return () => api(person).updateSubscription({ ...choice, ...input, expected });
 }
 export const change = async (...order: Parameters<typeof confirm>) =>

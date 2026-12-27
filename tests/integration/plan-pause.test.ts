@@ -131,8 +131,8 @@ describeDb('a pause is made once and ended once (real database)', () => {
     const paused = await pause(0);
     const toProYear = { planId: 'professional', billingCycle: 'annual' } as const;
     const offer = await tab(1).previewPlanChange(toProYear);
-    const { amount, currency, amountToday, prorationDate, replaces } = offer;
-    const expected = { amount, currency, amountToday, prorationDate, replaces };
+    const { amount, currency, amountToday, prorationDate, replaces, kind, at } = offer;
+    const expected = { amount, currency, amountToday, prorationDate, replaces, kind, at };
     const answers = await Promise.all([
       paused(),
       tab(1)

@@ -396,17 +396,19 @@ export const changeOf = (plan: PlanInStripe, target: Target, prorationDate: numb
       message: 'The subscription has no plan item to change.',
     });
   }
-  const planned = plan.plannedChange && targetOf(plan.plannedChange);
-  return { subscriptionId: plan.id, itemId: plan.itemId, ...target, prorationDate, planned };
+  return { subscriptionId: plan.id, itemId: plan.itemId, ...target, prorationDate };
 };
 
+/** What is planned for the plan as it was read under the lock: only that is taken away and put back. */
+export const plannedOf = ({ plannedChange }: PlanInStripe): Target | undefined =>
+  plannedChange && targetOf(plannedChange);
+
 /** The row of work that charges nothing. A plan without an item we can read can still be ended. */
-const freeChangeOf = (plan: PlanInStripe, planned?: Target): PlanChange => ({
+const freeChangeOf = (plan: PlanInStripe): PlanChange => ({
   subscriptionId: plan.id,
   itemId: plan.itemId ?? '',
   ...targetOf(plan),
   prorationDate: FREE,
-  planned,
 });
 
 /** The change with the payer's last choice of a default card before it. */
@@ -547,6 +549,7 @@ async function prepare(
 ): Promise<void> {
   const keepHold = () => hold(db, held);
   const plan = await planToChange(db, stripe, held, order.plan);
+  refuseHalted(plan);
   await keepHold();
   await order.checkPrice(plan);
   await keepHold();
@@ -554,8 +557,7 @@ async function prepare(
   refuseBeforePlanned(plan);
   if (otherCard) refuseOtherCard(plan);
   const cards = otherCard ? await cardsFor(stripe, plan, { ...order, otherCard }) : undefined;
-  const planned = plan.plannedChange && targetOf(plan.plannedChange);
-  const change = { ...wanted, cards, planned };
+  const change = { ...wanted, cards, planned: plannedOf(plan) };
   note(change);
   await putCardOn(db, stripe, held, { plan, change });
 }
@@ -636,15 +638,15 @@ export interface FreeWork {
   work: (free: Free) => Promise<PlanInStripe>;
   /** Whether Stripe shows what the work was for. */
   isDone: (plan: PlanInStripe) => boolean;
-  /** Whoever finds the row left open puts this back. */
-  plannedBefore?: Target;
+  /** It takes away what is planned for the plan: whoever finds the row left open puts that back. */
+  endsPlanned?: boolean;
   /** What the work does to a pause: whoever finds the row left open looks for that at Stripe. */
   pause?: WithoutId<PauseWork>;
 }
 
 /**
  * Work that charges nothing, while nobody else can change the plan. A downgrade the customer has just
- * taken back is not named as `plannedBefore`, so it cannot come back with the row.
+ * taken back is not written down, so it cannot come back with the row.
  *
  * The lock can be lost while Stripe takes its time. Then Stripe is asked once more: what is done is
  * never reported as refused.
@@ -656,10 +658,10 @@ export async function underLock(
   free: FreeWork
 ): Promise<PlanInStripe> {
   const { plan } = order;
-  const { plannedBefore, pause: pauseWork } = free;
+  const { pause: pauseWork } = free;
   const id = randomUUID();
   const change = {
-    ...freeChangeOf(plan, plannedBefore),
+    ...freeChangeOf(plan),
     ...(pauseWork && { pause: { ...pauseWork, id } }),
   };
   const held = await whenFree(db, order, async () => {
@@ -673,7 +675,7 @@ async function workFree(
   db: Db,
   stripe: PlanChangeStripe,
   held: Held,
-  { plan, change, work, isDone }: FreeWork & { plan: PlanInStripe; change: PlanChange }
+  { plan, change, work, isDone, endsPlanned }: FreeWork & { plan: PlanInStripe; change: PlanChange }
 ): Promise<PlanInStripe> {
   const keepHold = () => hold(db, held);
   const noteAsked = async () => {
@@ -684,6 +686,10 @@ async function workFree(
   try {
     const now = await planToChange(db, stripe, held, plan);
     await keepHold();
+    if (endsPlanned) {
+      const noted = { request: requestOf({ ...change, planned: plannedOf(now) }) };
+      if (!(await writeDown(db, held, noted))) refuse(PLAN_BEING_CHANGED_MESSAGE);
+    }
     done = await work({ plan: now, attemptId: held.id, keepHold, noteAsked });
   } catch (error) {
     if (error instanceof NotConfirmedError) {
@@ -693,7 +699,7 @@ async function workFree(
     problem = error;
   }
   const settledAt = dbTime();
-  const request = requestOf({ ...change, planned: undefined });
+  const request = requestOf(change);
   const isOurs = await writeDown(
     db,
     held,
@@ -717,6 +723,7 @@ export async function changePlanLater(
   const { target } = order;
   const isDone = ({ plannedChange }: PlanInStripe) => samePlanned(plannedChange, target);
   const work = async ({ plan: now, attemptId, keepHold }: Free) => {
+    refuseHalted(now);
     await order.checkPrice(now);
     const ask = async () => {
       await keepHold();

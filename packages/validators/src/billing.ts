@@ -199,6 +199,10 @@ export const shownPriceSchema = z.object({
 });
 export type ShownPrice = z.infer<typeof shownPriceSchema>;
 
+/**
+ * The last three are optional only for a page from before they had to be sent: the server refuses
+ * a change without them, in words for the customer.
+ */
 export const shownPlanChangeSchema = shownPriceSchema.extend({
   /** Charged now. Zero for a change at the end of the paid period. */
   amountToday: minorUnits,
@@ -206,6 +210,10 @@ export const shownPlanChangeSchema = shownPriceSchema.extend({
   prorationDate: z.number().int().positive(),
   /** The change already planned that the page said this one replaces, as the server named it. */
   replaces: z.string().nullable().optional(),
+  /** Whether it starts now or at the end of the paid period. */
+  kind: z.enum(['now', 'later', 'none']).optional(),
+  /** The day it starts when that is later. */
+  at: z.coerce.date().nullable().optional(),
 });
 export type ShownPlanChange = z.infer<typeof shownPlanChangeSchema>;
 

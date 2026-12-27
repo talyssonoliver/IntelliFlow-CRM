@@ -51,7 +51,7 @@ export function chargedChanges(stripe: { listSubscriptions: Mock; updateSubscrip
 export const shownFor = (seats: number) => ({
   ...{ amount: seats * 100, currency: 'GBP', amountToday: 100 },
   prorationDate: Math.floor(Date.now() / 1000),
-  replaces: null,
+  ...{ replaces: null, kind: 'now' as const, at: null },
 });
 /** What checkout showed. */
 export const SHOWN_PRICE = { amount: 100, currency: 'GBP' };
