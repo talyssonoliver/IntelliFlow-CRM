@@ -41,6 +41,7 @@ import {
 } from './modules/task/automation/task-automation-runner';
 import {
   lookAtOpenChanges,
+  lookAtPurchases,
   openChangesIntervalFromEnv,
   startOpenChangesLook,
 } from './modules/billing/open-changes-look';
@@ -484,7 +485,7 @@ async function handleStripeWebhookRoute(
 
   // Agreement clause 5: a subscription that ends starts the customer's data export at once.
   const { prisma } = await import('@intelliflow/db');
-  const { currentStripeSubscription, followOpenPlanChange, settleCardOf } =
+  const { currentStripeSubscription, followOpenPlanChange, settleCardOrLater } =
     await import('./modules/billing/billing.router.js');
   const { settleAttemptOf, reportPaidWithoutWorkspace, reportOtherWorkspace } =
     await import('./modules/billing/one-subscription.js');
@@ -499,7 +500,7 @@ async function handleStripeWebhookRoute(
     workspaceIsGone: reportPaidWithoutWorkspace,
     workspaceIsChanged: reportOtherWorkspace,
     settleCard: (id) =>
-      settleCardOf(prisma as unknown as import('@intelliflow/db').PrismaClient, id),
+      settleCardOrLater(prisma as unknown as import('@intelliflow/db').PrismaClient, id),
     followPlanChange: (tenantId) =>
       followOpenPlanChange(
         prisma as unknown as import('@intelliflow/db').PrismaClient,
@@ -625,12 +626,14 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
   });
 }
 
-/** Every workspace's plan changes that were left open: nobody asks for them, so it is the system. */
+/** What was left open in any workspace: nobody asks for it, so it is the system. */
 async function followOpenChanges(): Promise<void> {
   const { prisma } = await import('@intelliflow/db');
-  const { followOpenPlanChange } = await import('./modules/billing/billing.router.js');
+  const { followOpenPlanChange, settleCardOf } =
+    await import('./modules/billing/billing.router.js');
   const db = prisma as unknown as import('@intelliflow/db').PrismaClient;
   await lookAtOpenChanges(db, (tenantId) => followOpenPlanChange(db, tenantId, container));
+  await lookAtPurchases(db, (subscriptionId) => settleCardOf(db, subscriptionId));
 }
 
 export function startApiServer(options: ApiServerOptions = {}): http.Server {

@@ -184,6 +184,18 @@ hour, follow "End a hold".
 part of our code forgot to take its turn. The request was sent, so the customer
 is not held. Find where it is sent from and put it under the lock.
 
+## The card after a purchase
+
+`Which card pays for a plan could not be settled`, with the workspace and the
+subscription: the plan is paid and on, but we could not decide whether its card
+becomes the default. It is tried again every hour, and the alert comes each
+time.
+
+1. Open the subscription in Stripe. When our Stripe key does not know it, the
+   api has the key of another account: put that right first.
+2. Otherwise read the cause in the alert. The plan goes on with the card that
+   paid for it, so nobody is charged a wrong amount meanwhile.
+
 ## What we sell, and what not to do by hand
 
 A plan the pages can change has all of this:

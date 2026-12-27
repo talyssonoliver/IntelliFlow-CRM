@@ -5,7 +5,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PAYER_IS_BUSY_MESSAGE } from '@intelliflow/validators';
-import { billingRouter, clearBillingCache, settleCardOf } from '../billing.router';
+import {
+  billingRouter,
+  clearBillingCache,
+  settleCardOf,
+  settleCardOrLater,
+} from '../billing.router';
 import { requestOf } from '../plan-change-request';
 import { checkoutDb } from './checkout-db';
 
@@ -229,6 +234,90 @@ describe('the card a customer pays with', () => {
       stripe.metadata = { defaultCardChoice: 'choice_2' };
       expect(await settleCard()).toBe(false);
       expect(cardsOf(stripe)).toEqual(['pm_a']);
+    });
+
+    describe('is written down as settled', () => {
+      const row = (more: object = {}) =>
+        db.attempts.push({
+          ...{ id: 'attempt_new', tenantId: 't1', state: 'SETTLED', request: 'customer=cus_1' },
+          ...{ stripeSubscriptionId: 'sub_new', cardSettledAt: null, workedOnUntil: new Date(0) },
+          ...more,
+        });
+      const settledAt = () => db.attempts[0]!.cardSettledAt;
+      const news = () => settleCardOrLater(db as never, 'sub_new');
+      const keepBusy = () =>
+        db.customers.set('cus_1', { holder: '/other', until: Infinity, askedAt: null });
+
+      it('once it is done', async () => {
+        fakeStripe([bought('pm_old')]);
+        row();
+        await news();
+        expect(settledAt()).toBeInstanceOf(Date);
+      });
+
+      it('later when somebody else works for this customer: Stripe need not tell us again', async () => {
+        const stripe = fakeStripe([bought('pm_old')]);
+        row();
+        keepBusy();
+        await news();
+        expect(settledAt()).toBeNull();
+        expect(stripe.defaultCard).toBe('pm_old');
+        db.customers.clear();
+        await settleCard();
+        expect(stripe.defaultCard).toBe('pm_a');
+        expect(settledAt()).toBeInstanceOf(Date);
+      });
+
+      it('later while a change of that plan waits at the bank', async () => {
+        const stripe = fakeStripe([{ ...bought('pm_old'), pending_update: { expires_at: 1 } }]);
+        stripe.metadata = { defaultCardChoice: 'choice_2' };
+        row();
+        await news();
+        expect(settledAt()).toBeNull();
+      });
+
+      it('not before the plan is paid, and at once when it never was', async () => {
+        const stripe = fakeStripe([{ ...bought('pm_old'), status: 'incomplete' }]);
+        row();
+        expect(await settleCard()).toBe(false);
+        expect(settledAt()).toBeNull();
+        stripe.plans[0]!.status = 'incomplete_expired';
+        expect(await settleCard()).toBe(true);
+        expect(settledAt()).toBeInstanceOf(Date);
+        expect(stripe.defaultCard).toBe('pm_old');
+      });
+
+      it.each([
+        ['there is no row of the purchase', undefined],
+        [
+          'only a plan change has that plan',
+          {
+            request: requestOf({
+              subscriptionId: 'sub_new',
+              itemId: 'si_1',
+              priceId: 'price_pro',
+              quantity: 1,
+              prorationDate: 1,
+            }),
+          },
+        ],
+      ])('by the same event, which has to come again when %s', async (_name, more) => {
+        fakeStripe([bought('pm_old')]);
+        if (more) row(more);
+        keepBusy();
+        await expect(news()).rejects.toThrow(PAYER_IS_BUSY_MESSAGE);
+      });
+
+      it('not at all when Stripe does not know the plan: the key may be wrong', async () => {
+        fakeStripe([bought('pm_old')]);
+        vi.stubGlobal('fetch', async () => {
+          const error = { message: 'No such subscription', code: 'resource_missing' };
+          return new Response(JSON.stringify({ error }), { status: 404 });
+        });
+        row();
+        await expect(news()).rejects.toThrow();
+        expect(settledAt()).toBeNull();
+      });
     });
 
     it('was removed meanwhile, so the default card pays for the plan', async () => {

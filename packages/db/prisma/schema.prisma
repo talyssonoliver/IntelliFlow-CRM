@@ -1734,6 +1734,9 @@ model BillingCheckoutAttempt {
   stripeFailedAt       DateTime?
   createdAt            DateTime                    @default(now())
   settledAt            DateTime?
+  /// It bought a plan, and which card pays for that from now on is decided. NULL on a SETTLED purchase:
+  /// it is still to be done, and the hourly look does it.
+  cardSettledAt        DateTime?
 
   @@index([tenantId, createdAt])
   @@map("billing_checkout_attempts")

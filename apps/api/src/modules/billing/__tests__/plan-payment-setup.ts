@@ -92,8 +92,9 @@ export const states = () => db.attempts.map(({ state }) => state);
 export const finish = (gaveUp = false) =>
   run(api().finishPlanChange({ changeId: db.attempts.at(-1)!.id, gaveUp }));
 export const webhook = () => run(follow());
+export const lookOnce = () => lookAtOpenChanges(db as never, follow);
 /** The hourly look, when no event came. */
-export const look = () => run(lookAtOpenChanges(db as never, follow));
+export const look = () => run(lookOnce());
 export const alarms = () =>
   vi.mocked(captureException).mock.calls.map(([error]) => (error as Error).message);
 

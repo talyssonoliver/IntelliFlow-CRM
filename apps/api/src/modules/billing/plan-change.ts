@@ -82,6 +82,7 @@ import {
 } from './plan-change-request';
 import { dbTime, freeSince, readDbClock } from './db-clock';
 import { defaultOf } from './default-card';
+import { lookAgainSoon } from './look-again';
 import { dateOf } from './pause-dates';
 import { refusePaused } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
@@ -261,6 +262,7 @@ async function resume(
   } catch (error) {
     // The workspace is free at once. The row stays, so whatever is left is looked at again.
     await leaveOpen(db, held);
+    lookAgainSoon();
     if (!(error instanceof CustomerBusyError) || !now) throw error;
     if (isPaid) return { status: 'changed', plan: now.plan, ...leftOf(change) };
     return now.stand === 'approval' ? refuse(error.message) : refuseUnclear(held);
@@ -879,10 +881,13 @@ export async function followPlanChange(
 ): Promise<void> {
   const row = await openRow(db, tenantId);
   const change = row && planChangeIn(row.request);
-  if (!row || !change || row.workedOnUntil > dbTime()) return;
+  if (!row || !change) return;
+  // Whoever works on it may stop in the middle, and no other event may come.
+  if (row.workedOnUntil > dbTime()) return lookAgainSoon();
   if (row.askedAt && !change.over) {
     const stand = standOf(await readPlan(stripe, change.subscriptionId), change);
     const isGone = stand === 'gone' && !isWithin(IN_FLIGHT_MS, row.askedAt);
+    if (stand === 'gone' || stand === 'settling') lookAgainSoon();
     if (stand !== 'changed' && !isGone) return;
   }
   await resume(db, stripe, row, change, { switchOn }).catch((error: unknown) => {

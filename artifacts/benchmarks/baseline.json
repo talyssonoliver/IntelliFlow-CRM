@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-27T05:22:58.217Z",
+  "timestamp": "2026-12-27T06:38:41.233Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1558,7 +1558,7 @@
   },
   "database_inventory": {
     "total_tables": 235,
-    "total_fields": 3532,
+    "total_fields": 3533,
     "total_indexes": 1021,
     "total_relations": 349,
     "tables_with_embeddings": 4,
@@ -2125,6 +2125,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "BillingCheckoutAttempt",
+        "fields": 14,
+        "indexes": 2,
+        "relations": 1,
+        "hasEmbedding": false
+      },
+      {
         "name": "DsarStoredObject",
         "fields": 14,
         "indexes": 2,
@@ -2213,13 +2220,6 @@
         "fields": 13,
         "indexes": 4,
         "relations": 2,
-        "hasEmbedding": false
-      },
-      {
-        "name": "BillingCheckoutAttempt",
-        "fields": 13,
-        "indexes": 2,
-        "relations": 1,
         "hasEmbedding": false
       },
       {

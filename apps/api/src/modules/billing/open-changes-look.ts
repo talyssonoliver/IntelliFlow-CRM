@@ -1,7 +1,10 @@
 /**
- * Looks at plan changes that were left open (#1697): a card that could not be put back on the plan,
- * or a payment whose news never reached us. The next Stripe event or plan action ends them, but
- * neither may come for weeks.
+ * Looks at what was left open (#1697): a plan change whose card could not be put back or whose
+ * payment we never heard of, and a purchase after which nobody has decided which card pays from now
+ * on. The next Stripe event or plan action ends the first, but neither may come for weeks.
+ *
+ * What had to wait for somebody else is looked at after one and after six minutes too. That is kept in
+ * the memory of this process only: a restart loses the time, and the look after the start finds it.
  *
  * It runs in the api, which holds the Stripe key, and not with the background jobs, which run in the
  * worker. Two api processes may look at once, as during a deploy: each row is taken over by one
@@ -9,6 +12,8 @@
  * answers. Without an open change it is one small query, and Stripe is not asked.
  */
 import { dbTime, readDbClock } from './db-clock';
+import { CustomerBusyError } from './customer-lock';
+import { looking, onLeftOpen } from './look-again';
 import type { Db } from './one-subscription';
 import { alarm } from './one-subscription';
 import { PLAN_CHANGE_MARK } from './plan-change-request';
@@ -49,6 +54,29 @@ export async function lookAtOpenChanges(
   }
 }
 
+/** The same for purchases: which card pays for the plan from now on. */
+export async function lookAtPurchases(
+  db: Pick<Db, 'billingCheckoutAttempt'>,
+  settleCard: (subscriptionId: string) => Promise<unknown>
+): Promise<void> {
+  const bought = await db.billingCheckoutAttempt.findMany({
+    where: {
+      ...{ state: 'SETTLED', cardSettledAt: null, stripeSubscriptionId: { not: null } },
+      NOT: { request: { startsWith: PLAN_CHANGE_MARK } },
+    },
+    select: { tenantId: true, stripeSubscriptionId: true },
+    orderBy: { settledAt: 'asc' },
+  });
+  for (const { tenantId, stripeSubscriptionId } of bought) {
+    if (!stripeSubscriptionId) continue;
+    await settleCard(stripeSubscriptionId).catch((error: unknown) => {
+      if (error instanceof CustomerBusyError) return;
+      const names = { tenantId, stripeSubscriptionId };
+      alarm('Which card pays for a plan could not be settled', names, error);
+    });
+  }
+}
+
 /** Looks again an hour after each look has ended, so there is one at a time. Returns its end. */
 export function startOpenChangesLook({
   intervalMs,
@@ -58,20 +86,36 @@ export function startOpenChangesLook({
   run: () => Promise<void>;
 }): () => void {
   if (intervalMs <= 0) return () => undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Soon means a full minute of the clock: however much is left open, there is one look in each. */
+  const timers = new Map<number, ReturnType<typeof setTimeout>>();
   let isStopped = false;
-  const lookAfter = (ms: number) => {
-    if (isStopped) return;
-    timer = setTimeout(() => {
-      run()
-        .catch((error: unknown) => alarm('The look at open plan changes failed', {}, error))
-        .finally(() => lookAfter(intervalMs));
+  let last = Promise.resolve();
+  const look = () => {
+    last = last
+      .then(() => looking.run(true, run))
+      .catch((error: unknown) => alarm('The look at open plan changes failed', {}, error));
+    return last;
+  };
+  const lookAfter = (ms: number, slot: number, then: () => void) => {
+    if (isStopped || timers.has(slot)) return;
+    const timer = setTimeout(() => {
+      timers.delete(slot);
+      look().finally(then);
     }, ms);
     timer.unref();
+    timers.set(slot, timer);
   };
-  lookAfter(FIRST_AFTER_MS);
+  const everyHour = () => lookAfter(intervalMs, 0, everyHour);
+  const soon = (ms: number) => {
+    const now = performance.now();
+    const minute = Math.ceil((now + ms) / 60_000);
+    lookAfter(minute * 60_000 - now, minute, () => {});
+  };
+  lookAfter(FIRST_AFTER_MS, 0, everyHour);
+  const forget = onLeftOpen(soon);
   return () => {
     isStopped = true;
-    clearTimeout(timer);
+    forget();
+    timers.forEach((timer) => clearTimeout(timer));
   };
 }

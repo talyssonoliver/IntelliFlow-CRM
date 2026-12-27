@@ -125,7 +125,7 @@ export interface StripeWebhookDeps {
     stripeCustomerId: string;
   }): void;
   /** Decides which card pays from now on, once the bank has approved the first payment of a plan. */
-  settleCard?(subscriptionId: string): Promise<unknown>;
+  settleCard?(subscriptionId: string): Promise<void>;
   /** Ends an open plan change of this workspace that was paid or given up in Stripe. */
   followPlanChange?(tenantId: string): Promise<void>;
   subscriptionRepository: StripeSubscriptionRepository;

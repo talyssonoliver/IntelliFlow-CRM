@@ -32,6 +32,7 @@ import {
   type KeepHold,
   type OwnCard,
 } from './plan-change-cards';
+import { lookAgainSoon } from './look-again';
 import { requestOf, type PlanChange } from './plan-change-request';
 import { keepPauseOff, putPauseBack } from './pause-switch';
 import { takeBillsOff } from './skipped-bills';
@@ -127,6 +128,7 @@ export async function endRefused(
     const planned = plannedLost ? change.planned : undefined;
     const request = requestOf({ ...change, planned, over: true });
     await writeDown(db, held, { request, workedOnUntil: freeSince(), stripeFailedAt: null });
+    lookAgainSoon();
     return { status: 'refused', plannedLost, byBank, ...left };
   }
   await writeDown(db, held, {
@@ -172,6 +174,7 @@ export async function endChanged(
   const isPauseOff = await keepPauseOff(stripe, change, () => hold(db, held));
   const isDone = !left.cardStays && !left.typedStays && isPauseOff;
   // Otherwise it stays open. The webhook, or the next change, finds the new plan and ends it.
+  if (!isDone) lookAgainSoon();
   await (isDone ? settle(db, held, plan.id) : leaveOpen(db, held)).catch((error: unknown) => {
     console.error('[Billing] A plan change could not be settled', { id: held.id, error });
   });

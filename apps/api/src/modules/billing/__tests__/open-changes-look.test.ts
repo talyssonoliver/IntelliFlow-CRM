@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { captureException } from '../../../tracing/sentry';
+import { CustomerBusyError } from '../customer-lock';
+import { lookAgainSoon } from '../look-again';
 import {
   lookAtOpenChanges,
+  lookAtPurchases,
   openChangesIntervalFromEnv,
   startOpenChangesLook,
 } from '../open-changes-look';
@@ -73,6 +76,39 @@ describe('the look at open plan changes (#1697)', () => {
   });
 });
 
+describe('the look at purchases (#1697)', () => {
+  const bought = (id: string, more: object = {}) => ({
+    ...{ id: `att_${id}`, tenantId: id, state: 'SETTLED', request: 'customer=cus_1' },
+    ...{ stripeSubscriptionId: `sub_${id}`, cardSettledAt: null, workedOnUntil: new Date(0) },
+    ...more,
+  });
+
+  it('settles the card of those that have none settled, and of no plan change', async () => {
+    const db = checkoutDb();
+    db.attempts.push(
+      bought('new'),
+      bought('done', { cardSettledAt: new Date() }),
+      bought('change', { request }),
+      bought('open', { state: 'ASKING', stripeSubscriptionId: null }),
+      bought('failed', { state: 'FAILED' })
+    );
+    const settleCard = vi.fn(async (_id: string) => true);
+    await lookAtPurchases(db as never, settleCard);
+    expect(settleCard.mock.calls).toEqual([['sub_new']]);
+  });
+
+  it('goes on after one that fails, which raises the alarm, unless somebody else is at work', async () => {
+    const db = checkoutDb();
+    db.attempts.push(bought('a'), bought('b'), bought('c'));
+    const settleCard = vi.fn(async (_id: string) => true);
+    settleCard.mockRejectedValueOnce(new Error('Stripe did not answer'));
+    settleCard.mockRejectedValueOnce(new CustomerBusyError());
+    await lookAtPurchases(db as never, settleCard);
+    expect(settleCard.mock.calls).toEqual([['sub_a'], ['sub_b'], ['sub_c']]);
+    expect(alarms()).toEqual(['Which card pays for a plan could not be settled']);
+  });
+});
+
 describe('when it looks', () => {
   it('needs the Stripe key, and has nothing to do with the background jobs', () => {
     const env = (more: object) => ({ NODE_ENV: 'production', ...more }) as NodeJS.ProcessEnv;
@@ -113,9 +149,62 @@ describe('when it looks', () => {
     stop();
   });
 
+  const MINUTE = 60_000;
+  /** Started, and past its first look. */
+  const started = async (run: () => Promise<void>) => {
+    const stop = startOpenChangesLook({ intervalMs: HOUR, run });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    vi.mocked(run).mockClear();
+    return stop;
+  };
+
+  it('is after one and after six minutes when something was left open, however much it was', async () => {
+    const run = vi.fn(async (): Promise<void> => undefined);
+    const stop = await started(run);
+    for (let i = 0; i < 20; i++) lookAgainSoon();
+    await vi.advanceTimersByTimeAsync(MINUTE - 1);
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4 * MINUTE - 1);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(run).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(40 * MINUTE);
+    expect(run).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it('does not look again and again at what a look itself leaves open', async () => {
+    const run = vi.fn(async () => lookAgainSoon());
+    const stop = await started(run);
+    await vi.advanceTimersByTimeAsync(50 * MINUTE);
+    expect(run).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('loses only time when the server starts again: what was left open is found', async () => {
+    const db = checkoutDb();
+    const follow = vi.fn(async (_tenantId: string): Promise<void> => undefined);
+    const run = () => lookAtOpenChanges(db as never, follow);
+    const stop = startOpenChangesLook({ intervalMs: HOUR, run });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    const workedOnUntil = new Date(Date.now() - 1);
+    db.attempts.push({ id: 'att', tenantId: 'left', state: 'ASKING', request, workedOnUntil });
+    lookAgainSoon();
+    stop();
+    await vi.advanceTimersByTimeAsync(3 * HOUR);
+    expect(follow).not.toHaveBeenCalled();
+    const stopNext = startOpenChangesLook({ intervalMs: HOUR, run });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(follow.mock.calls).toEqual([['left']]);
+    stopNext();
+  });
+
   it('is never when it is off', async () => {
     const run = vi.fn(async () => undefined);
     startOpenChangesLook({ intervalMs: 0, run })();
+    lookAgainSoon();
     await vi.advanceTimersByTimeAsync(3 * HOUR);
     expect(run).not.toHaveBeenCalled();
   });

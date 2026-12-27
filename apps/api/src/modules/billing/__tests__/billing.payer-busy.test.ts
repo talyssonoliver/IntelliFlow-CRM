@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PAYER_IS_BUSY_MESSAGE, PAYMENT_UNCONFIRMED_MESSAGE } from '@intelliflow/validators';
+import { startOpenChangesLook } from '../open-changes-look';
 import {
   CARD_BACK,
   CHARGE,
@@ -18,6 +19,7 @@ import {
   keepBusy,
   later,
   look,
+  lookOnce,
   run,
   startWith,
   states,
@@ -109,6 +111,36 @@ describe('while the customer who pays is busy', () => {
     expect(stripe.planCard).toBe('pm_plan');
     expect(stripe.savedBy.pm_typed).toBeNull();
     expect(states()).toEqual(['FAILED', 'SETTLED']);
+  });
+
+  it('a paid change is ended within minutes by itself, without another event', async () => {
+    stripe.cards.pm_plan = 'refused';
+    await change(toPro);
+    stripe.cards.pm_typed = 'asks the bank';
+    await change(toPro, { otherCardFirst: true, paymentMethodId: 'pm_typed' });
+    stripe.approve();
+    const stop = startOpenChangesLook({ intervalMs: 60 * MINUTE, run: lookOnce });
+    keepBusy();
+    // Past the look after the start, which could not do more either.
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    await webhook();
+    expect(states()).toEqual(['FAILED', 'ASKING']);
+    db.customers.clear();
+    await vi.advanceTimersByTimeAsync(6 * MINUTE);
+    expect(states()).toEqual(['FAILED', 'SETTLED']);
+    expect(stripe.planCard).toBe('pm_plan');
+    stop();
+  });
+
+  it('a payment without a result is looked at when no request can be on its way', async () => {
+    const stop = startOpenChangesLook({ intervalMs: 60 * MINUTE, run: lookOnce });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    stripe.loseRequest = (request) => request === CHARGE;
+    expect(await change(toPro)).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+    stripe.loseRequest = () => false;
+    await vi.advanceTimersByTimeAsync(7 * MINUTE);
+    expect(states()).toEqual(['FAILED']);
+    stop();
   });
 
   it('a payment without a result stays one', async () => {

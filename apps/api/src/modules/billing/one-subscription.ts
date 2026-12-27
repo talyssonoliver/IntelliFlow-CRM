@@ -30,7 +30,13 @@ import { captureException } from '../../tracing/sentry';
 import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import { dbTime, freeSince, readDbClock } from './db-clock';
 import { cardLabel, withoutCardLabel } from './default-card';
-import { isPauseDone, planChangeIn, type PlanChange } from './plan-change-request';
+import { lookAgainSoon } from './look-again';
+import {
+  isPauseDone,
+  PLAN_CHANGE_MARK,
+  planChangeIn,
+  type PlanChange,
+} from './plan-change-request';
 
 export type Db = Pick<
   PrismaClient,
@@ -405,6 +411,31 @@ export async function settleAttemptOf(
   await db.billingCheckoutAttempt.updateMany({ where: givenUp, data: { stripeSubscriptionId } });
 }
 
+/** The purchase of this plan, while nobody has decided which card pays for it from now on. */
+const cardOpenOf = (stripeSubscriptionId: string) => ({
+  ...{ stripeSubscriptionId, state: 'SETTLED' as const, cardSettledAt: null },
+  NOT: { request: { startsWith: PLAN_CHANGE_MARK } },
+});
+
+export async function isCardOpen(
+  db: Pick<Db, 'billingCheckoutAttempt'>,
+  stripeSubscriptionId: string
+): Promise<boolean> {
+  const where = cardOpenOf(stripeSubscriptionId);
+  return (await db.billingCheckoutAttempt.findFirst({ where, select: { id: true } })) !== null;
+}
+
+export async function noteCardSettled(
+  db: Pick<Db, 'billingCheckoutAttempt' | '$queryRaw'>,
+  stripeSubscriptionId: string
+): Promise<void> {
+  await readDbClock(db);
+  await db.billingCheckoutAttempt.updateMany({
+    where: cardOpenOf(stripeSubscriptionId),
+    data: { cardSettledAt: dbTime() },
+  });
+}
+
 /**
  * A subscription came for a workspace that no longer exists. Its attempt went with the workspace, so
  * nothing here can settle it, and the customer pays for a plan nobody has. The alarm comes with
@@ -512,6 +543,7 @@ function tellHeld(held: Held): void {
 export function leaveUnclear(db: Db, held: Held): Promise<boolean> {
   if (held.stripeFailedAt) tellHeld(held);
   const { stripeFailedAt } = held;
+  lookAgainSoon();
   return change(db, held, { workedOnUntil: freeSince(), stripeFailedAt });
 }
 

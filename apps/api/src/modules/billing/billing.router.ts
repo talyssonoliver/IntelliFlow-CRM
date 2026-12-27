@@ -72,12 +72,15 @@ import {
 } from './default-card';
 import { buildReceiptEmail } from './receipt-email';
 import { refuseBeforePlanned } from './before-renewal';
+import { lookAgainSoon } from './look-again';
 import {
   alarm,
   buyPlan,
   releaseHeldAttempt,
   customerOf,
+  isCardOpen,
   isSettling,
+  noteCardSettled,
   payersOf,
   valueOf,
   type CheckoutStripe,
@@ -92,7 +95,12 @@ import {
   waitingChange,
   type CardChoice,
 } from './plan-change';
-import { knowinglyWithoutLock, lockGuard, underCustomerLock } from './customer-lock';
+import {
+  CustomerBusyError,
+  knowinglyWithoutLock,
+  lockGuard,
+  underCustomerLock,
+} from './customer-lock';
 import { putBackByHand } from './plan-change-payment';
 import {
   readPlan,
@@ -985,23 +993,51 @@ export async function followOpenPlanChange(
   await followPlanChange(db, stripe, tenantId, switchOnWith({ container }, stripe));
 }
 
-/** A plan was bought and is paid: which card pays from now on. Says whether that is all done. */
+/**
+ * A plan was bought: which card pays from now on is decided once it is paid, and written down when it
+ * is done. Says whether that is so. Without a payment there is nothing to decide.
+ */
 export async function settleCardOf(
   db: import('@intelliflow/db').PrismaClient,
   subscriptionId: string
 ): Promise<boolean> {
   const stripe = await getStripeAdapter();
-  const first = valueOf(await stripe.getSubscription(subscriptionId));
-  if (!first) return true;
-  const { customerId, metadata } = first;
-  const settle = async () => {
-    // Read again: before our turn came, somebody may have chosen another card.
+  const read = async () => {
     const plan = valueOf(await stripe.getSubscription(subscriptionId));
-    return !plan || settleCardOfPurchase(stripe, customerId, plan);
+    if (plan) return plan;
+    throw new Error('Stripe does not know this subscription');
   };
-  return underCustomerLock(db, customerId, settle, metadata?.attemptId).finally(() =>
-    invalidateBillingCache(customerId)
-  );
+  const { status, customerId, metadata } = await read();
+  if (status === 'incomplete') return false;
+  // Read again: before our turn came, somebody may have chosen another card.
+  const settle = async () => settleCardOfPurchase(stripe, customerId, await read());
+  const isDone =
+    !isCharged({ status }) ||
+    (await underCustomerLock(db, customerId, settle, metadata?.attemptId).finally(() =>
+      invalidateBillingCache(customerId)
+    ));
+  if (isDone) await noteCardSettled(db, subscriptionId);
+  return isDone;
+}
+
+/**
+ * The same for news from Stripe. When somebody else works for this customer, or the plan waits at the
+ * bank, the row of the purchase says that it is still to be done. Without one the event has to come
+ * again.
+ */
+export async function settleCardOrLater(
+  db: import('@intelliflow/db').PrismaClient,
+  subscriptionId: string
+): Promise<void> {
+  let problem: unknown = new Error('Which card pays for this plan is not settled yet');
+  try {
+    if (await settleCardOf(db, subscriptionId)) return;
+  } catch (error) {
+    if (!(error instanceof CustomerBusyError)) throw error;
+    problem = error;
+  }
+  if (!(await isCardOpen(db, subscriptionId))) throw problem;
+  lookAgainSoon();
 }
 
 /**
@@ -2098,7 +2134,7 @@ export const billingRouter = createTRPCRouter({
       if (paid) {
         await settlePlan(ctx, stripe, user.tenantId, subscription);
         // The customer has paid and has the plan: what goes wrong here is not theirs to hear.
-        await settleCardOf(ctx.prisma, subscription.id).catch((error: unknown) => {
+        await settleCardOrLater(ctx.prisma, subscription.id).catch((error: unknown) => {
           const names = { tenantId: user.tenantId, stripeSubscriptionId: subscription.id };
           alarm('The card that paid for a plan could not be made the default', names, error);
         });
