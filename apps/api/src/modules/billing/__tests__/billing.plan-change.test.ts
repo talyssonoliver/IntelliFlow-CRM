@@ -44,6 +44,7 @@ class MockStripeAdapter {
   updateSubscription = stripe.updateSubscription;
   attachPaymentMethod = stripe.attachPaymentMethod;
   updateCustomer = stripe.updateCustomer;
+  getCustomer = async (id: string) => ok({ id });
   // What checkout sends reaches createSubscription as the order it was made from.
   subscriptionForm = (order: object) => JSON.stringify(order);
   sendSubscription = (form: string) => stripe.createSubscription(JSON.parse(form));

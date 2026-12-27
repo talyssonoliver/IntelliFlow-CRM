@@ -27,6 +27,7 @@ import {
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
+import { cardLabel, withoutCardLabel } from './default-card';
 import { isPauseDone, planChangeIn, type PlanChange } from './plan-change-request';
 
 export type Db = Pick<PrismaClient, 'user' | 'stripeSubscription' | 'billingCheckoutAttempt'>;
@@ -78,7 +79,7 @@ export interface CheckoutStripe {
   cancelSubscription(subscriptionId: string): Promise<Answer<unknown>>;
   voidInvoice(invoiceId: string): Promise<Answer<unknown>>;
   attachPaymentMethod(paymentMethodId: string, customerId: string): Promise<Answer<unknown>>;
-  updateCustomer(id: string, params: { defaultPaymentMethodId: string }): Promise<Answer<unknown>>;
+  getCustomer(id: string): Promise<Answer<{ defaultPaymentMethodId?: string } | null>>;
   subscriptionForm(order: SubscriptionOrder): string;
   sendSubscription(form: string, idempotencyKey: string): Promise<Answer<FoundSubscription>>;
 }
@@ -592,10 +593,14 @@ export async function askUntilClear<T>(db: Db, held: Held, asked: Asked<T>): Pro
 /** What the customer asks for now, as the request that carries this attempt's id. */
 type FormFor = (attemptId: string) => Promise<string>;
 
+/** The very same request, whatever the default card was at the time. */
+const sameRequest = (form: string, other: string): boolean =>
+  withoutCardLabel(form).toString() === withoutCardLabel(other).toString();
+
 /** The same buyer, plan and code. The card differs on every try: the form makes a new id each time. */
 function samePurchase(form: string, other: string): boolean {
   const withoutCard = (text: string) => {
-    const values = new URLSearchParams(text);
+    const values = withoutCardLabel(text);
     values.delete('default_payment_method');
     return values.toString();
   };
@@ -704,7 +709,7 @@ async function finishAttempt(
   }
   await hold(db, held);
   const today = await formFor(open.id).catch(openAgain);
-  if (today === open.request) return ask(db, stripe, held);
+  if (sameRequest(today, open.request)) return ask(db, stripe, held);
   if (held.stripeFailedAt) return stayHeld();
   await leaveOpen(db, held);
   return refuse(CHECKOUT_RUNNING_MESSAGE);
@@ -827,26 +832,6 @@ async function useCard(stripe: CheckoutStripe, customerId: string, card: string)
   });
 }
 
-/**
- * The card that paid is the one the customer's other bills use from now on. Only then: a card that
- * was refused, or left at the bank, must not replace the one that works. The plan names its own
- * card, so it renews without this, and a failure here is not one of the payment.
- */
-async function makeDefault(
-  stripe: CheckoutStripe,
-  customerId: string,
-  bought: FoundSubscription
-): Promise<FoundSubscription> {
-  const { id, status, defaultPaymentMethodId } = bought;
-  if (!defaultPaymentMethodId || (status !== 'active' && status !== 'trialing')) return bought;
-  const problem = await stripe.updateCustomer(customerId, { defaultPaymentMethodId }).then(
-    (answer) => (answer.isFailure ? failureOf(answer).message : undefined),
-    (error: unknown) => error
-  );
-  if (problem) console.error('[Billing] The card that paid is not the default', { id, problem });
-  return bought;
-}
-
 /** Buys the workspace's plan, once. */
 export async function buyPlan(
   db: Db,
@@ -867,21 +852,23 @@ export async function buyPlan(
   }
 ): Promise<FoundSubscription> {
   const { userId, tenantId, customerId, paymentMethodId, planTier } = purchase;
-  const formFor = async (attemptId: string) =>
+  const formFor = async (attemptId: string, label: Record<string, string> = {}) =>
     stripe.subscriptionForm({
       customerId,
       priceId: purchase.priceId,
       defaultPaymentMethodId: paymentMethodId,
       promotionCodeId: await purchase.promotionCodeId?.(),
-      metadata: { userId, tenantId, planTier, attemptId },
+      metadata: { userId, tenantId, planTier, attemptId, ...label },
     });
 
   const { endPlanChange } = purchase;
-  const earlier = await finishOpenAttempt(db, stripe, tenantId, { formFor, endPlanChange });
-  if (earlier) return makeDefault(stripe, customerId, earlier);
+  const forNow = (attemptId: string) => formFor(attemptId);
+  const earlier = await finishOpenAttempt(db, stripe, tenantId, { formFor: forNow, endPlanChange });
+  if (earlier) return earlier;
 
   await purchase.checkPrice();
-  const held = await open(db, { userId, tenantId, customerId }, formFor);
+  const label = await cardLabel(stripe, customerId);
+  const held = await open(db, { userId, tenantId, customerId }, (id) => formFor(id, label));
   try {
     await clearTheWay(db, stripe, held);
     await hold(db, held);
@@ -891,6 +878,5 @@ export async function buyPlan(
     await fail(db, held);
     throw error;
   }
-  const bought = await mayHaveCharged(namesOf(held), () => ask(db, stripe, held));
-  return makeDefault(stripe, customerId, bought);
+  return mayHaveCharged(namesOf(held), () => ask(db, stripe, held));
 }

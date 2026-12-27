@@ -20,17 +20,38 @@ interface Call {
 
 /** The subscription as Stripe has it now. */
 let inStripe: Record<string, unknown> | undefined;
+/** What the same person pays for in other workspaces. */
+let elsewhere: { id: string; default_payment_method: string }[] = [];
 const pricedAt = (id: string) => ({ data: [{ id: 'si_1', quantity: 1, price: { id } }] });
+
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const labelsIn = (form: Form) =>
+  Object.fromEntries(
+    Object.entries(form).flatMap(([field, value]) => {
+      const name = /^metadata\[(.+)\]$/.exec(field)?.[1];
+      return name ? [[name, value]] : [];
+    })
+  );
 
 /** A Stripe that charges a new subscription only when it, or the customer, names a card. */
 function fakeStripe(
   outcome: 'paid' | 'declined' | 'bank-approval' = 'paid',
-  metadata: Record<string, string> = { tenantId: 'tenant_1' }
+  metadata: Record<string, string> = {},
+  customersCard?: string
 ) {
   const calls: Call[] = [];
-  let defaultCard: string | undefined;
+  let defaultCard: string | undefined = customersCard;
   inStripe = undefined;
-  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  elsewhere = [];
+  const customer = () => ({
+    id: 'cus_1',
+    invoice_settings: { default_payment_method: defaultCard ?? null },
+  });
+  const read = (path: string) => {
+    if (path === '/subscriptions/sub_1') return reply(inStripe);
+    if (path === '/customers/cus_1') return reply(customer());
+    return reply({ data: [...elsewhere, ...(inStripe ? [inStripe] : [])] });
+  };
   const fetchMock = vi.fn(async (url: string, init: { method?: string; body?: string }) => {
     const path = new URL(url).pathname.replace('/v1', '');
     const form = Object.fromEntries(new URLSearchParams(init.body ?? '')) as Form;
@@ -38,14 +59,19 @@ function fakeStripe(
       const recurring = { interval: 'month', interval_count: 1 };
       return reply({ id: path.slice(8), unit_amount: 100, currency: 'gbp', recurring });
     }
-    if (path === '/subscriptions/sub_1') return reply(inStripe);
-    if (init.method === 'GET') return reply({ data: [] });
+    if (init.method === 'GET') return read(path);
     calls.push({ path, form });
     if (path.startsWith('/payment_methods/')) return reply({ id: 'pm_card', type: 'card' });
     if (path === '/customers/cus_1') {
       defaultCard = form['invoice_settings[default_payment_method]'] ?? defaultCard;
-      return reply({ id: 'cus_1' });
+      return reply(customer());
     }
+    const other = elsewhere.find(({ id }) => path === `/subscriptions/${id}`);
+    if (other) {
+      other.default_payment_method = form.default_payment_method!;
+      return reply(other);
+    }
+    if (path === '/subscriptions/sub_1') return reply(inStripe);
     if (path === '/subscriptions') {
       const card = form.default_payment_method ?? defaultCard;
       if (!card) {
@@ -61,7 +87,7 @@ function fakeStripe(
         id: 'sub_1',
         customer: 'cus_1',
         default_payment_method: card,
-        metadata,
+        metadata: { ...labelsIn(form), ...metadata },
         status: outcome === 'paid' ? 'active' : 'incomplete',
         items: pricedAt(form['items[0][price]']!),
         current_period_end: 1_800_000_000,
@@ -122,9 +148,34 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
       '/payment_methods/pm_card/attach',
       '/subscriptions',
       '/customers/cus_1',
+      '/subscriptions/sub_1',
     ]);
     expect(calls[1].form.default_payment_method).toBe('pm_card');
     expect(calls[2].form['invoice_settings[default_payment_method]']).toBe('pm_card');
+  });
+
+  /** A plan the same person pays for in another workspace. */
+  const otherPlan = (id: string, more: object = {}) => ({
+    ...{ id, customer: 'cus_1', status: 'active', default_payment_method: 'pm_old' },
+    ...{ metadata: { tenantId: 'tenant_2' }, items: pricedAt('price_pro') },
+    ...more,
+  });
+
+  it('moves the plans of other workspaces to the card that paid, and no client portal', async () => {
+    fakeStripe('paid', {}, 'pm_old');
+    const portal = { metadata: { tenantId: 'tenant_2', tenantSlug: 'acme' } };
+    elsewhere.push(otherPlan('sub_other'), otherPlan('sub_portal', portal));
+    await checkout();
+    expect(elsewhere.map((plan) => plan.default_payment_method)).toEqual(['pm_card', 'pm_old']);
+  });
+
+  it('keeps the card the customer chose while the payment was made', async () => {
+    fakeStripe('paid', { defaultCardBefore: 'pm_older' }, 'pm_newest');
+    const calls = vi.mocked(fetch).mock.calls as unknown as [string, { body?: string }][];
+    await checkout();
+    const moved = calls.filter(([url, { body }]) => body && url.endsWith('/subscriptions/sub_1'));
+    expect(moved.map(([, { body }]) => body)).toEqual(['default_payment_method=pm_newest']);
+    expect(calls.some(([url, { body }]) => body && url.endsWith('/customers/cus_1'))).toBe(false);
   });
 
   it.each(['declined', 'bank-approval'] as const)(

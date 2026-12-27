@@ -114,6 +114,8 @@ export interface StripeWebhookDeps {
     attemptId?: string;
     status?: string;
   }): void;
+  /** Decides which card pays from now on, once the bank has approved the first payment of a plan. */
+  settleCard?(subscriptionId: string): Promise<void>;
   /** Ends an open plan change of this workspace that was paid or given up in Stripe. */
   followPlanChange?(tenantId: string): Promise<void>;
   subscriptionRepository: StripeSubscriptionRepository;
@@ -184,13 +186,18 @@ export function buildStripeWebhookHandler(deps: StripeWebhookDeps): WebhookHandl
     if (!SUBSCRIPTION_EVENTS.includes(event.type)) return;
 
     // WebhookHandler maps `payload = parsed.data`, so the subscription is at .object.
-    const obj = (event.payload as { object?: StripeSubscriptionObject }).object;
+    const { object: obj, previous_attributes: before } = event.payload as {
+      object?: StripeSubscriptionObject;
+      previous_attributes?: { status?: string };
+    };
     if (!obj) {
       logger.warn({ eventId: event.id }, '[stripe-webhook] no data.object on event');
       return;
     }
 
-    await followSubscription(deps, event.type, obj, { syncSubscription, storeOnly }, logger);
+    const stored = { syncSubscription, storeOnly };
+    const paid = await followSubscription(deps, event.type, obj, stored, logger);
+    if (paid && before?.status === 'incomplete') await deps.settleCard?.(obj.id);
   });
 
   return handler;
@@ -206,7 +213,7 @@ type Sync = ReturnType<typeof createSubscriptionSyncHandler>;
  * the workspace, too, is the one Stripe names now.
  *
  * A failure is thrown, so the webhook answers 5xx and Stripe sends the event again: otherwise the
- * customer has paid and stays on the trial (#1237).
+ * customer has paid and stays on the trial (#1237). Says whether a workspace of ours has the plan.
  */
 async function followSubscription(
   deps: StripeWebhookDeps,
@@ -214,12 +221,16 @@ async function followSubscription(
   obj: StripeSubscriptionObject,
   { syncSubscription, storeOnly }: { syncSubscription: Sync; storeOnly: Sync },
   logger: Logger
-): Promise<void> {
+): Promise<boolean> {
   const { id } = obj;
   const first = await deps.currentSubscription(id);
-  if (!first) return storeUnknown(deps, eventType, obj, storeOnly);
+  if (!first) {
+    await storeUnknown(deps, eventType, obj, storeOnly);
+    return false;
+  }
 
   let workspace: string | undefined;
+  let isOn = false;
   await followPlan(
     first,
     async () => (await deps.currentSubscription(id)) ?? refuseUnknown(),
@@ -245,10 +256,12 @@ async function followSubscription(
       }
       await deps.settleAttempt(workspace, { id, attemptId, status });
       await syncSubscription(event);
-      await switchOn(deps, workspace, id, now, logger);
+      isOn = await switchOn(deps, workspace, id, now, logger);
     }
   );
-  if (workspace) await deps.followPlanChange?.(workspace);
+  if (!workspace) return false;
+  await deps.followPlanChange?.(workspace);
+  return isOn;
 }
 
 const refuseUnknown = (): never => {
@@ -284,9 +297,9 @@ async function switchOn(
   subscriptionId: string,
   now: CurrentSubscription,
   logger: Logger
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await switchPlanOn(deps.moduleAccess, tenantId, now);
+    return await switchPlanOn(deps.moduleAccess, tenantId, now);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     const names = { tenantId, subscriptionId };

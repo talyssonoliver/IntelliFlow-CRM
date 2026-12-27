@@ -60,9 +60,17 @@ import {
   createOutboxPortalPushEnqueuer,
   PortalPushEnqueueError,
 } from './subscription-sync';
+import {
+  chargePlansToDefault,
+  defaultCardOf,
+  freePlansOfCard,
+  refuseDefaultCard,
+  settleCardOfPurchase,
+} from './default-card';
 import { buildReceiptEmail } from './receipt-email';
 import { refuseBeforePlanned } from './before-renewal';
 import {
+  alarm,
   buyPlan,
   releaseHeldAttempt,
   customerOf,
@@ -96,7 +104,12 @@ import { monthPrices, type MonthPriceStripe, type NextBill } from './pause-price
 import { refusePaused, whyNeverPaused } from './pause-refusals';
 import { resumePlan, whyNoResume } from './plan-resume';
 import { isWorkspacePaused, type WorkspacePause } from './workspace-paused';
-import { refuseCardInUse, refuseTypedCard, withoutTypedCards } from './plan-change-cards';
+import {
+  refuseCardInUse,
+  refuseTypedCard,
+  refuseWhilePaidWithOther,
+  withoutTypedCards,
+} from './plan-change-cards';
 import {
   kindFor,
   offerFor,
@@ -545,100 +558,6 @@ function changeableSubscription(subscriptions: StripeSubscription[]): StripeSubs
   );
 }
 
-/** Stripe refuses another card for these: they have ended, or wait for their first payment. */
-const KEEPS_ITS_CARD = new Set(['canceled', 'incomplete_expired', 'incomplete']);
-/** Two changes at once need two rounds. More means that someone keeps changing the card. */
-const CARD_ROUNDS = 4;
-
-async function defaultCardOf(
-  stripe: IStripeAdapter,
-  customerId: string
-): Promise<string | undefined> {
-  const customer = await stripe.getCustomer(customerId);
-  if (customer.isFailure) {
-    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: customer.error.message });
-  }
-  return customer.value?.defaultPaymentMethodId || undefined;
-}
-
-/** Moves plans to a card. One that fails does not stop the others: returns what went wrong. */
-async function movePlansToCard(
-  stripe: IStripeAdapter,
-  customerId: string,
-  card: string,
-  concerns: (plan: StripeSubscription) => boolean
-): Promise<string | undefined> {
-  const listed = await stripe.listSubscriptions(customerId);
-  if (listed.isFailure) return listed.error.message;
-  let problem: string | undefined;
-  for (const plan of listed.value) {
-    if (KEEPS_ITS_CARD.has(plan.status) || !concerns(plan)) continue;
-    const changed = await stripe.updateSubscription(plan.id, { defaultPaymentMethodId: card });
-    if (changed.isFailure) problem ??= changed.error.message;
-    // A change planned for later names the card too, and would bring the old one back with it.
-    if (changed.isFailure || !plan.scheduleId || !plan.plannedChange) continue;
-    const { id, scheduleId, plannedChange } = plan;
-    const moved = await stripe.schedulePlanChange(
-      { id, scheduleId, defaultPaymentMethodId: card },
-      plannedChange
-    );
-    if (moved.isFailure) problem ??= moved.error?.message;
-  }
-  return problem;
-}
-
-/**
- * A plan names the card it was bought with, so a new default card must reach it too: otherwise the
- * old card is charged at renewal. The card is the person's, so it reaches the plans they pay for in
- * every workspace, but not a client portal's subscription.
- *
- * The default in Stripe decides, not the card of this request: another change may run at the same
- * time. It is read again after the plans were moved, and whoever moves plans last has therefore seen
- * the last default. Returns that card.
- */
-async function chargePlansToDefault(
-  stripe: IStripeAdapter,
-  customerId: string,
-  concerns: (plan: StripeSubscription) => boolean = (plan) => !plan.metadata?.tenantSlug
-): Promise<string | undefined> {
-  let card = await defaultCardOf(stripe, customerId);
-  for (let round = 0; card && round < CARD_ROUNDS; round++) {
-    const problem = await movePlansToCard(stripe, customerId, card, concerns);
-    const now = await defaultCardOf(stripe, customerId);
-    if (now === card) {
-      if (problem) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: problem });
-      return card;
-    }
-    card = now;
-  }
-  if (!card) return undefined;
-  throw new TRPCError({
-    code: 'CONFLICT',
-    message: 'Your card is being changed somewhere else. Check Billing, then try again.',
-  });
-}
-
-function refuseDefaultCard(): never {
-  throw new TRPCError({
-    code: 'PRECONDITION_FAILED',
-    message:
-      'Cannot remove default payment method while you have an active subscription. Please set another card as default first.',
-  });
-}
-
-/**
- * Before a card is removed: a plan can still name it, and a removed card can never be charged again.
- * The default card pays for that plan from now on. The card may have become the default a moment ago.
- */
-async function freePlansOfCard(
-  stripe: IStripeAdapter,
-  customerId: string,
-  card: string
-): Promise<void> {
-  const namesIt = (plan: StripeSubscription) => plan.defaultPaymentMethodId === card;
-  if ((await chargePlansToDefault(stripe, customerId, namesIt)) === card) refuseDefaultCard();
-}
-
 /** A subscription as it is in Stripe now, or null when this Stripe account has no such one. */
 export async function currentStripeSubscription(id: string): Promise<StripeSubscription | null> {
   const result = await (await getStripeAdapter()).getSubscription(id);
@@ -952,6 +871,20 @@ export async function followOpenPlanChange(
   await followPlanChange(db, await getStripeAdapter(), tenantId);
 }
 
+/** The bank has approved the first payment of a plan: the customer's card is settled as at checkout. */
+export async function settleCardOf(
+  db: import('@intelliflow/db').PrismaClient,
+  subscriptionId: string
+): Promise<void> {
+  const stripe = await getStripeAdapter();
+  const plan = valueOf(await stripe.getSubscription(subscriptionId));
+  if (!plan) return;
+  await refuseWhilePaidWithOther(db, plan.customerId);
+  await settleCardOfPurchase(stripe, plan.customerId, plan).finally(() =>
+    invalidateBillingCache(plan.customerId)
+  );
+}
+
 /**
  * Whether plans are charged to this card. A card paid with at checkout can be a plan's without being
  * the default (#1697): without a default there is no other card the plan could move to.
@@ -1243,6 +1176,7 @@ export const billingRouter = createTRPCRouter({
       // Someone on a trial has no customer yet: their first card makes it, as checkout does.
       const stripeCustomerId = await customerOf(ctx.prisma, stripe, ctx.user);
       await refuseTypedCard(ctx.prisma, stripeCustomerId, input.paymentMethodId);
+      if (input.setAsDefault) await refuseWhilePaidWithOther(ctx.prisma, stripeCustomerId);
 
       // Attach payment method to customer
       const result = await stripe.attachPaymentMethod(input.paymentMethodId, stripeCustomerId);
@@ -2050,7 +1984,14 @@ export const billingRouter = createTRPCRouter({
       }
       // The webhook switches the plan on too, and is the only one to when the bank approves later.
       // An earlier try may have made this subscription and its plan changed since: its price counts.
-      if (paid) await settlePlan(ctx, stripe, user.tenantId, subscription);
+      if (paid) {
+        await settlePlan(ctx, stripe, user.tenantId, subscription);
+        // The customer has paid and has the plan: what goes wrong here is not theirs to hear.
+        await settleCardOf(ctx.prisma, subscription.id).catch((error: unknown) => {
+          const names = { tenantId: user.tenantId, stripeSubscriptionId: subscription.id };
+          alarm('The card that paid for a plan could not be made the default', names, error);
+        });
+      }
 
       return {
         subscriptionId: subscription.id,

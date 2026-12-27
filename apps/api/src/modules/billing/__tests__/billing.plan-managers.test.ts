@@ -80,6 +80,7 @@ class MockStripeAdapter {
   pauseSubscription = stripe.pauseSubscription;
   attachPaymentMethod = stripe.attachPaymentMethod;
   updateCustomer = stripe.updateCustomer;
+  getCustomer = async (id: string) => ok({ id });
   subscriptionForm = (order: object) => JSON.stringify(order);
   sendSubscription = (form: string) => stripe.createSubscription(JSON.parse(form));
 }

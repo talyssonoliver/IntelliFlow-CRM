@@ -22,6 +22,7 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
   const fits = (value: unknown, wanted: unknown) => {
     if (!wanted || typeof wanted !== 'object') return text(value) === text(wanted);
     if ('lte' in wanted) return text(value) <= text(wanted.lte);
+    if ('gt' in wanted) return text(value) > text(wanted.gt);
     if ('startsWith' in wanted) return text(value).startsWith(text(wanted.startsWith));
     return text(value) === text(wanted);
   };

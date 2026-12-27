@@ -175,6 +175,22 @@ export async function refuseTypedCard(
   }
 }
 
+/**
+ * Refuses to move this customer's plans to another card while a change is being paid with one that is
+ * on a plan for that only. It would be charged to the wrong card, or go back to an old one. Once
+ * nobody works on the change, also while the bank is asked, a new card on the plan is left alone.
+ */
+export async function refuseWhilePaidWithOther(
+  db: Pick<PrismaClient, 'billingCheckoutAttempt'>,
+  stripeCustomerId: string
+): Promise<void> {
+  const rows = await db.billingCheckoutAttempt.findMany({
+    where: { stripeCustomerId, state: 'ASKING', workedOnUntil: { gt: new Date() } },
+    select: { request: true },
+  });
+  if (rows.some(({ request }) => planChangeIn(request)?.cards)) refuse(PLAN_BEING_CHANGED_MESSAGE);
+}
+
 /** Refuses to remove a card that an open change pays with, or has to put back on the plan. */
 export async function refuseCardInUse(
   db: Pick<PrismaClient, 'billingCheckoutAttempt'>,

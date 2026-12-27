@@ -508,6 +508,35 @@ describe('a paid subscription switches the plan on (#1237)', () => {
       expect(h.syncModulesToPlan).toHaveBeenLastCalledWith('tenant_1', 'PROFESSIONAL');
     });
 
+    /** What Stripe adds to an event: the values from before it. */
+    const changedFrom = (body: string, before: object) => {
+      const event = JSON.parse(body);
+      return JSON.stringify({ ...event, data: { ...event.data, previous_attributes: before } });
+    };
+
+    it('settles the card of a purchase once the bank has approved it, and only then', async () => {
+      const settleCard = vi.fn(async () => undefined);
+      const deps = { ...h.deps, settleCard };
+      const paid = subscriptionEvent({ ...own, ...priced('price_pro') });
+      await send(paid, deps);
+      await send(changedFrom(paid, { status: 'past_due' }), deps);
+      expect(settleCard).not.toHaveBeenCalled();
+      expect((await send(changedFrom(paid, { status: 'incomplete' }), deps)).statusCode).toBe(200);
+      expect(settleCard.mock.calls).toEqual([['sub_1']]);
+      // It has ended since: there is no card to settle any more.
+      inStripe = { ...inStripe, status: 'canceled' };
+      await send(changedFrom(paid, { status: 'incomplete' }), deps);
+      expect(settleCard).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks for a resend when that card cannot be settled, and the plan is on all the same', async () => {
+      const settleCard = vi.fn().mockRejectedValue(new Error('no'));
+      const paid = subscriptionEvent({ ...own, ...priced('price_pro') });
+      const body = changedFrom(paid, { status: 'incomplete' });
+      expect((await send(body, { ...h.deps, settleCard })).statusCode).toBe(500);
+      expect(h.syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
+    });
+
     it('a first payment that expired is not a customer who left', async () => {
       const onSubscriptionEnded = vi.fn();
       const body = subscriptionEvent({ ...own, status: 'incomplete_expired' }).replace(

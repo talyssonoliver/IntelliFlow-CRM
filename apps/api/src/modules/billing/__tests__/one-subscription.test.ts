@@ -11,6 +11,7 @@ import {
   PAYMENT_UNCONFIRMED_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
+import { StripeAdapter } from '@intelliflow/adapters';
 import {
   buyPlan,
   customerOf,
@@ -18,6 +19,7 @@ import {
   reportPaidWithoutWorkspace,
   settleAttemptOf,
   type FoundSubscription,
+  type SubscriptionOrder,
 } from '../one-subscription';
 import { captureException } from '../../../tracing/sentry';
 import { checkoutDb } from './checkout-db';
@@ -65,7 +67,9 @@ function fakeStripe() {
     cancelSubscription: vi.fn(async () => ok({})),
     voidInvoice: vi.fn(async () => ok({})),
     attachPaymentMethod: vi.fn(async () => ok({})),
-    updateCustomer: vi.fn(async () => ok({})),
+    getCustomer: vi.fn(
+      async (id: string): Promise<{ isFailure: false; value: object }> => ok({ id })
+    ),
     subscriptionForm: vi.fn((order: object) => JSON.stringify(order)),
     sendSubscription,
   };
@@ -653,37 +657,30 @@ describe('buyPlan when Stripe gives no clear answer', () => {
   });
 
   describe('the card the customer pays other bills with', () => {
-    it('is replaced only after the payment went through', async () => {
-      stripe.sendSubscription.mockImplementation(async (_form: string, key: string) => {
-        expect(stripe.updateCustomer).not.toHaveBeenCalled();
-        return ok(made(key));
-      });
-      expect(await buy()).toBe('sub_1');
-      expect(stripe.updateCustomer).toHaveBeenCalledWith('cus_1', {
-        defaultPaymentMethodId: 'pm_1',
-      });
-    });
-
     it.each([
-      ['refused', failed('STRIPE_CARD_ERROR')],
-      ['not answered', silent],
-      ['left at the bank', ok({ ...made('any'), status: 'incomplete' })],
-    ])('stays when the payment was %s', async (_name, answer) => {
-      stripe.sendSubscription.mockResolvedValue(answer);
-      await buy();
-      expect(stripe.updateCustomer).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      ['refuses', async () => failed('STRIPE_INVALID_REQUEST')],
-      ['is not reached', async () => Promise.reject(new Error('network'))],
-    ])('does not undo the purchase when Stripe %s', async (_name, answer) => {
-      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      ['pm_old', 'pm_old'],
+      [undefined, 'none'],
+    ])('is written down before anything is charged (%s)', async (card, label) => {
+      stripe.getCustomer.mockResolvedValue(ok({ id: 'cus_1', defaultPaymentMethodId: card }));
       stripe.sendSubscription.mockResolvedValue(ok(made('any')));
-      stripe.updateCustomer.mockImplementation(answer as never);
       expect(await buy()).toBe('sub_1');
-      expect(log).toHaveBeenCalled();
-      log.mockRestore();
+      expect(JSON.parse(forms()[0]!)).toMatchObject({ metadata: { defaultCardBefore: label } });
+    });
+
+    it('does not make a second try another purchase when it was changed in between', async () => {
+      const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16) } as never);
+      stripe.subscriptionForm.mockImplementation(((order: SubscriptionOrder) =>
+        adapter.subscriptionForm(order)) as never);
+      stripe.sendSubscription.mockResolvedValue(silent);
+      await buy();
+      stripe.getCustomer.mockResolvedValue(ok({ id: 'cus_1', defaultPaymentMethodId: 'pm_new' }));
+      stripe.sendSubscription
+        .mockClear()
+        .mockImplementation(async (_form: string, key: string) => ok(made(key)));
+      const [{ request }] = db.attempts as { request?: unknown }[] as [{ request: string }];
+      expect(await buy()).toBe('sub_1');
+      // The same request goes out again, as it was written down.
+      expect(forms()).toEqual([request]);
     });
   });
 
