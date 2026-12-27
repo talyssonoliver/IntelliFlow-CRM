@@ -1,33 +1,79 @@
 /**
  * The bills a pause should have skipped (#1697). While a payment that ends the pause waits, Stripe
  * makes bills for the plan. When that payment comes to nothing, and nobody puts the pause back before
- * the next bill is taken, the customer has paid for a month that stays paused. That money goes back.
+ * the next bill is taken, the customer has paid for a month that stays paused. That money goes back,
+ * and the customer hears of it.
  */
 
+import { sendBillingEmail } from './billing-email';
 import { alarm, failureOf, valueOf } from './one-subscription';
 import { dateOf } from './pause-dates';
 import type { KeepHold } from './plan-change-cards';
 import type { PlanChange } from './plan-change-request';
 import type { PlanChangeStripe, SkippedBill } from './plan-change-stand';
+import { buildGivenBackEmail } from './receipt-email';
 
-type Bills = Pick<PlanChangeStripe, 'listRenewalBills' | 'giveBillBack' | 'voidInvoice'>;
+type Bills = Pick<
+  PlanChangeStripe,
+  'listRenewalBills' | 'giveBillBack' | 'voidInvoice' | 'noteOnBill'
+>;
 interface Work {
   attemptId: string;
   keepHold: KeepHold;
 }
 
-/** Whoever has given something of it back already was a person, or was us. */
-const isPaid = ({ status, total, givenBack }: SkippedBill) =>
-  status === 'paid' && total > 0 && givenBack === 0;
+const wasPaid = ({ status, total }: SkippedBill) => status === 'paid' && total > 0;
+/** Whoever has given a part of it back already was a person. */
+const isPaid = (bill: SkippedBill) => wasPaid(bill) && bill.givenBack === 0;
+/** Given back in full, and its customer has not heard of it: an answer was lost, or this process. */
+const isUntold = (bill: SkippedBill) => wasPaid(bill) && bill.givenBack >= bill.total && !bill.note;
 /** Stripe goes on asking the card for it. */
 const isOpen = ({ status }: SkippedBill) => status === 'open' || status === 'uncollectible';
 
-async function takeOff(stripe: Bills, bill: SkippedBill, { attemptId, keepHold }: Work) {
+/**
+ * Tells the customer that a bill was given back. Stripe is not asked to: it does not say when its own
+ * email about a credit note goes out. The bill says that it was done before the email is sent, so
+ * nobody hears of it twice. What goes wrong here holds nothing up: the money is back.
+ */
+async function tellCustomer(stripe: Bills, bill: SkippedBill, subscriptionId: string) {
+  const invoiceId = bill.id;
+  alarm('A paused plan was charged on its old day, and the money was given back', {
+    subscriptionId,
+    invoiceId,
+  });
+  try {
+    await stripe.noteOnBill(invoiceId, { givenBack: 'told' });
+    if (!bill.email) throw new Error('The bill names no email address');
+    const sent = await sendBillingEmail({
+      to: bill.email,
+      ...buildGivenBackEmail(bill),
+      tags: ['refund', 'billing'],
+      metadata: { invoiceId },
+    });
+    if (sent.isFailure) throw new Error(sent.error?.message);
+  } catch (error) {
+    const what = 'A customer could not be told that a bill was given back';
+    alarm(what, { subscriptionId, invoiceId }, error);
+  }
+}
+
+/** One bill comes off: made void, or given back. */
+async function takeOff(
+  stripe: Bills,
+  bill: SkippedBill,
+  { attemptId, keepHold }: Work,
+  subscriptionId: string
+): Promise<void> {
   await keepHold();
-  const answer = isPaid(bill)
-    ? await stripe.giveBillBack(bill, `${attemptId}-${bill.id}`)
-    : await stripe.voidInvoice(bill.id);
-  if (answer.isFailure) throw new Error(failureOf(answer).message);
+  if (isOpen(bill)) {
+    valueOf(await stripe.voidInvoice(bill.id));
+    return;
+  }
+  if (isPaid(bill)) {
+    const answer = await stripe.giveBillBack(bill, `${attemptId}-${bill.id}`);
+    if (answer.isFailure) throw new Error(failureOf(answer).message);
+  }
+  await tellCustomer(stripe, bill, subscriptionId);
 }
 
 /**
@@ -42,23 +88,23 @@ export async function takeBillsOff(
   if (pause?.kind !== 'resume') return true;
   const [from, until] = [dateOf(pause.renewsAt), dateOf(pause.until)];
   if (from > new Date() || from >= until) return true;
-  let paid: SkippedBill[] = [];
+  let left: SkippedBill[] = [];
   try {
     await work.keepHold();
     const bills = valueOf(await stripe.listRenewalBills(subscriptionId, { from, until }));
-    paid = bills.filter(isPaid);
-    for (const bill of bills.filter((one) => isPaid(one) || isOpen(one))) {
-      await takeOff(stripe, bill, work);
+    left = bills.filter((bill) => isPaid(bill) || isUntold(bill) || isOpen(bill));
+    for (const bill of [...left]) {
+      await takeOff(stripe, bill, work, subscriptionId);
+      left = left.filter((one) => one !== bill);
     }
+    return true;
   } catch (error) {
-    const invoiceIds = paid.map(({ id }) => id).join(' ');
+    const invoiceIds = left
+      .filter(isPaid)
+      .map(({ id }) => id)
+      .join(' ');
     const what = 'A paused plan was charged on its old day, and the money is not back yet';
     alarm(what, { subscriptionId, invoiceIds }, error);
     return false;
   }
-  for (const { id: invoiceId } of paid) {
-    const what = 'A paused plan was charged on its old day, and the money was given back';
-    alarm(what, { subscriptionId, invoiceId });
-  }
-  return true;
 }

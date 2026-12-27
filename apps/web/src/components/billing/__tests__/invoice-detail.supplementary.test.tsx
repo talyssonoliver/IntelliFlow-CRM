@@ -187,6 +187,16 @@ describe('InvoiceDetail', () => {
   });
 
   describe('Invoice Header', () => {
+    it('says how much of the bill was given back, only when some was', () => {
+      const show = (amountRefunded: number) => (
+        <InvoiceDetail invoice={{ ...baseInvoice, amountRefunded }} isLoading={false} />
+      );
+      const { rerender } = render(show(2_000));
+      expect(screen.getByText('Refunded').nextElementSibling).toHaveTextContent('20.00');
+      rerender(show(0));
+      expect(screen.queryByText('Refunded')).toBeNull();
+    });
+
     it('renders invoice ID (last segment after underscore)', () => {
       render(<InvoiceDetail invoice={baseInvoice} isLoading={false} />);
 

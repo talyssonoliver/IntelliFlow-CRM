@@ -163,9 +163,20 @@ export function formatBillingDateTime(date: Date | string): string {
 
 export type StatusVariant = 'success' | 'warning' | 'error' | 'default';
 
+/** What of a bill its status is told from, besides the status itself. */
+export interface ShownBill {
+  billingReason?: string;
+  amountPaid?: number;
+  /** What of it was given back. */
+  amountRefunded?: number;
+  currency?: string;
+}
+
 export interface StatusDisplay {
   label: string;
   variant: StatusVariant;
+  /** Material Symbol, when the one of the variant does not fit. */
+  icon?: string;
 }
 
 /**
@@ -226,9 +237,16 @@ export function getNextBillDay(
 /**
  * Get display properties for invoice status. A renewal that was made void is one a pause skipped.
  */
-export function getInvoiceStatusDisplay(status: string, billingReason?: string): StatusDisplay {
-  if (status === 'void' && billingReason === 'subscription_cycle') {
+export function getInvoiceStatusDisplay(status: string, bill: ShownBill = {}): StatusDisplay {
+  const { amountPaid = 0, amountRefunded = 0, currency = 'GBP' } = bill;
+  if (status === 'void' && bill.billingReason === 'subscription_cycle') {
     return { label: 'Skipped (pause)', variant: 'default' };
+  }
+  if (status === 'paid' && amountRefunded > 0) {
+    if (amountRefunded >= amountPaid)
+      return { label: 'Refunded', variant: 'default', icon: 'undo' };
+    const label = `Paid, ${formatCurrency(amountRefunded, currency)} refunded`;
+    return { label, variant: 'success' };
   }
   switch (status) {
     case 'paid':

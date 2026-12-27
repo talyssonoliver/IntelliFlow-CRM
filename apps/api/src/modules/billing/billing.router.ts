@@ -139,7 +139,7 @@ import {
   SubscriptionCanceledEvent,
   SubscriptionPausedEvent,
 } from '@intelliflow/domain';
-import { senderIdentityFromEnv } from '../../lib/sender-identity';
+import { sendBillingEmail } from './billing-email';
 import { formatDateTimeInTimezone } from '../../lib/timezone-utils';
 
 /**
@@ -296,6 +296,8 @@ export interface StripeInvoice {
   billingReason?: string;
   amountDue: number;
   amountPaid: number;
+  /** What of it was given back. */
+  amountRefunded?: number;
   amountRemaining: number;
   currency: string;
   dueDate?: Date;
@@ -385,6 +387,7 @@ interface IStripeAdapter
       | 'startNewPeriod'
       | 'listRenewalBills'
       | 'giveBillBack'
+      | 'noteOnBill'
     >,
     Pick<MonthPriceStripe, 'getReductions'>,
     OfferStripe {
@@ -2152,23 +2155,8 @@ export const billingRouter = createTRPCRouter({
       );
 
       try {
-        const { createEmailServiceAdapter } =
-          (await import('@intelliflow/adapters')) as typeof import('@intelliflow/adapters');
-
-        const emailAdapter = createEmailServiceAdapter({
-          resendApiKey: process.env.RESEND_API_KEY,
-          sendgridApiKey: process.env.SENDGRID_API_KEY,
-        });
-
-        // The sender of all our emails: Resend rejects a domain that is not verified.
-        const { fromAddress, fromName = 'IntelliFlow CRM' } = senderIdentityFromEnv(
-          process.env,
-          process.env.BILLING_FROM_EMAIL
-        );
-
-        const sendResult = await emailAdapter.sendEmail({
-          from: { email: fromAddress, name: fromName },
-          recipients: [{ email: recipientEmail, type: 'to' }],
+        const sendResult = await sendBillingEmail({
+          to: recipientEmail,
           subject,
           textBody,
           htmlBody,
@@ -2183,7 +2171,7 @@ export const billingRouter = createTRPCRouter({
           });
         }
 
-        return { success: true, messageId: sendResult.value.messageId };
+        return { success: true, messageId: sendResult.messageId };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
         throw new TRPCError({

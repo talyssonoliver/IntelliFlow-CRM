@@ -41,6 +41,14 @@ describe('status displays', () => {
   it('maps invoice statuses', () => {
     expect(getInvoiceStatusDisplay('paid')).toEqual({ label: 'Paid', variant: 'success' });
     expect(getInvoiceStatusDisplay('void')).toEqual({ label: 'Void', variant: 'error' });
+    const bill = { amountPaid: 7_900, currency: 'GBP' };
+    expect(getInvoiceStatusDisplay('paid', { ...bill, amountRefunded: 0 }).label).toBe('Paid');
+    expect(getInvoiceStatusDisplay('paid', { ...bill, amountRefunded: 7_900 }).label).toBe(
+      'Refunded'
+    );
+    expect(getInvoiceStatusDisplay('paid', { ...bill, amountRefunded: 2_000 }).label).toBe(
+      'Paid, £20.00 refunded'
+    );
   });
 
   it('names known card brands and passes unknown ones through', () => {

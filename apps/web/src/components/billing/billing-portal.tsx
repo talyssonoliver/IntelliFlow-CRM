@@ -525,7 +525,7 @@ function BillingHistoryTable() {
               </TableHeader>
               <TableBody>
                 {invoices.map((invoice) => {
-                  const status = getInvoiceStatusDisplay(invoice.status, invoice.billingReason);
+                  const status = getInvoiceStatusDisplay(invoice.status, invoice);
 
                   return (
                     <TableRow key={invoice.id}>

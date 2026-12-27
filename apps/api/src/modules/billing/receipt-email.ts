@@ -65,10 +65,20 @@ function row(label: string, value: string): string {
   );
 }
 
-function buildHtml(data: ReceiptEmailInput, paidDate?: string): string {
-  const button = data.hostedInvoiceUrl
+/** What differs between our billing emails. All of it is escaped here. */
+interface Page {
+  title: string;
+  /** Shown beside the subject in a list of emails. */
+  preview: string;
+  intro: string[];
+  rows: [label: string, value: string][];
+  button?: { label: string; url: string };
+}
+
+function pageOf({ title, preview, intro, rows, button: link }: Page): string {
+  const button = link
     ? '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:24px 0 0 0;"><tr><td style="text-align:center;">' +
-      `<a href="${esc(data.hostedInvoiceUrl)}" style="display:inline-block;padding:14px 32px;background-color:#137fec;color:#ffffff;font-size:16px;font-weight:600;text-decoration:none;border-radius:8px;">View receipt online</a>` +
+      `<a href="${esc(link.url)}" style="display:inline-block;padding:14px 32px;background-color:#137fec;color:#ffffff;font-size:16px;font-weight:600;text-decoration:none;border-radius:8px;">${esc(link.label)}</a>` +
       '</td></tr></table>'
     : '';
 
@@ -77,10 +87,10 @@ function buildHtml(data: ReceiptEmailInput, paidDate?: string): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Receipt ${esc(data.receiptNumber)}</title>
+  <title>${esc(title)}</title>
 </head>
 <body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;background-color:#0f172a;">
-  <span style="display:none!important;visibility:hidden;opacity:0;color:transparent;height:0;width:0;overflow:hidden;mso-hide:all;">Your ${PRODUCT} receipt ${esc(data.receiptNumber)} — ${esc(data.amountFormatted)}</span>
+  <span style="display:none!important;visibility:hidden;opacity:0;color:transparent;height:0;width:0;overflow:hidden;mso-hide:all;">${esc(preview)}</span>
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;padding:40px 20px;">
     <tr><td>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom:32px;"><tr><td style="text-align:center;">
@@ -88,13 +98,10 @@ function buildHtml(data: ReceiptEmailInput, paidDate?: string): string {
       </td></tr></table>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#1e293b;border-radius:16px;padding:32px;">
         <tr><td>
-          <h1 style="margin:0 0 8px 0;color:#ffffff;font-size:22px;font-weight:600;">Receipt ${esc(data.receiptNumber)}</h1>
-          <p style="margin:0 0 24px 0;color:#94a3b8;font-size:16px;line-height:1.6;">Thanks for your payment. Here's your receipt from ${PRODUCT}.</p>
+          <h1 style="margin:0 0 8px 0;color:#ffffff;font-size:22px;font-weight:600;">${esc(title)}</h1>
+          ${intro.map((text) => `<p style="margin:0 0 24px 0;color:#94a3b8;font-size:16px;line-height:1.6;">${esc(text)}</p>`).join('')}
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #334155;border-bottom:1px solid #334155;">
-            ${row('Receipt', data.receiptNumber)}
-            ${row('Amount', data.amountFormatted)}
-            ${row('Status', data.status)}
-            ${paidDate ? row('Paid', paidDate) : ''}
+            ${rows.map(([label, value]) => row(label, value)).join('')}
           </table>
           ${button}
           <p style="margin:24px 0 0 0;color:#94a3b8;font-size:14px;line-height:1.6;">${SUPPORT}</p>
@@ -108,6 +115,22 @@ function buildHtml(data: ReceiptEmailInput, paidDate?: string): string {
   </table>
 </body>
 </html>`;
+}
+
+function buildHtml(data: ReceiptEmailInput, paidDate?: string): string {
+  const { receiptNumber, amountFormatted, status, hostedInvoiceUrl: url } = data;
+  return pageOf({
+    title: `Receipt ${receiptNumber}`,
+    preview: `Your ${PRODUCT} receipt ${receiptNumber} — ${amountFormatted}`,
+    intro: [`Thanks for your payment. Here's your receipt from ${PRODUCT}.`],
+    rows: [
+      ['Receipt', receiptNumber],
+      ['Amount', amountFormatted],
+      ['Status', status],
+      ...(paidDate ? [['Paid', paidDate] as [string, string]] : []),
+    ],
+    button: url ? { label: 'View receipt online', url } : undefined,
+  });
 }
 
 /** Build the subject, plain-text, and branded HTML for a receipt email. */
@@ -136,4 +159,52 @@ export function buildReceiptEmail(
     .filter(Boolean)
     .join('\n');
   return { subject, textBody, htmlBody: buildHtml(data, paidDate) };
+}
+
+/** A bill in minor units. What no card paid of it came from the customer's credit with us. */
+interface GivenBackBill {
+  id: string;
+  total: number;
+  paidByCard: number;
+  currency: string;
+  number?: string;
+}
+
+/** For a customer whose plan was charged during its pause, and who has the money back. */
+export function buildGivenBackEmail(bill: GivenBackBill): ReceiptEmailContent {
+  const money = (amount: number) =>
+    new Intl.NumberFormat('en-GB', {
+      style: 'currency',
+      currency: bill.currency.toUpperCase(),
+    }).format(amount / 100);
+  const name = bill.number ?? bill.id;
+  const total = money(bill.total);
+  const toCard = Math.min(bill.paidByCard, bill.total);
+  const toCredit = bill.total - toCard;
+  const intro = [
+    `We charged ${total} for bill ${name} while your plan was paused. A paused month costs nothing, so we have refunded it in full.`,
+    ...(toCard > 0
+      ? [
+          `${money(toCard)} goes back to your card. Your bank may need 5 to 10 working days to show it.`,
+        ]
+      : []),
+    ...(toCredit > 0
+      ? [`${money(toCredit)} is back in your credit with us and pays for your next bills.`]
+      : []),
+    'You do not need to do anything.',
+  ];
+  const title = `We refunded ${total}`;
+  return {
+    subject: `${title} for bill ${name} - ${PRODUCT}`,
+    textBody: [...intro, SUPPORT].join('\n\n'),
+    htmlBody: pageOf({
+      title,
+      preview: `Bill ${name} was charged while your plan was paused.`,
+      intro,
+      rows: [
+        ['Bill', name],
+        ['Refunded', total],
+      ],
+    }),
+  };
 }

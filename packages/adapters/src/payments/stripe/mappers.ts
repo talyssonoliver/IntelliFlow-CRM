@@ -266,6 +266,13 @@ function mapInvoiceBillingAddress(data: Record<string, unknown>):
   };
 }
 
+/** What was given back of a bill, by a credit note or as a refund of its charge made by hand. */
+export function refundedOf(data: Record<string, unknown>): number {
+  const charge = data.charge as { amount_refunded?: unknown } | string | null | undefined;
+  const byHand = typeof charge === 'object' ? charge?.amount_refunded : 0;
+  return Math.max(Number(data.post_payment_credit_notes_amount ?? 0), Number(byHand ?? 0));
+}
+
 export function mapToInvoice(data: Record<string, unknown>): StripeInvoice {
   const lineItems = mapInvoiceLineItems(data);
   const billingAddress = mapInvoiceBillingAddress(data);
@@ -283,6 +290,7 @@ export function mapToInvoice(data: Record<string, unknown>): StripeInvoice {
     billingReason: typeof data.billing_reason === 'string' ? data.billing_reason : undefined,
     amountDue: Number(data.amount_due ?? 0),
     amountPaid: Number(data.amount_paid ?? 0),
+    amountRefunded: refundedOf(data),
     amountRemaining: Number(data.amount_remaining ?? 0),
     currency: (data.currency as string | null | undefined) ?? 'GBP',
     dueDate: data.due_date ? new Date(Number(data.due_date) * 1000) : undefined,

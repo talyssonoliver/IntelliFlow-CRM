@@ -13,7 +13,7 @@ export async function getInvoice(
   invoiceId: string
 ): Promise<Result<StripeInvoice | null, DomainError>> {
   try {
-    const response = await makeRequest(config, 'GET', `/invoices/${invoiceId}`);
+    const response = await makeRequest(config, 'GET', `/invoices/${invoiceId}?expand[]=charge`);
 
     if (response.isFailure) {
       if (response.error.code === 'STRIPE_INVALID_REQUEST') {

@@ -66,6 +66,8 @@ import {
   retrieveUpcomingInvoice as retrieveUpcomingInvoiceHandler,
   listRenewalBills as listRenewalBillsHandler,
   giveBillBack as giveBillBackHandler,
+  noteOnBill as noteOnBillHandler,
+  type BillNotes,
   type RenewalBill,
   createInvoiceItem as createInvoiceItemHandler,
   createInvoice as createInvoiceHandler,
@@ -374,7 +376,11 @@ export class StripeAdapter implements PaymentServicePort {
     return listRenewalBillsHandler(this.config, subscriptionId, made);
   }
 
-  giveBillBack(bill: RenewalBill, idempotencyKey: string) {
+  noteOnBill(invoiceId: string, notes: BillNotes) {
+    return noteOnBillHandler(this.config, invoiceId, notes);
+  }
+
+  giveBillBack(bill: Pick<RenewalBill, 'id' | 'total' | 'paidByCard'>, idempotencyKey: string) {
     return giveBillBackHandler(this.config, bill, idempotencyKey);
   }
 

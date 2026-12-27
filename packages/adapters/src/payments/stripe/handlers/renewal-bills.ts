@@ -6,6 +6,7 @@ import { Result, DomainError } from '@intelliflow/domain';
 import type { StripeConfig } from '../types';
 import { StripeConnectionError } from '../errors';
 import { makeRequest } from '../http-client';
+import { refundedOf } from '../mappers';
 
 /** Amounts are in minor units. */
 export interface RenewalBill {
@@ -16,19 +17,29 @@ export interface RenewalBill {
   paidByCard: number;
   /** What was given back already, by a credit note or by hand. */
   givenBack: number;
+  currency: string;
+  /** What the customer knows the bill by. */
+  number?: string;
+  /** Whose bill it is. */
+  email?: string;
+  /** What we did about giving it back, written on the bill: see `noteOnBill`. */
+  note?: string;
 }
 
 const numberIn = (value: unknown): number => (typeof value === 'number' ? value : 0);
+const textIn = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
 
 function billOf(data: Record<string, unknown>): RenewalBill {
-  const { id, status, charge } = data;
-  const refunded = (charge as { amount_refunded?: unknown } | null | undefined)?.amount_refunded;
   return {
-    id: typeof id === 'string' ? id : '',
-    status: typeof status === 'string' ? status : '',
+    id: textIn(data.id) ?? '',
+    status: textIn(data.status) ?? '',
     total: numberIn(data.total),
     paidByCard: numberIn(data.amount_paid),
-    givenBack: Math.max(numberIn(data.post_payment_credit_notes_amount), numberIn(refunded)),
+    givenBack: refundedOf(data),
+    currency: textIn(data.currency) ?? 'gbp',
+    number: textIn(data.number),
+    email: textIn(data.customer_email),
+    note: textIn((data.metadata as { givenBack?: unknown } | null | undefined)?.givenBack),
   };
 }
 
@@ -58,6 +69,24 @@ export async function listRenewalBills(
     return Result.ok(
       bills.filter((bill) => bill.billing_reason === 'subscription_cycle').map(billOf)
     );
+  } catch (error) {
+    return Result.fail(failed(error));
+  }
+}
+
+export type BillNotes = { givenBack: 'told' };
+
+/** Writes on a bill what we did about it. That is allowed on a bill of any age, and lasts. */
+export async function noteOnBill(
+  config: StripeConfig,
+  invoiceId: string,
+  notes: BillNotes
+): Promise<Result<true, DomainError>> {
+  const body = new URLSearchParams();
+  for (const [name, value] of Object.entries(notes)) body.set(`metadata[${name}]`, value);
+  try {
+    const response = await makeRequest(config, 'POST', `/invoices/${invoiceId}`, body);
+    return response.isFailure ? Result.fail(response.error) : Result.ok(true);
   } catch (error) {
     return Result.fail(failed(error));
   }

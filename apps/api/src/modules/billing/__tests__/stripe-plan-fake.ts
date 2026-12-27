@@ -16,6 +16,8 @@ interface Invoice {
   isRenewal?: boolean;
   /** What credit notes gave back of it. */
   givenBack?: number;
+  /** What we wrote on it. */
+  metadata?: Record<string, string>;
 }
 interface Target {
   price: string;
@@ -133,6 +135,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     loseAnswerTo: (_request: string): boolean => false,
     /** These requests never reach Stripe. */
     loseRequest: (_request: string): boolean => false,
+    /** Stripe says no to these requests, or fails on them, and repeats that for the same key. */
+    refuseRequest: (_request: string): { status: number; code?: string } | undefined => undefined,
     /** The bank approved the payment the customer was asked for. */
     approve: () => finishPayment('bank'),
     /**
@@ -418,6 +422,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     ...{ total: totalOf(one), amount_due: one.amount },
     amount_paid: one.status === 'paid' ? one.amount : 0,
     post_payment_credit_notes_amount: one.givenBack ?? 0,
+    ...{ number: `A-${one.id}`, customer_email: 'payer@example.invalid' },
+    metadata: one.metadata ?? {},
   });
   function invoices(form: Form) {
     const from = Number(form['created[gte]'] ?? 0);
@@ -443,7 +449,13 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     state.givenBack.push(`${of.id} card ${refund} credit ${credit}`);
     return { id: 'cn_1' };
   }
-  function invoiceAction(action: string, form: Form) {
+  function invoiceAction(id: string, action: string, form: Form) {
+    if (!action) {
+      const of = [state.invoice, ...state.earlier].find((one) => one.id === id);
+      if (!of) throw new Refused(404, 'No such invoice', 'resource_missing');
+      of.metadata = { ...of.metadata, ...metadataIn(form) };
+      return invoice(of);
+    }
     if (action === 'void') {
       if (state.invoice.status !== 'open') throw new Refused(400, 'Only an open invoice is voided');
       voidBill();
@@ -525,7 +537,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     const [, kind, id, action = ''] = path.split('/');
     if (kind === 'prices') return price(id!);
     if (path === '/invoices/create_preview') return preview(form);
-    if (kind === 'invoices') return id ? invoiceAction(action, form) : invoices(form);
+    if (kind === 'invoices') return id ? invoiceAction(id, action, form) : invoices(form);
     if (kind === 'credit_notes') return creditNote(form);
     if (kind === 'subscription_schedules') return schedules(method, id, action, form);
     if (kind === 'payment_methods') return paymentMethods(id, action, form);
@@ -584,9 +596,11 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       if (init.method !== 'GET' && !path.endsWith('create_preview')) state.asked.push(request);
       if (state.loseRequest(request)) throw new Error('lost on the way');
       const sent = `${init.method} ${path} ${init.body ?? ''}`;
-      const { status, body } = answerOnce(init.headers['Idempotency-Key'], sent, () =>
-        answer(init.method, path, form)
-      );
+      const { status, body } = answerOnce(init.headers['Idempotency-Key'], sent, () => {
+        const no = state.refuseRequest(request);
+        if (no) throw new Refused(no.status, 'Stripe does not do it', no.code);
+        return answer(init.method, path, form);
+      });
       if (state.loseAnswerTo(request)) throw new Error('lost on the way back');
       return new Response(JSON.stringify(body), { status });
     }

@@ -36,13 +36,18 @@ const list = () => adapter.listRenewalBills('sub_1', { from, until });
 const paid = {
   ...{ id: 'in_1', status: 'paid', billing_reason: 'subscription_cycle' },
   ...{ total: 7_900, amount_paid: 6_900, post_payment_credit_notes_amount: 0, charge: null },
+  ...{ currency: 'gbp', number: 'A-1', customer_email: 'payer@example.invalid' },
+  metadata: { givenBack: 'told' },
 };
 
 describe('the bills of renewals', () => {
   it('are asked for by plan and day, and other bills are left out', async () => {
     reply = [200, { data: [paid, { ...paid, id: 'in_2', billing_reason: 'subscription_update' }] }];
     expect((await list()).value).toEqual([
-      { id: 'in_1', status: 'paid', total: 7_900, paidByCard: 6_900, givenBack: 0 },
+      {
+        ...{ id: 'in_1', status: 'paid', total: 7_900, paidByCard: 6_900, givenBack: 0 },
+        ...{ currency: 'gbp', number: 'A-1', email: 'payer@example.invalid', note: 'told' },
+      },
     ]);
     expect(sent).toEqual([
       {
@@ -72,12 +77,35 @@ describe('the bills of renewals', () => {
   });
 });
 
+describe('what an invoice says', () => {
+  const show = async (data: object) => {
+    reply = [200, { ...paid, metadata: {}, ...data }];
+    return (await adapter.getInvoice('in_1')).value;
+  };
+
+  it('how much of it went back, by a credit note or by hand', async () => {
+    expect(await show({})).toMatchObject({ amountRefunded: 0 });
+    expect(sent[0]!.form).toEqual({ 'expand[]': 'charge' });
+    expect(await show({ post_payment_credit_notes_amount: 7_900 })).toMatchObject({
+      amountRefunded: 7_900,
+    });
+    expect(await show({ charge: { amount_refunded: 2_000 } })).toMatchObject({
+      amountRefunded: 2_000,
+    });
+  });
+
+  it('what we write on it', async () => {
+    reply = [200, paid];
+    expect((await adapter.noteOnBill('in_1', { givenBack: 'told' })).isFailure).toBe(false);
+    expect(sent).toEqual([
+      { path: 'POST /invoices/in_1', form: { 'metadata[givenBack]': 'told' }, key: undefined },
+    ]);
+  });
+});
+
 describe('a bill that is given back', () => {
   const give = (paidByCard: number) =>
-    adapter.giveBillBack(
-      { id: 'in_1', status: 'paid', total: 7_900, paidByCard, givenBack: 0 },
-      'key-1'
-    );
+    adapter.giveBillBack({ id: 'in_1', total: 7_900, paidByCard }, 'key-1');
 
   it.each([
     [7_900, { refund_amount: '7900' }],

@@ -41,6 +41,11 @@ export interface SkippedBill {
   total: number;
   paidByCard: number;
   givenBack: number;
+  currency: string;
+  number?: string;
+  email?: string;
+  /** What we did about giving it back. */
+  note?: string;
 }
 
 export interface PlanChangeStripe extends Pick<
@@ -93,6 +98,8 @@ export interface PlanChangeStripe extends Pick<
   ): Promise<Answer<SkippedBill[]>>;
   /** Gives a paid bill back in full, to the card and the credit that paid it. */
   giveBillBack(bill: SkippedBill, idempotencyKey: string): Promise<Answer<unknown>>;
+  /** Writes on a bill what we did about it: it lasts. */
+  noteOnBill(invoiceId: string, notes: { givenBack: 'told' }): Promise<Answer<unknown>>;
   /** Charges it. The plan has the new month, and these names, only once that is paid. */
   startNewPeriod(
     subscriptionId: string,

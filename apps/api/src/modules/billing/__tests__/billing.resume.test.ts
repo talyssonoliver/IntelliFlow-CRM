@@ -35,6 +35,7 @@ vi.mock('../../../tracing/sentry', async (original) => ({
   ...(await original<object>()),
   captureException: vi.fn(),
 }));
+vi.mock('../billing-email', () => ({ sendBillingEmail: async () => ({ isFailure: false }) }));
 
 const PAYS = ['UNPAUSE', 'NEW MONTH'];
 const month = { expected: { amount: 7_900, currency: 'GBP' } };

@@ -155,6 +155,8 @@ export interface StripeInvoice {
   status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void';
   /** Why Stripe made it, such as `subscription_cycle` for a renewal. */
   billingReason?: string;
+  /** What of it was given back, in minor units. */
+  amountRefunded?: number;
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;
