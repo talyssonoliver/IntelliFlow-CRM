@@ -630,7 +630,7 @@ describe('the plan in use', () => {
   // Never worked out from the price list: seats, discounts and a planned change count too.
   it.each([
     ['as Stripe works it out', { data: { amountDue: 6_320, currency: 'GBP' } }, '£63.20'],
-    ['when there is none', { data: null }, '--'],
+    ['when nobody can say it yet', { data: { amountDue: null, currency: 'GBP' } }, '--'],
     ['while it is asked for', {}, 'working it out'],
     ['when it cannot be read', { error: { message: 'x' } }, 'we could not read it'],
   ])('has a next bill, %s', (_case, bill, text) => {
