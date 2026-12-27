@@ -2,15 +2,13 @@
  * The plan of a workspace, whoever bought it (#1697).
  *
  * Anyone in a workspace may buy its plan, and it then belongs to the buyer's Stripe customer. An
- * admin who changes it is often someone else, so the plan is looked for with everyone who has paid,
- * or tried to pay, for this workspace. One person can pay for several workspaces: what they pay for
- * elsewhere is left out.
+ * admin who changes it is often someone else, so the plan is looked for with everyone who may pay for
+ * this workspace: `payersOf`. One person can pay for several workspaces: what they pay for elsewhere
+ * is left out.
  */
 
 import type { PrismaClient } from '@intelliflow/db';
 import { plansOfWorkspace } from './one-subscription';
-
-type Db = Pick<PrismaClient, 'stripeSubscription' | 'billingCheckoutAttempt'>;
 
 interface Plan {
   id: string;
@@ -26,27 +24,9 @@ interface Listed<T> {
   error: { message: string; reason?: string };
 }
 
-/** The Stripe customers that may hold this workspace's plan, the person asking first. */
-export async function payersOf(
-  db: Db,
-  { tenantId, stripeCustomerId }: { tenantId: string; stripeCustomerId?: string | null }
-): Promise<string[]> {
-  const select = { stripeCustomerId: true } as const;
-  const distinct = ['stripeCustomerId' as const];
-  const paid = await db.stripeSubscription.findMany({
-    where: { tenantId, tenantSlug: null },
-    select,
-    distinct,
-  });
-  // A plan bought a moment ago is in our own table only once its webhook has arrived.
-  const tried = await db.billingCheckoutAttempt.findMany({ where: { tenantId }, select, distinct });
-  const others = [...paid, ...tried].map((row) => row.stripeCustomerId);
-  return [...new Set([...(stripeCustomerId ? [stripeCustomerId] : []), ...others])];
-}
-
 /** Every plan of this workspace that these customers have. `onFailure` says what an error becomes. */
 export async function plansPaidBy<T extends Plan>(
-  db: Db,
+  db: Pick<PrismaClient, 'stripeSubscription'>,
   tenantId: string,
   payers: string[],
   list: (customerId: string) => Promise<Listed<T>>,

@@ -78,6 +78,7 @@ import {
   releaseHeldAttempt,
   customerOf,
   isSettling,
+  payersOf,
   valueOf,
   type CheckoutStripe,
 } from './one-subscription';
@@ -121,7 +122,7 @@ import {
   refuseOtherPrice,
   type OfferStripe,
 } from './plan-offer';
-import { isLive, payersOf, planToShow, plansPaidBy } from './workspace-plan';
+import { isLive, planToShow, plansPaidBy } from './workspace-plan';
 import { resolvePlanState } from './plan-state';
 import { followPlan, switchPlanOn, type ModuleSwitch, type PlanNow } from './settle-plan';
 import {

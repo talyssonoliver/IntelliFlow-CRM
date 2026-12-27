@@ -185,9 +185,13 @@ export async function customerOf(db: Db, stripe: CheckoutStripe, buyer: Buyer): 
 /**
  * Every Stripe customer that may hold this workspace's plan: its people's, also those whose home is
  * another workspace and those who left, past payers', and those of earlier attempts: a payment may
- * have gone through for someone who was deleted before our table heard of it.
+ * have gone through for someone who was deleted before our table heard of it. The person asking comes
+ * first. Checkout and everything done to a plan ask here, so neither knows of a plan the other misses.
  */
-async function customersOf(db: Db, tenantId: string, buyerCustomer: string): Promise<Set<string>> {
+export async function payersOf(
+  db: Db,
+  { tenantId, stripeCustomerId }: { tenantId: string; stripeCustomerId?: string | null }
+): Promise<string[]> {
   const people = await db.user.findMany({
     where: {
       stripeCustomerId: { not: null },
@@ -205,10 +209,8 @@ async function customersOf(db: Db, tenantId: string, buyerCustomer: string): Pro
     select: { stripeCustomerId: true },
     distinct: ['stripeCustomerId'],
   });
-  return new Set([
-    buyerCustomer,
-    ...[...people, ...payers, ...tried].flatMap((row) => row.stripeCustomerId ?? []),
-  ]);
+  const rows = [{ stripeCustomerId }, ...payers, ...tried, ...people];
+  return [...new Set(rows.flatMap((row) => row.stripeCustomerId ?? []))];
 }
 
 type Labelled = Pick<FoundSubscription, 'id' | 'metadata'>;
@@ -811,7 +813,8 @@ export async function open(
 /** Refuses when the workspace has a plan, and closes what was never paid. */
 async function clearTheWay(db: Db, stripe: CheckoutStripe, held: Held): Promise<void> {
   const all: FoundSubscription[] = [];
-  for (const customer of await customersOf(db, held.tenantId, held.customerId)) {
+  const { tenantId, customerId: stripeCustomerId } = held;
+  for (const customer of await payersOf(db, { tenantId, stripeCustomerId })) {
     await hold(db, held);
     all.push(...(await subscriptionsOf(stripe, customer)));
   }

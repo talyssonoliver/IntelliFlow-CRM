@@ -8,9 +8,9 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import type { PrismaClient } from '@intelliflow/db';
 import { pauseOf, type Pausable } from './pause-dates';
-import { payersOf, planToShow, plansPaidBy } from './workspace-plan';
+import { payersOf, type Db } from './one-subscription';
+import { planToShow, plansPaidBy } from './workspace-plan';
 
 interface Plan extends Pausable {
   id: string;
@@ -30,7 +30,7 @@ export interface WorkspacePause {
 }
 
 export async function isWorkspacePaused<T extends Plan>(
-  db: Pick<PrismaClient, 'stripeSubscription' | 'billingCheckoutAttempt'>,
+  db: Db,
   stripe: { listSubscriptions: (customerId: string) => Promise<Listed<T>> },
   tenantId: string,
   now = new Date()

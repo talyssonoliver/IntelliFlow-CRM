@@ -90,6 +90,8 @@ const syncModulesToPlan = vi.fn();
 const publish = vi.fn();
 /** Whoever pays for a plan is in our own table, as the webhook wrote it. */
 let payers: { stripeCustomerId: string }[] = [];
+/** The people of the workspace who have a Stripe customer, whether or not they pay for a plan. */
+let people: { stripeCustomerId: string }[] = [];
 
 function caller(
   user: {
@@ -99,7 +101,7 @@ function caller(
     emailVerified?: boolean;
   } = {}
 ) {
-  const db = checkoutDb();
+  const db = checkoutDb({ findMany: vi.fn(async () => people) });
   db.stripeSubscription.findMany.mockImplementation((async ({
     where,
   }: {
@@ -155,6 +157,7 @@ beforeEach(() => {
   vi.stubEnv('BILLING_PAUSE_ENABLED', 'true');
   syncModulesToPlan.mockResolvedValue([]);
   payers = [];
+  people = [];
   inStripe = [plan('sub_mine', 'cus_1', 'tenant_1')];
   stripe.listSubscriptions.mockImplementation(async (customer: string) =>
     ok(inStripe.filter(({ customerId }) => customerId === customer))
@@ -252,6 +255,19 @@ describe('which plan it is', () => {
         await act(caller({ stripeCustomerId }));
       }
       expect(changes().map(([id]) => id)).toEqual(['sub_theirs', 'sub_theirs']);
+    }
+  );
+
+  it.each(ACTIONS)(
+    'lets an admin %s that a colleague pays for, also when our own records do not name them',
+    async (_name, act) => {
+      people = [{ stripeCustomerId: 'cus_colleague' }];
+      inStripe = [
+        plan('sub_elsewhere', 'cus_colleague', 'tenant_2'),
+        plan('sub_theirs', 'cus_colleague', 'tenant_1'),
+      ];
+      await act(caller());
+      expect(changes().map(([id]) => id)).toEqual(['sub_theirs']);
     }
   );
 
