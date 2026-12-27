@@ -1711,6 +1711,9 @@ enum BillingCheckoutAttemptState {
 /// One attempt to buy the workspace's plan, written before Stripe is asked. Its id is Stripe's
 /// idempotency key, so an answer that was lost is asked for again and never charged again.
 /// SQL-only (the migration): one ASKING row per workspace, which makes the open row its lock.
+// Prisma cannot express that index: `billing_checkout_attempts_one_open_key`, unique on `tenantId`
+// WHERE state = 'ASKING', of migration 20261222100000. A generated migration may want to drop it.
+// Take that line out: without the index, a workspace can be charged twice.
 model BillingCheckoutAttempt {
   id                   String                      @id
   tenantId             String
