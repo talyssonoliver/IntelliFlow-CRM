@@ -153,11 +153,44 @@ export class CustomerBusyError extends TRPCError {
 /** The lock that the work of this moment has. No step can forget to hand it on. */
 const works = new AsyncLocalStorage<{ stripeCustomerId: string; lock: CustomerLock }>();
 
+/** What changes a plan, its cards or its bills. Setup fees, checkout pages and portals do not. */
+const NEEDS_LOCK = [
+  /^\/subscriptions(\/|$)/,
+  /^\/subscription_schedules(\/|$)/,
+  /^\/payment_methods\/[^/]+\/(attach|detach)$/,
+  /^\/customers\/[^/]+$/,
+  /^\/invoices\/[^/]+(\/(void|pay))?$/,
+  /^\/credit_notes$/,
+];
+const knowingly = new AsyncLocalStorage<true>();
+/** The kinds of request the alarm was raised for since this process began. */
+const told = new Set<string>();
+
+/** For the few writes that are safe beside all other work. Say there why. */
+export const knowinglyWithoutLock = <T>(work: () => Promise<T>): Promise<T> =>
+  knowingly.run(true, work);
+
+/**
+ * A path that was forgotten. It is an error while we build it. In production it is sent all the same:
+ * nobody is kept from paying or cancelling by a fault of ours.
+ */
+function noteMissingLock(method: string, endpoint: string): void {
+  if (knowingly.getStore() || !NEEDS_LOCK.some((one) => one.test(endpoint))) return;
+  const message = 'A plan or a card was changed without the lock';
+  const request = `${method} ${endpoint.replace(/(?<=^\/\w+\/)[^/]+/, 'id')}`;
+  if (process.env.NODE_ENV !== 'production') throw new Error(`${message}: ${request}`);
+  if (told.has(request)) return;
+  told.add(request);
+  alarm(message, { request });
+}
+
 /** Stands before every request to Stripe. A read changes nothing, so it is never held back. */
 export const lockGuard: StripeGuard = {
   async mayAsk(request) {
-    const isOurs = await works.getStore()?.lock.mayAsk(request);
-    return isOurs !== false || !request.isWrite;
+    const now = works.getStore();
+    if (now) return (await now.lock.mayAsk(request)) || !request.isWrite;
+    if (request.isWrite) noteMissingLock(request.method, request.endpoint);
+    return true;
   },
   answered: (request, outcome) => works.getStore()?.lock.answered(request, outcome),
 };

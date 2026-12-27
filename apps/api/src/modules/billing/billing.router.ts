@@ -92,7 +92,7 @@ import {
   waitingChange,
   type CardChoice,
 } from './plan-change';
-import { lockGuard, underCustomerLock } from './customer-lock';
+import { knowinglyWithoutLock, lockGuard, underCustomerLock } from './customer-lock';
 import { putBackByHand } from './plan-change-payment';
 import {
   readPlan,
@@ -1262,7 +1262,8 @@ export const billingRouter = createTRPCRouter({
         });
       }
 
-      const payResult = await stripe.payInvoice(input.invoiceId);
+      // It is charged once however often it is asked for, and changes no plan and no card.
+      const payResult = await knowinglyWithoutLock(() => stripe.payInvoice(input.invoiceId));
 
       if (payResult.isFailure) {
         throw new TRPCError({
@@ -1982,7 +1983,11 @@ export const billingRouter = createTRPCRouter({
         }
 
         if (Object.keys(updateParams).length > 0) {
-          const result = await stripe.updateCustomer(user.stripeCustomerId, updateParams);
+          const { stripeCustomerId } = user;
+          // A name and an address. No work on plans or cards reads them or writes them.
+          const result = await knowinglyWithoutLock(() =>
+            stripe.updateCustomer(stripeCustomerId, updateParams)
+          );
           if (result.isFailure) {
             throw new TRPCError({
               code: 'INTERNAL_SERVER_ERROR',

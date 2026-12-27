@@ -249,7 +249,8 @@ async function resume(
   await hold(db, held);
   try {
     // Neither of the two sends anything to Stripe that changes something.
-    if (now && isPaid && !change.cards && !change.pause) {
+    const isAsItWas = !change.cards && !change.pause && change.choice === undefined;
+    if (now && isPaid && isAsItWas) {
       return await endChanged(db, stripe, held, change, now.plan);
     }
     if (now?.stand === 'approval' && !resumed.gaveUp) {

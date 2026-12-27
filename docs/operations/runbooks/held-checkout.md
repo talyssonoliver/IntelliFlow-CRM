@@ -167,6 +167,23 @@ to write to us. The alert comes once for each plan until the api starts again.
 3. When the plan then has only what "What we sell" lists, the customer can
    change it alone from then on.
 
+## The lock of a customer
+
+Work on the plans and cards of one Stripe customer is done one at a time. Who
+has the turn is in `billing_customer_locks`. A turn ends by itself after 75
+seconds. After a request without an answer, only the same work may go on for
+five minutes.
+
+`The lock of a customer was lost during work at Stripe`, with the Stripe
+customer (`stripeCustomerId`): our database did not answer in time. What was
+begun is finished by the next event or the hourly look. Look at the api and the
+database of that moment. If the workspace still cannot change its plan after an
+hour, follow "End a hold".
+
+`A plan or a card was changed without the lock`, with the kind of request: a
+part of our code forgot to take its turn. The request was sent, so the customer
+is not held. Find where it is sent from and put it under the lock.
+
 ## What we sell, and what not to do by hand
 
 A plan the pages can change has all of this:
