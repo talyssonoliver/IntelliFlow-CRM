@@ -72,6 +72,19 @@ export const chosenDefault = (card: string) => ({
   metadata: { defaultCardChoice: randomUUID() },
 });
 
+/**
+ * Whether the person may use this card: they have it saved, or, when `orNew`, nobody has yet. Every
+ * refusal after a no is the same sentence, whatever is the matter with the card.
+ */
+export async function mayUseCard(
+  stripe: Pick<DefaultCardStripe, 'getPaymentMethod'>,
+  customerId: string,
+  { card: id, orNew = false }: { card: string; orNew?: boolean }
+): Promise<boolean> {
+  const card = valueOf(await stripe.getPaymentMethod(id));
+  return !!card && (card.customerId ? card.customerId === customerId : orNew);
+}
+
 export type Concerns = (plan: PlanWithCard) => boolean;
 const isNoPortal: Concerns = (plan) => !plan.metadata?.tenantSlug;
 

@@ -78,6 +78,7 @@ class MockStripeAdapter {
   updateSubscription = stripe.updateSubscription;
   cancelSubscription = stripe.cancelSubscription;
   pauseSubscription = stripe.pauseSubscription;
+  getPaymentMethod = async () => ok({});
   attachPaymentMethod = stripe.attachPaymentMethod;
   updateCustomer = stripe.updateCustomer;
   getCustomer = async (id: string) => ok({ id });

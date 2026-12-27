@@ -11,7 +11,6 @@
 import { TRPCError } from '@trpc/server';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
 import {
-  CARD_FOR_ONE_PAYMENT_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
 } from '@intelliflow/validators';
@@ -302,19 +301,17 @@ export async function refuseTypedElsewhere(
     const { cards, otherCard } = change ?? {};
     return cards ? cards.typed && cards.paying === card : otherCard === card;
   });
-  if (isHeld) refuse(CARD_FOR_ONE_PAYMENT_MESSAGE);
+  if (isHeld) refuseCard();
 }
 
-/** Refuses to keep a card that was typed for one payment. */
-export async function refuseTypedCard(
+/** Whether the card was typed for one payment that is not over: it is not this customer's to use. */
+export async function isTypedCard(
   db: Pick<PrismaClient, 'billingCheckoutAttempt'>,
   stripeCustomerId: string,
   card: string
-): Promise<void> {
+): Promise<boolean> {
   const held = await cardsHeld(db, stripeCustomerId);
-  if (held.some(({ typed, paying }) => typed && paying === card)) {
-    refuse(CARD_FOR_ONE_PAYMENT_MESSAGE);
-  }
+  return held.some(({ typed, paying }) => typed && paying === card);
 }
 
 /**

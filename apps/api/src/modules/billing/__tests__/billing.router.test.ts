@@ -80,6 +80,7 @@ const mockStripeAdapterMethods: Record<string, any> = {
   listInvoices: vi.fn(),
   listPaymentMethods: vi.fn(),
   getCustomer: vi.fn(),
+  getPaymentMethod: vi.fn(),
   attachPaymentMethod: vi.fn(),
   detachPaymentMethod: vi.fn(),
   updateSubscription: vi.fn(),
@@ -105,6 +106,7 @@ class MockStripeAdapter {
   listPaymentMethods = mockStripeAdapterMethods.listPaymentMethods;
   getCustomer = mockStripeAdapterMethods.getCustomer;
   hasWaitingItem = async () => ({ isSuccess: true, isFailure: false, value: false });
+  getPaymentMethod = mockStripeAdapterMethods.getPaymentMethod;
   attachPaymentMethod = mockStripeAdapterMethods.attachPaymentMethod;
   detachPaymentMethod = mockStripeAdapterMethods.detachPaymentMethod;
   updateSubscription = mockStripeAdapterMethods.updateSubscription;
@@ -124,6 +126,14 @@ class MockStripeAdapter {
 vi.mock('@intelliflow/adapters', () => ({
   StripeAdapter: MockStripeAdapter,
 }));
+
+/** Nobody has saved the card yet. */
+const isNewCard = () =>
+  mockStripeAdapterMethods.getPaymentMethod.mockResolvedValue({
+    isSuccess: true,
+    isFailure: false,
+    value: { ...mockPaymentMethod, customerId: undefined },
+  });
 
 describe('billingRouter', () => {
   // Set environment variable before importing the router
@@ -155,6 +165,11 @@ describe('billingRouter', () => {
       isSuccess: true,
       isFailure: false,
       value: mockCustomer,
+    });
+    mockStripeAdapterMethods.getPaymentMethod.mockResolvedValue({
+      isSuccess: true,
+      isFailure: false,
+      value: { ...mockPaymentMethod, customerId: 'cus_123' },
     });
     // #1239: a raw priceId must be a configured plan price, as it is in production.
     vi.stubEnv('STRIPE_PRICE_ENTERPRISE_MONTHLY', 'price_enterprise_monthly');
@@ -1452,6 +1467,7 @@ describe('billingRouter', () => {
     });
 
     it('gives a first card and a first customer at once the same customer', async () => {
+      isNewCard();
       const { caller, made } = personWith(null);
       mockStripeAdapterMethods.attachPaymentMethod.mockResolvedValue({
         isSuccess: true,
@@ -1604,6 +1620,7 @@ describe('billingRouter', () => {
     });
 
     it('creates new customer when user has no stripeCustomerId', async () => {
+      isNewCard();
       mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
         isSuccess: true,
         isFailure: false,

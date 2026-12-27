@@ -69,6 +69,7 @@ function fakeStripe() {
     cancelSubscription: vi.fn(async () => ok({})),
     voidInvoice: vi.fn(async () => ok({})),
     hasWaitingItem: vi.fn(async () => ok(false)),
+    getPaymentMethod: vi.fn(async () => ok({})),
     attachPaymentMethod: vi.fn(async () => ok({})),
     getCustomer: vi.fn(
       async (id: string): Promise<{ isFailure: false; value: object }> => ok({ id })

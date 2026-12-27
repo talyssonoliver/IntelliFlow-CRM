@@ -49,7 +49,9 @@ import {
   PLAN_MANAGERS_ONLY_MESSAGE,
   promotionCodeSchema,
   CARD_NOT_CHARGED_MESSAGE,
+  CARD_NOT_SAVED_MESSAGE,
   INVALID_PROMOTION_CODE_MESSAGE,
+  NO_SUCH_CARD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
   PRICE_UNREADABLE_MESSAGE,
@@ -67,6 +69,7 @@ import {
   defaultOf,
   freePlansOfCard,
   isCharged,
+  mayUseCard,
   refuseDefaultCard,
   settleCardOfPurchase,
 } from './default-card';
@@ -120,7 +123,7 @@ import { resumePlan, whyNoResume } from './plan-resume';
 import { isWorkspacePaused, type WorkspacePause } from './workspace-paused';
 import {
   refuseCardInUse,
-  refuseTypedCard,
+  isTypedCard,
   refuseTypedElsewhere,
   plansWithOtherCard,
   withoutTypedCards,
@@ -1090,10 +1093,18 @@ async function saveCard(
   customerId: string,
   { paymentMethodId, setAsDefault }: { paymentMethodId: string; setAsDefault?: boolean }
 ) {
-  await refuseTypedCard(db, customerId, paymentMethodId);
+  const isTheirs =
+    !(await isTypedCard(db, customerId, paymentMethodId)) &&
+    (await mayUseCard(stripe, customerId, { card: paymentMethodId, orNew: true }));
+  if (!isTheirs) throw new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_SAVED_MESSAGE });
   const saved = await stripe.attachPaymentMethod(paymentMethodId, customerId);
   if (saved.isFailure) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: saved.error.message });
+    const { code, message } = saved.error;
+    const isUnusable = code === 'STRIPE_INVALID_REQUEST';
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: isUnusable ? CARD_NOT_SAVED_MESSAGE : message,
+    });
   }
   if (!setAsDefault) return saved.value;
   valueOf(await stripe.updateCustomer(customerId, chosenDefault(paymentMethodId)));
@@ -1114,6 +1125,10 @@ async function removeCard(
   customerId: string,
   paymentMethodId: string
 ): Promise<void> {
+  const isTheirs =
+    !(await isTypedCard(db, customerId, paymentMethodId)) &&
+    (await mayUseCard(stripe, customerId, { card: paymentMethodId }));
+  if (!isTheirs) throw new TRPCError({ code: 'NOT_FOUND', message: NO_SUCH_CARD_MESSAGE });
   await refuseCardInUse(db, customerId, paymentMethodId);
   // Also a plan whose last bill is not paid. When Stripe does not answer, nobody knows whether the
   // card is needed, so it stays.

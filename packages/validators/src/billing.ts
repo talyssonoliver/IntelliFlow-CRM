@@ -331,9 +331,13 @@ export const PLAN_CHANGE_NOT_CLOSED_MESSAGE =
 export const OTHER_CARD_TOO_EARLY_MESSAGE =
   'The card on your plan is charged first, so nothing was charged now. You can pay with another card if that one is refused.';
 
-/** A card typed for a plan change was sent to be kept. */
-export const CARD_FOR_ONE_PAYMENT_MESSAGE =
-  'This card was given for one payment only and cannot be used for anything else.';
+/** A card could not be saved. It never says why: that is nobody's business but its owner's. */
+export const CARD_NOT_SAVED_MESSAGE =
+  'This card cannot be saved. Check its details or use another card.';
+
+/** Somebody asked to remove a card that is not in their list. */
+export const NO_SUCH_CARD_MESSAGE =
+  'This card is not one of your saved cards, so nothing was removed. Load the page again.';
 
 /** A plan that someone set up in Stripe in a way that is not sold here. */
 export const PLAN_BY_HAND_MESSAGE =

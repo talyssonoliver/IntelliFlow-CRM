@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StripeAdapter } from '@intelliflow/adapters';
 import {
+  CARD_NOT_CHARGED_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PRICE_CHANGED_MESSAGE,
   PURCHASE_BY_HAND_MESSAGE,
@@ -37,6 +38,8 @@ let firstBill = 100;
 /** What the customer has to pay, less than zero for credit, and what was added to their next bill. */
 let balance = 0;
 let waiting: object[] | undefined = [];
+/** Whose the entered card is: null for a new one, and undefined when Stripe does not know it. */
+let cardOf: string | null | undefined = 'cus_1';
 const pricedAt = (id: string) => ({ data: [{ id: 'si_1', quantity: 1, price: { id } }] });
 
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -71,7 +74,8 @@ function fakeStripe(
     if (path === '/customers/cus_1') return reply(customer());
     if (path === '/invoiceitems') return reply({ data: waiting });
     if (path === '/payment_methods/pm_card') {
-      return reply({ id: 'pm_card', type: 'card', customer: 'cus_1' });
+      if (cardOf === undefined) return reply({ error: { code: 'resource_missing' } }, 404);
+      return reply({ id: 'pm_card', type: 'card', customer: cardOf });
     }
     return reply({ data: [...elsewhere, ...(inStripe ? [inStripe] : [])] });
   };
@@ -164,6 +168,7 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     firstBill = 100;
     balance = 0;
     waiting = [];
+    cardOf = 'cus_1';
     syncModulesToPlan.mockResolvedValue([]);
     // Never reaches Stripe: the network is faked above.
     vi.stubEnv('STRIPE_SECRET_KEY', 'x'.repeat(16));
@@ -186,6 +191,23 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
     ]);
     expect(calls[1].form.default_payment_method).toBe('pm_card');
     expect(calls[2].form['invoice_settings[default_payment_method]']).toBe('pm_card');
+  });
+
+  it.each([
+    ['is new', null, 1],
+    ['is the one of another customer', 'cus_9', 0],
+    ['is the one of a colleague', 'cus_2', 0],
+    ['is not known to Stripe', undefined, 0],
+  ])('pays with a card that %s: %s', async (_name, customer, plans) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    cardOf = customer;
+    const calls = fakeStripe();
+    const answer = await checkout().catch((error: Error) => error.message);
+    if (plans === 0) {
+      expect(answer).toBe(CARD_NOT_CHARGED_MESSAGE);
+      expect(calls).toEqual([]);
+    }
+    expect(created(calls)).toHaveLength(plans);
   });
 
   it.each([

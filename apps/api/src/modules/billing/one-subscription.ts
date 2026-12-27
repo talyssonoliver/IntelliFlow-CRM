@@ -29,7 +29,7 @@ import {
 import { captureException } from '../../tracing/sentry';
 import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import { dbTime, freeSince, readDbClock } from './db-clock';
-import { cardLabel, withoutLabels } from './default-card';
+import { cardLabel, mayUseCard, withoutLabels } from './default-card';
 import { lookAgainSoon } from './look-again';
 import { PLAN_CHANGE_MARK, planChangeIn } from './plan-change-request';
 
@@ -95,6 +95,8 @@ export interface CheckoutStripe {
   cancelSubscription(subscriptionId: string): Promise<Answer<unknown>>;
   voidInvoice(invoiceId: string): Promise<Answer<unknown>>;
   attachPaymentMethod(paymentMethodId: string, customerId: string): Promise<Answer<unknown>>;
+  /** Null: there is no such card. Without a customer, nobody has it saved. */
+  getPaymentMethod(paymentMethodId: string): Promise<Answer<{ customerId?: string } | null>>;
   getCustomer(id: string): Promise<
     Answer<{
       defaultPaymentMethodId?: string;
@@ -941,16 +943,19 @@ async function refuseOwing(
   }
   refuse(PURCHASE_BY_HAND_MESSAGE);
 }
+
+const refuseCard = (): never => {
+  throw new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_CHARGED_MESSAGE });
+};
+
 /** The entered card belongs to the customer: Stripe charges no other. */
 async function useCard(stripe: CheckoutStripe, customerId: string, card: string): Promise<void> {
+  if (!(await mayUseCard(stripe, customerId, { card, orNew: true }))) refuseCard();
   const answer = await stripe.attachPaymentMethod(card, customerId);
   if (!answer.isFailure) return;
   const { code, message } = failureOf(answer);
-  const cardRefused = code === 'STRIPE_CARD_ERROR';
-  throw new TRPCError({
-    code: 'BAD_REQUEST',
-    message: cardRefused ? CARD_NOT_CHARGED_MESSAGE : message,
-  });
+  if (REFUSALS.has(code ?? '')) refuseCard();
+  throw new TRPCError({ code: 'BAD_REQUEST', message });
 }
 
 /** Buys the workspace's plan, once. */

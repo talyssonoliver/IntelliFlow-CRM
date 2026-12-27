@@ -32,6 +32,7 @@ const stripe = {
 
 class MockStripeAdapter {
   getPrice = async () => ok({ unitAmount: 100, currency: 'GBP', billingCycle: 'monthly' as const });
+  getPaymentMethod = async () => ok({});
   attachPaymentMethod = stripe.attachPaymentMethod;
   // What checkout sends reaches createSubscription as the order it was made from.
   subscriptionForm = (order: object) => JSON.stringify(order);

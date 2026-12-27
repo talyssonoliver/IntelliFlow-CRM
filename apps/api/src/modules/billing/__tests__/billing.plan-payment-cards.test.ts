@@ -4,7 +4,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  CARD_FOR_ONE_PAYMENT_MESSAGE,
+  CARD_NOT_SAVED_MESSAGE,
+  NO_SUCH_CARD_MESSAGE,
   OTHER_CARD_TOO_EARLY_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
@@ -65,6 +66,57 @@ vi.mock('../../../security/tenant-context', async (original) => ({
 }));
 
 usePlanPayments();
+
+describe('which cards a person can name', () => {
+  // The answer is the same for all of them.
+  const OTHERS = [
+    ['another customer', 'cus_9'],
+    ['a colleague who pays for this plan', 'cus_1'],
+    ['no one, and Stripe does not know it', undefined],
+  ] as const;
+  const person = { userId: 'u2', stripeCustomerId: 'cus_2' };
+  const paymentMethodId = 'pm_other';
+  const isWith = (customer: string | undefined) => {
+    if (!customer) return;
+    stripe.cards[paymentMethodId] = 'pays';
+    stripe.savedBy[paymentMethodId] = customer;
+  };
+
+  it.each(OTHERS)('not one of %s', async (_name, customer) => {
+    isWith(customer);
+    const names = { paymentMethodId };
+    expect(await run(api(person).removePaymentMethod(names))).toBe(NO_SUCH_CARD_MESSAGE);
+    for (const setAsDefault of [true, false]) {
+      const kept = await run(api(person).updatePaymentMethod({ ...names, setAsDefault }));
+      expect(kept).toBe(CARD_NOT_SAVED_MESSAGE);
+    }
+    stripe.cards.pm_plan = 'refused';
+    await change(toPro, { person });
+    stripe.asked = [];
+    expect(await change(toPro, { ...names, person })).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+    expect(stripe.asked).toEqual([]);
+    expect(stripe.savedBy[paymentMethodId]).toBe(customer);
+    expect(stripe.planCard).toBe('pm_plan');
+  });
+
+  it('a new one can be saved, but there is nothing to remove yet', async () => {
+    stripe.cards[paymentMethodId] = 'pays';
+    const names = { paymentMethodId };
+    expect(await run(api().removePaymentMethod(names))).toBe(NO_SUCH_CARD_MESSAGE);
+    expect(stripe.asked).toEqual([]);
+    await api().updatePaymentMethod({ ...names, setAsDefault: false });
+    expect(stripe.savedBy[paymentMethodId]).toBe('cus_1');
+    expect(await run(api().removePaymentMethod(names))).toEqual({ success: true });
+  });
+
+  it('Stripe can still say no to a new one, in our words', async () => {
+    // It was saved and removed before: nobody has it, and Stripe does not save it again.
+    stripe.cards[paymentMethodId] = 'pays';
+    stripe.savedBy[paymentMethodId] = null;
+    const kept = await run(api().updatePaymentMethod({ paymentMethodId, setAsDefault: false }));
+    expect(kept).toBe(CARD_NOT_SAVED_MESSAGE);
+  });
+});
 
 describe('the two cards', () => {
   it("uses the administrator's own card on the same invoice when the plan's is refused", async () => {
@@ -462,13 +514,14 @@ describe('a card typed for one payment', () => {
     expect(cards.map(({ id }) => id)).toEqual(['pm_plan', 'pm_admin']);
     const paymentMethodId = 'pm_typed';
     expect(await run(api().updatePaymentMethod({ paymentMethodId, setAsDefault: true }))).toBe(
-      CARD_FOR_ONE_PAYMENT_MESSAGE
+      CARD_NOT_SAVED_MESSAGE
     );
-    // The change still needs both of them.
-    for (const inUse of ['pm_typed', 'pm_plan']) {
-      expect(await run(api().removePaymentMethod({ paymentMethodId: inUse }))).toBe(
-        PLAN_BEING_CHANGED_MESSAGE
-      );
+    // The change still needs both of them. One is not in the list of this person.
+    for (const [inUse, answer] of [
+      ['pm_typed', NO_SUCH_CARD_MESSAGE],
+      ['pm_plan', PLAN_BEING_CHANGED_MESSAGE],
+    ] as const) {
+      expect(await run(api().removePaymentMethod({ paymentMethodId: inUse }))).toBe(answer);
     }
     expect(stripe.defaultCard).toBe('pm_plan');
   });
@@ -528,7 +581,7 @@ describe('a card typed for one payment', () => {
         workedOnUntil: new Date(Date.now() - 1),
       });
       stripe.savedBy.pm_typed = savedBy;
-      expect(await change(toPro, TYPED)).toBe(CARD_FOR_ONE_PAYMENT_MESSAGE);
+      expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
       expect(stripe.asked).toEqual([]);
       expect(stripe.savedBy.pm_typed).toBe(savedBy);
       expect(states()).toEqual(['ASKING', 'FAILED', 'FAILED']);

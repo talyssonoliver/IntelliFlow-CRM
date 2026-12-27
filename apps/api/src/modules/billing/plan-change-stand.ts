@@ -58,12 +58,10 @@ export interface SkippedBill {
 
 export interface PlanChangeStripe extends Pick<
   CheckoutStripe,
-  'voidInvoice' | 'attachPaymentMethod' | 'getCustomer'
+  'voidInvoice' | 'attachPaymentMethod' | 'getPaymentMethod' | 'getCustomer'
 > {
   /** Null: Stripe has no such bill. */
   getInvoice(invoiceId: string): Promise<Answer<{ status: string } | null>>;
-  /** Null: there is no such card. Without a customer, nobody has it saved. */
-  getPaymentMethod(paymentMethodId: string): Promise<Answer<{ customerId?: string } | null>>;
   detachPaymentMethod(paymentMethodId: string): Promise<Answer<unknown>>;
   getSubscription(subscriptionId: string): Promise<Answer<PlanInStripe | null>>;
   chargePlanChange(
