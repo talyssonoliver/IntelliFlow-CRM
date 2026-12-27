@@ -111,7 +111,7 @@ function MonthTerms({ month, nextBillAt }: Readonly<{ month: Month; nextBillAt: 
       amount === 0
         ? ['your card is not charged', 'at once']
         : [`your card pays ${price}`, 'as soon as this is paid'];
-    return `A full month starts today. Your credit pays ${credit} and ${card}. Your billing day moves to today (${next}), and your plan is on again ${when}.`;
+    return `A full month starts today. Your credit pays ${credit} and ${card}. If another of your plans uses your credit first, your card pays that part. Your billing day moves to today (${next}), and your plan is on again ${when}.`;
   }
   if (!price) {
     return `We work out the price of a full month from today when you press the button. Nothing is charged before you have seen it.`;

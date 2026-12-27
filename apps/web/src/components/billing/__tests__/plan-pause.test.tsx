@@ -545,6 +545,9 @@ describe.each(withButtons)('ending a pause on %s', (_name, page) => {
     await press(/resume now/i);
     expect(notice()).toHaveTextContent(text);
     expect(notice()).toHaveTextContent(when);
+    expect(notice()).toHaveTextContent(
+      'If another of your plans uses your credit first, your card pays that part.'
+    );
     await press(label);
     expect(api.resume).toHaveBeenCalledExactlyOnceWith({ expected: { amount, currency: 'GBP' } });
   });

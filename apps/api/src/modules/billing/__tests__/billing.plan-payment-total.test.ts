@@ -9,6 +9,7 @@ import {
   CHARGE,
   TODAY,
   alarms,
+  api,
   change,
   finish,
   look,
@@ -66,6 +67,20 @@ describe('the bill of a plan change', () => {
     expect(alarms()).toEqual([]);
   });
 
+  it.each([
+    ['nothing without credit', 0, 0, TODAY],
+    ['a part', 1_000, 1_000, TODAY - 1_000],
+    ['all of it, and no more', 9_000, TODAY, 0],
+  ])('says before what the credit pays: %s', async (_name, credit, fromCredit, amountToday) => {
+    stripe.credit = credit;
+    expect(await api().previewPlanChange(toPro)).toMatchObject({ fromCredit, amountToday });
+  });
+
+  it('that is below nothing takes no credit', async () => {
+    stripe.credit = 1_000;
+    stripe.offPlan = [{ percent: 100 }];
+    expect(await api().previewPlanChange(toPro)).toMatchObject({ fromCredit: 0, amountToday: 0 });
+  });
   it('may be lower than confirmed', async () => {
     atTheCharge(() => void (stripe.prices.price_pro!.amount -= 1_000));
     expect(await change(toPro)).toMatchObject({ status: 'changed' });

@@ -46,6 +46,8 @@ export interface Offer extends Omit<ShownPlanChange, 'replaces'> {
   billingCycle?: 'monthly' | 'annual';
   /** Today's bill before the customer's credit. The card pays `amountToday` of it. */
   total: number;
+  /** What the credit pays of it, unless another bill of the same customer uses it first. */
+  fromCredit: number;
   /** What is left of the old plan beyond today's price. It pays for the next bills. */
   credit: number;
 }
@@ -139,7 +141,16 @@ export async function offerFor(
   const price = await kindFor(stripe, plan, target);
   const { kind } = price;
   const at = kind === 'later' ? plan.currentPeriodEnd : null;
-  const none = { ...price, amount: 0, prorationDate, amountToday: 0, total: 0, credit: 0, at };
+  const none = {
+    ...price,
+    amount: 0,
+    prorationDate,
+    amountToday: 0,
+    total: 0,
+    fromCredit: 0,
+    credit: 0,
+    at,
+  };
   if (kind === 'none') return none;
   // A trial is not in the steps we plan, so planning one would end it.
   const isTrialLost = kind === 'later' && plan.status === 'trialing';
@@ -158,7 +169,8 @@ export async function offerFor(
   if (!today) return offer;
   const { amountDue, total, currency } = answerOf(today);
   if (currency !== price.currency) return priceChanged();
-  return { ...offer, amountToday: amountDue, total, credit: Math.max(0, -total) };
+  const fromCredit = Math.max(0, total - amountDue);
+  return { ...offer, amountToday: amountDue, total, fromCredit, credit: Math.max(0, -total) };
 }
 
 /** An amount is good for as long as a page is likely to stay open. */

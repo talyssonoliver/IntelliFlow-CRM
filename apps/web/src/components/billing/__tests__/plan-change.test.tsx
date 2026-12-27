@@ -119,7 +119,7 @@ const SHOWN = {
 };
 const TODAY = {
   ...SHOWN,
-  ...{ credit: 0, replacesPlanned: false, hasBackupCard: false },
+  ...{ credit: 0, fromCredit: 0, replacesPlanned: false, hasBackupCard: false },
 };
 const TO_ENTERPRISE = { planId: 'enterprise', billingCycle: 'monthly' };
 /** What our server answers with: the message, and data beside it. */
@@ -199,6 +199,21 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     expect(screen.getByText(/replaces the change you had planned/i)).toBeInTheDocument();
     expect(screen.getByText(/£5.00 is left from your current plan/i)).toBeInTheDocument();
   });
+
+  it.each([
+    [1_000, 1],
+    [0, 0],
+  ])(
+    'says what the credit pays, and that another plan may use it first: %d',
+    async (fromCredit, times) => {
+      api.offer = { ...TODAY, fromCredit };
+      await open();
+      expect(screen.getByText('To pay today').parentElement).toHaveTextContent('£60.32');
+      const text =
+        '£10.00 more comes from your credit. If another of your plans uses it first, your card pays that part.';
+      expect(screen.queryAllByText(text)).toHaveLength(times);
+    }
+  );
 
   it('is on only after the bank approved the payment, in a window nothing covers', async () => {
     api.update.mockResolvedValue(needsBank);

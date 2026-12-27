@@ -307,6 +307,12 @@ export function PlanChangeTerms({
       <p>
         <ChangeStart offer={offer} price={price} />
       </p>
+      {offer.fromCredit > 0 && (
+        <p>
+          {money(offer.fromCredit)} more comes from your credit. If another of your plans uses it
+          first, your card pays that part.
+        </p>
+      )}
       {offer.credit > 0 && (
         <p>{money(offer.credit)} is left from your current plan and pays for your next bills.</p>
       )}
