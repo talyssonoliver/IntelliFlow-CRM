@@ -32,6 +32,7 @@ describe('Stripe adapter, checkout safety', () => {
     ['the connection is lost', new Error('socket hang up'), false],
     ['Stripe fails', failed(500), true],
     ['something in front of Stripe fails', new Response('<html>', { status: 503 }), true],
+    ['Stripe fails and says nothing', new Response('null', { status: 503 }), true],
     ['Stripe is still working on it', failed(409), false],
     ['the key was used with other values', failed(400, { type: 'idempotency_error' }), false],
   ])(
@@ -42,6 +43,15 @@ describe('Stripe adapter, checkout safety', () => {
       expect(result.error).toMatchObject({ code: 'STRIPE_CONNECTION_ERROR', stripeFailed });
       expect(calls.count()).toBe(1);
       expect(calls.key(0)).toBe('attempt_1');
+    }
+  );
+
+  it.each(['null', '[]', '"ok"', '<html>'])(
+    'says the outcome is unknown when Stripe took it and the answer is %s',
+    async (body) => {
+      stripe(new Response(body, { status: 200 }));
+      const result = await adapter().sendSubscription('customer=cus_1', 'attempt_1');
+      expect(result.error).toMatchObject({ code: 'STRIPE_CONNECTION_ERROR', stripeFailed: false });
     }
   );
 

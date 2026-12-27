@@ -47,21 +47,31 @@ export async function makeRequest(
     return handleErrorResponse(response);
   }
 
-  const data = (await response.json()) as Record<string, unknown>;
-  return Result.ok(data);
+  // Stripe took the request. An answer that is no object does not say what became of it.
+  const data = asObject(await response.json());
+  return data
+    ? Result.ok(data)
+    : Result.fail(new StripeConnectionError('Stripe gave no clear answer'));
+}
+
+/** Stripe answers with an object. `null`, a list or a word is as good as no answer. */
+function asObject(body: unknown): Record<string, unknown> | undefined {
+  const isObject = typeof body === 'object' && body !== null && !Array.isArray(body);
+  return isObject ? (body as Record<string, unknown>) : undefined;
 }
 
 async function handleErrorResponse(
   response: Response
 ): Promise<Result<Record<string, unknown>, DomainError>> {
-  const data = (await response.json().catch(() => ({}))) as {
+  // The status alone says what happened when there is nothing to read.
+  const data = (asObject(await response.json().catch(() => undefined)) ?? {}) as {
     error?: {
       message?: string;
       type?: string;
       decline_code?: string;
       code?: string;
       param?: string;
-    };
+    } | null;
   };
   const error = data.error ?? {};
 
