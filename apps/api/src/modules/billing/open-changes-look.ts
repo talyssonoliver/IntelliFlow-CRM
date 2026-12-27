@@ -29,6 +29,9 @@ export function openChangesIntervalFromEnv(env: NodeJS.ProcessEnv): number {
   return env.STRIPE_SECRET_KEY ? HOURLY_MS : 0;
 }
 
+/** Workspaces whose open change could not be followed: told once, until it can be again. */
+const told = new Set<string>();
+
 /**
  * One look, at all of them, the ones that wait longest first: a workspace has one open change at most,
  * and only its name is read here. A change that cannot be followed does not keep the others waiting.
@@ -48,7 +51,10 @@ export async function lookAtOpenChanges(
     orderBy: { workedOnUntil: 'asc' },
   });
   for (const { tenantId } of open) {
-    await follow(tenantId).catch((error: unknown) => {
+    const followed = follow(tenantId).then(() => void told.delete(tenantId));
+    await followed.catch((error: unknown) => {
+      if (told.has(tenantId)) return;
+      told.add(tenantId);
       alarm('An open plan change could not be followed', { tenantId }, error);
     });
   }

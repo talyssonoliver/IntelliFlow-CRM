@@ -30,6 +30,7 @@ import {
 import {
   hasEnded,
   takeCardsBack,
+  tellOnce,
   type CardsLeft,
   type KeepHold,
   type OwnCard,
@@ -43,7 +44,9 @@ import {
   type PlanChangeStripe,
   type Refused,
   type Ended,
+  type Stand,
   samePlanned,
+  sameTarget,
   standOf,
   readPlan,
   readSettled,
@@ -51,15 +54,19 @@ import {
 
 // ─── Ending a change ─────────────────────────────────────────────────────────
 
+const CLOSED_BLIND =
+  'A plan change was closed without a result, as the plan is another one or nobody can tell: nothing was put back';
+
 /**
  * Puts a change planned for the end of the period back, with the card the plan had before: the plan
  * may still name the other one. Says whether it is there.
  */
 export async function restorePlanned(
   stripe: PlanChangeStripe,
-  { planned, cards, subscriptionId }: PlanChange,
+  change: PlanChange,
   { attemptId, keepHold }: { attemptId: string; keepHold: KeepHold }
 ): Promise<boolean> {
+  const { planned, cards, subscriptionId } = change;
   if (!planned) return true;
   const read = async () => {
     await keepHold();
@@ -72,6 +79,11 @@ export async function restorePlanned(
   try {
     const { now, back } = await read();
     if (back) return true;
+    if (change.from && !sameTarget(now, change.from)) {
+      // It was planned for another plan than the one there is now.
+      tellOnce(change, CLOSED_BLIND, { attemptId });
+      return true;
+    }
     const stillPays = cards && now.defaultPaymentMethodId === cards.paying;
     const card = stillPays ? cards.ofPlan : now.defaultPaymentMethodId;
     // Without one named here, Stripe would copy the other card from the plan.
@@ -96,6 +108,10 @@ export async function putBack(
   change: PlanChange,
   work: { attemptId: string; keepHold: KeepHold; wasMade?: boolean; byHand?: boolean }
 ): Promise<CardsLeft & { plannedLost: boolean; pauseLeft: boolean }> {
+  if (change.elsewhere) {
+    const left = await takeCardsBack(stripe, change, work.keepHold);
+    return { ...left, plannedLost: false, pauseLeft: false };
+  }
   const setPause = work.wasMade ? keepPauseOff : putPauseBack;
   const isPauseSet = await setPause(stripe, change, work.keepHold);
   const areBillsOff = work.wasMade || (await takeBillsOff(stripe, change, work));
@@ -126,14 +142,14 @@ export async function endRefused(
   const keepHold = () => hold(db, held);
   const { plannedLost, ...left } = await putBack(stripe, change, { attemptId: held.id, keepHold });
   const byBank = change.refused;
-  const { removalAsked } = change;
+  const { removalAsked, elsewhere } = change;
   const mayBeRemoved = !!removalAsked && isWithin(IN_FLIGHT_MS, new Date(removalAsked));
   if (left.cardStays || left.typedStays || left.pauseLeft || mayBeRemoved) {
     const planned = plannedLost || mayBeRemoved ? change.planned : undefined;
     const request = requestOf({ ...change, planned, over: true });
     await writeDown(db, held, { request, workedOnUntil: freeSince(), stripeFailedAt: null });
     lookAgainSoon();
-    return { status: 'refused', plannedLost, byBank, isOpen: mayBeRemoved, ...left };
+    return { status: 'refused', plannedLost, byBank, elsewhere, isOpen: mayBeRemoved, ...left };
   }
   await writeDown(db, held, {
     state: 'FAILED',
@@ -141,7 +157,42 @@ export async function endRefused(
     workedOnUntil: freeSince(),
     request: requestOf(change),
   });
-  return { status: 'refused', plannedLost, byBank };
+  return { status: 'refused', plannedLost, byBank, elsewhere };
+}
+
+/**
+ * The plan is neither as it was nor as it was asked for, or nobody can say after a day. What somebody
+ * else has done with it stays, and a person looks at it.
+ */
+export function endElsewhere(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  change: PlanChange
+): Promise<Refused> {
+  const ended = { ...change, elsewhere: true, planned: undefined };
+  const { invoiceId } = change;
+  tellOnce(ended, CLOSED_BLIND, { tenantId: held.tenantId, attemptId: held.id, invoiceId });
+  return endRefused(db, stripe, held, ended);
+}
+
+/** The change with its bill, from the first time that is seen: a later one is not ours. */
+export async function noteBill(
+  db: Db,
+  held: Held,
+  change: PlanChange,
+  { plan, stand }: { plan: PlanInStripe; stand: Stand }
+): Promise<PlanChange> {
+  const newest = plan.latestInvoice?.id;
+  const { billBefore } = change;
+  // Without the bill before it, as in a row of an earlier version, nobody can say whose it is.
+  if (!newest || change.invoiceId || billBefore === undefined || newest === billBefore)
+    return change;
+  if (stand === 'gone') return change;
+  const noted = { ...change, invoiceId: newest };
+  // One that is paid is settled in a moment.
+  if (stand !== 'changed') await writeDown(db, held, { request: requestOf(noted) });
+  return noted;
 }
 
 /**
@@ -159,18 +210,18 @@ async function tellPaidAfterEnd(
     tenantId,
     invoiceId: latestInvoice?.id,
   });
-  const request = requestOf({ ...change, endedMeanwhile: undefined });
-  await writeDown(db, held, { request }).catch(() => false);
+  await writeDown(db, held, { request: requestOf(change) }).catch(() => false);
 }
 
 export async function endChanged(
   db: Db,
   stripe: PlanChangeStripe,
   held: Held,
-  change: PlanChange,
+  paid: PlanChange,
   plan: PlanInStripe
 ): Promise<Ended> {
-  if (change.endedMeanwhile) await tellPaidAfterEnd(db, held, change, plan);
+  const change = { ...paid, endedMeanwhile: undefined };
+  if (paid.endedMeanwhile) await tellPaidAfterEnd(db, held, change, plan);
   // The customer has paid and has the plan: whatever goes wrong from here on is not theirs to hear.
   const left = await takeCardsBack(stripe, change, () => hold(db, held)).catch(
     (): CardsLeft => ({ cardStays: true, typedStays: !!change.cards?.typed })
@@ -179,7 +230,11 @@ export async function endChanged(
   const isDone = !left.cardStays && !left.typedStays && isPauseOff;
   // Otherwise it stays open. The webhook, or the next change, finds the new plan and ends it.
   if (!isDone) lookAgainSoon();
-  await (isDone ? settle(db, held, plan.id) : leaveOpen(db, held)).catch((error: unknown) => {
+  const stayOpen = async () => {
+    await writeDown(db, held, { request: requestOf(change) });
+    await leaveOpen(db, held);
+  };
+  await (isDone ? settle(db, held, plan.id) : stayOpen()).catch((error: unknown) => {
     console.error('[Billing] A plan change could not be settled', { id: held.id, error });
   });
   if (!change.cards) return { status: 'changed', plan };
@@ -311,10 +366,11 @@ export async function conclude(
   db: Db,
   stripe: PlanChangeStripe,
   held: Held,
-  change: PlanChange,
+  asked: PlanChange,
   backup?: OwnCard
 ): Promise<Ended> {
-  let { plan, stand } = await readSettled(db, stripe, held, change);
+  let { plan, stand } = await readSettled(db, stripe, held, asked);
+  const change = await noteBill(db, held, asked, { plan, stand });
   if (stand === 'refused' && plan.latestInvoice) {
     await hold(db, held);
     const card = await backup?.(plan);

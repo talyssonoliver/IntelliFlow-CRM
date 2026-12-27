@@ -17,7 +17,15 @@ import {
 } from '@intelliflow/validators';
 import { dbTime } from './db-clock';
 import { defaultOf } from './default-card';
-import { alarm, refuse, valueOf } from './one-subscription';
+import {
+  HELD_AFTER_FAILURE_MS,
+  REFUSALS,
+  alarm,
+  failureOf,
+  isWithin,
+  refuse,
+  valueOf,
+} from './one-subscription';
 import type { PlanChangeStripe, PlanInStripe } from './plan-change-stand';
 import { planChangeIn, type CardsOfChange, type PlanChange } from './plan-change-request';
 
@@ -113,24 +121,86 @@ async function cardToHave(
   return cards && now === cards.paying ? cards.ofPlan : now;
 }
 
-/** Gives the plan the card it is to have. Says whether it has that. */
-async function restoreCard(stripe: PlanChangeStripe, change: PlanChange): Promise<boolean> {
-  const { subscriptionId } = change;
+/** Stripe does not take the card for the plan, and will not later. */
+class CardRefusedError extends Error {}
+
+/** Gives the plan the card it is to have, and makes sure that it has that. */
+async function putCard(
+  stripe: PlanChangeStripe,
+  subscriptionId: string,
+  cardFor: (plan: PlanInStripe) => Promise<string | null>
+): Promise<void> {
   const missing = async () => {
     const plan = valueOf(await stripe.getSubscription(subscriptionId));
     if (!plan || hasEnded(plan)) return undefined;
-    const card = await cardToHave(stripe, plan, change);
+    const card = await cardFor(plan);
     return card === (plan.defaultPaymentMethodId ?? null) ? undefined : { card };
   };
+  const wanted = await missing();
+  if (!wanted) return;
+  const answer = await stripe.updateSubscription(subscriptionId, {
+    defaultPaymentMethodId: wanted.card,
+  });
+  if (!(await missing())) return;
+  const isRefused = answer.isFailure && REFUSALS.has(failureOf(answer).code ?? '');
+  const message = 'Stripe did not take the card of the plan back';
+  throw isRefused ? new CardRefusedError(message) : new Error(message);
+}
+
+/** Older than any payment Stripe still waits for: it drops a change after 23 hours. */
+export const isDayOld = ({ prorationDate }: PlanChange): boolean =>
+  !isWithin(HELD_AFTER_FAILURE_MS, new Date(prorationDate * 1_000));
+
+/**
+ * Tells a person of something about an open change, once: it is noted on the change, which its row
+ * gets when this work ends.
+ */
+export function tellOnce(
+  change: PlanChange,
+  message: string,
+  details: Record<string, string | undefined>,
+  cause?: unknown
+): void {
+  if (change.told?.includes(message)) return;
+  change.told = [...(change.told ?? []), message];
+  alarm(message, { subscriptionId: change.subscriptionId, ...details }, cause);
+}
+
+/** Gives the plan the card it is to have. Says whether that is settled. */
+async function restoreCard(stripe: PlanChangeStripe, change: PlanChange): Promise<boolean> {
   try {
-    const wanted = await missing();
-    if (!wanted) return true;
-    await stripe.updateSubscription(subscriptionId, { defaultPaymentMethodId: wanted.card });
-    if (!(await missing())) return true;
-    throw new Error('Stripe did not take the card of the plan back');
+    await putCard(stripe, change.subscriptionId, (plan) => cardToHave(stripe, plan, change));
+    return true;
   } catch (error) {
-    const message = 'The card of a plan could not be put back after a plan change';
-    alarm(message, { subscriptionId }, error);
+    tellOnce(change, 'The card of a plan could not be put back after a plan change', {}, error);
+    change.cardFailedAt ??= dbTime().getTime();
+    const isYoung = isWithin(HELD_AFTER_FAILURE_MS, new Date(change.cardFailedAt));
+    // A card typed for this payment may be somebody else's, so that one does not wait for a day.
+    const isHopeless = !!change.cards?.typed && error instanceof CardRefusedError;
+    return isYoung && !isHopeless ? false : useDefaultCard(stripe, change);
+  }
+}
+
+/**
+ * The plan's own card does not come back, so the payer's default pays from now on. Without one, the
+ * card that paid stays, unless it was typed for this payment: then the plan needs another first.
+ */
+async function useDefaultCard(stripe: PlanChangeStripe, change: PlanChange): Promise<boolean> {
+  const { cards, subscriptionId } = change;
+  try {
+    await putCard(stripe, subscriptionId, async (plan) => {
+      const now = plan.defaultPaymentMethodId ?? null;
+      if (now !== cards?.paying) return now;
+      const { card } = await defaultOf(stripe, plan.customerId);
+      if (card) return card;
+      throw new CardRefusedError('The payer has no default card');
+    });
+    return true;
+  } catch (error) {
+    if (!(error instanceof CardRefusedError)) return false;
+    if (!cards?.typed) return true;
+    const message = 'A plan is charged to a card of somebody else, and its payer has no other';
+    tellOnce(change, message, {}, error);
     return false;
   }
 }
@@ -141,7 +211,7 @@ async function restoreCard(stripe: PlanChangeStripe, change: PlanChange): Promis
  */
 async function removeTypedCard(
   stripe: PlanChangeStripe,
-  subscriptionId: string,
+  change: PlanChange,
   { paying: card, savedOn }: CardsOfChange
 ): Promise<boolean> {
   const isOff = async () => {
@@ -155,7 +225,7 @@ async function removeTypedCard(
     if (await isOff()) return true;
     throw new Error('Stripe still has the card saved');
   } catch (error) {
-    alarm('A card typed for one payment could not be removed', { subscriptionId }, error);
+    tellOnce(change, 'A card typed for one payment could not be removed', {}, error);
     return false;
   }
 }
@@ -166,13 +236,13 @@ export async function takeCardsBack(
   change: PlanChange,
   keepHold: KeepHold
 ): Promise<CardsLeft> {
-  const { cards, subscriptionId } = change;
+  const { cards } = change;
   if (!cards && change.choice === undefined) return { cardStays: false, typedStays: false };
   await keepHold();
   const cardStays = !(await restoreCard(stripe, change));
   if (!cards?.typed || cardStays) return { cardStays, typedStays: !!cards?.typed };
   await keepHold();
-  return { cardStays, typedStays: !(await removeTypedCard(stripe, subscriptionId, cards)) };
+  return { cardStays, typedStays: !(await removeTypedCard(stripe, change, cards)) };
 }
 
 /** The changes still open for this Stripe customer that another card pays for, in any workspace. */

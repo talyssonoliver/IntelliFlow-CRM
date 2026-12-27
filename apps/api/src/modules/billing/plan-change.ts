@@ -66,7 +66,9 @@ import {
 } from './one-subscription';
 import {
   cardsFor,
+  isDayOld,
   saveTypedCard,
+  tellOnce,
   useOtherCard,
   type KeepHold,
   type OwnCard,
@@ -89,8 +91,10 @@ import { dateOf } from './pause-dates';
 import { refusePaused } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
 import {
+  endElsewhere,
   endRefused,
   endChanged,
+  noteBill,
   refusal,
   endUnclear,
   PAUSE_NOT_CLOSED_MESSAGE,
@@ -154,14 +158,60 @@ async function resumeUnseen(
     const month = { ...change, pause: change.pause };
     return resumeUnseenMonth(db, stripe, held, month, { row, plan, backup, isWanted });
   }
+  const bill = await billOf(db, stripe, held, change, plan);
+  if (bill === 'paid') return endPaidOther(db, stripe, held, change, row);
   // The request may still be on its way, or be finished later.
-  if (isWithin(IN_FLIGHT_MS, row.askedAt)) {
+  if (!bill && isWithin(IN_FLIGHT_MS, row.askedAt)) {
     if (!isWanted) return endUnclear(db, held);
     await charge(db, stripe, held, change);
     return conclude(db, stripe, held, change, backup);
   }
-  if (isWithin(HELD_AFTER_FAILURE_MS, row.stripeFailedAt)) return endUnclear(db, held);
-  return endRefused(db, stripe, held, change);
+  if (!bill && isWithin(HELD_AFTER_FAILURE_MS, row.stripeFailedAt)) return endUnclear(db, held);
+  const isAsBefore = !change.from || sameTarget(plan, change.from);
+  return (isAsBefore ? endRefused : endElsewhere)(db, stripe, held, change);
+}
+
+/** Somebody could still pay these. */
+const UNPAID = new Set(['open', 'uncollectible']);
+
+/**
+ * What became of the bill of a change that the plan does not show, or undefined when we have seen
+ * none. One that is still open would let somebody pay for nothing, so it is made void.
+ */
+async function billOf(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  { invoiceId }: PlanChange,
+  { latestInvoice }: PlanInStripe
+): Promise<'paid' | 'void' | undefined> {
+  if (!invoiceId) return undefined;
+  const read = async () => valueOf(await stripe.getInvoice(invoiceId))?.status ?? 'void';
+  let status = latestInvoice?.id === invoiceId ? latestInvoice.status : await read();
+  if (status && UNPAID.has(status)) {
+    await hold(db, held);
+    await stripe.voidInvoice(invoiceId);
+    status = await read();
+  }
+  if (status === 'paid' || status === 'void') return status;
+  throw new Error('The bill of a plan change is neither paid nor void');
+}
+
+/** Its bill is paid, and the plan is another one than was sold. A person looks at the money. */
+async function endPaidOther(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  change: PlanChange,
+  { askedAt }: OpenAttempt
+): Promise<Ended> {
+  // The plan may show it a moment after the payment.
+  if (isWithin(IN_FLIGHT_MS, askedAt)) return endUnclear(db, held);
+  const { tenantId } = held;
+  const { invoiceId } = change;
+  const message = 'A plan change was paid, and the plan is not the one that was sold';
+  tellOnce(change, message, { tenantId, invoiceId });
+  return endChanged(db, stripe, held, change, await readPlan(stripe, change.subscriptionId));
 }
 
 /**
@@ -280,18 +330,21 @@ async function goOn(
   db: Db,
   stripe: PlanChangeStripe,
   held: Held,
-  change: PlanChange,
+  known: PlanChange,
   resumed: Resumed & { row: OpenAttempt }
 ): Promise<Ended> {
   const { row, wanted, backup, userId, gaveUp } = resumed;
   // Stripe was never asked: nothing can have been charged.
-  if (!row.askedAt) return endRefused(db, stripe, held, change);
-  if (isFreeWork(change)) return resumeFree(db, stripe, held, change);
-  const { plan, stand } = await readSettled(db, stripe, held, change);
+  if (!row.askedAt) return endRefused(db, stripe, held, known);
+  if (isFreeWork(known)) return resumeFree(db, stripe, held, known);
+  const { plan, stand } = await readSettled(db, stripe, held, known);
+  const change = await noteBill(db, held, known, { plan, stand });
   const isWanted = !!wanted && sameChange(wanted, change);
   if (stand === 'changed') return endChanged(db, stripe, held, change, plan);
   if (change.over) return endRefused(db, stripe, held, change);
-  if (stand === 'settling') return endUnclear(db, held);
+  if (stand === 'settling') {
+    return isPastHope(change) ? endElsewhere(db, stripe, held, change) : endUnclear(db, held);
+  }
   if (stand === 'approval' && !gaveUp) return goOnAtBank(db, held, change, { ...resumed, plan });
   if (stand !== 'gone') {
     const endedBy = endedByColleague(stand, row, userId);
@@ -299,6 +352,9 @@ async function goOn(
   }
   return resumeUnseen(db, stripe, held, change, { row, plan, backup, isWanted });
 }
+
+/** Its payment has been on its way for longer than Stripe keeps a change. A pause ends otherwise. */
+const isPastHope = (change: PlanChange): boolean => !change.pause && isDayOld(change);
 
 /** Something of the open change is still to be put right, so no other one begins. */
 function refuseLeft(ended: Ended): void {
@@ -589,7 +645,8 @@ async function prepare(
   refuseBeforePlanned(plan);
   if (otherCard) refuseOtherCard(plan);
   const cards = otherCard ? await cardsFor(stripe, plan, { ...order, otherCard }) : undefined;
-  const change = { ...wanted, cards, planned: plannedOf(plan) };
+  const before = { from: targetOf(plan), billBefore: plan.latestInvoice?.id ?? '' };
+  const change = { ...wanted, ...before, cards, planned: plannedOf(plan) };
   note(change);
   await putCardOn(db, stripe, held, { plan, change });
 }
@@ -836,6 +893,7 @@ function endAtBank(
   ended: Refused,
   { gaveUp, plan }: { gaveUp: boolean; plan: PlanInStripe }
 ): ChangeOutcome {
+  if (ended.elsewhere) return refusal(ended, PLAN_CHANGED_MEANWHILE_MESSAGE);
   if (ended.byBank) {
     return refusal(ended, work ? RESUME_NOT_APPROVED_MESSAGE : PLAN_CHANGE_NOT_APPROVED_MESSAGE);
   }
@@ -867,7 +925,8 @@ async function closedAlready(
   if (state !== 'SETTLED' && state !== 'FAILED') return undefined;
   const plan = await readPlan(stripe, change.subscriptionId);
   if (state === 'SETTLED') return { status: 'changed', plan };
-  const ended: Refused = { status: 'refused', plannedLost: false, byBank: change.refused };
+  const { refused: byBank, elsewhere } = change;
+  const ended: Refused = { status: 'refused', plannedLost: false, byBank, elsewhere };
   return endAtBank(change, ended, { gaveUp, plan });
 }
 
@@ -961,7 +1020,9 @@ export async function followPlanChange(
   if (row.workedOnUntil > dbTime()) return lookAgainSoon();
   if (row.askedAt && !change.over) {
     const stand = standOf(await readPlan(stripe, change.subscriptionId), change);
-    const isGone = stand === 'gone' && !isWithin(IN_FLIGHT_MS, row.askedAt);
+    const isGone =
+      (stand === 'gone' && !isWithin(IN_FLIGHT_MS, row.askedAt)) ||
+      (stand === 'settling' && isPastHope(change));
     if (stand === 'gone' || stand === 'settling') lookAgainSoon();
     if (stand !== 'changed' && !isGone) return;
   }

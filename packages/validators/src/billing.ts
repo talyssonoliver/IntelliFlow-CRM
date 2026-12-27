@@ -325,7 +325,7 @@ export const PLAN_CHANGE_AT_BANK_MESSAGE =
 
 /** The cards of the last change are not as they were yet: it is tried again before anything new. */
 export const PLAN_CHANGE_NOT_CLOSED_MESSAGE =
-  'The card used for the last plan change is still being taken off, so nothing was changed or charged now. Try again in a moment.';
+  'Your last plan change is still being finished, so nothing was changed or charged now. This can take up to a day. Write to crm@leangency.com if you need your next change sooner.';
 
 /** Another card was to go first, and no card was refused for this change. */
 export const OTHER_CARD_TOO_EARLY_MESSAGE =
@@ -608,7 +608,7 @@ export const PAYMENT_UNCONFIRMED_MESSAGE =
 
 /** Stripe itself failed on the payment and may still finish it, so it stays blocked for a day. */
 export const PAYMENT_HELD_MESSAGE =
-  'We could not confirm your payment and are checking it. Do not pay again: this can take up to a day. Contact us if you need your plan sooner.';
+  'We could not confirm your payment and are checking it. Do not pay again: this can take up to a day. Write to crm@leangency.com if you need your plan sooner.';
 
 /** The messages checkout shows as they are: each says what happened and what to do. */
 export const CHECKOUT_REFUSALS: readonly string[] = [

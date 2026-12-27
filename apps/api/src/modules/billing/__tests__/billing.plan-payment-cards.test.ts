@@ -304,7 +304,7 @@ describe('the other card after the bank did not approve', () => {
     expect(states().at(-1)).toBe('ASKING');
     await webhook();
     expect(await run(api().keepPlan())).toBe(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
-    expect(alarms().filter((alarm) => alarm === CARD_BACK)).toHaveLength(3);
+    expect(alarms().filter((alarm) => alarm === CARD_BACK)).toHaveLength(1);
     stripe.loseRequest = () => false;
     await webhook();
     expect(stripe.planCard).toBe('pm_plan');

@@ -60,6 +60,8 @@ export interface PlanChangeStripe extends Pick<
   CheckoutStripe,
   'voidInvoice' | 'attachPaymentMethod' | 'getCustomer'
 > {
+  /** Null: Stripe has no such bill. */
+  getInvoice(invoiceId: string): Promise<Answer<{ status: string } | null>>;
   /** Null: there is no such card. Without a customer, nobody has it saved. */
   getPaymentMethod(paymentMethodId: string): Promise<Answer<{ customerId?: string } | null>>;
   detachPaymentMethod(paymentMethodId: string): Promise<Answer<unknown>>;
@@ -133,6 +135,8 @@ export interface Refused extends Partial<CardsLeft> {
   status: 'refused';
   /** The pause that was to end is not on again yet, or a bill it skips was taken and is not back. */
   pauseLeft?: boolean;
+  /** The plan was changed elsewhere meanwhile. */
+  elsewhere?: boolean;
   /** The request to remove what was planned may still arrive, so the row is not over. */
   isOpen?: boolean;
   plannedLost: boolean;
@@ -207,7 +211,7 @@ export function isFreeDone(plan: PlanInStripe, aim: FreeAim): boolean {
 
 export function standOf(
   plan: PlanInStripe,
-  change: Target & Pick<PlanChange, 'pause' | 'free'>
+  change: Target & Pick<PlanChange, 'pause' | 'free' | 'invoiceId'>
 ): Stand {
   const { pause: work, free } = change;
   if (free) return isFreeDone(plan, free) ? 'changed' : 'gone';
@@ -216,7 +220,9 @@ export function standOf(
   const { status: invoice, paymentStatus: payment = '' } = plan.latestInvoice ?? {};
   // Its bill is paid, and the plan does not say so yet.
   if (work && invoice === 'paid' && hasOwnBill(plan, work)) return 'settling';
-  if (!plan.hasPendingUpdate || invoice === 'void') return 'gone';
+  // What waits on another bill than ours was begun by somebody else.
+  const isOurs = !change.invoiceId || change.invoiceId === plan.latestInvoice?.id;
+  if (!plan.hasPendingUpdate || invoice === 'void' || !isOurs) return 'gone';
   if (invoice === 'paid' || SETTLING.has(payment)) return 'settling';
   if (payment === 'requires_action') return 'approval';
   return payment === 'requires_payment_method' ? 'refused' : 'settling';

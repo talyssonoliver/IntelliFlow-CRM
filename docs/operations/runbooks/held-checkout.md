@@ -206,6 +206,45 @@ time.
 2. Otherwise read the cause in the alert. The plan goes on with the card that
    paid for it, so nobody is charged a wrong amount meanwhile.
 
+## A plan change that was closed without a normal end
+
+Every plan change that was left open is looked at again, and ends after a day at
+the latest. When it ends in a way a person has to know of, one of these alerts
+comes, once for each change:
+
+- `A plan change was paid, and the plan is not the one that was sold`, with the
+  bill (`invoiceId`). The customer paid for a change, and somebody has given the
+  plan another price since. Ask the customer which plan they want. Then change
+  the plan in Stripe, or refund the whole bill once.
+- `A plan change was closed without a result, as the plan is another one or nobody can tell: nothing was put back`.
+  Open the subscription in Stripe. When a bill is named and is still open, make
+  it void. When it was paid, check that the plan is the one it was for. A
+  smaller plan the customer had planned for the end of the period is not there
+  any more: ask them whether they still want it.
+- `An open plan change could not be followed`, with the workspace. Stripe or our
+  database could not be read, so nothing was closed. It is tried again every
+  hour, and the alert does not come again until it has worked once. When Stripe
+  does not know the subscription, the api has the key of another account: put
+  that right first.
+
+## The card of a plan after a change
+
+While a change is paid with another card, that card is on the plan for a moment.
+Each alert comes once for each change:
+
+- `The card of a plan could not be put back after a plan change`: it is tried
+  again every hour. After a day, or at once when the card was typed for one
+  payment only, the plan goes on with the default card of its payer. Look which
+  card the plan names, and tell its payer when it is not the one from before.
+- `A card typed for one payment could not be removed`: it is still saved on the
+  payer, who does not see it in the product. Remove it from the customer in
+  Stripe. The hourly look then ends the change.
+- **`A plan is charged to a card of somebody else, and its payer has no other`**:
+  deal with this one the same day. The next bill of the plan would go to the
+  card of the person who paid for the change. Ask the payer to add a card and to
+  make it the default. The hourly look then moves the plan to it and removes the
+  other one.
+
 ## What we sell, and what not to do by hand
 
 A plan the pages can change has all of this:

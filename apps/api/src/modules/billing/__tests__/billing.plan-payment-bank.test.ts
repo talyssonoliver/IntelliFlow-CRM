@@ -259,7 +259,7 @@ describe('a change that was left open, and no event comes for it', () => {
     stripe.loseRequest = (request) => request === 'CARD pm_plan';
     expect(await change(toPro, { otherCardFirst: true })).toMatchObject({ status: 'changed' });
     await look();
-    expect(alarms().filter((alarm) => alarm === CARD_BACK)).toHaveLength(2);
+    expect(alarms().filter((alarm) => alarm === CARD_BACK)).toHaveLength(1);
     stripe.loseRequest = () => false;
     await look();
     expect(stripe.planCard).toBe('pm_plan');

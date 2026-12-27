@@ -59,6 +59,18 @@ export interface PlanChange extends Target {
   itemId: string;
   /** Unix seconds: the amount shown and the amount charged are both counted from this moment. */
   prorationDate: number;
+  /** The plan as it was read right before this change of it. */
+  from?: Target;
+  /** The newest bill at that moment, empty when there was none. Every newer one that waits is ours. */
+  billBefore?: string;
+  /** The bill of this change, from the moment we have seen it. */
+  invoiceId?: string;
+  /** Somebody changed the plan elsewhere meanwhile: nothing is put back on it but the cards. */
+  elsewhere?: boolean;
+  /** What a person was told of this row already. */
+  told?: string[];
+  /** Since when the plan cannot have its card back, by the clock of the database. */
+  cardFailedAt?: number;
   /** What was planned for the end of the period before. It comes back when this change fails. */
   planned?: Target;
   /** Database time in ms: when Stripe was asked to remove that, and gave no clear answer. */
