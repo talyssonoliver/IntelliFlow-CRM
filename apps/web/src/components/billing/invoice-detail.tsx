@@ -82,6 +82,7 @@ export interface InvoiceDetailData {
   /** Why Stripe made it, such as `subscription_cycle` for a renewal. */
   billingReason?: string;
   amountRefunded?: number;
+  isSkipped?: boolean;
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;

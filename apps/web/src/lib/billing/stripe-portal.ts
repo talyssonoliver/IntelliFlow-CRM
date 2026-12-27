@@ -165,7 +165,8 @@ export type StatusVariant = 'success' | 'warning' | 'error' | 'default';
 
 /** What of a bill its status is told from, besides the status itself. */
 export interface ShownBill {
-  billingReason?: string;
+  /** A renewal that a pause skipped. */
+  isSkipped?: boolean;
   amountPaid?: number;
   /** What of it was given back. */
   amountRefunded?: number;
@@ -235,11 +236,11 @@ export function getNextBillDay(
 }
 
 /**
- * Get display properties for invoice status. A renewal that was made void is one a pause skipped.
+ * Get display properties for invoice status.
  */
 export function getInvoiceStatusDisplay(status: string, bill: ShownBill = {}): StatusDisplay {
   const { amountPaid = 0, amountRefunded = 0, currency = 'GBP' } = bill;
-  if (status === 'void' && bill.billingReason === 'subscription_cycle') {
+  if (status === 'void' && bill.isSkipped) {
     return { label: 'Skipped (pause)', variant: 'default' };
   }
   if (status === 'paid' && amountRefunded > 0) {

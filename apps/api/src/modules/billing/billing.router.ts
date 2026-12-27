@@ -298,6 +298,8 @@ export interface StripeInvoice {
   amountPaid: number;
   /** What of it was given back. */
   amountRefunded?: number;
+  /** A renewal that a pause skipped. */
+  isSkipped?: boolean;
   amountRemaining: number;
   currency: string;
   dueDate?: Date;

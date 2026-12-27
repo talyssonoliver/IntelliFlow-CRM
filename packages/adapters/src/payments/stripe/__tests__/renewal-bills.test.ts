@@ -94,6 +94,17 @@ describe('what an invoice says', () => {
     });
   });
 
+  it.each([
+    ['a renewal nobody was asked to pay', { attempt_count: 0 }, true],
+    ['one a card was refused for, and then made void', { attempt_count: 1 }, false],
+    ['one we made void for a pause', { attempt_count: 1, metadata: { skipped: 'pause' } }, true],
+    ['another bill', { attempt_count: 0, billing_reason: 'subscription_update' }, false],
+    ['a paid one', { attempt_count: 0, status: 'paid' }, false],
+    ['one that does not say it', {}, false],
+  ])('whether a pause skipped it: %s', async (_name, data, isSkipped) => {
+    expect(!!(await show({ status: 'void', ...data }))?.isSkipped).toBe(isSkipped);
+  });
+
   it('what we write on it', async () => {
     reply = [200, paid];
     expect((await adapter.noteOnBill('in_1', { givenBack: 'told' })).isFailure).toBe(false);

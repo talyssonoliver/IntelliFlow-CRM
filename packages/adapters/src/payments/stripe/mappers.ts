@@ -280,6 +280,16 @@ export function refundedOf(data: Record<string, unknown>): number {
   return Math.max(Number(data.post_payment_credit_notes_amount ?? 0), Number(byHand ?? 0));
 }
 
+/**
+ * A pause makes a renewal's bill void before any card is asked, and we write it on one that we made
+ * void ourselves. Any other void bill was asked for first.
+ */
+function wasSkipped(data: Record<string, unknown>): boolean {
+  if (data.status !== 'void' || data.billing_reason !== 'subscription_cycle') return false;
+  const { skipped } = (data.metadata ?? {}) as { skipped?: unknown };
+  return skipped === 'pause' || data.attempt_count === 0;
+}
+
 export function mapToInvoice(data: Record<string, unknown>): StripeInvoice {
   const lineItems = mapInvoiceLineItems(data);
   const billingAddress = mapInvoiceBillingAddress(data);
@@ -298,6 +308,7 @@ export function mapToInvoice(data: Record<string, unknown>): StripeInvoice {
     amountDue: Number(data.amount_due ?? 0),
     amountPaid: Number(data.amount_paid ?? 0),
     amountRefunded: refundedOf(data),
+    isSkipped: wasSkipped(data),
     amountRemaining: Number(data.amount_remaining ?? 0),
     currency: (data.currency as string | null | undefined) ?? 'GBP',
     dueDate: data.due_date ? new Date(Number(data.due_date) * 1000) : undefined,

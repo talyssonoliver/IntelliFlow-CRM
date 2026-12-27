@@ -55,6 +55,7 @@ type SerializedInvoice = Omit<Invoice, 'created' | 'paidAt' | 'dueDate'> & {
   /** Why Stripe made it, such as `subscription_cycle` for a renewal. */
   billingReason?: string;
   amountRefunded?: number;
+  isSkipped?: boolean;
 };
 
 export interface InvoiceListProps {

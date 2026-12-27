@@ -719,8 +719,8 @@ describe('what Billing and Subscriptions show of the plan', () => {
       ...{ amountRemaining: 0, created: JANUARY, status: 'void' },
     };
     api.invoices = [
-      { ...bill, billingReason: 'subscription_cycle' },
-      { ...bill, id: 'in_2', billingReason: 'subscription_update' },
+      { ...bill, billingReason: 'subscription_cycle', isSkipped: true },
+      { ...bill, id: 'in_2', billingReason: 'subscription_cycle' },
     ];
     render(<BillingPortal />);
     expect(screen.getByText('Skipped (pause)')).toBeInTheDocument();

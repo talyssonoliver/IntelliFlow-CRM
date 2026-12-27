@@ -599,6 +599,7 @@ describe('the bank', () => {
       expect(t.stripe).toMatchObject({ status: 'past_due', invoice: { status: 'open' } });
       await t.look();
       expect(t.stripe).toMatchObject({ status: 'active', invoice: { status: 'void' }, paid: [] });
+      expect(t.stripe.invoice.metadata).toEqual({ skipped: 'pause' });
       expect(t.stripe.givenBack).toEqual([]);
       t.stripe.cards.pm_plan = 'pays';
       await expectOver();

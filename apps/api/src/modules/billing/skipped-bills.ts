@@ -94,6 +94,8 @@ async function takeOff(
   await keepHold();
   if (isOpen(bill)) {
     valueOf(await stripe.voidInvoice(bill.id));
+    // Only what the customer reads on it hangs on this.
+    await stripe.noteOnBill(bill.id, { skipped: 'pause' });
     return;
   }
   if (isPaid(bill)) {

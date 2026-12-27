@@ -74,7 +74,7 @@ export async function listRenewalBills(
   }
 }
 
-export type BillNotes = { givenBack: 'told' | 'refused' };
+export type BillNotes = { givenBack: 'told' | 'refused' } | { skipped: 'pause' };
 
 /** Writes on a bill what we did about it. That is allowed on a bill of any age, and lasts. */
 export async function noteOnBill(

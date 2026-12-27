@@ -166,6 +166,8 @@ export interface StripeInvoice {
   billingReason?: string;
   /** What of it was given back, in minor units. */
   amountRefunded?: number;
+  /** A renewal that a pause skipped: nobody was asked to pay it. */
+  isSkipped?: boolean;
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;
