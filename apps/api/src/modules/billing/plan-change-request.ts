@@ -77,6 +77,8 @@ export interface PlanChange extends Target {
   planned?: Target;
   /** Database time in ms: when Stripe was asked to remove that, and gave no clear answer. */
   removalAsked?: number;
+  /** The same for the card that was to pay: it may still be saved, or put on the plan. */
+  cardAsked?: number;
   /** The customer's other card, which pays instead of the plan's own: `own` default, or a typed one. */
   otherCard?: string;
   /** Set while that card is on the plan, because Stripe charges a change to the plan's card only. */

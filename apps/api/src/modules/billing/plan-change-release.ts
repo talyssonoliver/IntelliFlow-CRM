@@ -42,6 +42,12 @@ export async function releaseByHand(
     return refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
   }
   if (ended.status === 'changed') {
+    // The plan is paid, and something of the change is still to be put right.
+    const left = await db.billingCheckoutAttempt.findFirst({
+      where: { id: row.id, tenantId: row.tenantId, state: 'ASKING' },
+      select: { id: true },
+    });
+    if (left) return refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
     const { plan } = ended;
     const released = hasEnded(plan);
     return { released, stripeCustomerId, subscription: plan, plannedChangeLost: false };

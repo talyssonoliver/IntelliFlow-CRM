@@ -65,6 +65,7 @@ import {
   type OpenAttempt,
 } from './one-subscription';
 import {
+  CardUnclearError,
   cardsFor,
   isDayOld,
   saveTypedCard,
@@ -91,10 +92,13 @@ import { dateOf } from './pause-dates';
 import { refusePaused } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
 import {
+  billOf,
   endElsewhere,
+  endPaidOther,
   endRefused,
   endChanged,
   noteBill,
+  NOT_SOLD,
   refusal,
   endUnclear,
   PAUSE_NOT_CLOSED_MESSAGE,
@@ -161,7 +165,7 @@ async function resumeUnseen(
     return resumeUnseenMonth(db, stripe, held, month, { row, plan, backup, isWanted });
   }
   const bill = await billOf(db, stripe, held, change, plan);
-  if (bill === 'paid') return endPaidOther(db, stripe, held, change, row);
+  if (bill === 'paid') return endPaidOther(db, stripe, held, change);
   // The request may still be on its way, or be finished later.
   if (!bill && isWithin(IN_FLIGHT_MS, row.askedAt)) {
     if (!isWanted) return endUnclear(db, held);
@@ -172,49 +176,6 @@ async function resumeUnseen(
   if (mayCome) return endUnclear(db, held);
   const isAsBefore = !change.from || sameTarget(plan, change.from);
   return (isAsBefore ? endRefused : endElsewhere)(db, stripe, held, change);
-}
-
-/** Somebody could still pay these. */
-const UNPAID = new Set(['open', 'uncollectible']);
-
-/**
- * What became of the bill of a change that the plan does not show, or undefined when we have seen
- * none. One that is still open would let somebody pay for nothing, so it is made void.
- */
-async function billOf(
-  db: Db,
-  stripe: PlanChangeStripe,
-  held: Held,
-  { invoiceId }: PlanChange,
-  { latestInvoice }: PlanInStripe
-): Promise<'paid' | 'void' | undefined> {
-  if (!invoiceId) return undefined;
-  const read = async () => valueOf(await stripe.getInvoice(invoiceId))?.status ?? 'void';
-  let status = latestInvoice?.id === invoiceId ? latestInvoice.status : await read();
-  if (status && UNPAID.has(status)) {
-    await hold(db, held);
-    await stripe.voidInvoice(invoiceId);
-    status = await read();
-  }
-  if (status === 'paid' || status === 'void') return status;
-  throw new Error('The bill of a plan change is neither paid nor void');
-}
-
-/** Its bill is paid, and the plan is another one than was sold. A person looks at the money. */
-async function endPaidOther(
-  db: Db,
-  stripe: PlanChangeStripe,
-  held: Held,
-  change: PlanChange,
-  { askedAt }: OpenAttempt
-): Promise<Ended> {
-  // The plan may show it a moment after the payment.
-  if (isWithin(IN_FLIGHT_MS, askedAt)) return endUnclear(db, held);
-  const { tenantId } = held;
-  const { invoiceId } = change;
-  const message = 'A plan change was paid, and the plan is not the one that was sold';
-  tellOnce(change, message, { tenantId, invoiceId });
-  return endChanged(db, stripe, held, change, await readPlan(stripe, change.subscriptionId));
 }
 
 /**
@@ -343,7 +304,9 @@ async function goOn(
   if (isFreeWork(known)) return resumeFree(db, stripe, held, known);
   const { plan, stand } = await readSettled(db, stripe, held, known);
   const change = await noteBill(db, held, known, { plan, stand });
-  const isWanted = !!wanted && sameChange(wanted, change);
+  // The bank asks in the browser of whoever sent it, so nobody else sends it again.
+  const isSender = userId === row.userId || !!change.pause;
+  const isWanted = !!wanted && isSender && sameChange(wanted, change);
   if (stand === 'changed') return endChanged(db, stripe, held, change, plan);
   if (change.over) return endRefused(db, stripe, held, change);
   if (stand === 'settling') {
@@ -447,10 +410,12 @@ export class PlannedStaysError extends TRPCError {
 }
 
 /** The change as it is written down when this went wrong before anything was charged. */
-export const afterError = <T extends PlanChange>(change: T, error: unknown): T =>
-  error instanceof PlannedStaysError && error.mayGo
-    ? { ...change, removalAsked: dbTime().getTime() }
-    : change;
+export const afterError = <T extends PlanChange>(change: T, error: unknown): T => {
+  const now = dbTime().getTime();
+  if (error instanceof CardUnclearError) return { ...change, cardAsked: now };
+  const mayGo = error instanceof PlannedStaysError && error.mayGo;
+  return mayGo ? { ...change, removalAsked: now } : change;
+};
 
 const isRefusal = (answer: Answer<unknown>): boolean =>
   answer.isFailure && REFUSALS.has(failureOf(answer).code ?? '');
@@ -463,7 +428,8 @@ export async function removePlanned(
   if (!plan.scheduleId) return plan;
   const released = await stripe.releaseSchedule(plan.scheduleId);
   const now = await readPlan(stripe, plan.id).catch((error: unknown) => {
-    throw released.isFailure && !isRefusal(released) ? new PlannedStaysError(true, error) : error;
+    // It is gone, or it may go: whoever finds the row looks for that.
+    throw isRefusal(released) ? error : new PlannedStaysError(true, error);
   });
   if (!now.scheduleId) return now;
   console.error('[Billing] A planned plan change could not be removed', {
@@ -933,7 +899,8 @@ async function closedAlready(
 ): Promise<ChangeOutcome | undefined> {
   if (state !== 'SETTLED' && state !== 'FAILED') return undefined;
   const plan = await readPlan(stripe, change.subscriptionId);
-  if (state === 'SETTLED') return { status: 'changed', plan };
+  const isOther = !!change.told?.includes(NOT_SOLD);
+  if (state === 'SETTLED') return { status: 'changed', plan, isOther };
   const { refused: byBank, elsewhere } = change;
   const ended: Refused = { status: 'refused', plannedLost: false, byBank, elsewhere };
   return endAtBank(change, ended, { gaveUp, plan });

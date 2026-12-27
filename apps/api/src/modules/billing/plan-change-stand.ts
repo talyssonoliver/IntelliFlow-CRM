@@ -61,7 +61,9 @@ export interface PlanChangeStripe extends Pick<
   'voidInvoice' | 'attachPaymentMethod' | 'getPaymentMethod' | 'getCustomer'
 > {
   /** Null: Stripe has no such bill. */
-  getInvoice(invoiceId: string): Promise<Answer<{ status: string } | null>>;
+  getInvoice(
+    invoiceId: string
+  ): Promise<Answer<{ id: string; status: string; total?: number } | null>>;
   detachPaymentMethod(paymentMethodId: string): Promise<Answer<unknown>>;
   getSubscription(subscriptionId: string): Promise<Answer<PlanInStripe | null>>;
   chargePlanChange(
@@ -120,8 +122,11 @@ export interface PlanChangeStripe extends Pick<
 }
 
 export type ChangeOutcome =
-  /** `cardStays`: the other card that paid may still be on the plan. */
-  | { status: 'changed'; plan: PlanInStripe; cardStays?: boolean }
+  /**
+   * `cardStays`: the other card that paid may still be on the plan. `isOther`: it was paid, and the
+   * plan is another one than was sold.
+   */
+  | { status: 'changed'; plan: PlanInStripe; cardStays?: boolean; isOther?: boolean }
   | { status: 'planned'; plan: PlanInStripe }
   /** The customer's bank has to approve the payment: the browser asks for it with this secret. */
   | { status: 'needs_approval'; changeId: string; clientSecret: string }
@@ -135,7 +140,7 @@ export interface Refused extends Partial<CardsLeft> {
   pauseLeft?: boolean;
   /** The plan was changed elsewhere meanwhile. */
   elsewhere?: boolean;
-  /** The request to remove what was planned may still arrive, so the row is not over. */
+  /** A request to remove what was planned, or for a card, may still arrive: the row is not over. */
   isOpen?: boolean;
   plannedLost: boolean;
   /**

@@ -361,6 +361,7 @@ export function fakeStripePlan(
     },
     pending_update: state.pending && { expires_at: state.pendingUntil },
     latest_invoice: {
+      billing_reason: state.invoice.isRenewal ? 'subscription_cycle' : 'subscription_update',
       id: state.invoice.id,
       status: state.invoice.status,
       total: totalOf(state.invoice),

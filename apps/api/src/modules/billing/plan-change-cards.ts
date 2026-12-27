@@ -11,6 +11,7 @@
 import { TRPCError } from '@trpc/server';
 import type { Prisma, PrismaClient } from '@intelliflow/db';
 import {
+  PAYER_IS_BUSY_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
 } from '@intelliflow/validators';
@@ -18,12 +19,15 @@ import { dbTime } from './db-clock';
 import { defaultOf } from './default-card';
 import {
   HELD_AFTER_FAILURE_MS,
+  NOT_TAKEN,
   REFUSALS,
   alarm,
   failureOf,
+  isNotSent,
   isWithin,
   refuse,
   valueOf,
+  type Answer,
 } from './one-subscription';
 import type { PlanChangeStripe, PlanInStripe } from './plan-change-stand';
 import { planChangeIn, type CardsOfChange, type PlanChange } from './plan-change-request';
@@ -52,6 +56,25 @@ export type RefuseTyped = (card: string) => Promise<void>;
 const refuseCard = (): never => {
   throw new TRPCError({ code: 'BAD_REQUEST', message: PLAN_CHANGE_CARD_UNUSABLE_MESSAGE });
 };
+
+/**
+ * Nobody knows whether Stripe saved the card, or put it on the plan. It can still do that, so the row
+ * stays open until no request can be on its way any more.
+ */
+export class CardUnclearError extends TRPCError {
+  constructor() {
+    super({ code: 'CONFLICT', message: PAYER_IS_BUSY_MESSAGE });
+  }
+}
+
+/** Only a clear no from Stripe says something about the card. */
+function refuseFor(answer: Answer<unknown>): never {
+  const failure = failureOf(answer);
+  const { code = '' } = failure;
+  if (REFUSALS.has(code)) return refuseCard();
+  if (NOT_TAKEN.has(code) || isNotSent(failure)) return refuse(PAYER_IS_BUSY_MESSAGE);
+  throw new CardUnclearError();
+}
 
 /**
  * The card this change is paid with: `own` default, or the one the customer typed. Written down
@@ -88,7 +111,7 @@ export async function saveTypedCard(
 ): Promise<void> {
   if (!cards?.typed) return;
   const saved = await stripe.attachPaymentMethod(cards.paying, customerId);
-  if (saved.isFailure) refuseCard();
+  if (saved.isFailure) refuseFor(saved);
 }
 
 /** Puts the other card on the plan for this change, and makes sure that it is the one to charge. */
@@ -97,9 +120,13 @@ export async function useOtherCard(
   { cards, subscriptionId }: PlanChange
 ): Promise<void> {
   if (!cards) return;
-  await stripe.updateSubscription(subscriptionId, { defaultPaymentMethodId: cards.paying });
-  const now = valueOf(await stripe.getSubscription(subscriptionId));
-  if (now?.defaultPaymentMethodId !== cards.paying) refuseCard();
+  const card = { defaultPaymentMethodId: cards.paying };
+  const answer = await stripe.updateSubscription(subscriptionId, card);
+  const now = await stripe.getSubscription(subscriptionId);
+  if (!now.isFailure && now.value?.defaultPaymentMethodId === cards.paying) return;
+  if (answer.isFailure) refuseFor(answer);
+  valueOf(now);
+  refuseCard();
 }
 
 /**

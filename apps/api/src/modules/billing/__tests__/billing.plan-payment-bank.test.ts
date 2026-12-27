@@ -283,6 +283,11 @@ describe('a change that was left open, and no event comes for it', () => {
     stripe.before = () => {};
     await look();
     expect(stripe.schedule).toMatchObject({ next: { quantity: 1 } });
+    // The request that removed it had no answer, so it may still arrive.
+    expect(states().at(-1)).toBe('ASKING');
+    later(6 * MINUTE);
+    await look();
+    expect(stripe.schedule).toMatchObject({ next: { quantity: 1 } });
     expect(states().at(-1)).toBe('FAILED');
   });
 

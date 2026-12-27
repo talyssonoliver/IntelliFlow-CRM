@@ -24,6 +24,18 @@ subscription (`stripeSubscriptionId`) instead.
 | A payment we had given up went through: check for a second plan   | Follow "A payment that came late" below |
 | A checkout ended without a known result                           | Follow "End a hold" below, from step 1  |
 
+Three more are about a change of a plan that was paid. The customer has a plan
+and is not held. Each names the workspace, and the bill where it is known:
+
+- `A plan change was paid, and the plan is not the one that was sold`: the page
+  told the customer that we are checking it. Compare the bill with the plan in
+  Stripe, set the plan right or refund the bill, and write to the customer.
+- `A planned plan change was not put back, as another one is planned now`: the
+  newer one stays. Nothing to do, unless the customer asks for the older one.
+- `Nobody could compare the bill of a plan change with what was confirmed`: open
+  the bill of that change in Stripe, and compare its total with the amount of
+  the plan. If it is higher, refund the difference.
+
 `A paused plan was charged on its old day, and the money is not back yet` has
 the same tag. Follow "A bill that is not back yet" below.
 

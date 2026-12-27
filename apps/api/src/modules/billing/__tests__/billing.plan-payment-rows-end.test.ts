@@ -124,6 +124,7 @@ describe('a change that was not paid', () => {
     });
     stripe.before = () => {};
     stripe.plan = { ...YEAR };
+    later(6 * MINUTE);
     await look();
     expect(states().at(-1)).toBe('FAILED');
     expect(stripe.schedule).toBeNull();

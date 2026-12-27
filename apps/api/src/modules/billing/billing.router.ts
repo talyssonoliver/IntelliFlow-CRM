@@ -52,6 +52,7 @@ import {
   CARD_NOT_SAVED_MESSAGE,
   INVALID_PROMOTION_CODE_MESSAGE,
   NO_SUCH_CARD_MESSAGE,
+  PAID_FOR_OTHER_PLAN_MESSAGE,
   PAYER_IS_BUSY_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
@@ -84,6 +85,7 @@ import {
   isCardOpen,
   isSettling,
   compareFirstBill,
+  isCardSettled,
   isNotSent,
   noteCardSettled,
   payersOf,
@@ -1012,6 +1014,7 @@ async function changeAnswer(
   if (outcome.status === 'changed' && isLive(plan)) {
     await settlePlan(ctx, await getStripeAdapter(), tenantId, plan);
   }
+  if (outcome.status === 'changed' && outcome.isOther) refuse(PAID_FOR_OTHER_PLAN_MESSAGE);
   const cardNotBack = outcome.status === 'changed' && !!outcome.cardStays;
   return { status: outcome.status, subscription: shownPlan(plan), cardNotBack };
 }
@@ -1040,18 +1043,27 @@ export async function settleCardOf(
     if (plan) return plan;
     throw new Error('Stripe does not know this subscription');
   };
+  if (await isCardSettled(db, subscriptionId)) return true;
   const bought = await read();
   const { status, customerId, metadata } = bought;
   if (status === 'incomplete') return false;
-  // Read again: before our turn came, somebody may have chosen another card.
-  const settle = async () => settleCardOfPurchase(stripe, customerId, await read());
-  const isDone =
-    !isCharged({ status }) ||
-    (await underCustomerLock(db, customerId, settle, metadata?.attemptId).finally(() =>
-      invalidateBillingCache(customerId)
-    ));
-  if (isDone && (await noteCardSettled(db, subscriptionId))) compareFirstBill(bought);
-  return isDone;
+  const note = async () => {
+    if (await noteCardSettled(db, subscriptionId)) compareFirstBill(bought);
+    return true;
+  };
+  if (!isCharged({ status })) return note();
+  const settle = async () => {
+    // Asked again: before our turn came, somebody may have settled it or chosen another card.
+    if (await isCardSettled(db, subscriptionId)) return true;
+    const plan = await read();
+    // A change is under way, which another card may pay. Its card is not the plan's.
+    if (plan.hasPendingUpdate) return false;
+    if ((await plansWithOtherCard(db, customerId)).has(subscriptionId)) return false;
+    return (await settleCardOfPurchase(stripe, customerId, plan)) && note();
+  };
+  return underCustomerLock(db, customerId, settle, metadata?.attemptId).finally(() =>
+    invalidateBillingCache(customerId)
+  );
 }
 
 /**
@@ -1500,7 +1512,7 @@ export const billingRouter = createTRPCRouter({
         const { cancelAtPeriodEnd } = input;
         const order = orderFor(ctx, stripe, plan);
         const ask = (now: PlanInStripe, removed?: Target) => {
-          const metadata = removedChangeMarks(now, removed);
+          const metadata = removedChangeMarks(now, { isEnding: !!cancelAtPeriodEnd, removed });
           return stripe.updateSubscription(now.id, {
             cancelAtPeriodEnd,
             ...(metadata && { metadata }),
@@ -1601,7 +1613,7 @@ export const billingRouter = createTRPCRouter({
       const { atPeriodEnd } = input;
       const order = orderFor(ctx, stripe, activeSubscription);
       const ask = (plan: PlanInStripe, removed?: Target) => {
-        const metadata = atPeriodEnd && removedChangeMarks(plan, removed);
+        const metadata = atPeriodEnd && removedChangeMarks(plan, { isEnding: true, removed });
         return metadata
           ? stripe.updateSubscription(plan.id, { cancelAtPeriodEnd: true, metadata })
           : stripe.cancelSubscription(plan.id, atPeriodEnd);

@@ -319,6 +319,10 @@ export const PLAN_CHANGE_CANCELLED_MESSAGE =
 export const PLAN_CHANGE_ENDED_MESSAGE =
   'This payment was cancelled or ran out of time, so nothing was charged and your plan has not changed.';
 
+/** The payment went through, and the plan is another one than it was for. A person looks at that. */
+export const PAID_FOR_OTHER_PLAN_MESSAGE =
+  'Your payment went through, but your plan is not the one you chose. We are checking your change, so do not pay again. Write to crm@leangency.com if you have a question.';
+
 /** Another change, or another person, while a payment waits for the bank of whoever started it. */
 export const PLAN_CHANGE_AT_BANK_MESSAGE =
   'A payment for a plan change is waiting for the bank, so nothing else was changed or charged. End that payment in Billing first.';

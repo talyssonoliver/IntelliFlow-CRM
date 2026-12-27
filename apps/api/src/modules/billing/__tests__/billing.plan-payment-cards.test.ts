@@ -14,6 +14,7 @@ import {
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
+  PAYER_IS_BUSY_MESSAGE,
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
 } from '@intelliflow/validators';
 import { clearBillingCache } from '../billing.router';
@@ -328,7 +329,7 @@ describe('the other card after the bank did not approve', () => {
     expect(await change(toPro, OWN)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
     const unknown = { ...TYPED, paymentMethodId: 'pm_unknown' };
     expect(await change(toPro, unknown)).not.toContain('did not go through');
-    stripe.loseRequest = (request) => request === 'CARD pm_typed';
+    stripe.refuseRequest = (request) => (request === 'CARD pm_typed' ? { status: 400 } : undefined);
     expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
     expect(stripe.asked).not.toContain(CHARGE);
     expect(stripe.planCard).toBe('pm_plan');
@@ -549,7 +550,7 @@ describe('a card typed for one payment', () => {
 
   it('is written down before Stripe saves it, so a lost answer leaves nothing behind', async () => {
     stripe.loseAnswerTo = (request) => request === ATTACH;
-    expect(await change(toPro, TYPED)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
+    expect(await change(toPro, TYPED)).toBe(PAYER_IS_BUSY_MESSAGE);
     expect(stripe.savedBy.pm_typed).toBeNull();
     expect(stripe.asked).not.toContain(CHARGE);
   });

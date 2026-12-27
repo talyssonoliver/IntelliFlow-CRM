@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { billingRouter } from '../billing.router';
 import { createTenantScopedPrisma } from '../../../security/tenant-context';
 import { requestOf } from '../plan-change-request';
-import { PAYMENT_HELD_MESSAGE } from '@intelliflow/validators';
+import { PAYMENT_HELD_MESSAGE, PLAN_CHANGE_NOT_CLOSED_MESSAGE } from '@intelliflow/validators';
 import { checkoutDb } from './checkout-db';
 import { fakeStripePlan } from './stripe-plan-fake';
 
@@ -167,6 +167,24 @@ describe('billing.releaseHeldCheckout', () => {
       });
       expect(db.attempts).toMatchObject([{ state: 'SETTLED' }]);
     });
+  });
+
+  it('is not called ended while something of it is still to be put right', async () => {
+    vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stripe = fakeStripePlan({ price: 'price_pro', quantity: 1 });
+    Object.assign(stripe, { metadata: { tenantId: held.tenantId }, defaultCard: 'pm_admin' });
+    // The customer has chosen another card since, and Stripe does not take it for the plan.
+    stripe.customerMetadata = { defaultCardChoice: 'choice_2' };
+    stripe.refuseRequest = (request) => (request === 'CARD pm_admin' ? { status: 400 } : undefined);
+    db.attempts[0]!.request = requestOf({
+      ...{ subscriptionId: 'sub_1', itemId: 'si_1', priceId: 'price_pro', quantity: 1 },
+      ...{ prorationDate: 1, billBefore: '', choice: 'choice_1' },
+    });
+    await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).rejects.toThrow(
+      PLAN_CHANGE_NOT_CLOSED_MESSAGE
+    );
+    expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
   });
 
   it('switches the plan on when the payment had gone through', async () => {

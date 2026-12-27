@@ -3,6 +3,7 @@
  * before. How the parts of a change work together is told in plan-change.ts.
  */
 
+import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import {
   CHECKOUT_RUNNING_MESSAGE,
@@ -25,6 +26,7 @@ import {
   pause,
   refuseUnclear,
   settle,
+  valueOf,
   type Db,
   type Held,
 } from './one-subscription';
@@ -58,6 +60,8 @@ import {
 const CLOSED_BLIND =
   'A plan change was closed without a result, as the plan is another one or nobody can tell: nothing was put back';
 
+const OTHER_PLANNED = 'A planned plan change was not put back, as another one is planned now';
+
 /**
  * Puts a change planned for the end of the period back, with the card the plan had before: the plan
  * may still name the other one. Says whether it is there.
@@ -85,13 +89,19 @@ export async function restorePlanned(
       tellOnce(change, CLOSED_BLIND, { attemptId });
       return true;
     }
+    if (now.plannedChange) {
+      // Somebody has planned another one since: that is the later word.
+      tellOnce(change, OTHER_PLANNED, { attemptId });
+      return true;
+    }
     const stillPays = cards && now.defaultPaymentMethodId === cards.paying;
     const card = stillPays ? cards.ofPlan : now.defaultPaymentMethodId;
     // Without one named here, Stripe would copy the other card from the plan.
     if (stillPays && !card) throw new Error('The plan does not have its own card back');
     const plan = { ...now, defaultPaymentMethodId: card ?? undefined };
     await keepHold();
-    await stripe.schedulePlanChange(plan, planned, `${attemptId}-back`);
+    // A new key each time: Stripe would repeat an earlier no. It takes one schedule for a plan.
+    await stripe.schedulePlanChange(plan, planned, `${attemptId}-back-${randomUUID()}`);
     if ((await read()).back) return true;
     throw new Error('Stripe did not take the planned change back');
   } catch (error) {
@@ -136,14 +146,17 @@ export async function endRefused(
   const work = { attemptId: held.id, keepHold, byHand: held.byHand };
   const { plannedLost, ...left } = await putBack(stripe, change, work);
   const byBank = change.refused;
-  const { removalAsked, elsewhere } = change;
-  const mayBeRemoved = !!removalAsked && isWithin(IN_FLIGHT_MS, new Date(removalAsked));
-  if (left.cardStays || left.typedStays || left.pauseLeft || mayBeRemoved) {
+  const { removalAsked, cardAsked, elsewhere } = change;
+  const mayArrive = (askedAt?: number) =>
+    askedAt !== undefined && isWithin(IN_FLIGHT_MS, new Date(askedAt));
+  const mayBeRemoved = mayArrive(removalAsked);
+  const isOpen = mayBeRemoved || mayArrive(cardAsked);
+  if (left.cardStays || left.typedStays || left.pauseLeft || isOpen) {
     const planned = plannedLost || mayBeRemoved ? change.planned : undefined;
     const request = requestOf({ ...change, planned, over: true });
     await writeDown(db, held, { request, workedOnUntil: freeSince(), stripeFailedAt: null });
     lookAgainSoon();
-    return { status: 'refused', plannedLost, byBank, elsewhere, isOpen: mayBeRemoved, ...left };
+    return { status: 'refused', plannedLost, byBank, elsewhere, isOpen, ...left };
   }
   await writeDown(db, held, {
     state: 'FAILED',
@@ -170,6 +183,13 @@ export function endElsewhere(
   return endRefused(db, stripe, held, ended);
 }
 
+/** The newest bill is of this change, which Stripe has dropped: the plan is the one before it. */
+const isDropped = (plan: PlanInStripe, { from }: PlanChange): boolean =>
+  !plan.hasPendingUpdate &&
+  plan.latestInvoice?.billingReason === 'subscription_update' &&
+  !!from &&
+  sameTarget(plan, from);
+
 /** The change with its bill, from the first time that is seen: a later one is not ours. */
 export async function noteBill(
   db: Db,
@@ -182,7 +202,8 @@ export async function noteBill(
   // Without the bill before it, as in a row of an earlier version, nobody can say whose it is.
   if (!newest || change.invoiceId || billBefore === undefined || newest === billBefore)
     return change;
-  if (stand === 'gone') return change;
+  if (stand === 'gone' && !isDropped(plan, change)) return change;
+  if (plan.latestInvoice?.billingReason === 'subscription_cycle') return change;
   const noted = { ...change, invoiceId: newest };
   // One that is paid is settled in a moment.
   if (stand !== 'changed') await writeDown(db, held, { request: requestOf(noted) });
@@ -207,18 +228,42 @@ async function tellPaidAfterEnd(
   await writeDown(db, held, { request: requestOf(change) }).catch(() => false);
 }
 
+const NOT_COMPARED = 'Nobody could compare the bill of a plan change with what was confirmed';
+
+/** The bill of this change. A renewal may have made a newer one since. */
+async function ownBill(
+  stripe: PlanChangeStripe,
+  { invoiceId, pause, billBefore }: PlanChange,
+  { latestInvoice: newest }: PlanInStripe
+): Promise<{ id: string; total?: number } | null | undefined> {
+  if (invoiceId && newest?.id !== invoiceId) return valueOf(await stripe.getInvoice(invoiceId));
+  const before = pause?.kind === 'resume' ? pause.billBefore : billBefore;
+  if (!newest || invoiceId) return newest;
+  if (before === undefined || newest.id === before) return undefined;
+  if (newest.billingReason === 'subscription_cycle') throw new Error('Its bill is not the newest');
+  return newest;
+}
+
 /**
  * What was taken against what the customer confirmed, both before credit: the credit of a payer goes to
  * whichever of their bills comes first, and changes nothing of what they pay in all. When it is more, a
  * person gives the difference back.
  */
-function compareBill(held: Held, change: PlanChange, { latestInvoice: bill }: PlanInStripe): void {
-  const { confirmedTotal: confirmed, invoiceId, pause } = change;
-  const before = pause?.kind === 'resume' ? pause.billBefore : change.billBefore;
-  if (!bill || confirmed === undefined || bill.total === undefined) return;
-  const isOurs = invoiceId ? bill.id === invoiceId : before !== undefined && bill.id !== before;
-  if (!isOurs || bill.total <= confirmed) return;
+async function compareBill(
+  stripe: PlanChangeStripe,
+  held: Held,
+  change: PlanChange,
+  plan: PlanInStripe
+): Promise<void> {
+  const { confirmedTotal: confirmed, invoiceId } = change;
+  if (confirmed === undefined) return;
   const { tenantId, id: attemptId } = held;
+  const bill = await ownBill(stripe, change, plan).catch((error: unknown) => {
+    // The customer has paid: that they have the plan does not wait for this.
+    tellOnce(change, NOT_COMPARED, { tenantId, attemptId, invoiceId }, error);
+    return undefined;
+  });
+  if (bill?.total === undefined || bill.total <= confirmed) return;
   const amounts = { confirmed: String(confirmed), charged: String(bill.total) };
   tellOnce(change, BILL_TOO_HIGH, { tenantId, attemptId, invoiceId: bill.id, ...amounts });
 }
@@ -230,7 +275,7 @@ export async function endChanged(
   plan: PlanInStripe
 ): Promise<Ended> {
   const change = { ...paid, endedMeanwhile: undefined };
-  compareBill(held, change, plan);
+  await compareBill(stripe, held, change, plan);
   if (paid.endedMeanwhile) await tellPaidAfterEnd(db, held, change, plan);
   // The customer has paid and has the plan: whatever goes wrong from here on is not theirs to hear.
   const left = await takeCardsBack(stripe, change, () => hold(db, held)).catch(
@@ -273,6 +318,53 @@ export async function endUnclear(db: Db, held: Held): Promise<never> {
   return refuseUnclear(held);
 }
 
+/** Somebody could still pay these. */
+const UNPAID = new Set(['open', 'uncollectible']);
+
+/**
+ * What became of the bill of a change that the plan does not show, or undefined when we have seen
+ * none. One that is still open would let somebody pay for nothing, so it is made void.
+ */
+export async function billOf(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  { invoiceId }: PlanChange,
+  { latestInvoice }: PlanInStripe
+): Promise<'paid' | 'void' | undefined> {
+  if (!invoiceId) return undefined;
+  const read = async () => valueOf(await stripe.getInvoice(invoiceId))?.status ?? 'void';
+  let status = latestInvoice?.id === invoiceId ? latestInvoice.status : await read();
+  if (status && UNPAID.has(status)) {
+    await hold(db, held);
+    await stripe.voidInvoice(invoiceId);
+    status = await read();
+  }
+  if (status === 'paid' || status === 'void') return status;
+  throw new Error('The bill of a plan change is neither paid nor void');
+}
+
+export const NOT_SOLD = 'A plan change was paid, and the plan is not the one that was sold';
+
+/** Its bill is paid, and the plan is another one than was sold. A person looks at the money. */
+export async function endPaidOther(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  change: PlanChange
+): Promise<Ended> {
+  // The plan may show it a moment after the payment.
+  if (isWithin(IN_FLIGHT_MS, held.askedAt)) return endUnclear(db, held);
+  const { tenantId } = held;
+  const { invoiceId } = change;
+  tellOnce(change, NOT_SOLD, { tenantId, invoiceId });
+  const plan = await readPlan(stripe, change.subscriptionId);
+  // Also for the page that asks after this row is closed.
+  await writeDown(db, held, { request: requestOf(change) });
+  const ended = await endChanged(db, stripe, held, change, plan);
+  return ended.status === 'changed' ? { ...ended, isOther: true } : ended;
+}
+
 /**
  * Takes an unpaid change back by making its invoice void, so that nobody can pay it later. A payment
  * may arrive at that very moment, so the plan is read just before and just after: paid in between,
@@ -294,8 +386,11 @@ export async function takeBack(
     ({ plan, stand } = await readSettled(db, stripe, held, change));
   }
   if (stand === 'changed') return endChanged(db, stripe, held, change, plan);
-  if (stand === 'gone') return endRefused(db, stripe, held, { ...change, refused });
-  return endUnclear(db, held);
+  if (stand !== 'gone') return endUnclear(db, held);
+  // Stripe may have dropped the change a moment ago, and its bill can still be open or be paid.
+  const bill = await billOf(db, stripe, held, change, plan);
+  if (bill === 'paid') return endPaidOther(db, stripe, held, change);
+  return endRefused(db, stripe, held, { ...change, refused });
 }
 
 // ─── Paying for a change ─────────────────────────────────────────────────────

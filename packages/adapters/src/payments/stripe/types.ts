@@ -197,6 +197,8 @@ export interface StripeInvoice {
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;
+  /** Before credit, in minor units. */
+  total?: number;
   currency: string;
   dueDate?: Date;
   paidAt?: Date;

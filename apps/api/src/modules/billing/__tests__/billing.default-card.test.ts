@@ -294,6 +294,41 @@ describe('the card a customer pays with', () => {
         await news();
         expect(captureException).toHaveBeenCalledTimes(times);
       });
+      it('once, so later news of the plan changes no card', async () => {
+        const stripe = fakeStripe([bought('pm_old'), plan('sub_1')]);
+        row();
+        await news();
+        expect(settledAt()).toBeInstanceOf(Date);
+        expect(stripe.defaultCard).toBe('pm_old');
+        // The other plan, which had kept the default as it was, is gone.
+        stripe.plans.pop();
+        await news();
+        expect(stripe.defaultCard).toBe('pm_old');
+      });
+
+      it('later while another card pays for a change of that plan', async () => {
+        const stripe = fakeStripe([{ ...bought('pm_old'), default_payment_method: 'pm_b' }]);
+        row();
+        const wanted = { itemId: 'si_1', priceId: 'price_pro', quantity: 1, prorationDate: 1 };
+        const cards = { paying: 'pm_b', ofPlan: 'pm_a', typed: true };
+        db.attempts.push({
+          ...{ id: 'attempt_2', tenantId: 't1', state: 'ASKING', stripeCustomerId: 'cus_1' },
+          request: requestOf({ subscriptionId: 'sub_new', ...wanted, cards, choice: 'choice_1' }),
+          workedOnUntil: new Date(0),
+        });
+        await news();
+        expect(stripe.defaultCard).toBe('pm_old');
+        expect(settledAt()).toBeNull();
+      });
+
+      it('later while a change of that plan waits at the bank, whatever card was chosen', async () => {
+        const stripe = fakeStripe([{ ...bought('pm_old'), pending_update: { expires_at: 1 } }]);
+        row();
+        await news();
+        expect(stripe.defaultCard).toBe('pm_old');
+        expect(settledAt()).toBeNull();
+      });
+
       it('later while a change of that plan waits at the bank', async () => {
         const stripe = fakeStripe([{ ...bought('pm_old'), pending_update: { expires_at: 1 } }]);
         stripe.metadata = { defaultCardChoice: 'choice_2' };

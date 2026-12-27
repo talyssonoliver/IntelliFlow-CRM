@@ -160,6 +160,19 @@ describe('ending a plan that was to become a smaller one', () => {
     expect((await api().getSubscription())?.removedChange).toBeUndefined();
   });
 
+  it.each([
+    ['cancelled', cancel],
+    ['set to end', () => run(api().updateSubscription({ cancelAtPeriodEnd: true }))],
+  ])('says so still when the plan is %s once more', async (_name, again) => {
+    startWith(PRO);
+    await change(toStarter);
+    await cancel();
+    await again();
+    expect(await api().getSubscription()).toMatchObject({ removedChange: removed });
+    await keepOn();
+    expect((await api().getSubscription())?.removedChange).toBeUndefined();
+  });
+
   it('says nothing of a change when none was planned', async () => {
     expect((await cancel()) as object).toMatchObject({ removedChange: undefined });
   });

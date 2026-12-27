@@ -440,6 +440,15 @@ export async function isCardOpen(
   return (await db.billingCheckoutAttempt.findFirst({ where, select: { id: true } })) !== null;
 }
 
+/** Which card pays was decided for this purchase already, and stays so. */
+export async function isCardSettled(
+  db: Pick<Db, 'billingCheckoutAttempt'>,
+  stripeSubscriptionId: string
+): Promise<boolean> {
+  const where = { ...cardOpenOf(stripeSubscriptionId), cardSettledAt: { not: null } };
+  return (await db.billingCheckoutAttempt.findFirst({ where, select: { id: true } })) !== null;
+}
+
 /** Says whether it was still open: only one of those who ask hears that. */
 export async function noteCardSettled(
   db: Pick<Db, 'billingCheckoutAttempt' | '$queryRaw'>,
@@ -532,7 +541,7 @@ export const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve
  */
 export const REFUSALS = new Set(['STRIPE_CARD_ERROR', 'STRIPE_INVALID_REQUEST']);
 /** Stripe turned the request away without reading it: too many, or a refused API key. */
-const NOT_TAKEN = new Set(['STRIPE_RATE_LIMIT', 'STRIPE_AUTH_ERROR']);
+export const NOT_TAKEN = new Set(['STRIPE_RATE_LIMIT', 'STRIPE_AUTH_ERROR']);
 
 /** The customer has the subscription, so failing to write that down must not look like a failure. */
 async function settleFound(db: Db, held: Held, subscription: FoundSubscription) {

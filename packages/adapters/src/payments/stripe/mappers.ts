@@ -353,6 +353,7 @@ export function mapToInvoice(data: Record<string, unknown>): StripeInvoice {
     amountRefunded: refundedOf(data),
     isSkipped: wasSkipped(data),
     amountRemaining: Number(data.amount_remaining ?? 0),
+    total: data.total == null ? undefined : Number(data.total),
     currency: (data.currency as string | null | undefined) ?? 'GBP',
     dueDate: data.due_date ? new Date(Number(data.due_date) * 1000) : undefined,
     paidAt: data.status_transitions

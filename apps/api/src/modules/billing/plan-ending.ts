@@ -50,14 +50,15 @@ interface Ending {
 /**
  * What an ending plan says of the change that was planned for its end and had to go, so that the
  * customer hears of it when they keep the plan after all. Taken off again then. Nothing to say, and
- * nothing to take off: no marks.
+ * nothing to take off: no marks. A plan that ends already keeps what it says.
  */
 export function removedChangeMarks(
-  { metadata }: Pick<PlanInStripe, 'metadata'>,
-  removed?: Target
+  { metadata, cancelAtPeriodEnd }: Pick<PlanInStripe, 'metadata' | 'cancelAtPeriodEnd'>,
+  { isEnding, removed }: { isEnding: boolean; removed?: Target }
 ): { removedChange: string } | undefined {
-  if (!removed && !metadata?.removedChange) return undefined;
-  return { removedChange: removed?.priceId ?? '' };
+  if (isEnding && removed) return { removedChange: removed.priceId };
+  const isStale = !!metadata?.removedChange && !(isEnding && cancelAtPeriodEnd);
+  return isStale ? { removedChange: '' } : undefined;
 }
 
 /** Asks, and believes what Stripe shows afterwards: an answer can be lost on its way. */
