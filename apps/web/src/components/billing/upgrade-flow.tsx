@@ -494,9 +494,6 @@ function changeBlocker(
   ) : null;
 }
 
-/** Statuses after which a subscription can't be changed any more (#1220). */
-const ENDED_SUBSCRIPTION_STATUSES = new Set(['canceled', 'incomplete_expired']);
-
 /** Only these can change plan: the others are ended, paused or have a payment to fix (#1239). */
 const CHANGEABLE_SUBSCRIPTION_STATUSES = new Set(['active', 'trialing']);
 
@@ -562,10 +559,10 @@ export function UpgradeFlow() {
   }
 
   // An ended subscription can't be changed, only replaced: treat it as none, so buying a plan
-  // goes to checkout (#1220). A past-due one is still live: it can't go to checkout (that would
+  // goes to checkout (#1220). So does one whose first payment never went through: checkout closes
+  // it before it sells another. A past-due one is still live: it can't go to checkout (that would
   // start a second subscription), and it waits for its payment to be fixed (#1239).
-  const liveSubscription =
-    subscription && !ENDED_SUBSCRIPTION_STATUSES.has(subscription.status) ? subscription : null;
+  const liveSubscription = subscription && isPlanInUse(subscription) ? subscription : null;
   const currentPlan = getPlanOfSubscription(liveSubscription) ?? null;
   const currentPlanId = currentPlan?.id ?? null;
   const targetPlan = planId ? getPlanById(planId) : null;

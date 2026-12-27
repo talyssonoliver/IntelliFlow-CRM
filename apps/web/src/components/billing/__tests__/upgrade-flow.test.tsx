@@ -281,7 +281,7 @@ describe('UpgradeFlow', () => {
     expect(screen.getByText('Billed monthly')).toBeInTheDocument();
   });
 
-  it.each(['canceled', 'incomplete_expired'])(
+  it.each(['canceled', 'incomplete_expired', 'incomplete'])(
     'sends a customer whose subscription is %s to checkout, since it cannot be changed',
     async (status) => {
       const { useSearchParams } = await import('next/navigation');
@@ -304,7 +304,7 @@ describe('UpgradeFlow', () => {
     }
   );
 
-  it.each(['past_due', 'unpaid', 'incomplete'])(
+  it.each(['past_due', 'unpaid'])(
     'asks a %s subscriber to update the payment method, never starting a second subscription (#1239)',
     async (status) => {
       const { useSearchParams } = await import('next/navigation');
