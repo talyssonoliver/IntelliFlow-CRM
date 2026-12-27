@@ -132,6 +132,27 @@ describe('changing the plan is offered to its managers only', () => {
     }
   });
 
+  it('tells only a manager that a removed change can be planned again', () => {
+    const removedChange = { planId: 'starter' };
+    seen.subscription = {
+      ...createMockSubscription({ cancelAtPeriodEnd: true }),
+      removedChange,
+    };
+    const pages = [<SubscriptionManager key="s" />, <CancelFlow key="c" />];
+    for (const role of ['USER', 'ADMIN']) {
+      seen.role = role;
+      for (const page of pages) {
+        const { container, unmount } = render(page);
+        const text = container.textContent ?? '';
+        expect(text.includes('You can plan it again once you have reactivated')).toBe(
+          role === 'ADMIN'
+        );
+        expect(text).not.toContain('Plan it again if you still want it');
+        unmount();
+      }
+    }
+  });
+
   it.each([
     ['there is no plan', null],
     ['the last plan has ended', createMockSubscription({ status: 'canceled' })],
