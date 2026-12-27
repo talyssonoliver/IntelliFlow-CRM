@@ -10,14 +10,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mock tRPC procedure handlers
 const mockGetSubscriptionQuery = vi.fn();
 const mockCancelSubscriptionMutate = vi.fn();
-const mockUpdateSubscriptionMutate = vi.fn();
 
 vi.mock('@intelliflow/api-client', () => ({
   createTRPCClient: () => ({
     billing: {
       getSubscription: { query: mockGetSubscriptionQuery },
       cancelSubscription: { mutate: mockCancelSubscriptionMutate },
-      updateSubscription: { mutate: mockUpdateSubscriptionMutate },
     },
   }),
 }));
@@ -27,7 +25,6 @@ import {
   getStripePublishableKey,
   getSubscription,
   cancelSubscription,
-  updateSubscriptionQuantity,
   _resetBillingClient,
 } from '../stripe-integration';
 
@@ -36,7 +33,6 @@ describe('stripe-integration (b11 coverage)', () => {
     _resetBillingClient();
     mockGetSubscriptionQuery.mockReset();
     mockCancelSubscriptionMutate.mockReset();
-    mockUpdateSubscriptionMutate.mockReset();
   });
 
   describe('createCheckoutSession', () => {
@@ -144,27 +140,6 @@ describe('stripe-integration (b11 coverage)', () => {
       expect(mockCancelSubscriptionMutate).toHaveBeenCalledWith({
         atPeriodEnd: false,
         reason: 'Too expensive',
-      });
-    });
-  });
-
-  describe('updateSubscriptionQuantity', () => {
-    it('updates subscription seat count', async () => {
-      const mockResult = {
-        id: 'sub_abc123',
-        status: 'active',
-        quantity: 10,
-        priceId: 'price_pro_monthly',
-      };
-      mockUpdateSubscriptionMutate.mockResolvedValue(mockResult);
-
-      const shown = { amount: 100, currency: 'GBP', amountToday: 50, prorationDate: 1 };
-      const result = await updateSubscriptionQuantity(10, shown);
-
-      expect(result).toEqual(mockResult);
-      expect(mockUpdateSubscriptionMutate).toHaveBeenCalledWith({
-        quantity: 10,
-        expected: shown,
       });
     });
   });

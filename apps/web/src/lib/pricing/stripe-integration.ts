@@ -17,7 +17,6 @@
  */
 
 import { createTRPCClient } from '@intelliflow/api-client';
-import type { ShownPlanChange } from '@intelliflow/validators';
 import { requiredProdEnv } from '../required-url';
 import { activeTenantHeaders } from '../tenant/active-tenant';
 
@@ -175,21 +174,4 @@ export async function cancelSubscription(options?: {
     reason: options?.reason,
   });
   return result as StripeSubscription;
-}
-
-/**
- * Update the current user's subscription seat count.
- *
- * The backend finds the active subscription from the authenticated
- * session — no subscriptionId parameter needed.
- *
- * @param newQuantity - The new seat/quantity count
- * @param shown - The price the customer saw (billing.previewPlanChange). Any other is refused.
- * @returns How the change ended: made, planned for the end of the period, or waiting for the bank.
- */
-export async function updateSubscriptionQuantity(newQuantity: number, shown: ShownPlanChange) {
-  return getBillingClient().billing.updateSubscription.mutate({
-    quantity: newQuantity,
-    expected: shown,
-  });
 }

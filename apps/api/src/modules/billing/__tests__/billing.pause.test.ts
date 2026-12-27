@@ -29,7 +29,7 @@ vi.mock('../../../tracing/sentry', async (original) => ({
 }));
 
 const UNCONFIRMED = 'We could not confirm this yet. Check Billing in a few minutes.';
-const toPro = { planId: 'professional', billingCycle: 'monthly', quantity: 3 } as const;
+const toProYear = { planId: 'professional', billingCycle: 'annual' } as const;
 const toStarter = { planId: 'starter', billingCycle: 'monthly' } as const;
 const from = on('2027-01-20');
 
@@ -358,22 +358,19 @@ describe('while a pause is planned or running', () => {
     ['in its last day', PAUSE_RUNNING_MESSAGE, () => on('2027-02-20', '10:00:00')],
   ] as const;
 
-  it.each(during)(
-    '%s: no other plan, no other seats, and no price for them',
-    async (_n, message, day) => {
-      const shown = { amount: 1, currency: 'GBP', amountToday: 0, prorationDate: 1 };
-      await t.pause();
-      await t.goTo(day());
-      for (const choice of [toPro, toStarter]) {
-        expect(await t.run(t.api().previewPlanChange(choice))).toBe(message);
-        const order = { ...choice, expected: shown };
-        expect(await t.run(t.api().updateSubscription(order))).toBe(message);
-      }
-      expect(t.stripe.asked).toEqual(['PAUSE']);
+  it.each(during)('%s: no other plan, and no price for one', async (_n, message, day) => {
+    const shown = { amount: 1, currency: 'GBP', amountToday: 0, prorationDate: 1 };
+    await t.pause();
+    await t.goTo(day());
+    for (const choice of [toProYear, toStarter]) {
+      expect(await t.run(t.api().previewPlanChange(choice))).toBe(message);
+      const order = { ...choice, expected: shown };
+      expect(await t.run(t.api().updateSubscription(order))).toBe(message);
     }
-  );
+    expect(t.stripe.asked).toEqual(['PAUSE']);
+  });
 
-  it.each([toPro, toStarter])(
+  it.each([toProYear, toStarter])(
     'refuses a change to %o also when the pause came after the first look',
     async (choice) => {
       const { amount, currency, amountToday, prorationDate, replaces } = await t
@@ -412,7 +409,7 @@ describe('while a pause is planned or running', () => {
     const unknown = { state: 'running', from: null, until: null };
     expect(await t.api().getSubscription()).toMatchObject({ pause: unknown });
     expect(await t.api().getUpcomingInvoice({})).toBeNull();
-    expect(await t.run(t.api().previewPlanChange(toPro))).toContain('Contact us');
+    expect(await t.run(t.api().previewPlanChange(toProYear))).toContain('Contact us');
     expect(await t.run(t.api().removePause())).toBe(PLAN_CHANGED_MEANWHILE_MESSAGE);
   });
 });

@@ -2,7 +2,7 @@
  * Ending a plan, and other work on it that charges nothing (#1697). The set-up says what is real and
  * what is replaced.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CHECKOUT_RUNNING_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
@@ -16,15 +16,18 @@ import {
   PLAN_LATER,
   RELEASE,
   TODAY,
+  TWO_SEATS,
   api,
   change,
   confirm,
   db,
   later,
   run,
+  startWith,
   states,
   stripe,
   toPro,
+  toStarter,
   webhook,
   usePlanPayments,
 } from './plan-payment-setup';
@@ -138,6 +141,8 @@ describe('ending the plan', () => {
 });
 
 describe('work that charges nothing, and is taken over by somebody else meanwhile', () => {
+  // It goes to one seat at the end of the paid period.
+  beforeEach(() => startWith(TWO_SEATS));
   /** Another process takes the row over at this moment. */
   const takeOverAfter = (request: string) => {
     const answer = stripe.loseAnswerTo;
@@ -151,7 +156,7 @@ describe('work that charges nothing, and is taken over by somebody else meanwhil
   };
 
   it.each([
-    ['a smaller plan', PLAN_LATER, () => change({ quantity: 1 }), { status: 'planned' }],
+    ['a smaller plan', PLAN_LATER, () => change(toStarter), { status: 'planned' }],
     [
       'an ending',
       'POST /subscriptions/sub_1',
@@ -164,13 +169,13 @@ describe('work that charges nothing, and is taken over by somebody else meanwhil
   });
 
   it('says done when what was planned is gone', async () => {
-    await change({ quantity: 1 });
+    await change(toStarter);
     takeOverAfter(RELEASE);
     expect(await run(api().keepPlan())).toMatchObject({ status: 'changed' });
   });
 
   it('refuses when Stripe shows something else', async () => {
-    const planned = await confirm({ quantity: 1 });
+    const planned = await confirm(toStarter);
     let isTaken = false;
     stripe.before = (request) => {
       if (!isTaken && request === PLAN_LATER) {

@@ -124,7 +124,7 @@ const oneMonth = { durationMonths: 1, until: new Date('2099-02-20T09:00:00Z') } 
 const ACTIONS: [string, (as: Caller) => Promise<unknown>][] = [
   [
     'change the plan',
-    (as) => as.updateSubscription({ planId: 'professional', expected: shownFor(3) }),
+    (as) => as.updateSubscription({ planId: 'professional', expected: shownFor(1) }),
   ],
   ['resume the plan', (as) => as.updateSubscription({ cancelAtPeriodEnd: false })],
   ['cancel the plan', (as) => as.cancelSubscription({ atPeriodEnd: true })],
@@ -293,7 +293,7 @@ describe('getSubscription', () => {
     inStripe = [plan('sub_theirs', 'cus_colleague', 'tenant_1')];
     const member = caller({ role: 'USER', stripeCustomerId: undefined });
     expect(await member.getSubscription()).toMatchObject({ id: 'sub_theirs' });
-    await caller().updateSubscription({ planId: 'professional', expected: shownFor(3) });
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(1) });
     inStripe[0]!.priceId = 'price_pro_monthly';
     expect(await member.getSubscription()).toMatchObject({ priceId: 'price_pro_monthly' });
   });
@@ -327,7 +327,7 @@ describe('getSubscription', () => {
 describe('a plan change that was paid', () => {
   it.each(['active', 'trialing'])('switches it on when it is %s', async (status) => {
     inStripe = [plan('sub_mine', 'cus_1', 'tenant_1', { status })];
-    await caller().updateSubscription({ planId: 'professional', expected: shownFor(3) });
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(1) });
     expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_1', 'PROFESSIONAL');
   });
 });

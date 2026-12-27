@@ -9,12 +9,14 @@ import { captureException } from '../../../tracing/sentry';
 import { checkoutDb } from './checkout-db';
 import { fakeStripePlan, PRICE_ENV } from './stripe-plan-fake';
 
-export const STARTER = { price: 'price_starter', quantity: 2 };
-export const PRO = { price: 'price_pro', quantity: 2 };
+export const STARTER = { price: 'price_starter', quantity: 1 };
+export const PRO = { price: 'price_pro', quantity: 1 };
+/** A plan that was given two seats by hand in Stripe. No change asks for more than one. */
+export const TWO_SEATS = { price: 'price_starter', quantity: 2 };
 /** The middle of the paid period, in which every test starts. */
 const HALF_WAY = 1_898_790_400_000;
-/** Half of the difference between two Professional and two Starter seats. */
-export const TODAY = 5_000;
+/** Half of the difference between Professional and Starter. */
+export const TODAY = 2_500;
 export const CHARGE = 'POST /subscriptions/sub_1';
 export const PAY = 'POST /invoices/in_1/pay';
 export const VOID = 'POST /invoices/in_1/void';
@@ -31,7 +33,7 @@ export let stripe: ReturnType<typeof fakeStripePlan>;
 export let switchedTo: string[];
 /** What the page showed last as the amount of today: that is charged, or nothing. */
 export let shownToday: number;
-type Choice = { planId?: string; billingCycle?: 'monthly' | 'annual'; quantity?: number };
+type Choice = { planId: string; billingCycle: 'monthly' | 'annual' };
 type Person = {
   userId?: string;
   role?: string;
@@ -76,6 +78,9 @@ export const change = async (...order: Parameters<typeof confirm>) =>
   run((await confirm(...order))());
 export const toPro = { planId: 'professional', billingCycle: 'monthly' } as const;
 export const toStarter = { planId: 'starter', billingCycle: 'monthly' } as const;
+/** More than Starter by the month, and less than Professional. */
+export const toStarterYear = { planId: 'starter', billingCycle: 'annual' } as const;
+export const toProYear = { planId: 'professional', billingCycle: 'annual' } as const;
 export const states = () => db.attempts.map(({ state }) => state);
 export const finish = (gaveUp = false) =>
   run(api().finishPlanChange({ changeId: db.attempts.at(-1)!.id, gaveUp }));

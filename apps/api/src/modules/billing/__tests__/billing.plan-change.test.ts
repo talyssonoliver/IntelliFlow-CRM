@@ -103,7 +103,7 @@ describe('updateSubscription — plan change (#1239)', () => {
   ] as const)('resolves the plan and the %s period to the Stripe price', async (cycle, price) => {
     await caller().updateSubscription({
       ...{ planId: 'professional', billingCycle: cycle },
-      expected: shownFor(5),
+      expected: shownFor(1),
     });
 
     // The existing plan item is named, so Stripe replaces it instead of adding a second one.
@@ -113,22 +113,28 @@ describe('updateSubscription — plan change (#1239)', () => {
     );
   });
 
-  it('keeps the seats a subscription has when only the plan changes', async () => {
-    await caller().updateSubscription({ planId: 'professional', expected: shownFor(5) });
+  it('brings a plan with another quantity to one with its next change', async () => {
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(1) });
 
-    expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(5);
+    expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(1);
   });
 
-  it('uses the seats a change sets, over the current ones', async () => {
-    await caller().updateSubscription({
-      ...{ planId: 'professional', quantity: 8 },
-      expected: shownFor(8),
-    });
+  it('charges one plan per workspace whatever quantity is sent', async () => {
+    const order = { planId: 'professional', quantity: 8, expected: shownFor(1) };
+    await caller().updateSubscription(order);
 
-    expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(8);
+    expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(1);
   });
+
+  it('takes a quantity alone for no change at all', async () => {
+    const seats: object = { quantity: 8, expected: shownFor(8) };
+    await expect(caller().updateSubscription(seats)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller().previewPlanChange(seats)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(stripe.updateSubscription).not.toHaveBeenCalled();
+  });
+
   it('defaults to monthly when no period is given', async () => {
-    await caller().updateSubscription({ planId: 'professional', expected: shownFor(5) });
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(1) });
 
     expect(stripe.updateSubscription.mock.calls[0][1].priceId).toBe('price_pro_monthly');
   });
@@ -150,7 +156,7 @@ describe('updateSubscription — plan change (#1239)', () => {
   });
 
   it('still accepts a raw price that is a configured plan price', async () => {
-    await caller().updateSubscription({ priceId: 'price_pro_annual', expected: shownFor(5) });
+    await caller().updateSubscription({ priceId: 'price_pro_annual', expected: shownFor(1) });
 
     expect(stripe.updateSubscription.mock.calls[0][1].priceId).toBe('price_pro_annual');
   });

@@ -23,6 +23,7 @@ import {
   PAY,
   STARTER,
   TODAY,
+  TWO_SEATS,
   VOID,
   alarms,
   api,
@@ -36,6 +37,8 @@ import {
   states,
   stripe,
   toPro,
+  toStarter,
+  toStarterYear,
   webhook,
   usePlanPayments,
 } from './plan-payment-setup';
@@ -84,7 +87,7 @@ describe('the two cards', () => {
     stripe.cards.pm_admin = 'refused';
     expect(await change(toPro)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
     // Not for another change, and not hours later: the plan's own card goes first again.
-    expect(await change({ quantity: 5 }, TYPED)).toBe(OTHER_CARD_TOO_EARLY_MESSAGE);
+    expect(await change(toStarterYear, TYPED)).toBe(OTHER_CARD_TOO_EARLY_MESSAGE);
     stripe.asked = [];
     expect(await change(toPro, { paymentMethodId: 'pm_typed' })).toMatchObject({
       status: 'changed',
@@ -165,7 +168,8 @@ describe('the other card after the bank did not approve', () => {
   });
   /** A smaller plan is planned, and then every card there is was refused for the bigger one. */
   const planSmallerAndBeRefused = async () => {
-    await change({ quantity: 1 });
+    stripe.plan = { ...TWO_SEATS };
+    await change(toStarter);
     Object.assign(stripe.cards, { pm_plan: 'refused', pm_admin: 'refused' });
     expect(await change(toPro)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
     expect(stripe.schedule).toMatchObject({ next: { quantity: 1 } });
@@ -396,7 +400,7 @@ describe('a card typed for one payment', () => {
     expect(alarms()).toContain(TYPED_STAYS);
     expect(states()).toEqual(['FAILED', 'ASKING']);
     expect((await api().getPaymentMethods()).map(({ id }) => id)).not.toContain('pm_typed');
-    expect(await change({ quantity: 5 })).toBe(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
+    expect(await change(toStarterYear)).toBe(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
     stripe.loseRequest = () => false;
     await webhook();
     expect(stripe.savedBy.pm_typed).toBeNull();

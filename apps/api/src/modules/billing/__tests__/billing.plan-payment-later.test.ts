@@ -22,6 +22,7 @@ import {
   PRO,
   RELEASE,
   STARTER,
+  TWO_SEATS,
   alarms,
   api,
   change,
@@ -34,7 +35,9 @@ import {
   stripe,
   switchedTo,
   toPro,
+  toProYear,
   toStarter,
+  toStarterYear,
   usePlanPayments,
 } from './plan-payment-setup';
 
@@ -49,15 +52,15 @@ describe('a smaller plan', () => {
   beforeEach(() => {
     startWith(PRO);
   });
-  const ONE_SEAT = { next: { price: 'price_pro', quantity: 1 } };
+  const BY_YEAR = { next: { price: 'price_starter_year', quantity: 1 } };
 
   it('starts at the end of the paid period, and costs nothing now', async () => {
     const offer = await api().previewPlanChange(toStarter);
-    expect(offer).toMatchObject({ kind: 'later', amount: 5_800, amountToday: 0 });
+    expect(offer).toMatchObject({ kind: 'later', amount: 2_900, amountToday: 0 });
     expect(offer.at).toBeInstanceOf(Date);
     expect(await change(toStarter)).toMatchObject({
       status: 'planned',
-      subscription: { planId: 'professional', plannedChange: { planId: 'starter', quantity: 2 } },
+      subscription: { planId: 'professional', plannedChange: { planId: 'starter', quantity: 1 } },
     });
     expect(stripe.plan).toEqual(PRO);
     expect(stripe.paid).toEqual([]);
@@ -68,9 +71,9 @@ describe('a smaller plan', () => {
 
   it('can be chosen again, and taken back', async () => {
     await change(toStarter);
-    expect(await api().previewPlanChange({ quantity: 1 })).toMatchObject({ replacesPlanned: true });
-    await change({ quantity: 1 });
-    expect(stripe.schedule).toMatchObject({ id: 'sched_1', ...ONE_SEAT });
+    expect(await api().previewPlanChange(toStarterYear)).toMatchObject({ replacesPlanned: true });
+    await change(toStarterYear);
+    expect(stripe.schedule).toMatchObject({ id: 'sched_1', ...BY_YEAR });
     const kept = await run(api().keepPlan());
     expect(kept).toMatchObject({ status: 'changed', subscription: { planId: 'professional' } });
     expect(stripe.schedule).toBeNull();
@@ -78,55 +81,55 @@ describe('a smaller plan', () => {
   });
 
   it('makes way for a bigger one: removed and read back first, then charged', async () => {
-    await change({ quantity: 1 });
-    expect(await change({ quantity: 3 })).toMatchObject({ status: 'changed' });
+    await change(toStarterYear);
+    expect(await change(toProYear)).toMatchObject({ status: 'changed' });
     expect(stripe.asked.slice(-2)).toEqual([RELEASE, CHARGE]);
     expect(stripe.schedule).toBeNull();
   });
 
   it('is there again when the bigger one is refused', async () => {
-    await change({ quantity: 1 });
+    await change(toStarterYear);
     stripe.cards.pm_plan = 'refused';
-    expect(await change({ quantity: 3 })).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
-    expect(stripe.schedule).toMatchObject(ONE_SEAT);
-    expect(await change({ quantity: 3 })).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
-    expect(stripe.schedule).toMatchObject(ONE_SEAT);
+    expect(await change(toProYear)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(stripe.schedule).toMatchObject(BY_YEAR);
+    expect(await change(toProYear)).toBe(PLAN_CHANGE_CARD_REFUSED_MESSAGE);
+    expect(stripe.schedule).toMatchObject(BY_YEAR);
   });
 
   it('is there again when the bank did not approve the bigger one', async () => {
-    await change({ quantity: 1 });
+    await change(toStarterYear);
     stripe.cards.pm_plan = 'asks the bank';
-    await change({ quantity: 3 });
+    await change(toProYear);
     expect(stripe.schedule).toBeNull();
     await finish(true);
-    expect(stripe.schedule).toMatchObject(ONE_SEAT);
+    expect(stripe.schedule).toMatchObject(BY_YEAR);
   });
 
   it('is not replaced by a page that did not show it', async () => {
-    const [bigger, smaller] = [await confirm({ quantity: 3 }), await confirm(toStarter)];
-    await change({ quantity: 1 });
+    const [bigger, smaller] = [await confirm(toProYear), await confirm(toStarter)];
+    await change(toStarterYear);
     expect(await run(bigger())).toBe(PLAN_CHANGED_MEANWHILE_MESSAGE);
     expect(await run(smaller())).toBe(PLAN_CHANGED_MEANWHILE_MESSAGE);
-    expect(stripe.schedule).toMatchObject(ONE_SEAT);
+    expect(stripe.schedule).toMatchObject(BY_YEAR);
     expect(stripe.paid).toEqual([]);
   });
 
   it('is missed aloud when it cannot be put back', async () => {
-    await change({ quantity: 1 });
+    await change(toStarterYear);
     stripe.cards.pm_plan = 'refused';
     stripe.loseRequest = (request) => request === PLAN_LATER;
-    expect(await change({ quantity: 3 })).toBe(
+    expect(await change(toProYear)).toBe(
       `${PLAN_CHANGE_CARD_REFUSED_MESSAGE} ${PLANNED_CHANGE_LOST_MESSAGE}`
     );
     expect(alarms()).toContain('A planned plan change was removed and could not be put back');
   });
 
   it('stops the bigger one when it cannot be removed', async () => {
-    await change({ quantity: 1 });
+    await change(toStarterYear);
     stripe.loseRequest = (request) => request === RELEASE;
-    expect(await change({ quantity: 3 })).toBe(PLANNED_CHANGE_STAYS_MESSAGE);
+    expect(await change(toProYear)).toBe(PLANNED_CHANGE_STAYS_MESSAGE);
     expect(stripe.asked).not.toContain(CHARGE);
-    expect(stripe.schedule).toMatchObject(ONE_SEAT);
+    expect(stripe.schedule).toMatchObject(BY_YEAR);
     expect(await run(api().keepPlan())).toBe(PLANNED_CHANGE_STAYS_MESSAGE);
   });
 
@@ -139,7 +142,7 @@ describe('a smaller plan', () => {
   });
 
   it('is planned once by two at the same moment, and the other is told', async () => {
-    const [first, second] = [await confirm(toStarter), await confirm({ quantity: 1 })];
+    const [first, second] = [await confirm(toStarter), await confirm(toStarterYear)];
     const answers = await run(
       Promise.all([first(), second()].map((one) => one.catch((error: Error) => error.message)))
     );
@@ -153,7 +156,7 @@ describe('a smaller plan', () => {
 
   it('is told apart from a payment while it is taken back', async () => {
     await change(toStarter);
-    const [smaller, bigger] = [await confirm({ quantity: 1 }), await confirm({ quantity: 3 })];
+    const [smaller, bigger] = [await confirm(toStarterYear), await confirm(toProYear)];
     const heard: unknown[] = [];
     stripe.before = async (request) => {
       if (request !== RELEASE) return;
@@ -168,11 +171,12 @@ describe('a smaller plan', () => {
   });
 
   it('hears of the payment while a bigger one is paid, also when that is on already', async () => {
-    const [bigger, smaller] = [await confirm({ quantity: 3 }), await confirm(toStarter)];
+    const [bigger, smaller] = [await confirm(toProYear), await confirm(toStarter)];
     const heard: unknown[] = [];
     let reads = 0;
     stripe.before = async (request) => {
-      const isPaid = stripe.plan.quantity === 3 && request === 'GET /subscriptions/sub_1';
+      const isPaid =
+        stripe.plan.price === 'price_pro_year' && request === 'GET /subscriptions/sub_1';
       if (request !== CHARGE && !(isPaid && reads++ === 0)) return;
       const second = isPaid ? await confirm(toStarter) : smaller;
       heard.push(await second().catch((error: Error) => error.message));
@@ -184,10 +188,10 @@ describe('a smaller plan', () => {
 
   it('gives way to one that was planned elsewhere at that moment', async () => {
     stripe.before = (request) => {
-      if (request === PLAN_LATER) stripe.schedule ??= { id: 'sched_9', ...ONE_SEAT };
+      if (request === PLAN_LATER) stripe.schedule ??= { id: 'sched_9', ...BY_YEAR };
     };
     expect(await change(toStarter)).toBe(PLAN_ALREADY_PLANNED_MESSAGE);
-    expect(stripe.schedule).toMatchObject({ id: 'sched_9', ...ONE_SEAT });
+    expect(stripe.schedule).toMatchObject({ id: 'sched_9', ...BY_YEAR });
     expect(states()).toEqual(['FAILED']);
   });
 
@@ -216,7 +220,7 @@ describe('a smaller plan', () => {
     clearBillingCache();
     expect(await api().getSubscription()).toMatchObject({ planId: 'starter' });
     expect(stripe.planCard).toBe('pm_typed');
-    expect(stripe.paid).toEqual(['pm_typed in_1 5800']);
+    expect(stripe.paid).toEqual(['pm_typed in_1 2900']);
   });
 });
 
@@ -227,10 +231,11 @@ describe('a bigger plan just before a planned smaller one starts', () => {
     'The change you planned starts on 20 January 2027. You can change your plan again after that day, or press Keep my plan in Billing first and change it now.';
   const before = (ms: number) => vi.setSystemTime(PERIOD_END - ms);
   beforeEach(async () => {
+    startWith(TWO_SEATS);
     vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
     stripe.periodStart = Date.parse('2026-12-20T09:00:00Z') / 1_000;
     stripe.periodEnd = PERIOD_END / 1_000;
-    await change({ quantity: 1 });
+    await change(toStarter);
     stripe.asked = [];
   });
 
@@ -239,7 +244,7 @@ describe('a bigger plan just before a planned smaller one starts', () => {
     const confirmed = await confirm(toPro);
     before(BEFORE_RENEWAL_MS);
     expect(await run(confirmed())).toBe(TOO_LATE);
-    for (const bigger of [toPro, { quantity: 4 }]) {
+    for (const bigger of [toPro, toStarterYear]) {
       await expect(api().previewPlanChange(bigger)).rejects.toThrow(TOO_LATE);
     }
     expect(stripe.asked).toEqual([]);
@@ -259,7 +264,7 @@ describe('a bigger plan just before a planned smaller one starts', () => {
 
   it('is made when nothing is planned, and another smaller plan may still take its place', async () => {
     before(60 * MINUTE);
-    await api().previewPlanChange({ planId: 'starter', billingCycle: 'monthly', quantity: 1 });
+    await api().previewPlanChange(toStarter);
     stripe.schedule = null;
     clearBillingCache();
     expect(await change(toPro)).toMatchObject({ status: 'changed' });

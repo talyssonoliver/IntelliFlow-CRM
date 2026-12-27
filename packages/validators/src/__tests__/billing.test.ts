@@ -503,33 +503,18 @@ describe('Billing Validators', () => {
       expect(result.success).toBe(true);
     });
 
-    it('should accept with quantity only', () => {
-      const result = updateSubscriptionInputSchema.safeParse({
-        quantity: 10,
-      });
-      expect(result.success).toBe(true);
+    it('should reject a quantity alone: a workspace has one plan', () => {
+      expect(updateSubscriptionInputSchema.safeParse({ quantity: 10 }).success).toBe(false);
     });
 
-    it('should accept with both priceId and quantity', () => {
-      const result = updateSubscriptionInputSchema.safeParse({
-        priceId: 'price_new_plan',
-        quantity: 10,
-      });
-      expect(result.success).toBe(true);
+    it('should drop a quantity that comes with a price', () => {
+      expect(
+        updateSubscriptionInputSchema.parse({ priceId: 'price_new_plan', quantity: 10 })
+      ).toEqual({ priceId: 'price_new_plan' });
     });
 
-    it('should reject empty object (refinement: either priceId or quantity)', () => {
+    it('should reject empty object (refinement: a plan, a price or cancelAtPeriodEnd)', () => {
       const result = updateSubscriptionInputSchema.safeParse({});
-      expect(result.success).toBe(false);
-    });
-
-    it('should reject quantity below 1', () => {
-      const result = updateSubscriptionInputSchema.safeParse({ quantity: 0 });
-      expect(result.success).toBe(false);
-    });
-
-    it('should reject non-integer quantity', () => {
-      const result = updateSubscriptionInputSchema.safeParse({ quantity: 2.5 });
       expect(result.success).toBe(false);
     });
   });
@@ -607,17 +592,10 @@ describe('Billing Validators', () => {
       expect(result.success).toBe(true);
     });
 
-    it('should accept with priceId and quantity', () => {
-      const result = getUpcomingInvoiceInputSchema.safeParse({
+    it('should accept a priceId, and drop a quantity', () => {
+      expect(getUpcomingInvoiceInputSchema.parse({ priceId: 'price_xyz', quantity: 5 })).toEqual({
         priceId: 'price_xyz',
-        quantity: 5,
       });
-      expect(result.success).toBe(true);
-    });
-
-    it('should reject quantity below 1', () => {
-      const result = getUpcomingInvoiceInputSchema.safeParse({ quantity: 0 });
-      expect(result.success).toBe(false);
     });
   });
 
@@ -1030,11 +1008,10 @@ describe('the price the customer saw (#1697)', () => {
     expect(read({ amount: -1, currency: 'gbp' })).toBe(false);
   });
 
-  it('is asked for a plan, a price or seats, and for nothing else', () => {
+  it('is asked for a plan or a price, and for nothing else', () => {
     const asks = (input: object) => previewPlanChangeInputSchema.safeParse(input).success;
-    expect([{ planId: 'starter' }, { priceId: 'price_1' }, { quantity: 2 }].map(asks)).toEqual([
-      ...[true, true, true],
-    ]);
+    expect([{ planId: 'starter' }, { priceId: 'price_1' }].map(asks)).toEqual([true, true]);
+    expect(asks({ quantity: 2 })).toBe(false);
     expect(asks({ billingCycle: 'annual' })).toBe(false);
   });
 

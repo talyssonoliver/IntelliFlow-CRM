@@ -402,9 +402,6 @@ interface IStripeAdapter
   updateSubscription(
     subscriptionId: string,
     params: {
-      itemId?: string;
-      priceId?: string;
-      quantity?: number;
       cancelAtPeriodEnd?: boolean;
       defaultPaymentMethodId?: string | null;
     }
@@ -538,20 +535,6 @@ function changeableSubscription(subscriptions: StripeSubscription[]): StripeSubs
       ? { code: 'PRECONDITION_FAILED', message: PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE }
       : { code: 'NOT_FOUND', message: 'No active subscription found.' }
   );
-}
-
-/**
- * The plan item a price or seat change must name (#1239). Without its id Stripe adds a second,
- * separately billed item, so a change that needs one and has none is refused, not sent.
- */
-function planItemId(subscription: StripeSubscription, changesItem: boolean): string | undefined {
-  if (changesItem && !subscription.itemId) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'The subscription has no plan item to change.',
-    });
-  }
-  return subscription.itemId;
 }
 
 /** Stripe refuses another card for these: they have ended, or wait for their first payment. */
@@ -894,15 +877,12 @@ function refuseUnseenPlan(plan: StripeSubscription, replaces: string | null | un
   throw new TRPCError({ code: 'CONFLICT', message: PLAN_CHANGED_MEANWHILE_MESSAGE });
 }
 
-/** The plan and seats a change asks for. What it does not name stays as it is. */
+/** What a change asks for: one plan per workspace, also when the plan has another quantity now. */
 function targetOfChange(
   plan: StripeSubscription,
-  input: Parameters<typeof planChangePriceId>[0] & { quantity?: number }
+  input: Parameters<typeof planChangePriceId>[0]
 ): Target {
-  return {
-    priceId: planChangePriceId(input) ?? plan.priceId,
-    quantity: input.quantity ?? plan.quantity,
-  };
+  return { priceId: planChangePriceId(input) ?? plan.priceId, quantity: 1 };
 }
 
 /** The card Stripe charges the plan to. */
@@ -1391,7 +1371,7 @@ export const billingRouter = createTRPCRouter({
     }),
 
   /**
-   * Change the plan or its seats, or resume a plan that was set to end.
+   * Change the plan, or resume a plan that was set to end.
    *
    * More plan is charged now and is on once that is paid; less starts at the end of the paid period.
    */
@@ -1402,7 +1382,7 @@ export const billingRouter = createTRPCRouter({
       const stripe = await getStripeAdapter();
       const plan = changeableSubscription(await workspacePlans(ctx, stripe, user));
 
-      if (!input.planId && !input.priceId && !input.quantity) {
+      if (!input.planId && !input.priceId) {
         const { cancelAtPeriodEnd } = input;
         const { userId, tenantId } = user;
         const order = { userId, tenantId, plan };

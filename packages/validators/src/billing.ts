@@ -209,18 +209,18 @@ export const shownPlanChangeSchema = shownPriceSchema.extend({
 });
 export type ShownPlanChange = z.infer<typeof shownPlanChangeSchema>;
 
+/** No quantity: a workspace has one plan, and its price is for the whole workspace. */
 const planChoice = {
   planId: z.string().min(1).optional(),
   billingCycle: z.enum(['monthly', 'annual']).optional(),
   priceId: z.string().optional(),
-  quantity: z.number().int().min(1).optional(),
 };
 
 /** What a plan change would cost, and when it would happen. */
 export const previewPlanChangeInputSchema = z
   .object(planChoice)
-  .refine((data) => data.planId || data.priceId || data.quantity, {
-    message: 'Either planId, priceId or quantity must be provided',
+  .refine((data) => data.planId || data.priceId, {
+    message: 'Either planId or priceId must be provided',
   });
 
 /**
@@ -254,14 +254,13 @@ export const updateSubscriptionInputSchema = z
   .object({
     ...planChoice,
     cancelAtPeriodEnd: z.boolean().optional(),
-    /** Needed for a change of plan or seats: see previewPlanChange. */
+    /** Needed for a change of plan: see previewPlanChange. */
     expected: shownPlanChangeSchema.optional(),
     ...otherCardChoice,
   })
-  .refine(
-    (data) => data.planId || data.priceId || data.quantity || data.cancelAtPeriodEnd !== undefined,
-    { message: 'Either planId, priceId, quantity, or cancelAtPeriodEnd must be provided' }
-  )
+  .refine((data) => data.planId || data.priceId || data.cancelAtPeriodEnd !== undefined, {
+    message: 'Either planId, priceId, or cancelAtPeriodEnd must be provided',
+  })
   .refine((data) => !(data.planId && data.priceId), {
     message: 'Give either planId or priceId, not both',
   });
@@ -409,7 +408,6 @@ export const resumePlanInputSchema = z.object({
  */
 export const getUpcomingInvoiceInputSchema = z.object({
   priceId: z.string().optional(),
-  quantity: z.number().int().min(1).optional(),
 });
 
 export type GetUpcomingInvoiceInput = z.infer<typeof getUpcomingInvoiceInputSchema>;

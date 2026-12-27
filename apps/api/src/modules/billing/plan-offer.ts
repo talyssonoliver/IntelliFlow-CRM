@@ -63,8 +63,8 @@ const RANK: Partial<Record<PlanTier, number>> = {
 const rankOf = (priceId: string) => RANK[planTierForPriceId(priceId) ?? 'PARTNER_FREE'] ?? 0;
 
 /**
- * More plan, a longer period or more seats start now; less waits for the end of the paid period.
- * The plan counts first, then the period, then the seats. Between two prices of the same plan, as
+ * More plan or a longer period starts now; less waits for the end of the paid period. The plan counts
+ * first, then the period, then the quantity a plan was given by hand. Between two prices of the same plan, as
  * when an old price is given up, the dearer one starts now.
  */
 export function kindOfChange(

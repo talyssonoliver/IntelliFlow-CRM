@@ -26,6 +26,7 @@ import {
   PRO,
   STARTER,
   TODAY,
+  TWO_SEATS,
   VOID,
   api,
   change,
@@ -38,7 +39,9 @@ import {
   stripe,
   switchedTo,
   toPro,
+  toProYear,
   toStarter,
+  toStarterYear,
   webhook,
   usePlanPayments,
 } from './plan-payment-setup';
@@ -54,7 +57,7 @@ describe('a bigger plan', () => {
   it('is charged at once, and on when that is paid', async () => {
     expect(await change(toPro)).toMatchObject({
       status: 'changed',
-      subscription: { planId: 'professional', quantity: 2 },
+      subscription: { planId: 'professional', quantity: 1 },
     });
     expect(stripe.paid).toEqual([`pm_plan in_1 ${TODAY}`]);
     expect(stripe.plan).toEqual(PRO);
@@ -94,22 +97,38 @@ describe('a bigger plan', () => {
     expect(states()).toEqual(['SETTLED']);
   });
 
-  it('starts now for more seats and for a longer period, too', async () => {
-    expect(await change({ quantity: 4 })).toMatchObject({ status: 'changed' });
-    expect(await change({ planId: 'starter', billingCycle: 'annual' })).toMatchObject({
+  it('starts now for a longer period and for more plan, too', async () => {
+    expect(await change(toStarterYear)).toMatchObject({
       status: 'changed',
-      subscription: { billingCycle: 'annual', quantity: 4 },
+      subscription: { planId: 'starter', billingCycle: 'annual' },
+    });
+    expect(await change(toProYear)).toMatchObject({
+      status: 'changed',
+      subscription: { planId: 'professional', billingCycle: 'annual' },
     });
     expect(stripe.paid).toHaveLength(2);
   });
 
+  it('is one plan, also for a workspace that was given two seats', async () => {
+    startWith(TWO_SEATS);
+    // Half a month of one Professional plan, less the same of two Starter ones.
+    expect(await api().previewPlanChange(toPro)).toMatchObject({
+      ...{ kind: 'now', amount: 7_900 },
+      amountToday: 1_050,
+    });
+    expect(await change(toPro)).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual(['pm_plan in_1 1050']);
+    expect(stripe.plan).toEqual(PRO);
+  });
+
   it('that is paid by the year starts its year today, and gives back the rest of the month', async () => {
-    const toYear = { planId: 'starter', billingCycle: 'annual' } as const;
     const today = Date.now() / 1_000;
-    // Two seats for a year, less half a month of the same.
-    expect(await api().previewPlanChange(toYear)).toMatchObject({ amountToday: 57_800 - 2_900 });
-    expect(await change(toYear)).toMatchObject({ status: 'changed' });
-    expect(stripe.paid).toEqual(['pm_plan in_1 54900']);
+    // A whole year, less half a month of the same plan.
+    expect(await api().previewPlanChange(toStarterYear)).toMatchObject({
+      amountToday: 28_900 - 1_450,
+    });
+    expect(await change(toStarterYear)).toMatchObject({ status: 'changed' });
+    expect(stripe.paid).toEqual(['pm_plan in_1 27450']);
     const nextYear = new Date(today * 1_000);
     nextYear.setUTCFullYear(nextYear.getUTCFullYear() + 1);
     const { currentPeriodEnd } = (await api().getSubscription())!;
@@ -126,13 +145,13 @@ describe('a bigger plan', () => {
   });
 
   it('costs nothing today when the rest of a year is worth more, and that rest pays the next bills', async () => {
-    startWith({ price: 'price_starter_year', quantity: 2 });
+    startWith({ price: 'price_starter_year', quantity: 1 });
     const { amountToday, credit } = await api().previewPlanChange(toPro);
-    // Half a year of two Starter seats, less a month of two Professional ones.
-    expect([amountToday, credit]).toEqual([0, 28_900 - 15_800]);
+    // Half a year of Starter, less a month of Professional.
+    expect([amountToday, credit]).toEqual([0, 14_450 - 7_900]);
     expect(await change(toPro)).toMatchObject({ status: 'changed' });
     expect(stripe.paid).toEqual(['credit in_1 0']);
-    expect(await api().getUpcomingInvoice({})).toMatchObject({ amountDue: 15_800 - 13_100 });
+    expect(await api().getUpcomingInvoice({})).toMatchObject({ amountDue: 7_900 - 6_550 });
   });
 
   it('refuses the change Stripe refuses, and says why', async () => {
@@ -170,7 +189,7 @@ describe('Confirm pressed twice', () => {
   });
 
   it('makes one change from two tabs, also when the second asks for something else', async () => {
-    const [first, second] = [await confirm(toPro), await confirm({ quantity: 5 })];
+    const [first, second] = [await confirm(toPro), await confirm(toStarterYear)];
     let answerOfSecond: unknown;
     stripe.before = async (request) => {
       if (request !== CHARGE) return;
@@ -201,7 +220,7 @@ describe('Confirm pressed twice', () => {
     const confirmed = await confirm(toPro);
     stripe.loseRequest = (request) => request === CHARGE;
     expect(await run(confirmed())).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
-    expect(await change({ quantity: 9 })).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
+    expect(await change(toStarterYear)).toBe(PAYMENT_UNCONFIRMED_MESSAGE);
     stripe.loseRequest = () => false;
     expect(await run(confirmed())).toMatchObject({ status: 'changed' });
     expect(stripe.paid).toHaveLength(1);
@@ -267,15 +286,15 @@ describe('the price the page shows', () => {
 describe('every amount', () => {
   it("is Stripe's own, with the discount the subscription has", async () => {
     stripe.offPlan = [{ percent: 20 }];
-    // A whole period of two Professional seats, less a fifth.
+    // A whole period of Professional, less a fifth.
     expect(await api().previewPlanChange(toPro)).toMatchObject({
-      amount: 12_640,
-      amountToday: 4_000,
+      amount: 6_320,
+      amountToday: 2_000,
     });
     expect(await change(toPro)).toMatchObject({ status: 'changed' });
-    expect(stripe.paid).toEqual(['pm_plan in_1 4000']);
+    expect(stripe.paid).toEqual(['pm_plan in_1 2000']);
     expect(await api().getUpcomingInvoice({})).toMatchObject({
-      amountDue: 12_640,
+      amountDue: 6_320,
       currency: 'GBP',
     });
   });
@@ -290,7 +309,8 @@ describe('every amount', () => {
   });
 
   it('of the next bill is that of the plan that starts then, for every payer', async () => {
-    await change({ quantity: 1 });
+    startWith(PRO);
+    await change(toStarter);
     db.stripeSubscription.findMany.mockResolvedValue([{ stripeCustomerId: 'cus_1' }] as never);
     const colleague = api({ userId: 'u2', stripeCustomerId: null });
     expect(await colleague.getUpcomingInvoice({})).toMatchObject({ amountDue: 2_900 });
@@ -309,8 +329,8 @@ describe('every amount', () => {
       isFailure: false as const,
       value: { unitAmount: prices[id]!, currency: 'GBP', billingCycle: 'monthly' as const },
     });
-    const plan = { priceId: 'old', quantity: 2, billingCycle: 'monthly' } as never;
-    expect(await kindFor({ getPrice }, plan, { priceId: 'new', quantity: 2 })).toMatchObject({
+    const plan = { priceId: 'old', quantity: 1, billingCycle: 'monthly' } as never;
+    expect(await kindFor({ getPrice }, plan, { priceId: 'new', quantity: 1 })).toMatchObject({
       kind,
     });
   });
@@ -328,7 +348,7 @@ describe('a plan that is not as the page showed it', () => {
   it('is not changed when it is set to end', async () => {
     stripe.cancelAtPeriodEnd = true;
     expect(await change(toPro)).toBe(ENDING_BLOCKS_PLAN_CHANGE_MESSAGE);
-    expect(await change({ quantity: 1 })).toBe(ENDING_BLOCKS_PLAN_CHANGE_MESSAGE);
+    expect(await change(toStarterYear)).toBe(ENDING_BLOCKS_PLAN_CHANGE_MESSAGE);
     expect(stripe.asked).toEqual([]);
   });
 

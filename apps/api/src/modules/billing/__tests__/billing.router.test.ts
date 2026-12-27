@@ -1097,7 +1097,7 @@ describe('billingRouter', () => {
 
       const result = await caller.updateSubscription({
         priceId: 'price_enterprise_monthly',
-        expected: shownFor(5),
+        expected: shownFor(1),
       });
       expect(result).toMatchObject({
         status: 'changed',
@@ -1107,8 +1107,8 @@ describe('billingRouter', () => {
         // #1239: the plan item is named, so Stripe replaces it rather than adding another.
         itemId: 'si_123',
         priceId: 'price_enterprise_monthly',
-        // The seats are kept across a plan change.
-        quantity: 5,
+        // One plan per workspace, whatever the plan has now.
+        quantity: 1,
       });
     });
 
@@ -1144,7 +1144,7 @@ describe('billingRouter', () => {
 
         await caller.updateSubscription({
           priceId: 'price_enterprise_monthly',
-          expected: shownFor(5),
+          expected: shownFor(1),
         });
 
         expect(syncModulesToPlan).toHaveBeenCalledWith('tenant_123', 'ENTERPRISE');
@@ -1153,10 +1153,10 @@ describe('billingRouter', () => {
       }
     });
 
-    it('updates subscription quantity successfully', async () => {
+    it('answers with the plan as it is after the change', async () => {
       const updatedSubscription = {
         ...mockSubscription,
-        quantity: 10,
+        priceId: 'price_enterprise_monthly',
       };
 
       mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
@@ -1187,8 +1187,11 @@ describe('billingRouter', () => {
         mockContext as Parameters<typeof billingRouter.createCaller>[0]
       );
 
-      const result = await caller.updateSubscription({ quantity: 10, expected: shownFor(10) });
-      expect(result).toMatchObject({ subscription: { quantity: 10 } });
+      const result = await caller.updateSubscription({
+        priceId: 'price_enterprise_monthly',
+        expected: shownFor(1),
+      });
+      expect(result).toMatchObject({ subscription: { planId: 'enterprise', quantity: 1 } });
     });
 
     it('throws error when Stripe fails to update subscription', async () => {
@@ -1223,7 +1226,7 @@ describe('billingRouter', () => {
       await expect(
         caller.updateSubscription({
           priceId: 'price_enterprise_monthly',
-          expected: shownFor(5),
+          expected: shownFor(1),
         })
       ).rejects.toThrow('Invalid price ID');
     });
@@ -1634,6 +1637,7 @@ describe('billingRouter', () => {
           ...mockSubscription,
           id: 'sub_new_789',
           customerId: 'cus_new_456',
+          status: 'incomplete',
           latestInvoicePaymentIntentClientSecret: 'pi_secret_abc',
         },
       });
@@ -1664,7 +1668,7 @@ describe('billingRouter', () => {
       });
 
       expect(result.subscriptionId).toBe('sub_new_789');
-      expect(result.status).toBe('active');
+      expect(result.status).toBe('incomplete');
       expect(result.clientSecret).toBe('pi_secret_abc');
       expect(mockStripeAdapterMethods.createCustomer).toHaveBeenCalledWith(
         {
@@ -2196,7 +2200,7 @@ describe('billingRouter', () => {
 
       const result = await caller.updateSubscription({
         priceId: 'price_enterprise_monthly',
-        expected: shownFor(5),
+        expected: shownFor(1),
       });
       expect(result).toMatchObject({
         subscription: { status: 'trialing', priceId: 'price_enterprise_monthly' },
