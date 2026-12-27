@@ -11,7 +11,8 @@
  * - Module metadata from MODULE_METADATA
  * - Plan → module mapping from trpc.moduleAccess.getPlans
  * - Pricing tiers from pricing-data.json
- * - Current plan from useEnabledModules(), and the period it is paid for from trpc.billing.getSubscription
+ * - Current plan and the period it is paid for from trpc.billing.getSubscription; a plan by contract
+ *   or from a partner, which has no subscription, from useEnabledModules()
  * - User role from useIsPlanManager()
  */
 
@@ -29,7 +30,7 @@ import { trpc } from '@/lib/trpc';
 import { useRequireAuth } from '@/lib/auth/AuthContext';
 import { isPlanInUse, useIsPlanManager } from '@/components/billing/plan-managers';
 import { PlanPause } from '@/components/billing/plan-pause';
-import { isPauseSet } from '@/lib/billing/stripe-portal';
+import { getPlanOfSubscription, isPauseSet } from '@/lib/billing/stripe-portal';
 import { useEnabledModules } from '@/hooks/useEnabledModules';
 import { getPlanOption } from '@/lib/billing/plan-changes';
 import { PublicFooter } from '@/components/public/PublicFooter';
@@ -116,10 +117,27 @@ const _TIER_TO_PRICING_ID: Record<string, string> = {
   CUSTOM: 'custom',
 };
 
+/** The tiers a workspace has without paying here: by contract, or from a partner. */
+const WITHOUT_SUBSCRIPTION = new Set(['CUSTOM', 'PARTNER_FREE']);
+
+/**
+ * The plan the workspace has. Its tier alone does not say so: a workspace that never paid has the
+ * Starter tier too, and must be able to buy that plan.
+ */
+function currentTierOf(
+  tier: string | null | undefined,
+  subscription: { status: string; planId?: string | null; priceId: string } | null | undefined
+): string | null {
+  if (isPlanInUse(subscription)) {
+    return getPlanOfSubscription(subscription)?.id.toUpperCase() ?? tier ?? null;
+  }
+  return tier && WITHOUT_SUBSCRIPTION.has(tier) ? tier : null;
+}
+
 function UpgradePageContent() {
   const searchParams = useSearchParams();
   const { isLoading: authLoading, isAuthenticated } = useRequireAuth();
-  const { plan: currentPlan } = useEnabledModules();
+  const { plan: tierNow } = useEnabledModules();
 
   // Optional module context from paywall redirect
   const moduleParam = searchParams.get('module') as ModuleId | null;
@@ -142,6 +160,7 @@ function UpgradePageContent() {
     retry: 1,
   });
   const billingCycle = isPlanInUse(subscription) ? subscription?.billingCycle : undefined;
+  const currentPlan = currentTierOf(tierNow, subscription);
 
   const [billing, setBilling] = useState<'monthly' | 'annual'>('annual');
 
