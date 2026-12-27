@@ -27,6 +27,8 @@ export interface PlanInStripe extends FoundSubscription {
   hasPendingUpdate?: boolean;
   scheduleId?: string;
   plannedChange?: Target & { at: Date };
+  /** What it has that no plan bought here has. */
+  handMade?: string[];
   billingCycle?: 'monthly' | 'annual';
   /** The day Stripe counts the plan's months from. */
   billingCycleAnchor?: Date;

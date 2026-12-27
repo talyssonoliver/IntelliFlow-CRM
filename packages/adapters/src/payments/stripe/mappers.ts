@@ -177,6 +177,41 @@ function scheduleIdOf(schedule: unknown): string | undefined {
   return (schedule as { id?: string } | null | undefined)?.id;
 }
 
+/** Phases after the one that runs now. A plan of ours has one at most. */
+function stepsPlanned(schedule: unknown): number {
+  if (typeof schedule !== 'object' || schedule === null) return 0;
+  const { current_phase: current, phases = [] } = schedule as {
+    current_phase?: { end_date?: number } | null;
+    phases?: SchedulePhase[];
+  };
+  const end = current?.end_date ?? Infinity;
+  return phases.filter(({ start_date: start = 0 }) => start >= end).length;
+}
+
+const hasSome = (list: unknown): boolean => Array.isArray(list) && list.length > 0;
+
+/**
+ * What only a person can have set up at Stripe. Our pages do not show it, and a change made here
+ * would leave some of it out.
+ */
+function handMadeOf(
+  data: Record<string, unknown>,
+  items: Record<string, unknown>[]
+): string[] | undefined {
+  const isTaxed = (data.automatic_tax as { enabled?: boolean } | null | undefined)?.enabled;
+  const found = {
+    'several items': items.length > 1,
+    'another currency': typeof data.currency === 'string' && data.currency.toUpperCase() !== 'GBP',
+    'bills that are sent': data.collection_method === 'send_invoice',
+    tax:
+      !!isTaxed || hasSome(data.default_tax_rates) || items.some((one) => hasSome(one.tax_rates)),
+    'a discount on an item': items.some((one) => hasSome(one.discounts)),
+    'several planned steps': stepsPlanned(data.schedule) > 1,
+  };
+  const names = Object.entries(found).flatMap(([name, isThere]) => (isThere ? [name] : []));
+  return names.length > 0 ? names : undefined;
+}
+
 export function mapToSubscription(data: Record<string, unknown>): StripeSubscription {
   const items = data.items as Record<string, unknown> | undefined;
   const itemsData = (items?.data as Array<Record<string, unknown>>) ?? [];
@@ -201,6 +236,7 @@ export function mapToSubscription(data: Record<string, unknown>): StripeSubscrip
     hasPendingUpdate: data.pending_update ? true : undefined,
     scheduleId: scheduleIdOf(data.schedule),
     plannedChange: plannedChangeOf(data.schedule),
+    handMade: handMadeOf(data, itemsData),
     quantity: Number(firstItem.quantity ?? 1),
     currency: (data.currency as string | null | undefined) ?? 'GBP',
     currentPeriodStart: new Date(Number(data.current_period_start ?? 0) * 1000),

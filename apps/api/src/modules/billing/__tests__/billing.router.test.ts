@@ -157,6 +157,8 @@ describe('billingRouter', () => {
     });
     // #1239: a raw priceId must be a configured plan price, as it is in production.
     vi.stubEnv('STRIPE_PRICE_ENTERPRISE_MONTHLY', 'price_enterprise_monthly');
+    // The plan in use: one at a price that is not configured is changed by us, not here.
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_OLD', mockSubscription.priceId);
   });
 
   afterEach(() => {
@@ -191,6 +193,7 @@ describe('billingRouter', () => {
     });
 
     it('returns subscription when user has active subscription', async () => {
+      vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_OLD', '');
       mockStripeAdapterMethods.listSubscriptions.mockResolvedValue({
         isSuccess: true,
         isFailure: false,

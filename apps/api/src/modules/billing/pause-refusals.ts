@@ -8,6 +8,7 @@ import { PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE } from '@intelliflow/validators';
 import { dayOf } from './before-renewal';
 import { hasPause, pauseOf, type Pausable } from './pause-dates';
 import { billingCycleForPriceId } from './plan-price';
+import { whyByHand } from './unsupported';
 
 /**
  * A pause is set and taken off with one request, which can be on its way for minutes. Two hours
@@ -39,6 +40,8 @@ export function refusePaused(plan: Pausable, now = new Date()): void {
 }
 
 export interface ToPause extends Pausable {
+  priceId?: string;
+  handMade?: string[];
   billingCycle?: 'monthly' | 'annual';
   cancelAtPeriodEnd: boolean;
   plannedChange?: { priceId: string; at: Date };
@@ -46,11 +49,13 @@ export interface ToPause extends Pausable {
   hasPendingUpdate?: boolean;
 }
 
-/** Yearly plans and trials have no pause at all, so the page does not offer it. */
-export function whyNeverPaused({ status, billingCycle, plannedChange }: ToPause): string | null {
+/** Yearly plans, trials and plans set up by hand have no pause at all, so the page does not offer it. */
+export function whyNeverPaused(plan: ToPause): string | null {
+  const { status, billingCycle, plannedChange } = plan;
   if (status === 'trialing') return PAUSE_TRIAL_MESSAGE;
   const next = plannedChange && billingCycleForPriceId(plannedChange.priceId);
-  return billingCycle !== 'monthly' || next === 'annual' ? PAUSE_YEARLY_MESSAGE : null;
+  if (billingCycle !== 'monthly' || next === 'annual') return PAUSE_YEARLY_MESSAGE;
+  return whyByHand(plan);
 }
 
 /** Why this plan cannot be paused now, or null. The bill is known only when Stripe was asked for it. */

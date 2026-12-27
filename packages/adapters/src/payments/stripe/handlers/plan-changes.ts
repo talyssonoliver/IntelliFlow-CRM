@@ -85,6 +85,14 @@ export interface PreviewedInvoice {
   /** After discounts, before that. */
   total: number;
   currency: string;
+  /** Someone added something to the customer's next bill by hand. */
+  hasOneOff?: true;
+}
+
+/** Our own lines are the plan itself, and what a change gives back or adds for part of a period. */
+function hasOneOff(lines: unknown): boolean {
+  const { data = [] } = (lines ?? {}) as { data?: { type?: string; proration?: boolean }[] };
+  return data.some(({ type, proration }) => type === 'invoiceitem' && proration === false);
 }
 
 async function previewInvoice(
@@ -93,7 +101,7 @@ async function previewInvoice(
 ): Promise<Result<PreviewedInvoice, DomainError>> {
   const response = await makeRequest(config, 'POST', '/invoices/create_preview', body);
   if (response.isFailure) return Result.fail(response.error);
-  const { amount_due: due, total, currency } = response.value;
+  const { amount_due: due, total, currency, lines } = response.value;
   if (typeof due !== 'number' || typeof total !== 'number') {
     return Result.fail(new StripeConnectionError('Stripe gave no amount'));
   }
@@ -101,6 +109,7 @@ async function previewInvoice(
     amountDue: due,
     total,
     currency: typeof currency === 'string' ? currency.toUpperCase() : '',
+    ...(hasOneOff(lines) && { hasOneOff: true }),
   });
 }
 

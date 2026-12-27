@@ -327,6 +327,10 @@ export const OTHER_CARD_TOO_EARLY_MESSAGE =
 export const CARD_FOR_ONE_PAYMENT_MESSAGE =
   'This card was given for one payment only and cannot be used for anything else.';
 
+/** A plan that someone set up in Stripe in a way that is not sold here. */
+export const PLAN_BY_HAND_MESSAGE =
+  'Your plan was set up for you by hand, so it cannot be changed here. Write to crm@leangency.com and we will change it for you. You can still cancel it here.';
+
 /** What was planned for the end of the period is gone: a change failed, or the plan was cancelled. */
 export const PLANNED_CHANGE_REMOVED_MESSAGE =
   'The change you had planned for the end of the period was removed.';

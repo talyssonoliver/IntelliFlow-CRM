@@ -52,6 +52,7 @@ import {
   type PlanOrder,
 } from './plan-change-stand';
 import type { PlanChange, ResumeWork } from './plan-change-request';
+import { whyByHand } from './unsupported';
 
 export const RESUME_ENDING_MESSAGE = 'Your plan is set to end. Keep it first, then resume it.';
 export const RESUME_CLOSING_MESSAGE =
@@ -78,6 +79,8 @@ export function whyNoResume(plan: PlanInStripe, now = new Date()): string | null
   // Nobody here knows when a pause that was made at Stripe by hand is to end.
   if (!pause.until) return PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE;
   if (plan.cancelAtPeriodEnd) return RESUME_ENDING_MESSAGE;
+  const byHand = whyByHand(plan);
+  if (byHand) return byHand;
   const { currentPeriodEnd: next } = plan;
   if (next.getTime() - now.getTime() < BEFORE_RENEWAL_MS) {
     return next >= pause.until

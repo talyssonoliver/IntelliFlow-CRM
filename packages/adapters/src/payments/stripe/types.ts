@@ -133,6 +133,8 @@ export interface StripeSubscription {
   /** What changes the plan later, when something does. */
   scheduleId?: string;
   plannedChange?: PlannedChange;
+  /** What it has that no plan bought here has, when it was set up by hand. */
+  handMade?: string[];
   quantity: number;
   currency: string;
   currentPeriodStart: Date;

@@ -16,6 +16,7 @@ import type { Answer, StripeFailure } from './one-subscription';
 import type { PlanInStripe } from './plan-change-stand';
 import type { Target } from './plan-change-request';
 import { planTierForPriceId } from './plan-price';
+import { refuseByHand } from './unsupported';
 
 export interface PriceInStripe {
   unitAmount: number | null;
@@ -28,12 +29,12 @@ export interface OfferStripe {
   previewPlanChange(
     subscriptionId: string,
     change: Target & { itemId: string; prorationDate: number }
-  ): Promise<Answer<{ amountDue: number; total: number; currency: string }>>;
+  ): Promise<Answer<{ amountDue: number; total: number; currency: string; hasOneOff?: true }>>;
   /** One full period of the target, with the discounts the subscription has. */
   previewNextPeriod(
     subscriptionId: string,
     target: Target & { itemId: string }
-  ): Promise<Answer<{ total: number; currency: string }>>;
+  ): Promise<Answer<{ total: number; currency: string; hasOneOff?: true }>>;
 }
 
 export interface Offer extends ShownPlanChange {
@@ -134,6 +135,9 @@ export async function offerFor(
   const { kind } = price;
   const none = { ...price, amount: 0, prorationDate, amountToday: 0, credit: 0 };
   if (kind === 'none') return none;
+  // A trial is not in the steps we plan, so planning one would end it.
+  const isTrialLost = kind === 'later' && plan.status === 'trialing';
+  refuseByHand(plan, isTrialLost ? ['a trial'] : []);
   const { itemId } = plan;
   if (!itemId) return priceChanged();
   // Asked together: the lock is held for three calls in a row, not for four.
@@ -142,6 +146,7 @@ export async function offerFor(
     kind === 'now' && stripe.previewPlanChange(plan.id, { ...target, itemId, prorationDate }),
   ]);
   const next = answerOf(whole);
+  if (next.hasOneOff) refuseByHand(plan, ['something added to its next bill']);
   if (next.currency !== price.currency) return priceChanged();
   const offer = { ...none, amount: Math.max(0, next.total) };
   if (!today) return offer;

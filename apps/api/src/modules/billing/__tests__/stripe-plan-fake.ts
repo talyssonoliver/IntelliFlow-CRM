@@ -118,6 +118,10 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     credit: 0,
     /** What every bill has on top that nothing on the plan explains. */
     extra: 0,
+    /** What someone added by hand to the customer's next bill. */
+    oneOff: 0,
+    /** What someone changed on the plan by hand, on top of what Stripe says of it. */
+    byHand: (plan: Record<string, unknown>): Record<string, unknown> => plan,
     planCard: 'pm_plan' as string | null,
     /** Who has each card saved. A card that was taken off a customer can never be saved again. */
     savedBy: { pm_plan: 'cus_1', pm_admin: 'cus_1' } as Record<string, string | null>,
@@ -324,7 +328,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     discount: state.offCustomer && discount(state.offCustomer),
     invoice_settings: { default_payment_method: state.defaultCard },
   });
-  const subscription = () => ({
+  const subscription = () => state.byHand(planNow());
+  const planNow = () => ({
     id: 'sub_1',
     discounts: state.offPlan.map(() => 'di_1'),
     customer: 'cus_1',
@@ -507,7 +512,10 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     const target = { price: at('price'), quantity: Number(at('quantity')) };
     const isWhole = form['subscription_details[proration_behavior]'] === 'none';
     const from = Number(form['subscription_details[proration_date]']);
-    return { ...dueOf(isWhole ? periodOf(target) : amountFor(target, from)), currency: 'gbp' };
+    const total = (isWhole ? periodOf(target) : amountFor(target, from)) + state.oneOff;
+    const own = { type: isWhole ? 'subscription' : 'invoiceitem', proration: !isWhole };
+    const added = state.oneOff ? [{ type: 'invoiceitem', proration: false }] : [];
+    return { ...dueOf(total), currency: 'gbp', lines: { data: [own, ...added] } };
   }
   const card = (id: string) => ({ id, type: 'card', customer: state.savedBy[id] ?? null });
   function paymentMethods(id: string | undefined, action: string, form: Form) {

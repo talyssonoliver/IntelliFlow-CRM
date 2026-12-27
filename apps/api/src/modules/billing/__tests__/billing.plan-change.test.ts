@@ -92,6 +92,7 @@ describe('updateSubscription — plan change (#1239)', () => {
     vi.clearAllMocks();
     clearBillingCache();
     vi.unstubAllEnvs();
+    vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter_monthly');
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro_monthly');
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_ANNUAL', 'price_pro_annual');
     stripe.listSubscriptions.mockResolvedValue(ok([sub('active')]));

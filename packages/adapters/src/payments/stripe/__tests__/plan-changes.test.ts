@@ -42,6 +42,40 @@ describe('the plan as it is', () => {
   });
 });
 
+describe('what was set up by hand', () => {
+  const item = { id: 'si_1', price: { id: 'price_pro' }, discounts: [], tax_rates: [] };
+  const sold = {
+    ...{ id: 'sub_1', currency: 'gbp', collection_method: 'charge_automatically' },
+    ...{ items: { data: [item] }, default_tax_rates: [], automatic_tax: { enabled: false } },
+  };
+  const handMadeOf = async (more: object) => {
+    replies['GET /subscriptions/sub_1'] = [200, { ...sold, ...more }];
+    return (await adapter.getSubscription('sub_1')).value?.handMade;
+  };
+
+  it('is nothing on a plan as checkout makes it, with or without a promotion code', async () => {
+    expect(await handMadeOf({})).toBeUndefined();
+    expect(await handMadeOf({ discounts: ['di_1'] })).toBeUndefined();
+    const own = { id: 'sched_1', current_phase: { start_date: 5, end_date: 9 } };
+    const phases = [{ start_date: 1 }, { start_date: 5 }, { start_date: 9 }];
+    expect(await handMadeOf({ schedule: { ...own, phases } })).toBeUndefined();
+  });
+
+  it('names everything that no plan sold here has', async () => {
+    const found = await handMadeOf({
+      ...{ currency: 'usd', collection_method: 'send_invoice', automatic_tax: { enabled: true } },
+      items: { data: [{ ...item, discounts: ['di_2'] }, item] },
+    });
+    expect(found).toEqual([
+      'several items',
+      'another currency',
+      'bills that are sent',
+      'tax',
+      'a discount on an item',
+    ]);
+  });
+});
+
 describe('what a price costs', () => {
   it.each([
     [{ interval: 'month', interval_count: 1 }, 'monthly'],
@@ -81,6 +115,17 @@ describe('what a price costs', () => {
       'subscription_details[proration_behavior]': 'always_invoice',
       'subscription_details[proration_date]': '1700000000',
     });
+  });
+
+  it.each([
+    [{ type: 'invoiceitem', proration: false }, true],
+    [{ type: 'invoiceitem', proration: true }, undefined],
+    [{ type: 'subscription', proration: false }, undefined],
+  ])('says whether the bill has something added by hand: %j', async (line, hasOneOff) => {
+    const bill = { amount_due: 1, total: 1, currency: 'gbp', lines: { data: [line] } };
+    replies['POST /invoices/create_preview'] = [200, bill];
+    const preview = await adapter.previewPlanChange('sub_1', change);
+    expect(preview.value?.hasOneOff).toBe(hasOneOff);
   });
 });
 
