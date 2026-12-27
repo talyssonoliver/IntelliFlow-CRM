@@ -275,6 +275,18 @@ describe('the card a customer pays with', () => {
       expect(await paysHere()).toEqual(['pm_old']);
     });
 
+    it('says when another plan of theirs names it, also one that is not paid at the moment', async () => {
+      fakeStripe([here('pm_a'), { ...elsewhere, status: 'past_due' }]);
+      const cards = await caller().getPaymentMethods();
+      expect(cards.map(({ id, paysElsewhere }) => [id, paysElsewhere])).toEqual([
+        ['pm_old', true],
+        ['pm_a', false],
+        ['pm_b', false],
+      ]);
+      // Which workspace that is stays with the person who pays: nothing else is said.
+      expect(JSON.stringify(cards)).not.toContain('t2');
+    });
+
     it.each([
       ['has no plan', []],
       ['has a plan that has ended', [here('pm_a', 'canceled')]],

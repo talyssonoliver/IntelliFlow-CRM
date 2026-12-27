@@ -14,7 +14,7 @@
  */
 
 import * as React from 'react';
-import { useState, useCallback } from 'react';
+import { useCallback, useId, useState } from 'react';
 import {
   Card,
   CardHeader,
@@ -89,6 +89,8 @@ interface PaymentMethodCardProps {
   onRemove: (id: string) => void;
   isSettingDefault: boolean;
   isRemoving: boolean;
+  /** The note that says what a new default card does. */
+  defaultNoteId?: string;
 }
 
 function PaymentMethodCard({
@@ -97,6 +99,7 @@ function PaymentMethodCard({
   onRemove,
   isSettingDefault,
   isRemoving,
+  defaultNoteId,
 }: Readonly<PaymentMethodCardProps>) {
   const displayInfo = getCardDisplayInfo(paymentMethod);
 
@@ -175,6 +178,7 @@ function PaymentMethodCard({
             onClick={() => onSetDefault(paymentMethod.id)}
             disabled={isActionInProgress}
             title="Set as default"
+            aria-describedby={defaultNoteId}
             className="h-8 w-8 p-0"
           >
             {isSettingDefault ? (
@@ -449,6 +453,17 @@ interface RemoveCardDialogProps {
   canRemove?: boolean;
 }
 
+/** What the default card takes over. The default itself cannot be removed while it pays for a plan. */
+function paidWithIt({ isDefault, paysForPlan, paysElsewhere }: BillingPaymentMethod): string {
+  const plans = [
+    paysForPlan && "for this workspace's plan",
+    paysElsewhere && 'for another plan of yours',
+  ].filter(Boolean);
+  if (isDefault || plans.length === 0) return '';
+  const all = plans.length > 1 ? 'them' : 'it';
+  return ` It pays ${plans.join(' and ')}. Your default card will pay for ${all} from then on.`;
+}
+
 function RemoveCardDialog({
   isOpen,
   card,
@@ -477,10 +492,7 @@ function RemoveCardDialog({
           </div>
           <AlertDialogTitle>Remove Payment Method?</AlertDialogTitle>
           <AlertDialogDescription>
-            Are you sure you want to remove <strong>{displayString}</strong>?
-            {card.paysForPlan &&
-              !card.isDefault &&
-              " It pays for this workspace's plan. Your default card will pay for it from then on."}
+            Are you sure you want to remove <strong>{displayString}</strong>?{paidWithIt(card)}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
@@ -530,9 +542,12 @@ function RemoveCardDialog({
 // Main Component
 // ============================================
 
+const DEFAULT_CHANGED = 'Default card changed. All your plans are charged to it from now on.';
+
 export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const utils = trpc.useUtils();
+  const defaultNoteId = useId();
 
   // State
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
@@ -551,8 +566,10 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
   });
 
   const updatePaymentMethodMutation = trpc.billing.updatePaymentMethod.useMutation({
-    onSuccess: () => {
-      showToast('success', 'Default payment method updated');
+    onSuccess: (_answer, { setAsDefault }) => {
+      // Someone's first card becomes the default, too, but changes nothing else.
+      const isChange = setAsDefault && !!paymentMethods?.length;
+      showToast('success', isChange ? DEFAULT_CHANGED : 'Card added');
       return utils.billing.getPaymentMethods.invalidate();
     },
     onError: (error) => {
@@ -727,10 +744,11 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
                   onRemove={handleRemoveClick}
                   isSettingDefault={settingDefaultId === pm.id}
                   isRemoving={removingId === pm.id}
+                  defaultNoteId={sortedPaymentMethods.length > 1 ? defaultNoteId : undefined}
                 />
               ))}
               {sortedPaymentMethods.length > 1 && (
-                <p className="text-sm text-muted-foreground">
+                <p id={defaultNoteId} className="text-sm text-muted-foreground">
                   Make a card the default and all your plans are charged to it from then on, in
                   every workspace you pay for.
                 </p>

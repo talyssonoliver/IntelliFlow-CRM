@@ -879,7 +879,24 @@ function targetOfChange(
 }
 
 /** A saved card, and what it is used for. */
-type ShownCard = StripePaymentMethod & { isDefault: boolean; paysForPlan: boolean };
+type ShownCard = StripePaymentMethod & {
+  isDefault: boolean;
+  paysForPlan: boolean;
+  /** Another plan this person pays for names it. Nothing says which one: see shownPlan. */
+  paysElsewhere: boolean;
+};
+
+/** The cards that this customer's plans outside this workspace name, or undefined: nobody knows. */
+async function cardsElsewhere(
+  stripe: IStripeAdapter,
+  customerId: string,
+  hereId: string | undefined
+): Promise<Set<string | undefined> | undefined> {
+  const listed = await stripe.listSubscriptions(customerId);
+  if (listed.isFailure) return undefined;
+  const others = listed.value.filter((plan) => plan.id !== hereId && isCharged(plan));
+  return new Set(others.map((plan) => plan.defaultPaymentMethodId));
+}
 
 /** The card Stripe charges the plan to. */
 async function cardOfPlan(
@@ -1211,14 +1228,17 @@ export const billingRouter = createTRPCRouter({
     });
     const isOwnPlan = !!plan && plan.customerId === user.stripeCustomerId && isCharged(plan);
     const payingCard = isOwnPlan && (plan.defaultPaymentMethodId ?? defaultPaymentMethodId);
+    const elsewhere = await cardsElsewhere(stripe, user.stripeCustomerId, plan?.id);
     const own = await withoutTypedCards(ctx.prisma, user.stripeCustomerId, result.value);
     const data = own.map((pm) => ({
       ...pm,
       isDefault: pm.id === defaultPaymentMethodId,
       paysForPlan: pm.id === payingCard,
+      // Without the plan of this workspace, nobody can say which ones are outside it.
+      paysElsewhere: isPlanRead && !!elsewhere?.has(pm.id),
     }));
 
-    if (isPlanRead) setCache(cacheKey, data);
+    if (isPlanRead && elsewhere) setCache(cacheKey, data);
     return data;
   }),
 

@@ -23,7 +23,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 // ============================================
@@ -72,7 +72,9 @@ const mockMutateAsyncUpdate = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 const mockMutateAsyncRemove = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 
 const mockQueryResult = vi.hoisted(() => ({
-  data: null as ((typeof mockPaymentMethods)[number] & { paysForPlan?: boolean })[] | null,
+  data: null as
+    | ((typeof mockPaymentMethods)[number] & { paysForPlan?: boolean; paysElsewhere?: boolean })[]
+    | null,
   isLoading: false,
   error: null as Error | null,
 }));
@@ -281,12 +283,39 @@ describe('PaymentMethods - Primary Rendering', () => {
   });
 
   it('says which card pays for the plan, and what a new default card does', () => {
-    const [card, other] = mockPaymentMethods;
-    mockQueryResult.data = [card!, { ...other!, paysForPlan: true }];
+    const [card, other, third] = mockPaymentMethods;
+    mockQueryResult.data = [card!, { ...other!, paysForPlan: true }, third!];
     render(<PaymentMethods />);
     expect(screen.getAllByText('Pays for this plan')).toHaveLength(1);
     const text = 'Make a card the default and all your plans are charged to it';
     expect(screen.getByText(text, { exact: false })).toBeInTheDocument();
+    // Whoever only hears the button hears it as well.
+    for (const star of screen.getAllByRole('button', { name: 'Set as default' })) {
+      expect(star).toHaveAccessibleDescription(expect.stringContaining(text));
+    }
+  });
+
+  it('says that all plans go to a card made the default', async () => {
+    const [card, , other] = mockPaymentMethods;
+    mockQueryResult.data = [card!, other!];
+    render(<PaymentMethods />);
+    await userEvent.click(screen.getByRole('button', { name: 'Set as default' }));
+    act(() => void (mockUpdateMutation as any)._onSuccess({}, { setAsDefault: true }));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'All your plans are charged to it from now on'
+    );
+  });
+
+  it.each([
+    [{ paysForPlan: true }, "It pays for this workspace's plan. Your default card"],
+    [{ paysElsewhere: true }, 'It pays for another plan of yours. Your default card'],
+    [{ paysForPlan: true, paysElsewhere: true }, "this workspace's plan and for another plan"],
+  ])('says what a removed card pays for: %s', async (pays, text) => {
+    const [card, other] = mockPaymentMethods;
+    mockQueryResult.data = [card!, { ...other!, ...pays }];
+    render(<PaymentMethods />);
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove card' })[1]!);
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(text);
   });
 
   it('says that the default card takes over when the card that pays is removed', async () => {
