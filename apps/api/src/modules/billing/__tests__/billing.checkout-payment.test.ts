@@ -153,7 +153,7 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
 
   describe('when an earlier try turns out to have made the subscription', () => {
     /** The professional plan was asked for a moment ago; Stripe has it as `now`. */
-    function madeBefore(now: { status: string; price: string }) {
+    function madeBefore(now: { status: string; price: string; invoice?: object }) {
       const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16) } as never);
       const metadata = {
         userId: 'user_1',
@@ -185,6 +185,7 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
         metadata,
         items: { data: [{ id: 'si_1', quantity: 1, price: { id: now.price } }] },
         current_period_end: 1_800_000_000,
+        latest_invoice: now.invoice,
       };
       vi.stubGlobal(
         'fetch',
@@ -201,6 +202,16 @@ describe('createCheckoutSubscription takes the payment (#1237)', () => {
 
     it('never says "not charged" about one that was paid and is overdue now', async () => {
       const db = madeBefore({ status: 'past_due', price: 'price_pro' });
+      await expect(checkout('professional', db)).rejects.toMatchObject({
+        message: PAYMENT_UNCONFIRMED_MESSAGE,
+      });
+      expect(syncModulesToPlan).not.toHaveBeenCalled();
+    });
+
+    it('never reports an overdue plan as bought when its renewal waits for the bank', async () => {
+      const intent = { status: 'requires_action', client_secret: 'approval' };
+      const invoice = { id: 'in_2', status: 'open', payment_intent: intent };
+      const db = madeBefore({ status: 'past_due', price: 'price_pro', invoice });
       await expect(checkout('professional', db)).rejects.toMatchObject({
         message: PAYMENT_UNCONFIRMED_MESSAGE,
       });

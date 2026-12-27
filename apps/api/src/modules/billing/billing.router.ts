@@ -2048,12 +2048,14 @@ export const billingRouter = createTRPCRouter({
 
       invalidateBillingCache(customerId);
 
-      const clientSecret = subscription.latestInvoicePaymentIntentClientSecret ?? null;
-      const paid = subscription.status === 'active' || subscription.status === 'trialing';
+      // The bank is asked for a first payment only. A renewal that waits for it is not a purchase.
+      const { status, latestInvoicePaymentIntentClientSecret: secret } = subscription;
+      const clientSecret = status === 'incomplete' ? (secret ?? null) : null;
+      const paid = status === 'active' || status === 'trialing';
       if (!paid && !clientSecret) {
         // The card was refused, or Stripe still settles the payment. The next checkout closes a
         // refused one, and Stripe does after a day. One with another status was paid at some time.
-        const neverPaid = subscription.status.startsWith('incomplete') && !isSettling(subscription);
+        const neverPaid = status.startsWith('incomplete') && !isSettling(subscription);
         throw neverPaid
           ? new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_CHARGED_MESSAGE })
           : new TRPCError({ code: 'CONFLICT', message: PAYMENT_UNCONFIRMED_MESSAGE });
@@ -2064,13 +2066,7 @@ export const billingRouter = createTRPCRouter({
 
       return {
         subscriptionId: subscription.id,
-        status: subscription.status as
-          | 'active'
-          | 'incomplete'
-          | 'past_due'
-          | 'canceled'
-          | 'trialing'
-          | 'unpaid',
+        status: status as 'active' | 'incomplete' | 'past_due' | 'canceled' | 'trialing' | 'unpaid',
         clientSecret,
         currentPeriodEnd: new Date(subscription.currentPeriodEnd).toISOString(),
       };
