@@ -47,6 +47,8 @@ export interface BillingPaymentMethod {
   isDefault: boolean;
   /** Whether the plan of this workspace is charged to it. A plan can name another than the default. */
   paysForPlan?: boolean;
+  /** Whether another plan this person pays for, outside this workspace, is charged to it. */
+  paysElsewhere?: boolean;
 }
 
 export interface UsageLimitMetric {
@@ -223,15 +225,25 @@ export const isPlanPaused = (plan: PausablePlan | null | undefined): boolean =>
 export const isPauseSet = (plan: PausablePlan | null | undefined): boolean =>
   isPlanPaused(plan) || plan?.pause?.state === 'planned';
 
+/** The plans whose next bill comes at the end of the period, or after their pause. */
+const BILLED_NEXT = new Set(['active', 'trialing']);
+
 /** How a page calls the state of the plan. */
 export const getPlanStatusDisplay = (plan: PausablePlan & { status: string }): StatusDisplay =>
   getSubscriptionStatusDisplay(isPlanPaused(plan) ? 'paused' : plan.status);
 
-/** The day of the next bill, or null when there is none or nobody knows it. */
+/**
+ * The day of the next bill, or null when there is none or nobody knows it: a plan whose last bill is
+ * not paid is charged again when Stripe tries that one, not at the end of its period.
+ */
 export function getNextBillDay(
-  plan: PausablePlan & { currentPeriodEnd: Date | string; cancelAtPeriodEnd: boolean }
+  plan: PausablePlan & {
+    status: string;
+    currentPeriodEnd: Date | string;
+    cancelAtPeriodEnd: boolean;
+  }
 ): Date | string | null {
-  if (plan.cancelAtPeriodEnd) return null;
+  if (plan.cancelAtPeriodEnd || !BILLED_NEXT.has(plan.status)) return null;
   return isPauseSet(plan) ? (plan.pause?.until ?? null) : plan.currentPeriodEnd;
 }
 

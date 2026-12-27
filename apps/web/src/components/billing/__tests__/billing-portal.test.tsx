@@ -186,6 +186,21 @@ describe('BillingPortal', () => {
     );
   });
 
+  it.each([
+    ['active', true],
+    ['trialing', true],
+    ['past_due', false],
+    ['unpaid', false],
+    ['incomplete', false],
+    ['paused', false],
+  ] as const)('names the day of the next bill of a plan that is %s: %s', (status, isKnown) => {
+    const data = { ...mockSubscription, status };
+    mockGetSubscription.mockReturnValue({ data, isLoading: false, error: null });
+    render(<BillingPortal />);
+    const day = screen.getByText('Next Billing Date').nextElementSibling;
+    expect(day?.textContent === '--').toBe(!isKnown);
+  });
+
   // ============================================
   // 1. Rendering & Layout
   // ============================================
