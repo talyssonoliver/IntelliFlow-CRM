@@ -65,6 +65,7 @@ function makeDeps(overrides: Partial<StripeWebhookDeps> = {}) {
   const markPaidByStripeInvoiceId = vi.fn().mockResolvedValue(undefined);
   const deps = {
     currentSubscription: vi.fn(async () => inStripe),
+    plansOfWorkspace: vi.fn(async () => [inStripe]),
     workspaceExists: vi.fn(async () => true),
     settleAttempt: vi.fn(async () => undefined),
     workspaceIsGone: vi.fn(),
@@ -505,8 +506,39 @@ describe('a paid subscription switches the plan on (#1237)', () => {
       const before = inStripe;
       const after = { ...before, priceId: 'price_pro' };
       const currentSubscription = vi.fn().mockResolvedValueOnce(before).mockResolvedValue(after);
-      await send(body, { ...h.deps, currentSubscription });
+      const plansOfWorkspace = async () => [after];
+      await send(body, { ...h.deps, currentSubscription, plansOfWorkspace });
       expect(h.syncModulesToPlan).toHaveBeenLastCalledWith('tenant_1', 'PROFESSIONAL');
+    });
+
+    it('a late event of a plan that ends meanwhile leaves the next plan on', async () => {
+      const late = subscriptionEvent({ ...own, ...priced('price_pro') });
+      const old = inStripe;
+      const currentSubscription = vi.fn().mockResolvedValueOnce(old);
+      currentSubscription.mockResolvedValue({ ...old, status: 'canceled' });
+      const plansOfWorkspace = async () => [{ ...old, priceId: 'price_starter' }];
+      expect(
+        (await send(late, { ...h.deps, currentSubscription, plansOfWorkspace })).statusCode
+      ).toBe(200);
+      expect(h.syncModulesToPlan.mock.calls).toEqual([
+        ['tenant_1', 'PROFESSIONAL'],
+        ['tenant_1', 'STARTER'],
+      ]);
+    });
+
+    it('a paid plan is on when the other plans cannot be read, and the event comes again', async () => {
+      const followPlanChange = vi.fn(async () => undefined);
+      const plansOfWorkspace = vi.fn().mockRejectedValue(new Error('no'));
+      const deps = { ...h.deps, plansOfWorkspace, followPlanChange };
+      const body = subscriptionEvent({ ...own, ...priced('price_pro') });
+      expect((await send(body, deps)).statusCode).toBe(500);
+      expect(h.syncModulesToPlan.mock.calls).toEqual([['tenant_1', 'PROFESSIONAL']]);
+      expect(followPlanChange).not.toHaveBeenCalled();
+    });
+
+    it('a client portal does not ask for the plans of the workspace that sells it', async () => {
+      await send(subscriptionEvent(priced('price_portal')));
+      expect(h.deps.plansOfWorkspace).not.toHaveBeenCalled();
     });
 
     /** What Stripe adds to an event: the values from before it. */

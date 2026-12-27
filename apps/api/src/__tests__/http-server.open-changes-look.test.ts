@@ -9,6 +9,7 @@ const look = vi.hoisted(() => ({
   startOpenChangesLook: vi.fn(),
   openChangesIntervalFromEnv: vi.fn(() => 3_600_000),
   lookAtOpenChanges: vi.fn(async () => undefined),
+  lookAtPurchases: vi.fn(async () => undefined),
 }));
 vi.mock('../modules/billing/open-changes-look', () => look);
 vi.mock('../container', () => ({ container: {}, containerReady: Promise.resolve() }));
@@ -44,6 +45,7 @@ describe('the look at open plan changes', () => {
       scope = getRequestScope();
     });
     await run();
+    expect(look.lookAtPurchases).toHaveBeenCalledOnce();
     expect(scope).toEqual({ kind: 'system', reason: 'open plan changes' });
 
     await new Promise<void>((resolve) => server.close(() => resolve()));

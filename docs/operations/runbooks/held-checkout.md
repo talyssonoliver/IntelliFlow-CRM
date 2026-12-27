@@ -143,6 +143,16 @@ subscription is ended.
 Before you delete a workspace, cancel its subscription in Stripe and make sure
 it has no checkout in the last 24 hours. Then this alert does not come.
 
+## A workspace with more than one plan
+
+The alert is
+`A workspace pays for more than one plan: check which one it wants`. It has the
+level of the highest one, and each of them is charged. The alert comes once
+until the api starts again.
+
+1. Find the plans as in "A payment that came late", steps 1 to 3.
+2. Agree with the customer which to keep. Cancel and refund the others.
+
 ## A plan that was moved to another workspace
 
 The alert is

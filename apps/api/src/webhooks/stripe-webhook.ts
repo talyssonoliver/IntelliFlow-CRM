@@ -21,11 +21,16 @@ import {
 } from '../modules/billing/subscription-sync';
 import {
   followPlan,
+  settleLevel,
   switchPlanOn,
   type ModuleSwitch,
   type PlanNow,
 } from '../modules/billing/settle-plan';
-import type { StripeSubscriptionRepository, PortalSubscriptionStatus } from '@intelliflow/domain';
+import type {
+  PlanTier,
+  PortalSubscriptionStatus,
+  StripeSubscriptionRepository,
+} from '@intelliflow/domain';
 
 const STRIPE_SOURCE = 'stripe';
 
@@ -97,6 +102,8 @@ export interface CurrentSubscription extends PlanNow {
 export interface StripeWebhookDeps {
   /** Asks Stripe. Null: this account has no such subscription. Throws when Stripe can't be asked. */
   currentSubscription(subscriptionId: string): Promise<CurrentSubscription | null>;
+  /** Every plan of this workspace, whoever pays for it. Throws when Stripe can't be asked. */
+  plansOfWorkspace(tenantId: string): Promise<PlanNow[]>;
   workspaceExists(tenantId: string): Promise<boolean>;
   /** Settles the checkout attempt that made this subscription. It never asks Stripe for one. */
   settleAttempt(
@@ -253,7 +260,7 @@ async function followSubscription(
   }
 
   let workspace: string | undefined;
-  let isOn = false;
+  let level: PlanTier | undefined;
   await followPlan(
     first,
     async () => (await deps.currentSubscription(id)) ?? refuseUnknown(),
@@ -279,12 +286,16 @@ async function followSubscription(
       }
       await deps.settleAttempt(workspace, { id, attemptId, status });
       await syncSubscription(event);
-      isOn = await switchOn(deps, workspace, id, now, logger);
+      const tenant = workspace;
+      level = await mustSwitch({ tenantId: tenant, subscriptionId: id }, logger, () =>
+        switchPlanOn(deps.moduleAccess, tenant, now)
+      );
     }
   );
   if (!workspace) return false;
+  if (!first.metadata?.tenantSlug) await settleWorkspace(deps, workspace, { id, level }, logger);
   await deps.followPlanChange?.(workspace);
-  return isOn;
+  return level !== undefined;
 }
 
 const refuseUnknown = (): never => {
@@ -313,19 +324,27 @@ async function storeUnknown(
   });
 }
 
-/** Someone paid and has no plan when this fails: it is logged, and Stripe sends the event again. */
-async function switchOn(
-  deps: StripeWebhookDeps,
+/** What was just switched on may be of a plan that has ended since: another one may be paid now. */
+const settleWorkspace = (
+  { moduleAccess, plansOfWorkspace }: StripeWebhookDeps,
   tenantId: string,
-  subscriptionId: string,
-  now: CurrentSubscription,
+  { id: subscriptionId, level }: { id: string; level: PlanTier | undefined },
   logger: Logger
-): Promise<boolean> {
+): Promise<void> =>
+  mustSwitch({ tenantId, subscriptionId }, logger, () =>
+    settleLevel(moduleAccess, tenantId, level, () => plansOfWorkspace(tenantId))
+  );
+
+/** Someone paid and has no plan when this fails: it is logged, and Stripe sends the event again. */
+async function mustSwitch<T>(
+  names: { tenantId: string; subscriptionId: string },
+  logger: Logger,
+  work: () => Promise<T>
+): Promise<T> {
   try {
-    return await switchPlanOn(deps.moduleAccess, tenantId, now);
+    return await work();
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
-    const names = { tenantId, subscriptionId };
     logger.error(names, `[stripe-webhook] a paid plan is not switched on: ${why}`);
     throw error;
   }

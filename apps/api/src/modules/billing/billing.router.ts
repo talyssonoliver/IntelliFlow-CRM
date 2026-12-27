@@ -134,7 +134,13 @@ import {
 } from './plan-offer';
 import { isLive, planToShow, plansPaidBy } from './workspace-plan';
 import { resolvePlanState } from './plan-state';
-import { followPlan, switchPlanOn, type ModuleSwitch, type PlanNow } from './settle-plan';
+import {
+  followPlan,
+  settleLevel,
+  switchPlanOn,
+  type ModuleSwitch,
+  type PlanNow,
+} from './settle-plan';
 import {
   billingCycleForPriceId,
   grantsPlan,
@@ -535,14 +541,14 @@ function planChangePriceId(input: {
  * same and Stripe repeats it until it works. Says whether the plan is on.
  */
 async function settlePlan(
-  ctx: { container?: { get<T>(name: string): T } },
-  stripe: Pick<IStripeAdapter, 'getSubscription'>,
+  ctx: { container?: { get<T>(name: string): T }; prisma: import('@intelliflow/db').PrismaClient },
+  stripe: Pick<IStripeAdapter, 'getSubscription' | 'listSubscriptions'>,
   tenantId: string,
   plan: PlanNow & { id: string }
 ): Promise<boolean> {
+  let level: PlanTier | undefined;
   try {
     const modules = ctx.container?.get<ModuleSwitch>('moduleAccess');
-    let isOn = false;
     await followPlan<PlanNow>(
       plan,
       async () => {
@@ -551,14 +557,34 @@ async function settlePlan(
         return now;
       },
       async (now) => {
-        isOn = await switchPlanOn(modules, tenantId, now);
+        level = await switchPlanOn(modules, tenantId, now);
       }
     );
-    return isOn;
+    const readAll = () => plansInStripe(ctx.prisma, stripe, tenantId);
+    await settleLevel(modules, tenantId, level, readAll);
   } catch (error) {
     console.error('[Billing] The plan could not be switched on', { id: plan.id, tenantId, error });
-    return false;
   }
+  return level !== undefined;
+}
+
+/** Every plan of a workspace as it is in Stripe now, whoever pays for it. */
+async function plansInStripe(
+  db: import('@intelliflow/db').PrismaClient,
+  stripe: Pick<IStripeAdapter, 'listSubscriptions'>,
+  tenantId: string
+): Promise<StripeSubscription[]> {
+  const list = (customerId: string) => stripe.listSubscriptions(customerId);
+  const payers = await payersOf(db, { tenantId });
+  return plansPaidBy(db, tenantId, payers, list, ({ message }) => new Error(message));
+}
+
+/** The same for the webhook. */
+export async function workspacePlansInStripe(
+  db: import('@intelliflow/db').PrismaClient,
+  tenantId: string
+): Promise<StripeSubscription[]> {
+  return plansInStripe(db, await getStripeAdapter(), tenantId);
 }
 
 /** The same for a change that is found paid, whoever finds it. */
@@ -990,7 +1016,7 @@ export async function followOpenPlanChange(
   container?: { get<T>(name: string): T }
 ): Promise<void> {
   const stripe = await getStripeAdapter();
-  await followPlanChange(db, stripe, tenantId, switchOnWith({ container }, stripe));
+  await followPlanChange(db, stripe, tenantId, switchOnWith({ container, prisma: db }, stripe));
 }
 
 /**

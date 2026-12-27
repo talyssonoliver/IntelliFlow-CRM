@@ -10,7 +10,9 @@ import { createIsolatedTestPrismaClient } from './setup';
 import {
   billingRouter,
   clearBillingCache,
+  workspacePlansInStripe,
 } from '../../apps/api/src/modules/billing/billing.router';
+import { settleLevel } from '../../apps/api/src/modules/billing/settle-plan';
 import {
   releaseHeldAttempt,
   settleAttemptOf,
@@ -247,6 +249,21 @@ describeDb('one subscription per workspace (real database)', () => {
     expect(await tab(colleague).getSubscription()).toBeNull();
     stripe.payLater(stripe.subs[0]!);
     expect(await tab(colleague).getSubscription()).toMatchObject({ id: 'sub_1', status: 'active' });
+  });
+
+  it('keeps the level of the new plan when an event of the old one was written late', async () => {
+    const stripe = fakeStripe();
+    await checkout();
+    stripe.subs[0]!.status = 'canceled';
+    // A colleague buys the next one: another customer pays for the workspace now.
+    await checkout(colleague, 'starter');
+    let level = 'STARTER';
+    const syncModulesToPlan = async (_tenant: string, tier: string) => void (level = tier);
+    // The late event was read before the old plan ended, and is written only now.
+    await syncModulesToPlan(tenantId, 'PROFESSIONAL');
+    const readAll = () => workspacePlansInStripe(prisma, tenantId);
+    await settleLevel({ syncModulesToPlan }, tenantId, 'PROFESSIONAL', readAll);
+    expect(level).toBe('STARTER');
   });
 
   it('starts one subscription and one customer when two tabs pay at the same moment', async () => {
