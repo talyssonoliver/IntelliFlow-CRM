@@ -144,7 +144,10 @@ function CurrentPlanCard({
   const nextBillDay = getNextBillDay(subscription);
   const nextInvoice = nextBillDay ? formatBillingDate(nextBillDay) : '--';
   const currentPlan = getPlanOfSubscription(subscription);
-  const lostChange = keptWithoutChange(subscription);
+  const lostChange = keptWithoutChange(
+    subscription,
+    canManage ? 'reactivate-first' : 'not-by-them'
+  );
 
   const badgeVariantMap: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
     success: 'default',

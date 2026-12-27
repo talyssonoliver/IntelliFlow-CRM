@@ -385,17 +385,32 @@ describe('CancelFlow', () => {
       fireEvent.click(screen.getByRole('button', { name: /continue cancellation/i }));
       fireEvent.click(screen.getAllByRole('radio')[0]!);
       fireEvent.click(screen.getByRole('button', { name: /next step/i }));
-      expect(screen.getByText(/Your change to Starter on .* will be removed/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Your change to Starter, paid by the month, on .* will be removed/)
+      ).toBeInTheDocument();
+    });
+
+    it('names the period when that is what would have changed', () => {
+      show({ plannedChange: { planId: 'professional', billingCycle: 'annual', at: futureDate } });
+      render(<CancelFlow />);
+      fireEvent.click(screen.getByRole('button', { name: /continue cancellation/i }));
+      fireEvent.click(screen.getAllByRole('radio')[0]!);
+      fireEvent.click(screen.getByRole('button', { name: /next step/i }));
+      expect(
+        screen.getByText(/Your change to Professional, paid by the year, on .* will be removed/)
+      ).toBeInTheDocument();
     });
 
     it('says it again, with the price, before and after the customer keeps the plan', () => {
       show({ cancelAtPeriodEnd: true, removedChange: { planId: 'starter' } });
       const { rerender } = render(<CancelFlow />);
-      expect(screen.getByText(LOST)).toBeInTheDocument();
+      // While the plan is to end, no change can be planned for it.
+      expect(screen.getByText(LOST)).toHaveTextContent('again once you have reactivated your plan');
+      expect(screen.queryByText(/Plan it again if/)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: /reactivate/i }));
       show({ cancelAtPeriodEnd: false });
       rerender(<CancelFlow />);
-      expect(screen.getByText(LOST)).toBeInTheDocument();
+      expect(screen.getByText(LOST)).toHaveTextContent('Plan it again if you still want it.');
     });
 
     it('says nothing of it when no change was planned', () => {
@@ -403,6 +418,26 @@ describe('CancelFlow', () => {
       render(<CancelFlow />);
       expect(screen.queryByText(LOST)).toBeNull();
     });
+  });
+
+  it('reads everything of Billing again once the plan is cancelled or kept', () => {
+    render(<CancelFlow />).unmount();
+    expect(mockInvalidate).not.toHaveBeenCalled();
+    pauseQuery.data = { isOffered: false, reason: null, choices: [], currency: null };
+    const { unmount } = render(<CancelFlow />);
+    fireEvent.click(screen.getByText('Continue Cancellation'));
+    fireEvent.click(screen.getByDisplayValue('too_expensive'));
+    fireEvent.click(screen.getByText('Next Step'));
+    fireEvent.click(screen.getByRole('button', { name: /confirm cancellation/i }));
+    expect(mockInvalidate).toHaveBeenCalledTimes(1);
+    unmount();
+    mockGetSubscription.mockReturnValue({
+      data: { ...mockSubscription, cancelAtPeriodEnd: true },
+      ...{ isLoading: false, error: null, refetch: mockRefetch },
+    });
+    render(<CancelFlow />);
+    fireEvent.click(screen.getByRole('button', { name: /reactivate/i }));
+    expect(mockInvalidate).toHaveBeenCalledTimes(2);
   });
 
   // --- Reactivation ---

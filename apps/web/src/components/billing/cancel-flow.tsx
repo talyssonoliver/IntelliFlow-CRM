@@ -564,7 +564,6 @@ export function CancelFlow() {
     data: subscription,
     isLoading,
     error,
-    refetch,
   } = trpc.billing.getSubscription.useQuery(undefined, {
     enabled: isAuthenticated && !authLoading,
     staleTime: 5 * 60 * 1000,
@@ -581,17 +580,18 @@ export function CancelFlow() {
   const cancelMutation = trpc.billing.cancelSubscription.useMutation({
     onSuccess: () => {
       setCurrentStep('confirm');
-      return refetch();
+      // Also the next bill, which has another amount or is gone.
+      return utils.billing.invalidate();
     },
   });
 
-  const lostChange = keptWithoutChange(subscription);
+  const lostChange = keptWithoutChange(subscription, 'reactivate-first');
   /** What did not come back with a plan this person has just kept. */
   const [kept, setKept] = React.useState<string | null>(null);
   const reactivateMutation = trpc.billing.updateSubscription.useMutation({
     onSuccess: () => {
-      setKept(lostChange);
-      return refetch();
+      setKept(keptWithoutChange(subscription));
+      return utils.billing.invalidate();
     },
   });
 

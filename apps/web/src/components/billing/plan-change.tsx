@@ -15,6 +15,7 @@ import {
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLANNED_CHANGE_LOST_MESSAGE,
+  PLANNED_CHANGE_REMOVED_MESSAGE,
   RESUME_CARD_REFUSED_MESSAGE,
   RESUME_NOT_APPROVED_MESSAGE,
   type BillingCycle,
@@ -521,16 +522,29 @@ const PAID_BY = { monthly: ', paid by the month,', annual: ', paid by the year,'
 /** In both cancel windows: the plan and what was planned for it cannot both stay. */
 export function PlannedChangeGoes({
   planned,
-}: Readonly<{ planned?: { planId?: string; at: Date | string } | null }>) {
+}: Readonly<{
+  planned?: { planId?: string; billingCycle?: BillingCycle; at: Date | string } | null;
+}>) {
   if (!planned) return null;
   const name = getPlanById(planned.planId ?? '')?.name ?? 'another plan';
+  // The plan may stay the same, and only how it is paid change.
+  const paidBy = planned.billingCycle ? PAID_BY[planned.billingCycle] : '';
   return (
     <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
-      Your change to {name} on {formatBillingDate(planned.at)} will be removed. If you keep your
-      plan after all, plan it again.
+      Your change to {name}
+      {paidBy} on {formatBillingDate(planned.at)} will be removed. If you keep your plan after all,
+      plan it again.
     </p>
   );
 }
+
+/** Whether the person reading can plan the change again: at once, once the plan is kept, or not at all. */
+type PlanAgain = 'now' | 'reactivate-first' | 'not-by-them';
+const GONE_MESSAGE: Record<PlanAgain, string> = {
+  now: PLANNED_CHANGE_LOST_MESSAGE,
+  'reactivate-first': `${PLANNED_CHANGE_REMOVED_MESSAGE} You can plan it again once you have reactivated your plan.`,
+  'not-by-them': PLANNED_CHANGE_REMOVED_MESSAGE,
+};
 
 /** For a customer who keeps a plan that was to end: what does not come back, and what they pay. */
 export function keptWithoutChange(
@@ -539,15 +553,17 @@ export function keptWithoutChange(
     planId?: string;
     billingCycle?: BillingCycle;
     removedChange?: object | null;
-  } | null
+  } | null,
+  again: PlanAgain = 'now'
 ): string | null {
+  const gone = GONE_MESSAGE[again];
   if (!plan?.removedChange) return null;
   const kept = getPlanOfSubscription(plan);
-  if (!kept) return PLANNED_CHANGE_LOST_MESSAGE;
+  if (!kept) return gone;
   const isAnnual = plan.billingCycle === 'annual';
   const price = formatCurrency(isAnnual ? kept.priceAnnual : kept.priceMonthly, kept.currency);
   const each = isAnnual ? 'year' : 'month';
-  return `${PLANNED_CHANGE_LOST_MESSAGE} ${kept.name} is ${price} a ${each}, before any discount.`;
+  return `${gone} ${kept.name} is ${price} a ${each}, before any discount.`;
 }
 
 /** The smaller plan that starts at the end of the paid period, and the way back from it. */

@@ -822,11 +822,11 @@ describe('SubscriptionManager', () => {
       const { rerender } = render(
         <SubscriptionManager subscription={{ ...ending, removedChange: { planId: 'starter' } }} />
       );
-      expect(screen.getByText(LOST)).toBeInTheDocument();
+      expect(screen.getByText(LOST)).toHaveTextContent('again once you have reactivated your plan');
       await userEvent.click(screen.getByRole('button', { name: /reactivate subscription/i }));
       await act(async () => (mockUpdateSubscription as any)._opts.onSuccess());
       rerender(<SubscriptionManager subscription={mockActiveSubscription} />);
-      expect(screen.getByText(LOST)).toBeInTheDocument();
+      expect(screen.getByText(LOST)).toHaveTextContent('Plan it again if you still want it.');
     });
   });
 

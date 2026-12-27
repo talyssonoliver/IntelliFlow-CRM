@@ -327,9 +327,12 @@ export const OTHER_CARD_TOO_EARLY_MESSAGE =
 export const CARD_FOR_ONE_PAYMENT_MESSAGE =
   'This card was given for one payment only and cannot be used for anything else.';
 
+/** What was planned for the end of the period is gone: a change failed, or the plan was cancelled. */
+export const PLANNED_CHANGE_REMOVED_MESSAGE =
+  'The change you had planned for the end of the period was removed.';
+
 /** Added when a change failed and the one planned before it could not be put back. */
-export const PLANNED_CHANGE_LOST_MESSAGE =
-  'The change you had planned for the end of the period was removed. Plan it again if you still want it.';
+export const PLANNED_CHANGE_LOST_MESSAGE = `${PLANNED_CHANGE_REMOVED_MESSAGE} Plan it again if you still want it.`;
 
 /** Added when a change failed and the card used for it could not be taken off the plan yet. */
 export const PLAN_CARD_NOT_BACK_MESSAGE =
