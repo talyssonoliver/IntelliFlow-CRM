@@ -203,7 +203,7 @@ export function createGate(d) {
       ...f,
       fingerprint: f.carried && f.fingerprint ? f.fingerprint : d.fingerprintOf(f),
     }));
-    const { summary, blocking, lowLine } = io.complete({
+    const { summary, blocking, lowLine, lowError } = io.complete({
       rawFindings,
       findings,
       waivers,
@@ -242,10 +242,13 @@ export function createGate(d) {
       note: meta.note ?? '',
     });
 
-    if (pass) {
+    // A marked branch whose local findings file cannot be written fails; it never falls back.
+    if (lowError) err(`[codex-review] Gate FAIL — LOW findings not recorded: ${lowError}\n`);
+    if (pass && !lowError) {
       out('[codex-review] Gate PASS — no unwaived blocking findings.\n');
       throw new GateExit(0);
     }
+    if (pass) throw new GateExit(1);
     err(
       `[codex-review] Gate FAIL — ${blocking.length} unwaived blocking finding(s).\n` +
         `  To suppress a false-positive, add its fingerprint to tools/audit/codex-review-waivers.yaml\n` +
