@@ -15,8 +15,6 @@ import { PLAN_CHANGE_MARK } from './plan-change-request';
 const HOURLY_MS = 60 * 60_000;
 /** Soon after the start: an api that sleeps when nobody uses it never gets to the next hour. */
 const FIRST_AFTER_MS = 60_000;
-/** The ones that wait longest come first. The rest has its turn an hour later. */
-const AT_ONCE = 50;
 
 /** 0: off. Only a long-lived server that holds the Stripe key looks. */
 export function openChangesIntervalFromEnv(env: NodeJS.ProcessEnv): number {
@@ -25,7 +23,10 @@ export function openChangesIntervalFromEnv(env: NodeJS.ProcessEnv): number {
   return env.STRIPE_SECRET_KEY ? HOURLY_MS : 0;
 }
 
-/** One look. A change that cannot be followed does not keep the others waiting. */
+/**
+ * One look, at all of them, the ones that wait longest first: a workspace has one open change at most,
+ * and only its name is read here. A change that cannot be followed does not keep the others waiting.
+ */
 export async function lookAtOpenChanges(
   db: Pick<Db, 'billingCheckoutAttempt'>,
   follow: (tenantId: string) => Promise<void>
@@ -38,7 +39,6 @@ export async function lookAtOpenChanges(
     },
     select: { tenantId: true },
     orderBy: { workedOnUntil: 'asc' },
-    take: AT_ONCE,
   });
   for (const { tenantId } of open) {
     await follow(tenantId).catch((error: unknown) => {

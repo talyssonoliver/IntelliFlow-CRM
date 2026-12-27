@@ -51,6 +51,17 @@ describe('the look at open plan changes (#1697)', () => {
     expect(follow.mock.calls).toEqual([['open']]);
   });
 
+  it('gets to every open change, however many there are', async () => {
+    const db = checkoutDb();
+    const all = Array.from({ length: 120 }, (_, n) => row(`t${n}`));
+    db.attempts.push(...all);
+    const follow = vi.fn(async () => undefined);
+    await lookAtOpenChanges(db as never, follow);
+    expect(follow).toHaveBeenCalledTimes(120);
+    // The first fifty are not followed again and again while the others wait.
+    expect(db.billingCheckoutAttempt.findMany).toHaveBeenCalledTimes(1);
+  });
+
   it('goes on with the next one when one fails, and raises the alarm', async () => {
     const db = checkoutDb();
     db.attempts.push(row('a'), row('b'));

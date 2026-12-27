@@ -40,8 +40,8 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
     },
     stripeSubscription: { findMany: vi.fn(async () => []) },
     billingCheckoutAttempt: {
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
-        attempts.filter((row) => matches(row, where))
+      findMany: vi.fn(async ({ where, take }: { where: Record<string, unknown>; take?: number }) =>
+        attempts.filter((row) => matches(row, where)).slice(0, take)
       ),
       findFirst: vi.fn(
         async ({ where, orderBy }: { where: Record<string, unknown>; orderBy?: object }) => {
