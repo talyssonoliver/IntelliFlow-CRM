@@ -52,6 +52,7 @@ import {
   mayHaveCharged,
   namesOf,
   open,
+  openRow,
   pause,
   refuse,
   valueOf,
@@ -76,6 +77,7 @@ import {
   type ResumeWork,
   type Target,
 } from './plan-change-request';
+import { dbTime, freeSince, readDbClock } from './db-clock';
 import { dateOf } from './pause-dates';
 import { refusePaused } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
@@ -213,7 +215,7 @@ async function resume(
   change: PlanChange,
   { wanted, backup, userId, gaveUp }: Resumed
 ): Promise<Ended> {
-  if (row.workedOnUntil > new Date()) throw running();
+  if (row.workedOnUntil > dbTime()) throw running();
   const held = heldFrom(row);
   await hold(db, held);
   // Stripe was never asked: nothing can have been charged.
@@ -241,9 +243,6 @@ async function resume(
   }
 }
 
-export const openRow = async (db: Db, tenantId: string): Promise<OpenAttempt | null> =>
-  db.billingCheckoutAttempt.findFirst({ where: { tenantId, state: 'ASKING' } });
-
 /**
  * Before a new change: ends the one that is open. Returns its result when it is the very change the
  * customer asks for, as after a second click.
@@ -262,7 +261,7 @@ export async function clearTheWay(
     if (plan.metadata?.attemptId !== row.id) refuse(CHECKOUT_RUNNING_MESSAGE);
     await db.billingCheckoutAttempt.updateMany({
       where: { id: row.id, tenantId, state: 'ASKING' },
-      data: { state: 'SETTLED', stripeSubscriptionId: plan.id, settledAt: new Date() },
+      data: { state: 'SETTLED', stripeSubscriptionId: plan.id, settledAt: dbTime() },
     });
     return undefined;
   }
@@ -597,14 +596,14 @@ export async function underLock(
     }
     problem = error;
   }
-  const settledAt = new Date();
+  const settledAt = dbTime();
   const request = requestOf({ ...change, planned: undefined });
   const isOurs = await writeDown(
     db,
     held,
     done
       ? { state: 'SETTLED', settledAt, stripeSubscriptionId: plan.id, request }
-      : { state: 'FAILED', settledAt, workedOnUntil: settledAt }
+      : { state: 'FAILED', settledAt, workedOnUntil: freeSince() }
   );
   if (isOurs && done) return done;
   const now = isOurs ? undefined : await readPlan(stripe, plan.id);
@@ -702,6 +701,7 @@ export async function finishPlanChange(
 ): Promise<ChangeOutcome> {
   const { tenantId, userId, changeId, gaveUp } = asked;
   for (const wait of [...WEBHOOK_WAITS_MS, 0]) {
+    await readDbClock(db);
     const row = await db.billingCheckoutAttempt.findFirst({ where: { id: changeId, tenantId } });
     const change = row && planChangeIn(row.request);
     if (!row || !change) throw new TRPCError({ code: 'NOT_FOUND', message: 'No such change.' });
@@ -709,7 +709,7 @@ export async function finishPlanChange(
     if (other) return refuse(endedByMessage(await nameOf(db, tenantId, other)));
     const closed = await closedAlready(stripe, row.state, change, gaveUp);
     if (closed) return closed;
-    if (row.workedOnUntil <= new Date()) {
+    if (row.workedOnUntil <= dbTime()) {
       const work = () => resume(db, stripe, row, change, { userId, gaveUp });
       const ended = await mayHaveCharged(namesOf(heldFrom(row)), work);
       if (ended.status !== 'refused') return ended;
@@ -762,7 +762,7 @@ export async function followPlanChange(
 ): Promise<void> {
   const row = await openRow(db, tenantId);
   const change = row && planChangeIn(row.request);
-  if (!row || !change || row.workedOnUntil > new Date()) return;
+  if (!row || !change || row.workedOnUntil > dbTime()) return;
   if (row.askedAt && !change.over) {
     const stand = standOf(await readPlan(stripe, change.subscriptionId), change);
     const isGone = stand === 'gone' && !isWithin(IN_FLIGHT_MS, row.askedAt);

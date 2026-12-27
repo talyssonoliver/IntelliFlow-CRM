@@ -11,6 +11,7 @@ import {
   PLAN_CHANGE_CARD_REFUSED_MESSAGE,
   RESUME_CARD_REFUSED_MESSAGE,
 } from '@intelliflow/validators';
+import { dbTime, freeSince } from './db-clock';
 import {
   alarm,
   askUntilClear,
@@ -125,13 +126,13 @@ export async function endRefused(
   if (left.cardStays || left.typedStays || left.pauseLeft) {
     const planned = plannedLost ? change.planned : undefined;
     const request = requestOf({ ...change, planned, over: true });
-    await writeDown(db, held, { request, workedOnUntil: new Date(), stripeFailedAt: null });
+    await writeDown(db, held, { request, workedOnUntil: freeSince(), stripeFailedAt: null });
     return { status: 'refused', plannedLost, byBank, ...left };
   }
   await writeDown(db, held, {
     state: 'FAILED',
-    settledAt: new Date(),
-    workedOnUntil: new Date(),
+    settledAt: dbTime(),
+    workedOnUntil: freeSince(),
     request: requestOf(change),
   });
   return { status: 'refused', plannedLost, byBank };

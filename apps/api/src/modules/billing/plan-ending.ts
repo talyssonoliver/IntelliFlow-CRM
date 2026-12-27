@@ -5,16 +5,18 @@
  */
 
 import { TRPCError } from '@trpc/server';
+import { dbTime } from './db-clock';
 import {
   IN_FLIGHT_MS,
   failureOf,
   isWithin,
+  openRow,
   refuse,
   type Answer,
   type Db,
   type OpenAttempt,
 } from './one-subscription';
-import { openRow, removePlanned, underLock, type Free } from './plan-change';
+import { removePlanned, underLock, type Free } from './plan-change';
 import { refusal, restorePlanned } from './plan-change-payment';
 import {
   readPlan,
@@ -94,7 +96,7 @@ async function isUnclear(
   row: OpenAttempt | null,
   plan: PlanInStripe
 ): Promise<boolean> {
-  if (!row?.askedAt || row.workedOnUntil > new Date()) return false;
+  if (!row?.askedAt || row.workedOnUntil > dbTime()) return false;
   const change = planChangeIn(row.request);
   // Setting a pause charges nothing: it is clear in a few minutes.
   if (change?.pause && change.pause.kind !== 'resume') return false;

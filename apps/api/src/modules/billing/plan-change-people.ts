@@ -6,6 +6,7 @@
 
 import { tenantUserWhere } from '@intelliflow/db';
 import { isWithin, type Db } from './one-subscription';
+import { readDbClock } from './db-clock';
 import { planChangeIn, type PlanChange } from './plan-change-request';
 
 const NOBODY_KNOWN = 'Another administrator';
@@ -33,6 +34,7 @@ export async function endedForPerson(
   db: Db,
   { tenantId, userId }: { tenantId: string; userId: string }
 ): Promise<{ by: string; priceId: string } | null> {
+  await readDbClock(db);
   const last = await db.billingCheckoutAttempt.findFirst({
     where: { tenantId },
     orderBy: { createdAt: 'desc' },

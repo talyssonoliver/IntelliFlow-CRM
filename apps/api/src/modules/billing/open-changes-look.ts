@@ -8,6 +8,7 @@
  * conditional update, so the second leaves it alone. No database connection is held while Stripe
  * answers. Without an open change it is one small query, and Stripe is not asked.
  */
+import { dbTime, readDbClock } from './db-clock';
 import type { Db } from './one-subscription';
 import { alarm } from './one-subscription';
 import { PLAN_CHANGE_MARK } from './plan-change-request';
@@ -28,13 +29,14 @@ export function openChangesIntervalFromEnv(env: NodeJS.ProcessEnv): number {
  * and only its name is read here. A change that cannot be followed does not keep the others waiting.
  */
 export async function lookAtOpenChanges(
-  db: Pick<Db, 'billingCheckoutAttempt'>,
+  db: Pick<Db, 'billingCheckoutAttempt' | '$queryRaw'>,
   follow: (tenantId: string) => Promise<void>
 ): Promise<void> {
+  await readDbClock(db);
   const open = await db.billingCheckoutAttempt.findMany({
     where: {
       state: 'ASKING',
-      workedOnUntil: { lte: new Date() },
+      workedOnUntil: { lte: dbTime() },
       request: { startsWith: PLAN_CHANGE_MARK },
     },
     select: { tenantId: true },

@@ -31,6 +31,7 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
     Object.entries(where).every(([field, wanted]) => fits(row[field], wanted));
   return {
     attempts,
+    $queryRaw: vi.fn(async () => [{ now: new Date() }]),
     user: {
       findUnique: vi.fn(async () => null),
       findFirst: vi.fn(async () => null),

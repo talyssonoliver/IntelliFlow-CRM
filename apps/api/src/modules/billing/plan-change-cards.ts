@@ -15,6 +15,7 @@ import {
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CHANGE_CARD_UNUSABLE_MESSAGE,
 } from '@intelliflow/validators';
+import { dbTime } from './db-clock';
 import { alarm, refuse, valueOf } from './one-subscription';
 import type { PlanChangeStripe, PlanInStripe } from './plan-change-stand';
 import { planChangeIn, type CardsOfChange, type PlanChange } from './plan-change-request';
@@ -225,7 +226,7 @@ export async function refuseWhilePaidWithOther(
   stripeCustomerId: string
 ): Promise<void> {
   const rows = await db.billingCheckoutAttempt.findMany({
-    where: { stripeCustomerId, state: 'ASKING', workedOnUntil: { gt: new Date() } },
+    where: { stripeCustomerId, state: 'ASKING', workedOnUntil: { gt: dbTime() } },
     select: { request: true },
   });
   if (rows.some(({ request }) => planChangeIn(request)?.cards)) refuse(PLAN_BEING_CHANGED_MESSAGE);

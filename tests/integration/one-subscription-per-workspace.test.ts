@@ -450,7 +450,7 @@ describeDb('one subscription per workspace (real database)', () => {
           userId: owner,
           stripeCustomerId: customerId,
           request,
-          workedOnUntil: new Date(now + (left.workedOn ? MINUTE : -1_000)),
+          workedOnUntil: new Date(now + (left.workedOn ? MINUTE : -MINUTE)),
           askedAt: left.askedAgo === undefined ? null : new Date(now - left.askedAgo),
           stripeFailedAt: left.failedAgo === undefined ? null : new Date(now - left.failedAgo),
         },
@@ -739,7 +739,7 @@ describeDb('one subscription per workspace (real database)', () => {
         userId: 'u',
         stripeCustomerId: 'c',
         request: 'r',
-        workedOnUntil: new Date(),
+        workedOnUntil: new Date(Date.now() - 60_000),
       };
       await prisma.billingCheckoutAttempt.create({ data: { id: `${TAG}_1`, ...row } });
       // The database itself allows one open attempt per workspace.

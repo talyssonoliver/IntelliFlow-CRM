@@ -264,6 +264,54 @@ describeDb('a plan change is charged once (real database)', () => {
     expect(await states()).toEqual(['ASKING']);
   });
 
+  describe('goes by the clock of the database', () => {
+    afterEach(() => vi.useRealTimers());
+    const ourClockIsOffBy = (minutes: number) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + minutes * 60_000);
+    };
+    /** A change that waits at the bank. `from` moves the time until which someone works on it. */
+    const waiting = async (from: number) => {
+      stripe.cards.pm_plan = 'asks the bank';
+      await (
+        await confirm(toPro)
+      )();
+      stripe.approve();
+      await prisma.$executeRaw`UPDATE "billing_checkout_attempts"
+        SET "workedOnUntil" = (now() at time zone 'utc') + ${from}::int * interval '1 second'
+        WHERE "tenantId" = ${tenantId}`;
+    };
+
+    it.each([-10, 10])('and leaves someone else to it, with ours %i minutes off', async (off) => {
+      await waiting(50);
+      ourClockIsOffBy(off);
+      await followOpenPlanChange(prisma, tenantId).catch(() => {});
+      expect(await states()).toEqual(['ASKING']);
+    });
+
+    it.each([-10, 10])('and takes it over when they are gone, %i minutes off', async (off) => {
+      await waiting(-60);
+      ourClockIsOffBy(off);
+      await lookAtOpenChanges(prisma, async (workspace) => {
+        if (workspace === tenantId) await followOpenPlanChange(prisma, workspace);
+      });
+      expect(await states()).toEqual(['SETTLED']);
+    });
+
+    it.each([-10, 10])('and gives it back for now, with ours %i minutes off', async (off) => {
+      stripe.cards.pm_plan = 'asks the bank';
+      ourClockIsOffBy(off);
+      const confirmed = await confirm(toPro);
+      await confirmed();
+      const rows = await prisma.$queryRaw`SELECT
+        "workedOnUntil" <= (now() at time zone 'utc') AS "isFree",
+        "askedAt" BETWEEN (now() at time zone 'utc') - interval '1 minute'
+          AND (now() at time zone 'utc') + interval '1 second' AS "isNow"
+        FROM "billing_checkout_attempts" WHERE "tenantId" = ${tenantId}`;
+      expect(rows).toEqual([{ isFree: true, isNow: true }]);
+    });
+  });
+
   it('and a change waits for a checkout that is open', async () => {
     const confirmed = await confirm(toPro);
     await prisma.billingCheckoutAttempt.create({

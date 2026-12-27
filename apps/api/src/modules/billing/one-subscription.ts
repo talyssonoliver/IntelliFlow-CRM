@@ -27,10 +27,14 @@ import {
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
+import { dbTime, freeSince, readDbClock } from './db-clock';
 import { cardLabel, withoutCardLabel } from './default-card';
 import { isPauseDone, planChangeIn, type PlanChange } from './plan-change-request';
 
-export type Db = Pick<PrismaClient, 'user' | 'stripeSubscription' | 'billingCheckoutAttempt'>;
+export type Db = Pick<
+  PrismaClient,
+  'user' | 'stripeSubscription' | 'billingCheckoutAttempt' | '$queryRaw'
+>;
 
 export interface StripeFailure {
   message: string;
@@ -307,8 +311,6 @@ export interface Held {
   unclear: boolean;
 }
 
-const from = (ms: number) => new Date(Date.now() + ms);
-
 /** Every change goes through here: only while the attempt is open and still ours. */
 export async function change(
   db: Db,
@@ -328,7 +330,7 @@ async function keep(
   held: Held,
   more: { askedAt?: Date; stripeFailedAt?: Date | null } = {}
 ): Promise<boolean> {
-  const until = from(HOLD_MS);
+  const until = dbTime(HOLD_MS);
   const kept = await change(db, held, { workedOnUntil: until, ...more });
   if (kept) held.until = until;
   return kept;
@@ -340,7 +342,7 @@ async function keep(
  * may be gone. The same time twice means that nobody was told of the hold: see `heldFrom`.
  */
 export async function keepToAsk(db: Db, held: Held): Promise<boolean> {
-  const askedAt = new Date();
+  const askedAt = dbTime();
   const stripeFailedAt = held.told ? held.stripeFailedAt : askedAt;
   const kept = await keep(db, held, { askedAt, stripeFailedAt });
   if (kept) held.askedAt = askedAt;
@@ -353,35 +355,36 @@ export async function hold(db: Db, held: Held): Promise<void> {
 }
 
 export const settle = (db: Db, held: Held, stripeSubscriptionId: string) =>
-  change(db, held, { state: 'SETTLED', stripeSubscriptionId, settledAt: new Date() });
+  change(db, held, { state: 'SETTLED', stripeSubscriptionId, settledAt: dbTime() });
 export const fail = (db: Db, held: Held) =>
-  change(db, held, { state: 'FAILED', settledAt: new Date(), workedOnUntil: new Date() });
+  change(db, held, { state: 'FAILED', settledAt: dbTime(), workedOnUntil: freeSince() });
 /** Ends one that made nothing. The webhook may have settled it since we looked: then nothing starts. */
 async function endUnmade(db: Db, held: Held): Promise<void> {
   if (!(await fail(db, held))) refuse(CHECKOUT_RUNNING_MESSAGE);
 }
 /** Leaves it open for the next try, which looks first. */
-export const leaveOpen = (db: Db, held: Held) => change(db, held, { workedOnUntil: new Date() });
+export const leaveOpen = (db: Db, held: Held) => change(db, held, { workedOnUntil: freeSince() });
 
 /** The webhook brought the subscription of an attempt: it settles it, and never asks Stripe for one. */
 export async function settleAttemptOf(
-  db: Pick<Db, 'billingCheckoutAttempt'>,
+  db: Pick<Db, 'billingCheckoutAttempt' | '$queryRaw'>,
   tenantId: string,
   subscription: { id: string; attemptId?: string; status?: string }
 ): Promise<void> {
   const { id: stripeSubscriptionId, attemptId, status } = subscription;
   if (!attemptId) return;
+  await readDbClock(db);
   const { count } = await db.billingCheckoutAttempt.updateMany({
     where: { id: attemptId, tenantId, state: 'ASKING' },
-    data: { state: 'SETTLED', stripeSubscriptionId, settledAt: new Date() },
+    data: { state: 'SETTLED', stripeSubscriptionId, settledAt: dbTime() },
   });
   if (count > 0 || !TAKEN.has(status ?? '')) return;
   const givenUp = { id: attemptId, tenantId, state: 'FAILED' as const, stripeSubscriptionId: null };
   // One event at a time raises the alarm. It is written down after that, so that its later events
   // (renewals, changes) do not raise it again: should we stop in between, it comes twice, not never.
   const { count: mine } = await db.billingCheckoutAttempt.updateMany({
-    where: { ...givenUp, workedOnUntil: { lte: new Date() } },
-    data: { workedOnUntil: from(TELLING_MS) },
+    where: { ...givenUp, workedOnUntil: { lte: dbTime() } },
+    data: { workedOnUntil: dbTime(TELLING_MS) },
   });
   if (mine === 0) {
     const untold = await db.billingCheckoutAttempt.findFirst({
@@ -499,14 +502,14 @@ function tellHeld(held: Held): void {
   if (held.told) return;
   alarm('A payment has no clear result: checkout is held until it is clear', { ...namesOf(held) });
   held.told = true;
-  held.stripeFailedAt = new Date((held.askedAt?.getTime() ?? Date.now()) + 1);
+  held.stripeFailedAt = new Date((held.askedAt?.getTime() ?? dbTime().getTime()) + 1);
 }
 
 /** Leaves it open without a result: held for a day, or for minutes after a plain timeout. */
 export function leaveUnclear(db: Db, held: Held): Promise<boolean> {
   if (held.stripeFailedAt) tellHeld(held);
   const { stripeFailedAt } = held;
-  return change(db, held, { workedOnUntil: new Date(), stripeFailedAt });
+  return change(db, held, { workedOnUntil: freeSince(), stripeFailedAt });
 }
 
 export const refuseUnclear = (held: Held): never =>
@@ -533,7 +536,7 @@ function noteFailure(held: Held, failure: StripeFailure): void {
   if (!failure.stripeFailed) return;
   tellHeld(held);
   // The day counts from Stripe's last failure, and the time still says that we were told.
-  held.stripeFailedAt = new Date(Math.max(Date.now(), (held.askedAt?.getTime() ?? 0) + 1));
+  held.stripeFailedAt = new Date(Math.max(dbTime().getTime(), (held.askedAt?.getTime() ?? 0) + 1));
 }
 
 /** One request to Stripe that may charge, and what its possible ends mean. */
@@ -639,14 +642,14 @@ async function finishOpenAttempt(
   tenantId: string,
   { formFor, endPlanChange }: { formFor: FormFor; endPlanChange: () => Promise<void> }
 ): Promise<FoundSubscription | undefined> {
-  const open = await db.billingCheckoutAttempt.findFirst({ where: { tenantId, state: 'ASKING' } });
+  const open = await openRow(db, tenantId);
   if (!open) return undefined;
   const planChange = planChangeIn(open.request);
   if (planChange) {
     // Someone changes the plan the workspace has. Only when that plan is gone is there one to buy.
     const plan = valueOf(await stripe.getSubscription(planChange.subscriptionId));
     if (plan && TAKEN.has(plan.status)) refuse(ALREADY_SUBSCRIBED_MESSAGE);
-    if (open.workedOnUntil > new Date()) refuse(CHECKOUT_RUNNING_MESSAGE);
+    if (open.workedOnUntil > dbTime()) refuse(CHECKOUT_RUNNING_MESSAGE);
     // The row is what remembers a card that is still saved, or a bill that is to be given back, so
     // it is not closed here.
     if (planChange.cards || planChange.pause?.kind === 'resume') {
@@ -665,6 +668,12 @@ async function finishOpenAttempt(
 
 export type OpenAttempt = Prisma.BillingCheckoutAttemptGetPayload<object>;
 
+/** The open row of a workspace, and with it the time that says whether someone works on it. */
+export async function openRow(db: Db, tenantId: string): Promise<OpenAttempt | null> {
+  await readDbClock(db);
+  return db.billingCheckoutAttempt.findFirst({ where: { tenantId, state: 'ASKING' } });
+}
+
 export const heldFrom = (open: OpenAttempt): Held => ({
   id: open.id,
   tenantId: open.tenantId,
@@ -678,7 +687,7 @@ export const heldFrom = (open: OpenAttempt): Held => ({
 });
 
 export const isWithin = (ms: number, since: Date | null) =>
-  !!since && since.getTime() + ms >= Date.now();
+  !!since && since.getTime() + ms >= dbTime().getTime();
 
 /** The open attempt has a subscription: it is the answer only when the customer still asks for it. */
 async function settleOpen(
@@ -704,7 +713,7 @@ async function finishAttempt(
 ): Promise<FoundSubscription | undefined> {
   const held = heldFrom(open);
   // One update takes it over, so two people finishing the same attempt cannot both do it.
-  if (open.workedOnUntil > new Date()) refuse(CHECKOUT_RUNNING_MESSAGE);
+  if (open.workedOnUntil > dbTime()) refuse(CHECKOUT_RUNNING_MESSAGE);
   await hold(db, held);
   // Stripe was never asked: nothing can have been charged.
   if (!open.askedAt) {
@@ -761,6 +770,7 @@ export async function releaseHeldAttempt(
   stripeCustomerId: string;
   subscription?: FoundSubscription;
 }> {
+  await readDbClock(db);
   const open = await db.billingCheckoutAttempt.findFirst({
     where: { id: attemptId, tenantId, state: 'ASKING' },
   });
@@ -768,7 +778,7 @@ export async function releaseHeldAttempt(
   if (!open || !(open.stripeFailedAt || planChangeIn(open.request)?.over)) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'This checkout is not held.' });
   }
-  if (open.workedOnUntil > new Date() || isWithin(IN_FLIGHT_MS, open.askedAt)) {
+  if (open.workedOnUntil > dbTime() || isWithin(IN_FLIGHT_MS, open.askedAt)) {
     refuse('Stripe was asked a moment ago. Try again in a few minutes.');
   }
   const held = heldFrom(open);
@@ -797,8 +807,9 @@ export async function open(
 ): Promise<Held> {
   const { userId, tenantId, customerId } = buyer;
   const request = await formFor(id);
+  await readDbClock(db);
   const held: Held = {
-    ...{ id, tenantId, customerId, request, until: from(HOLD_MS) },
+    ...{ id, tenantId, customerId, request, until: dbTime(HOLD_MS) },
     ...{ askedAt: null, stripeFailedAt: null, told: false, unclear: false },
   };
   try {
