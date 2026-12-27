@@ -134,6 +134,7 @@ function SubscriptionOverviewCard() {
   const status = getPlanStatusDisplay(subscription);
   const plan = getPlanOfSubscription(subscription);
   const nextBillDay = getNextBillDay(subscription);
+  const nextBillDate = nextBillDay ? formatBillingDate(nextBillDay) : '--';
 
   const planName = plan?.name ?? 'Current Plan';
 
@@ -175,9 +176,15 @@ function SubscriptionOverviewCard() {
           <div className="flex-1 sm:text-right">
             <p className="text-sm text-slate-500 dark:text-slate-400">Next Billing Date</p>
             <p className="text-lg font-semibold text-slate-900 dark:text-white">
-              {nextBillDay ? formatBillingDate(nextBillDay) : '--'}
+              {subscription.cancelAtPeriodEnd ? 'Cancelled' : nextBillDate}
             </p>
-            {!subscription.cancelAtPeriodEnd && <NextBill />}
+            {subscription.cancelAtPeriodEnd ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Ends on {formatBillingDate(subscription.currentPeriodEnd)}
+              </p>
+            ) : (
+              <NextBill />
+            )}
           </div>
         </div>
 

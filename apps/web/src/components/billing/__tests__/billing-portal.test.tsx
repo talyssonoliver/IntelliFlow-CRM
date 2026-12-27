@@ -177,7 +177,10 @@ describe('BillingPortal', () => {
         mockGetSubscription.mockReturnValue({ data: ending, isLoading: false, error: null });
         render(<BillingPortal />);
         const day = screen.getByText('Next Billing Date').nextElementSibling;
-        expect(day?.textContent === '--').toBe(cancelAtPeriodEnd);
+        expect(day?.textContent === 'Cancelled').toBe(cancelAtPeriodEnd);
+        expect(day).not.toHaveTextContent('--');
+        const end = screen.queryByText(/^Ends on .*20\d\d$/);
+        expect(end !== null).toBe(cancelAtPeriodEnd);
         expect(screen.queryByText(/Amount due/)).not.toBeInTheDocument();
       }
     );
