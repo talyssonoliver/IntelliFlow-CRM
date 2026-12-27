@@ -90,7 +90,7 @@ import {
   waitingChange,
   type CardChoice,
 } from './plan-change';
-import { putBack } from './plan-change-payment';
+import { putBackByHand } from './plan-change-payment';
 import {
   readPlan,
   type ChangeOutcome,
@@ -2060,11 +2060,7 @@ export const billingRouter = createTRPCRouter({
         createTenantScopedPrisma(ctx.prisma, serviceTenantContext(input.tenantId)),
         stripe,
         input,
-        async (change, wasMade, keepHold) => {
-          const { attemptId } = input;
-          const left = await putBack(stripe, change, { attemptId, keepHold, wasMade });
-          return !left.cardStays && !left.typedStays && !left.pauseLeft;
-        }
+        putBackByHand(stripe, input.attemptId)
       );
       invalidateBillingCache(stripeCustomerId);
       // A payment that went through gives its plan here too: its webhook may never have worked.

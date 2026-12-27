@@ -20,6 +20,12 @@ type Bills = Pick<
 interface Work {
   attemptId: string;
   keepHold: KeepHold;
+  /**
+   * An operator ends this work. Stripe repeats a failure of its own for a day when it is asked with
+   * the same key, so it is asked with a new one. That gives nothing back twice: Stripe takes no
+   * credit note above what is left of a bill. A failure again leaves the bill to that person.
+   */
+  byHand?: boolean;
 }
 
 const wasPaid = ({ status, total }: SkippedBill) => status === 'paid' && total > 0;
@@ -82,7 +88,7 @@ async function tellCustomer(stripe: Bills, bill: SkippedBill, subscriptionId: st
 async function takeOff(
   stripe: Bills,
   bill: SkippedBill,
-  { attemptId, keepHold }: Work,
+  { attemptId, keepHold, byHand }: Work,
   subscriptionId: string
 ): Promise<void> {
   await keepHold();
@@ -91,10 +97,11 @@ async function takeOff(
     return;
   }
   if (isPaid(bill)) {
-    const answer = await stripe.giveBillBack(bill, `${attemptId}-${bill.id}`);
+    const key = `${attemptId}-${bill.id}`;
+    const answer = await stripe.giveBillBack(bill, byHand ? `${key}-${Date.now()}` : key);
     if (answer.isFailure) {
       const failure = failureOf(answer);
-      if (!isFinal(failure)) throw new Error(failure.message);
+      if (!isFinal(failure) && !(byHand && failure.stripeFailed)) throw new Error(failure.message);
       await leaveToPerson(stripe, bill.id, subscriptionId, failure.message);
       return;
     }

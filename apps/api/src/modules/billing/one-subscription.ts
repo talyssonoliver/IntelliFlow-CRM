@@ -752,7 +752,8 @@ export async function releaseHeldAttempt(
   const open = await db.billingCheckoutAttempt.findFirst({
     where: { id: attemptId, tenantId, state: 'ASKING' },
   });
-  if (!open?.stripeFailedAt) {
+  // A refused plan change that is not all put back is held too: no payment of it is under way.
+  if (!open || !(open.stripeFailedAt || planChangeIn(open.request)?.over)) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'This checkout is not held.' });
   }
   if (open.workedOnUntil > new Date() || isWithin(IN_FLIGHT_MS, open.askedAt)) {

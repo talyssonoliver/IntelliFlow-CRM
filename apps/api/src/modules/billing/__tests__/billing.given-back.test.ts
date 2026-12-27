@@ -3,8 +3,11 @@
  * it once. The set-up is that of the other tests of a pause: Stripe is replaced at the network, and so is the sender of emails.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StripeAdapter } from '@intelliflow/adapters';
 import { sendBillingEmail } from '../billing-email';
-import { on, pauseSetup, pauseTeardown } from './pause-setup';
+import { releaseHeldAttempt } from '../one-subscription';
+import { putBackByHand } from '../plan-change-payment';
+import { HOUR, on, pauseSetup, pauseTeardown } from './pause-setup';
 
 vi.mock('../../../tracing/sentry', async (original) => ({
   ...(await original<object>()),
@@ -107,5 +110,58 @@ describe('a bill that Stripe never gives back', () => {
     await t.look();
     expect(t.states()).toEqual(['SETTLED', 'ASKING']);
     expect(t.alarms()).toEqual([NOT_BACK]);
+  });
+});
+
+describe('Stripe fails on giving it back', () => {
+  const release = () => {
+    const stripe = new StripeAdapter({
+      ...{ secretKey: 'x'.repeat(16), apiVersion: '2024-12-18.acacia' },
+    });
+    const attemptId = t.db.attempts.at(-1)!.id;
+    const names = { tenantId: 't1', attemptId };
+    return t.run(
+      releaseHeldAttempt(
+        t.db as never,
+        stripe as never,
+        names,
+        putBackByHand(stripe as never, attemptId)
+      )
+    );
+  };
+  beforeEach(async () => {
+    t.stripe.refuseRequest = (request) => (request === NOTE ? { status: 500 } : undefined);
+    await t.look();
+    expect(t.states()).toEqual(['SETTLED', 'ASKING']);
+  });
+
+  it('repeats that for the key, so the look alone does not help on the same day', async () => {
+    t.stripe.refuseRequest = () => undefined;
+    vi.setSystemTime(Date.now() + HOUR);
+    await t.look();
+    expect(t.stripe.givenBack).toEqual([]);
+    expect(t.states()).toEqual(['SETTLED', 'ASKING']);
+  });
+
+  it('is asked anew when the operator releases it', async () => {
+    t.stripe.refuseRequest = () => undefined;
+    expect(await release()).toMatchObject({ released: true });
+    expect(t.stripe.givenBack).toEqual(['in_3 card 7900 credit 0']);
+    expect(t.states()).toEqual(['SETTLED', 'FAILED']);
+    expect(mails()).toHaveLength(1);
+  });
+
+  it('is over with the release also when Stripe fails again: a person settles that bill', async () => {
+    expect(await release()).toMatchObject({ released: true });
+    expect(t.stripe.givenBack).toEqual([]);
+    expect(t.states()).toEqual(['SETTLED', 'FAILED']);
+    expect(t.alarms()).toEqual([NOT_BACK, BY_HAND]);
+  });
+
+  it('stays open when nobody reached Stripe', async () => {
+    t.stripe.refuseRequest = () => undefined;
+    t.stripe.loseRequest = (request) => request === NOTE;
+    expect(await release()).toEqual(expect.any(String));
+    expect(t.states()).toEqual(['SETTLED', 'ASKING']);
   });
 });

@@ -90,7 +90,7 @@ export async function restorePlanned(
 export async function putBack(
   stripe: PlanChangeStripe,
   change: PlanChange,
-  work: { attemptId: string; keepHold: KeepHold; wasMade?: boolean }
+  work: { attemptId: string; keepHold: KeepHold; wasMade?: boolean; byHand?: boolean }
 ): Promise<CardsLeft & { plannedLost: boolean; pauseLeft: boolean }> {
   const setPause = work.wasMade ? keepPauseOff : putPauseBack;
   const isPauseSet = await setPause(stripe, change, work.keepHold);
@@ -100,6 +100,14 @@ export async function putBack(
   const plannedLost = !work.wasMade && !(await restorePlanned(stripe, change, work));
   return { ...left, plannedLost, pauseLeft };
 }
+
+/** `putBack` for an operator who ends an attempt. Says whether nothing is left of it. */
+export const putBackByHand =
+  (stripe: PlanChangeStripe, attemptId: string) =>
+  async (change: PlanChange, wasMade: boolean, keepHold: KeepHold): Promise<boolean> => {
+    const left = await putBack(stripe, change, { attemptId, keepHold, wasMade, byHand: true });
+    return !left.cardStays && !left.typedStays && !left.pauseLeft;
+  };
 
 /**
  * Nothing was charged and the plan is the old one. The lock is kept until the rest is as it was: when

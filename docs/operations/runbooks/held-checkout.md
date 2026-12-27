@@ -24,6 +24,9 @@ subscription (`stripeSubscriptionId`) instead.
 | A payment we had given up went through: check for a second plan   | Follow "A payment that came late" below |
 | A checkout ended without a known result                           | Follow "End a hold" below, from step 1  |
 
+`A paused plan was charged on its old day, and the money is not back yet` has
+the same tag. Follow "A bill that is not back yet" below.
+
 The first alert comes once for each attempt, and a second time only when our
 database failed at that moment. After a failure of Stripe it comes at once. The
 next try, seconds later, may still go through. Then nothing is held. After a
@@ -90,6 +93,23 @@ customer, and one customer may pay for several workspaces.
 6. The workspace now has the plan of whichever event came last, which may be the
    cancelled one. Resend the latest event of the subscription you kept, and
    check that the workspace shows that plan.
+
+## A bill that is not back yet
+
+The alert is
+`A paused plan was charged on its old day, and the money is not back yet`, with
+the ids of the bills (`invoiceIds`) and the subscription. No payment is waiting,
+but nobody in that workspace can change the plan until the bill is given back.
+It is tried again with every event and plan action. After a failure of Stripe
+itself (5xx) that does not help for 24 hours, because Stripe repeats its answer.
+
+1. Open the bill in Stripe and see whether the money went back.
+2. Find the open attempt of the workspace: the row of
+   `billing_checkout_attempts` in state `ASKING`. Only read it.
+3. Call `billing.releaseHeldCheckout` with the `tenantId` and that id. It asks
+   Stripe once more, in a new request. `released: true` means the plan can be
+   used again. If Stripe failed again, the alert below comes, and the bill is
+   yours to settle. If Stripe could not be reached, nothing changed: call again.
 
 ## A bill that Stripe does not give back
 
