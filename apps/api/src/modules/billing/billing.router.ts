@@ -1259,27 +1259,19 @@ export const billingRouter = createTRPCRouter({
       await refuseCardInUse(ctx.prisma, user.stripeCustomerId, input.paymentMethodId);
 
       // Check subscription guard before removing
-      const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
-      const hasActiveSub = subsResult.isSuccess
-        ? subsResult.value.some((sub) => sub.status === 'active' || sub.status === 'trialing')
-        : false;
+      // Every plan that is charged counts, also one whose last bill is not paid. When Stripe does
+      // not answer, nobody knows whether the card is needed, so it stays.
+      const plans = valueOf(await stripe.listSubscriptions(user.stripeCustomerId)).filter(
+        isCharged
+      );
 
-      if (hasActiveSub) {
-        const customerResult = await stripe.getCustomer(user.stripeCustomerId);
-        const defaultPaymentMethodId = customerResult.isSuccess
-          ? customerResult.value?.defaultPaymentMethodId
-          : null;
-        const isDefault = plansNeedCard(
-          input.paymentMethodId,
-          defaultPaymentMethodId,
-          subsResult.value
-        );
+      if (plans.length > 0) {
+        const defaultPaymentMethodId = await defaultCardOf(stripe, user.stripeCustomerId);
+        const isDefault = plansNeedCard(input.paymentMethodId, defaultPaymentMethodId, plans);
 
         // Check if there are other payment methods
-        const pmResult = await stripe.listPaymentMethods(user.stripeCustomerId);
-        const methods = pmResult.isSuccess
-          ? await withoutTypedCards(ctx.prisma, user.stripeCustomerId, pmResult.value)
-          : [];
+        const saved = valueOf(await stripe.listPaymentMethods(user.stripeCustomerId));
+        const methods = await withoutTypedCards(ctx.prisma, user.stripeCustomerId, saved);
         const otherMethods = methods.filter((pm) => pm.id !== input.paymentMethodId);
 
         if (otherMethods.length === 0) {

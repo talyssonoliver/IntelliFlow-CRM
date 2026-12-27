@@ -320,6 +320,51 @@ describe('the card a customer pays with', () => {
     expect(cardsOf(stripe)).toEqual(['pm_old', 'pm_a']);
   });
 
+  describe('is not removed', () => {
+    const remove = (paymentMethodId: string) => caller().removePaymentMethod({ paymentMethodId });
+
+    it.each(['active', 'trialing', 'past_due', 'unpaid', 'paused'])(
+      'while it is the default and a plan is %s, which is charged to it',
+      async (status) => {
+        const stripe = fakeStripe([plan('sub_1', status)]);
+        await expect(remove('pm_old')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(stripe.cards).toContain('pm_old');
+      }
+    );
+
+    it('while another plan than the active one names it and there is no default', async () => {
+      const unpaid = { ...plan('sub_1', 'past_due'), default_payment_method: 'pm_a' };
+      const stripe = fakeStripe([unpaid]);
+      stripe.defaultCard = '';
+      await expect(remove('pm_a')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(stripe.cards).toContain('pm_a');
+    });
+
+    it('from a plan that is not paid at the moment without another card taking its place', async () => {
+      const unpaid = { ...plan('sub_1', 'past_due'), default_payment_method: 'pm_a' };
+      const stripe = fakeStripe([unpaid]);
+      await remove('pm_a');
+      expect(cardsOf(stripe)).toEqual(['pm_old']);
+      expect(stripe.cards).not.toContain('pm_a');
+    });
+
+    it.each([
+      ['which plans there are', '/v1/subscriptions'],
+      ['which card is the default', '/v1/customers/cus_1'],
+      ['which cards are saved', '/v1/payment_methods'],
+    ])('when Stripe does not say %s', async (_name, path) => {
+      const stripe = fakeStripe([plan('sub_1')]);
+      const real = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: string, init: RequestInit) =>
+        new URL(input).pathname === path
+          ? new Response(JSON.stringify({ error: { message: 'not now' } }), { status: 500 })
+          : real(input, init)
+      );
+      await expect(remove('pm_a')).rejects.toThrow('not now');
+      expect(stripe.cards).toContain('pm_a');
+    });
+  });
+
   it('is not removed when it becomes the default at that moment', async () => {
     const stripe = fakeStripe([{ ...plan('sub_1'), default_payment_method: 'pm_a' }]);
     stripe.before = async (method, path) => {
