@@ -29,9 +29,48 @@ export function checkoutDb(user: Record<string, unknown> = {}) {
   };
   const matches = (row: Attempt, where: Record<string, unknown>) =>
     Object.entries(where).every(([field, wanted]) => fits(row[field], wanted));
+  /** The lock of each Stripe customer, as customer-lock.ts writes it. Proven on a real database. */
+  const customers = new Map<string, { holder: string; until: number; askedAt: number | null }>();
+  const ours = (customer: string, holder: string) =>
+    customers.get(customer)?.holder === holder ? customers.get(customer) : undefined;
+  const executeRaw = async (sql: TemplateStringsArray, ...values: unknown[]) => {
+    const now = Date.now();
+    if (values.length > 1) {
+      const [ms, isWrite, isOpen, customer, holder] = values as [
+        ...[number, boolean, boolean],
+        ...[string, string],
+      ];
+      const held = ours(customer, holder);
+      if (!held || held.until <= now) return 0;
+      held.until = now + ms;
+      if (isWrite) held.askedAt = now;
+      else if (!isOpen) held.askedAt = null;
+      return 1;
+    }
+    const [customer, holder] = (values[0] as Prisma.Sql).values as [string, string];
+    const held = ours(customer, holder);
+    if (!held) return 0;
+    if (sql[0]!.includes('DELETE')) customers.delete(customer);
+    else held.until = now;
+    return 1;
+  };
+  const queryRaw = async (sql: TemplateStringsArray, ...values: unknown[]) => {
+    const now = Date.now();
+    if (!sql[0]!.includes('INSERT')) return [{ now: new Date(now) }];
+    const [customer, holder, ms] = values as [string, string, number];
+    const held = customers.get(customer);
+    const isAsked = !!held?.askedAt && held.askedAt > now - 5 * 60_000;
+    const work = holder.split('/')[0];
+    const isSameWork = !!work && held?.holder.split('/')[0] === work;
+    if (held && (held.until > now || (isAsked && !isSameWork))) return [];
+    customers.set(customer, { holder, until: now + ms, askedAt: isAsked ? held.askedAt : null });
+    return [{ isAsked }];
+  };
   return {
     attempts,
-    $queryRaw: vi.fn(async () => [{ now: new Date() }]),
+    customers,
+    $executeRaw: vi.fn(executeRaw),
+    $queryRaw: vi.fn(queryRaw),
     user: {
       findUnique: vi.fn(async () => null),
       findFirst: vi.fn(async () => null),

@@ -43,8 +43,7 @@ describe('ending the plan', () => {
   const END = 'POST /subscriptions/sub_1';
   const cancel = () => run(api().cancelSubscription({ atPeriodEnd: true }));
   const keepOn = () => run(api().updateSubscription({ cancelAtPeriodEnd: false }));
-  const TRY_LATER =
-    'We do not know yet whether the payment for your last change went through. Try to cancel again in a few minutes.';
+  const TRY_LATER = 'Not cancelled yet. Try again in a few minutes.';
   /** Stripe failed on the charge, and nobody knows whether it will still be made. */
   async function changeWithoutResult() {
     const confirmed = await confirm(toPro);
@@ -96,6 +95,7 @@ describe('ending the plan', () => {
   it('is believed only when Stripe shows it, also when its answer was lost', async () => {
     stripe.loseAnswerTo = (request) => request === END;
     expect(await cancel()).toMatchObject({ cancelAtPeriodEnd: true });
+    later(5 * MINUTE);
     stripe.loseRequest = (request) => request === END;
     expect(await keepOn()).toBe('lost on the way');
     expect(stripe.cancelAtPeriodEnd).toBe(true);

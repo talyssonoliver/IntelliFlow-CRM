@@ -139,9 +139,14 @@ export type Ended =
   | Extract<ChangeOutcome, { status: 'needs_approval' }>
   | Refused;
 
+/** Switches a paid plan on for its workspace. That waits for nobody: the customer has paid. */
+export type SwitchOn = (tenantId: string, plan: PlanInStripe) => Promise<unknown>;
+
 export interface PlanOrder {
   userId: string;
   tenantId: string;
+  /** For a change that is found paid. */
+  switchOn: SwitchOn;
   /** The plan as the change was worked out for it. It is read again once nobody else can change it. */
   plan: PlanInStripe;
 }

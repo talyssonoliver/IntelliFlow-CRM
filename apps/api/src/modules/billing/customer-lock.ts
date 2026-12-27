@@ -8,17 +8,21 @@
  * - Only the clock of the database counts: two api processes may run on two machines.
  * - It is renewed before every request to Stripe, and nothing is sent when that fails.
  * - A request without an answer can still be carried out by Stripe for some minutes. Nobody takes over
- *   in that time, also when the holder is gone or has given the lock back.
+ *   in that time, also when the holder is gone or has given the lock back. Only the same piece of work
+ *   may go on: a customer who presses again, or an event that ends what was left open.
  *
  * Taken after the row of a workspace, never before it, and never two of them at a time.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { TRPCError } from '@trpc/server';
+import type { StripeGuard } from '@intelliflow/adapters';
 import { Prisma, type PrismaClient } from '@intelliflow/db';
-import { PLAN_BEING_CHANGED_MESSAGE } from '@intelliflow/validators';
-import { alarm, IN_FLIGHT_MS, pause, refuse } from './one-subscription';
+import { PAYER_IS_BUSY_MESSAGE } from '@intelliflow/validators';
+import { alarm, IN_FLIGHT_MS, pause } from './one-subscription';
 
-type LockDb = Pick<PrismaClient, '$executeRaw'>;
+type LockDb = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
 
 /** One request to Stripe. Sent again with the same key, it is the same one. */
 export interface StripeRequest {
@@ -44,31 +48,45 @@ const NEEDED_MS = 25_000;
 const WAIT_MS = 3_000;
 const TRY_EVERY_MS = 300;
 
-/** Takes the lock, or returns null when someone else has it. `clock` never jumps, unlike the time. */
+interface Taking {
+  /** The piece of work it is for, when that may be taken up again: the id of its row. */
+  workId?: string;
+  /** It never jumps, unlike the time. */
+  clock?: () => number;
+}
+
+/** Takes the lock, or returns null when someone else has it. */
 export async function takeCustomer(
   db: LockDb,
   stripeCustomerId: string,
-  clock: () => number = () => performance.now()
+  { workId = '', clock = () => performance.now() }: Taking = {}
 ): Promise<CustomerLock | null> {
-  const holder = randomUUID();
-  const taken = await db.$executeRaw`
+  const holder = `${workId}/${randomUUID()}`;
+  const inFlight = Prisma.sql`held."askedAt" > now() - ${IN_FLIGHT_MS}::int * interval '1 millisecond'`;
+  const [taken] = await db.$queryRaw<{ isAsked: boolean }[]>`
     INSERT INTO "billing_customer_locks" AS held ("stripeCustomerId", "holder", "heldUntil")
     VALUES (${stripeCustomerId}, ${holder}, now() + ${HOLD_MS}::int * interval '1 millisecond')
     ON CONFLICT ("stripeCustomerId") DO UPDATE
-    SET "holder" = EXCLUDED."holder", "heldUntil" = EXCLUDED."heldUntil", "askedAt" = NULL
+    SET "holder" = EXCLUDED."holder", "heldUntil" = EXCLUDED."heldUntil",
+      "askedAt" = CASE WHEN ${inFlight} THEN held."askedAt" END
     WHERE held."heldUntil" <= now()
-      AND (held."askedAt" IS NULL
-        OR held."askedAt" <= now() - ${IN_FLIGHT_MS}::int * interval '1 millisecond')`;
-  return taken === 1 ? holdOf(db, { stripeCustomerId, holder }, clock) : null;
+      AND (${inFlight} IS NOT TRUE
+        OR (${workId} <> '' AND split_part(held."holder", '/', 1) = ${workId}))
+    RETURNING "askedAt" IS NOT NULL AS "isAsked"`;
+  return taken ? holdOf(db, { stripeCustomerId, holder, ...taken }, clock) : null;
 }
 
 function holdOf(
   db: LockDb,
-  { stripeCustomerId, holder }: { stripeCustomerId: string; holder: string },
+  {
+    stripeCustomerId,
+    holder,
+    isAsked,
+  }: { stripeCustomerId: string; holder: string; isAsked: boolean },
   clock: () => number
 ): CustomerLock {
   /** Writes without a known result. True: one try of it had no answer, so a refusal says nothing. */
-  const open = new Map<string, boolean>();
+  const open = new Map<string, boolean>(isAsked ? [['before', true]] : []);
   let isOver = false;
 
   const lose = () => {
@@ -125,22 +143,47 @@ function holdOf(
   };
 }
 
+/** Someone else works for this customer. Nothing was begun. */
+export class CustomerBusyError extends TRPCError {
+  constructor() {
+    super({ code: 'CONFLICT', message: PAYER_IS_BUSY_MESSAGE });
+  }
+}
+
+/** The lock that the work of this moment has. No step can forget to hand it on. */
+const works = new AsyncLocalStorage<{ stripeCustomerId: string; lock: CustomerLock }>();
+
+/** Stands before every request to Stripe. A read changes nothing, so it is never held back. */
+export const lockGuard: StripeGuard = {
+  async mayAsk(request) {
+    const isOurs = await works.getStore()?.lock.mayAsk(request);
+    return isOurs !== false || !request.isWrite;
+  },
+  answered: (request, outcome) => works.getStore()?.lock.answered(request, outcome),
+};
+
 /** Does the work under the lock, and gives it back whatever comes of it. Refuses when it is not free. */
 export async function underCustomerLock<T>(
   db: LockDb,
   stripeCustomerId: string,
-  work: (lock: CustomerLock) => Promise<T>
+  work: (lock: CustomerLock) => Promise<T>,
+  workId?: string
 ): Promise<T> {
+  const now = works.getStore();
+  if (now?.stripeCustomerId === stripeCustomerId) return work(now.lock);
+  // Two at a time could wait for each other.
+  if (now) throw new Error('One Stripe customer at a time: give the first one back before');
   const giveUp = performance.now() + WAIT_MS;
-  let lock = await takeCustomer(db, stripeCustomerId);
+  let lock = await takeCustomer(db, stripeCustomerId, { workId });
   while (!lock && performance.now() < giveUp) {
     await pause(TRY_EVERY_MS);
-    lock = await takeCustomer(db, stripeCustomerId);
+    lock = await takeCustomer(db, stripeCustomerId, { workId });
   }
-  if (!lock) return refuse(PLAN_BEING_CHANGED_MESSAGE);
+  if (!lock) throw new CustomerBusyError();
+  const taken = lock;
   try {
-    return await work(lock);
+    return await works.run({ stripeCustomerId, lock: taken }, () => work(taken));
   } finally {
-    await lock.release();
+    await taken.release();
   }
 }

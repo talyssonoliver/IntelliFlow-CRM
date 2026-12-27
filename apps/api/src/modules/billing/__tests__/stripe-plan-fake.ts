@@ -82,7 +82,10 @@ class Refused extends Error {
  * network is replaced, so the real adapter runs. What a pause does was read at Stripe's test mode on
  * 25 December 2026.
  */
-export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity: 2 }) {
+export function fakeStripePlan(
+  plan: Target = { price: 'price_starter', quantity: 2 },
+  payer = 'cus_1'
+) {
   const state = {
     plan: { ...plan },
     status: 'active',
@@ -124,7 +127,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     byHand: (plan: Record<string, unknown>): Record<string, unknown> => plan,
     planCard: 'pm_plan' as string | null,
     /** Who has each card saved. A card that was taken off a customer can never be saved again. */
-    savedBy: { pm_plan: 'cus_1', pm_admin: 'cus_1' } as Record<string, string | null>,
+    savedBy: { pm_plan: payer, pm_admin: payer } as Record<string, string | null>,
     defaultCard: 'pm_plan',
     cards: { pm_plan: 'pays', pm_admin: 'pays', pm_typed: 'pays' } as Record<string, CardAnswer>,
     /** Every payment that went through: the card, the invoice and the amount. */
@@ -323,7 +326,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     end: until ?? null,
   });
   const customerNow = () => ({
-    id: 'cus_1',
+    id: payer,
     balance: -state.credit,
     discount: state.offCustomer && discount(state.offCustomer),
     invoice_settings: { default_payment_method: state.defaultCard },
@@ -332,7 +335,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   const planNow = () => ({
     id: 'sub_1',
     discounts: state.offPlan.map(() => 'di_1'),
-    customer: 'cus_1',
+    customer: payer,
     status: state.status,
     cancel_at_period_end: state.cancelAtPeriodEnd,
     current_period_start: state.periodStart,
@@ -423,7 +426,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
   const totalOf = ({ amount, fromCredit = 0 }: Invoice) => amount + fromCredit;
   const invoice = (one: Invoice) => ({
     ...{ id: one.id, status: one.status, created: one.created ?? 0, currency: 'gbp' },
-    ...{ customer: 'cus_1', subscription: 'sub_1' },
+    ...{ customer: payer, subscription: 'sub_1' },
     billing_reason: one.isRenewal ? 'subscription_cycle' : 'subscription_update',
     ...{ total: totalOf(one), amount_due: one.amount },
     amount_paid: one.status === 'paid' ? one.amount : 0,

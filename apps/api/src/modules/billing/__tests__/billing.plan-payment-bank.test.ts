@@ -61,7 +61,7 @@ describe('a payment the bank has to approve', () => {
     expect(switchedTo).toEqual([]);
     stripe.approve();
     expect(await finish()).toMatchObject({ status: 'changed' });
-    expect(switchedTo).toEqual(['PROFESSIONAL']);
+    expect(new Set(switchedTo)).toEqual(new Set(['PROFESSIONAL']));
     // The page may ask twice.
     expect(await finish()).toMatchObject({ status: 'changed' });
   });
@@ -204,7 +204,6 @@ describe('a payment the bank has to approve', () => {
     ['a smaller plan', () => change(toStarter)],
     ['the same change by a colleague', () => change(toPro, { person: { userId: 'u2' } })],
     ['another card', () => change(toPro, { paymentMethodId: 'pm_typed' })],
-    ['a cancellation', () => run(api().cancelSubscription({ atPeriodEnd: true }))],
     ['a colleague who keeps the plan', () => run(api({ userId: 'u2' }).keepPlan())],
   ])('is not ended by %s', async (_name, other) => {
     stripe.plan = { ...TWO_SEATS };
@@ -214,6 +213,19 @@ describe('a payment the bank has to approve', () => {
     expect(stripe.asked).toEqual([CHARGE]);
     expect(stripe.invoice).toMatchObject({ status: 'open', payment: 'requires_action' });
     expect(states()).toEqual(['ASKING']);
+  });
+
+  it('does not keep the plan from being cancelled, and we are told when it is paid after that', async () => {
+    await change(toPro);
+    expect(await run(api().cancelSubscription({ atPeriodEnd: true }))).toMatchObject({
+      cancelAtPeriodEnd: true,
+    });
+    expect(stripe.invoice.status).toBe('open');
+    expect(states()).toEqual(['ASKING']);
+    stripe.approve();
+    await webhook();
+    expect(alarms()).toEqual(['A plan change was paid after its plan was set to end']);
+    expect(states()).toEqual(['SETTLED']);
   });
 
   it('is ended by the webhook when the customer never came back', async () => {

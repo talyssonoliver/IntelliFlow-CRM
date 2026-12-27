@@ -17,6 +17,8 @@ import {
 
 const describeDb = process.env.DATABASE_URL ? describe : describe.skip;
 const TAG = `planpause_${Date.now()}`;
+/** Of this file alone: the others run on the same database at the same time. */
+const CUSTOMER = `cus_${TAG}`;
 const moment = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const on = (day: string, time = '17:46:40') => new Date(`${day}T${time}Z`);
 const seconds = (date: Date) => date.getTime() / 1_000;
@@ -51,7 +53,8 @@ describeDb('a pause is made once and ended once (real database)', () => {
     for (const [name, value] of Object.entries(PRICE_ENV)) vi.stubEnv(name, value);
     vi.stubEnv('BILLING_PAUSE_ENABLED', 'true');
     await prisma.billingCheckoutAttempt.deleteMany({ where: { tenantId } });
-    stripe = fakeStripePlan({ price: 'price_pro', quantity: 1 });
+    await prisma.billingCustomerLock.deleteMany({ where: { stripeCustomerId: CUSTOMER } });
+    stripe = fakeStripePlan({ price: 'price_pro', quantity: 1 }, CUSTOMER);
     stripe.metadata = { tenantId };
     stripe.anchor = seconds(on('2026-11-20'));
     stripe.periodStart = seconds(on('2026-12-20'));
@@ -73,7 +76,7 @@ describeDb('a pause is made once and ended once (real database)', () => {
         email: 'person@example.invalid',
         role: 'ADMIN',
         tenantId,
-        stripeCustomerId: 'cus_1',
+        stripeCustomerId: CUSTOMER,
         emailVerified: true,
       },
       prisma,

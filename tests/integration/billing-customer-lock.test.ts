@@ -3,7 +3,7 @@
  * Only a real database can show who is first, and that its clock decides and not ours.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PLAN_BEING_CHANGED_MESSAGE } from '../../packages/validators/src/billing';
+import { PAYER_IS_BUSY_MESSAGE } from '../../packages/validators/src/billing';
 import { createIsolatedTestPrismaClient } from './setup';
 import {
   takeCustomer,
@@ -129,7 +129,7 @@ describeDb('the lock of a Stripe customer (real database)', () => {
   it('asks nothing when the database took so long that the turn may end during the request', async () => {
     let now = 0;
     const clock = () => now;
-    const lock = (await takeCustomer(one, customer, clock))!;
+    const lock = (await takeCustomer(one, customer, { clock }))!;
     const slow = (ms: number) =>
       vi.spyOn(one, '$executeRaw').mockImplementationOnce(async () => {
         now += ms;
@@ -164,6 +164,33 @@ describeDb('the lock of a Stripe customer (real database)', () => {
     expect(await takes(two)).toBe(true);
     // The next one starts without the old question.
     expect((await row()).askedAt).toBeNull();
+  });
+
+  describe('with a request that has no answer', () => {
+    const again = (workId: string) => takeCustomer(two, customer, { workId });
+    beforeEach(async () => {
+      const lock = (await takeCustomer(one, customer, { workId: 'row1' }))!;
+      await lock.mayAsk(write);
+      lock.answered(write, 'unknown');
+      expect(await again('row1')).toBeNull();
+      await lock.release();
+    });
+
+    it('is given to the same piece of work, and to no other', async () => {
+      expect(await again('row2')).toBeNull();
+      expect(await again('')).toBeNull();
+      expect(await again('row1')).not.toBeNull();
+    });
+
+    it('still waits for that answer when the work has gone on', async () => {
+      const next = (await again('row1'))!;
+      await next.mayAsk(read);
+      await next.release();
+      expect(await again('row2')).toBeNull();
+      await pass(6 * MINUTE);
+      expect(await again('row2')).not.toBeNull();
+      expect((await row()).askedAt).toBeNull();
+    });
   });
 
   it('is not taken for 5 minutes when its holder is gone during a request', async () => {
@@ -254,7 +281,7 @@ describeDb('the lock of a Stripe customer (real database)', () => {
       const started = performance.now();
       await expect(underCustomerLock(two, customer, work)).rejects.toMatchObject({
         code: 'CONFLICT',
-        message: PLAN_BEING_CHANGED_MESSAGE,
+        message: PAYER_IS_BUSY_MESSAGE,
       });
       expect(performance.now() - started).toBeLessThan(6_000);
       expect(work).not.toHaveBeenCalled();

@@ -92,12 +92,14 @@ import {
   waitingChange,
   type CardChoice,
 } from './plan-change';
+import { lockGuard } from './customer-lock';
 import { putBackByHand } from './plan-change-payment';
 import {
   readPlan,
   type ChangeOutcome,
   type PlanChangeStripe,
   type PlanInStripe,
+  type SwitchOn,
 } from './plan-change-stand';
 import { endedForPerson } from './plan-change-people';
 import type { Target } from './plan-change-request';
@@ -246,6 +248,7 @@ export interface StripeConfig {
   secretKey: string;
   webhookSecret?: string;
   apiVersion?: string;
+  guard?: import('@intelliflow/adapters').StripeGuard;
 }
 
 export interface StripeSubscription {
@@ -550,6 +553,12 @@ async function settlePlan(
   }
 }
 
+/** The same for a change that is found paid, whoever finds it. */
+const switchOnWith =
+  (ctx: Parameters<typeof settlePlan>[0], stripe: IStripeAdapter): SwitchOn =>
+  (tenantId, plan) =>
+    settlePlan(ctx, stripe, tenantId, plan);
+
 /**
  * The subscription a change applies to: the active or trialing one. Without one, says why:
  * a subscription whose last payment failed must have its payment fixed first (#1239).
@@ -593,6 +602,7 @@ async function getStripeAdapter(): Promise<IStripeAdapter> {
     secretKey,
     webhookSecret,
     apiVersion: '2024-12-18.acacia',
+    guard: lockGuard,
   };
 
   return new StripeAdapterClass(config);
@@ -920,6 +930,18 @@ async function ownBackupCard(
   return own === (await cardOfPlan(stripe, plan)) ? undefined : own;
 }
 
+/** What the work on a plan needs to know of the person who asks for it, and of the plan. */
+const orderFor = <T extends PlanInStripe>(
+  ctx: Parameters<typeof settlePlan>[0] & { user: { userId: string; tenantId: string } },
+  stripe: IStripeAdapter,
+  plan: T
+) => ({
+  userId: ctx.user.userId,
+  tenantId: ctx.user.tenantId,
+  plan,
+  switchOn: switchOnWith(ctx, stripe),
+});
+
 /** The cards that may pay for a change besides the plan's own, for the person who asks. */
 const cardChoiceOf = (
   ctx: {
@@ -956,9 +978,11 @@ async function changeAnswer(
 /** The webhook brought news of a subscription: an open change of this workspace may be over. */
 export async function followOpenPlanChange(
   db: import('@intelliflow/db').PrismaClient,
-  tenantId: string
+  tenantId: string,
+  container?: { get<T>(name: string): T }
 ): Promise<void> {
-  await followPlanChange(db, await getStripeAdapter(), tenantId);
+  const stripe = await getStripeAdapter();
+  await followPlanChange(db, stripe, tenantId, switchOnWith({ container }, stripe));
 }
 
 /** The bank has approved the first payment of a plan: the customer's card is settled as at checkout. */
@@ -1395,8 +1419,7 @@ export const billingRouter = createTRPCRouter({
 
       if (!input.planId && !input.priceId) {
         const { cancelAtPeriodEnd } = input;
-        const { userId, tenantId } = user;
-        const order = { userId, tenantId, plan };
+        const order = orderFor(ctx, stripe, plan);
         const ask = (now: PlanInStripe, removed?: Target) => {
           const metadata = removedChangeMarks(now, removed);
           return stripe.updateSubscription(now.id, {
@@ -1422,7 +1445,7 @@ export const billingRouter = createTRPCRouter({
         refuseOtherPrice(await offerFor(stripe, current, target, prorationDate), expected);
       refuseUnseenPlan(plan, expected?.replaces);
       const { kind } = await kindFor(stripe, plan, target);
-      const order = { userId: user.userId, tenantId: user.tenantId, plan, target, checkPrice };
+      const order = { ...orderFor(ctx, stripe, plan), target, checkPrice };
       const change = (): Promise<ChangeOutcome> => {
         if (kind === 'none') return Promise.resolve({ status: 'changed', plan });
         if (kind === 'later') return changePlanLater(prismaWithTenant, stripe, order);
@@ -1439,7 +1462,7 @@ export const billingRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const { tenantId, userId } = ctx.user;
       const stripe = await getStripeAdapter();
-      const asked = { tenantId, userId, ...input };
+      const asked = { tenantId, userId, ...input, switchOn: switchOnWith(ctx, stripe) };
       const outcome = await finishPlanChange(ctx.prismaWithTenant, stripe, asked);
       return changeAnswer(ctx, tenantId, outcome);
     }),
@@ -1473,13 +1496,13 @@ export const billingRouter = createTRPCRouter({
 
   /** Takes back what was planned for the end of the paid period. */
   keepPlan: planManagerProcedure.mutation(async ({ ctx }) => {
-    const { userId, tenantId } = ctx.user;
     const stripe = await getStripeAdapter();
     const plan = changeableSubscription(await workspacePlans(ctx, stripe, ctx.user));
-    const kept = await keepPlan(ctx.prismaWithTenant, stripe, { userId, tenantId, plan }).finally(
-      () => invalidateBillingCache(plan.customerId)
+    const order = orderFor(ctx, stripe, plan);
+    const kept = await keepPlan(ctx.prismaWithTenant, stripe, order).finally(() =>
+      invalidateBillingCache(plan.customerId)
     );
-    return changeAnswer(ctx, tenantId, { status: 'changed', plan: kept });
+    return changeAnswer(ctx, ctx.user.tenantId, { status: 'changed', plan: kept });
   }),
 
   /**
@@ -1493,8 +1516,7 @@ export const billingRouter = createTRPCRouter({
       const activeSubscription = livePlan(await workspacePlans(ctx, stripe, user));
 
       const { atPeriodEnd } = input;
-      const { userId, tenantId } = user;
-      const order = { userId, tenantId, plan: activeSubscription };
+      const order = orderFor(ctx, stripe, activeSubscription);
       const ask = (plan: PlanInStripe, removed?: Target) => {
         const metadata = atPeriodEnd && removedChangeMarks(plan, removed);
         return metadata
@@ -1554,11 +1576,11 @@ export const billingRouter = createTRPCRouter({
       if (!isPauseOn()) {
         throw new TRPCError({ code: 'PRECONDITION_FAILED', message: PAUSE_IS_OFF_MESSAGE });
       }
-      const { userId, tenantId } = ctx.user;
+      const { tenantId } = ctx.user;
       const stripe = await getStripeAdapter();
       const { id, customerId } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
       const { durationMonths: months, until } = input;
-      const order = { userId, tenantId, plan: await readPlan(stripe, id) };
+      const order = orderFor(ctx, stripe, await readPlan(stripe, id));
       const paused = await pausePlan(ctx.prismaWithTenant, stripe, order, {
         months,
         until,
@@ -1598,11 +1620,11 @@ export const billingRouter = createTRPCRouter({
    * costs another amount than the page showed, nothing is charged and the page gets that amount.
    */
   resumePlan: planManagerProcedure.input(resumePlanInputSchema).mutation(async ({ ctx, input }) => {
-    const { userId, tenantId } = ctx.user;
+    const { tenantId } = ctx.user;
     const stripe = await getStripeAdapter();
     const { id, customerId } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
     const cards = cardChoiceOf(ctx, stripe, { customerId }, input);
-    const order = { userId, tenantId, plan: await readPlan(stripe, id), ...cards };
+    const order = { ...orderFor(ctx, stripe, await readPlan(stripe, id)), ...cards };
     const outcome = await resumePlan(ctx.prismaWithTenant, stripe, order, input.expected).finally(
       () => invalidateBillingCache(customerId)
     );
@@ -1612,10 +1634,9 @@ export const billingRouter = createTRPCRouter({
 
   /** Takes a pause off before it begins: nothing is charged, and the next bill comes as usual. */
   removePause: planManagerProcedure.mutation(async ({ ctx }) => {
-    const { userId, tenantId } = ctx.user;
     const stripe = await getStripeAdapter();
     const plan = livePlan(await workspacePlans(ctx, stripe, ctx.user));
-    const order = { userId, tenantId, plan };
+    const order = orderFor(ctx, stripe, plan);
     const kept = await removePause(ctx.prismaWithTenant, stripe, order).finally(() =>
       invalidateBillingCache(plan.customerId)
     );
@@ -2038,7 +2059,13 @@ export const billingRouter = createTRPCRouter({
             input.expected
           ),
         planTier: input.planId.toUpperCase(),
-        endPlanChange: () => endChangeOfGonePlan(ctx.prismaWithTenant, stripe, user.tenantId),
+        endPlanChange: () =>
+          endChangeOfGonePlan(
+            ctx.prismaWithTenant,
+            stripe,
+            user.tenantId,
+            switchOnWith(ctx, stripe)
+          ),
       }).catch((error: unknown) => {
         // The message may send the customer to Billing, which must not show what it had before.
         invalidateBillingCache(customerId);

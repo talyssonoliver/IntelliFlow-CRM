@@ -5,6 +5,7 @@
  */
 
 import { TRPCError } from '@trpc/server';
+import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import { dbTime } from './db-clock';
 import {
   IN_FLIGHT_MS,
@@ -32,8 +33,8 @@ import { planChangeIn, requestOf, type Target } from './plan-change-request';
 import { isTimeBefore } from './pause-refusals';
 import { askAboutPause, removalOf } from './plan-pause';
 
-const TRY_LATER_MESSAGE =
-  'We do not know yet whether the payment for your last change went through. Try to cancel again in a few minutes.';
+/** Something else is still under way for the customer who pays, and may undo what we do now. */
+const NOT_CANCELLED_YET_MESSAGE = 'Not cancelled yet. Try again in a few minutes.';
 
 /** The one request to Stripe, and how its result looks there. */
 interface Ending {
@@ -90,23 +91,18 @@ async function endAfterPlanned(
   }
 }
 
-/** A payment whose end nobody knows, and not one that waits for a bank: the customer can end that. */
-async function isUnclear(
-  stripe: PlanChangeStripe,
-  row: OpenAttempt | null,
-  plan: PlanInStripe
-): Promise<boolean> {
+/** A payment that is not over, and nobody works on it: it waits for the bank, or its end is not known. */
+function isPaymentOpen(row: OpenAttempt | null): row is OpenAttempt {
   if (!row?.askedAt || row.workedOnUntil > dbTime()) return false;
   const change = planChangeIn(row.request);
   // Setting a pause charges nothing: it is clear in a few minutes.
-  if (change?.pause && change.pause.kind !== 'resume') return false;
-  return !change || standOf(await readPlan(stripe, plan.id), change) !== 'approval';
+  return !change?.pause || change.pause.kind === 'resume';
 }
 
 /**
- * A payment without a known end holds the workspace for up to a day, and the next bill may come
- * first. So the plan is set to end all the same once no request can be on its way any more. The row
- * stays open: nothing else is charged, and should the payment show up, we are told.
+ * An open payment holds the workspace for up to a day, and the next bill may come first. So the plan
+ * is set to end all the same, once no request can be on its way any more: only whoever pays has to be
+ * free. The row stays open: nothing else is charged, and should the payment show up, we are told.
  */
 async function endBesidePayment(
   db: Db,
@@ -114,7 +110,10 @@ async function endBesidePayment(
   ending: Ending,
   { row, plan }: { row: OpenAttempt; plan: PlanInStripe }
 ): Promise<PlanInStripe> {
-  if (isWithin(IN_FLIGHT_MS, row.askedAt)) return refuse(TRY_LATER_MESSAGE);
+  // The lock waits for a request without an answer, but only for one of this customer.
+  if (isWithin(IN_FLIGHT_MS, row.askedAt) && row.stripeCustomerId !== plan.customerId) {
+    refuse(NOT_CANCELLED_YET_MESSAGE);
+  }
   const { id, tenantId, workedOnUntil } = row;
   const change = planChangeIn(row.request);
   if (change) {
@@ -122,7 +121,7 @@ async function endBesidePayment(
       where: { id, tenantId, state: 'ASKING', workedOnUntil },
       data: { request: requestOf({ ...change, endedMeanwhile: true }) },
     });
-    if (count === 0) return refuse(TRY_LATER_MESSAGE);
+    if (count === 0) return refuse(NOT_CANCELLED_YET_MESSAGE);
   }
   const now = await readPlan(stripe, plan.id);
   const nothing = async () => {};
@@ -169,7 +168,14 @@ function endWithPause(
  * Ends the plan, at the end of the paid period or at once. A pause that is about to begin, or has
  * begun, stays on: it keeps the bill of that day from being charged.
  */
-export async function endPlan(
+export async function endPlan(...of: Parameters<typeof endNow>): Promise<PlanInStripe> {
+  return endNow(...of).catch((error: unknown) => {
+    if (error instanceof CustomerBusyError) return refuse(NOT_CANCELLED_YET_MESSAGE);
+    throw error;
+  });
+}
+
+async function endNow(
   db: Db,
   stripe: PlanChangeStripe,
   order: PlanOrder,
@@ -186,15 +192,16 @@ export async function endPlan(
       return await endWithPause(db, stripe, order, isDone);
     } catch (error) {
       if (!(error instanceof PauseStaysError)) throw error;
-      return endPlan(db, stripe, { ...order, plan: await readPlan(stripe, plan.id) }, how);
+      return endNow(db, stripe, { ...order, plan: await readPlan(stripe, plan.id) }, how);
     }
   }
   try {
     return await underLock(db, stripe, order, { work, isDone, plannedBefore });
   } catch (error) {
     const row = await openRow(db, tenantId);
-    if (!row || !(await isUnclear(stripe, row, plan))) throw error;
-    return endBesidePayment(db, stripe, ending, { row, plan });
+    if (!isPaymentOpen(row)) throw error;
+    const beside = () => endBesidePayment(db, stripe, ending, { row, plan });
+    return underCustomerLock(db, plan.customerId, beside);
   }
 }
 

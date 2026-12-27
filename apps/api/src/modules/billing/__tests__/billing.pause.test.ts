@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  PAYER_IS_BUSY_MESSAGE,
   PLAN_BEING_CHANGED_MESSAGE,
   PLAN_CHANGED_MEANWHILE_MESSAGE,
   PAUSE_IS_OFF_MESSAGE,
@@ -386,6 +387,9 @@ describe('taking it off', () => {
     t.stripe.loseAnswerTo = () => false;
     await t.look();
     expect(t.states()).toEqual(['SETTLED', 'SETTLED']);
+    // Stripe may still be carrying out the request that nobody heard the end of.
+    expect(await t.pause()).toBe(PAYER_IS_BUSY_MESSAGE);
+    vi.setSystemTime(Date.now() + 5 * MINUTE);
     expect(await t.pause()).toMatchObject({ pause: { state: 'planned' } });
   });
 });

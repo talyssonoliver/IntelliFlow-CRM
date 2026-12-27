@@ -406,6 +406,7 @@ describe('another card, after the one on the plan was refused', () => {
     expect(typeof (await resumeWith(TYPED, admin))).toBe('string');
     t.stripe.loseRequest = () => false;
     expectCardsBack();
+    vi.setSystemTime(Date.now() + 5 * MINUTE);
     expect(await resumeWith(TYPED, admin)).toBe(PLAN_CHANGE_CARD_UNUSABLE_MESSAGE);
     expect(t.stripe.paid).toEqual([]);
     t.stripe.cards.pm_again = 'pays';

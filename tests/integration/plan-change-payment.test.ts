@@ -15,6 +15,7 @@ import {
   clearBillingCache,
   followOpenPlanChange,
 } from '../../apps/api/src/modules/billing/billing.router';
+import { takeCustomer } from '../../apps/api/src/modules/billing/customer-lock';
 import { lookAtOpenChanges } from '../../apps/api/src/modules/billing/open-changes-look';
 import {
   fakeStripePlan,
@@ -23,6 +24,8 @@ import {
 
 const describeDb = process.env.DATABASE_URL ? describe : describe.skip;
 const TAG = `planpay_${Date.now()}`;
+/** Of this file alone: the others run on the same database at the same time. */
+const CUSTOMER = `cus_${TAG}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const toPro = { planId: 'professional', billingCycle: 'monthly' } as const;
 const toProYear = { planId: 'professional', billingCycle: 'annual' } as const;
@@ -55,7 +58,8 @@ describeDb('a plan change is charged once (real database)', () => {
     clearBillingCache();
     for (const [name, value] of Object.entries(PRICE_ENV)) vi.stubEnv(name, value);
     await prisma.billingCheckoutAttempt.deleteMany({ where: { tenantId } });
-    stripe = fakeStripePlan({ price: 'price_starter', quantity: 1 });
+    await prisma.billingCustomerLock.deleteMany({ where: { stripeCustomerId: CUSTOMER } });
+    stripe = fakeStripePlan({ price: 'price_starter', quantity: 1 }, CUSTOMER);
     // Today is in the middle of the paid period.
     const now = Math.floor(Date.now() / 1_000);
     Object.assign(stripe, { periodStart: now - 15 * DAY_S, periodEnd: now + 15 * DAY_S });
@@ -75,7 +79,7 @@ describeDb('a plan change is charged once (real database)', () => {
         email: 'person@example.invalid',
         role: 'ADMIN',
         tenantId,
-        stripeCustomerId: 'cus_1',
+        stripeCustomerId: CUSTOMER,
         emailVerified: true,
       },
       prisma,
@@ -124,6 +128,34 @@ describeDb('a plan change is charged once (real database)', () => {
     expect(answers.filter((answer) => typeof answer === 'string')).toHaveLength(1);
     expect(stripe.paid.length + (stripe.schedule ? 1 : 0)).toBe(1);
     expect(await states()).not.toContain('ASKING');
+  });
+
+  it('and everything it asks of Stripe is asked under the lock of whoever pays', async () => {
+    stripe.cards.pm_plan = 'refused';
+    const typed = { paymentMethodId: 'pm_typed', otherCardFirst: true };
+    const wasFree: string[] = [];
+    let writes = 0;
+    stripe.before = async (request) => {
+      if (request.startsWith('GET ') || request.endsWith('/create_preview')) return;
+      writes++;
+      const lock = await takeCustomer(prisma, CUSTOMER);
+      if (lock) wasFree.push(request);
+      await lock?.release();
+    };
+    await (
+      await confirm(toPro)
+    )();
+    expect(await (await confirm(toPro, 0, typed))()).toMatchObject({ status: 'changed' });
+    await (
+      await confirm(toStarter)
+    )();
+    await tab().keepPlan();
+    await tab().cancelSubscription({ atPeriodEnd: true });
+    expect(writes).toBeGreaterThan(8);
+    expect(wasFree).toEqual([]);
+    expect(await prisma.billingCustomerLock.count({ where: { stripeCustomerId: CUSTOMER } })).toBe(
+      0
+    );
   });
 
   it('when two servers look at a paid change at once that no event told of', async () => {

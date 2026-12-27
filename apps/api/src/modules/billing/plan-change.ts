@@ -38,11 +38,13 @@ import {
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
 } from '@intelliflow/validators';
 import { BEFORE_RENEWAL_MS, refuseBeforePlanned, refuseOtherCard } from './before-renewal';
+import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import {
   HELD_AFTER_FAILURE_MS,
   IN_FLIGHT_MS,
   REFUSALS,
   change as writeDown,
+  fail,
   failureOf,
   heldFrom,
   hold,
@@ -55,6 +57,7 @@ import {
   openRow,
   pause,
   refuse,
+  refuseUnclear,
   valueOf,
   type Db,
   type Held,
@@ -108,6 +111,7 @@ import {
   sameChange,
   isRenewed,
   type Stand,
+  type SwitchOn,
   standOf,
   readPlan,
   readSettled,
@@ -123,6 +127,7 @@ interface Resumed {
   userId?: string;
   /** That person ends the payment, whoever started it. */
   gaveUp?: boolean;
+  switchOn: SwitchOn;
 }
 
 interface Unseen {
@@ -207,40 +212,84 @@ const isFreePauseWork = ({ pause: work }: PlanChange) => !!work && work.kind !==
 const endedByColleague = (stand: Stand, row: OpenAttempt, userId?: string) =>
   stand === 'approval' && userId !== row.userId ? userId : undefined;
 
+/** The plan and where the change stands, or undefined when no payment of it can be under way. */
+async function standNow(stripe: PlanChangeStripe, row: OpenAttempt, change: PlanChange) {
+  if (!row.askedAt || change.over || isFreePauseWork(change)) return undefined;
+  const plan = await readPlan(stripe, change.subscriptionId);
+  return { plan, stand: standOf(plan, change) };
+}
+
+/** The bank is still asked. An open question is no refusal, so nothing else may take its place. */
+function goOnAtBank(
+  db: Db,
+  held: Held,
+  change: PlanChange,
+  { row, plan, wanted, userId }: Resumed & { row: OpenAttempt; plan: PlanInStripe }
+): Promise<Ended> {
+  const isOther = !!wanted && !sameChange(wanted, change);
+  if (userId !== row.userId || isOther) refuse(PLAN_CHANGE_AT_BANK_MESSAGE);
+  return waitForBank(db, held, plan);
+}
+
 /** Goes on with an open change from what Stripe says of it. Nobody else works on it meanwhile. */
 async function resume(
   db: Db,
   stripe: PlanChangeStripe,
   row: OpenAttempt,
   change: PlanChange,
-  { wanted, backup, userId, gaveUp }: Resumed
+  resumed: Resumed
 ): Promise<Ended> {
   if (row.workedOnUntil > dbTime()) throw running();
+  const now = await standNow(stripe, row, change);
+  const isPaid = now?.stand === 'changed';
+  // Before the customer's lock is asked for: a paid plan waits for nobody.
+  if (now && isPaid) await resumed.switchOn(row.tenantId, now.plan);
   const held = heldFrom(row);
   await hold(db, held);
+  try {
+    // Neither of the two sends anything to Stripe that changes something.
+    if (now && isPaid && !change.cards && !change.pause) {
+      return await endChanged(db, stripe, held, change, now.plan);
+    }
+    if (now?.stand === 'approval' && !resumed.gaveUp) {
+      return await goOnAtBank(db, held, change, { ...resumed, row, plan: now.plan });
+    }
+    const work = () => goOn(db, stripe, held, change, { ...resumed, row });
+    return await underCustomerLock(db, held.customerId, work, held.id);
+  } catch (error) {
+    // The workspace is free at once. The row stays, so whatever is left is looked at again.
+    await leaveOpen(db, held);
+    if (!(error instanceof CustomerBusyError) || !now) throw error;
+    if (isPaid) return { status: 'changed', plan: now.plan, ...leftOf(change) };
+    return now.stand === 'approval' ? refuse(error.message) : refuseUnclear(held);
+  }
+}
+
+const leftOf = ({ cards }: PlanChange) =>
+  cards ? { cardStays: true, typedStays: !!cards.typed } : {};
+
+async function goOn(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  change: PlanChange,
+  resumed: Resumed & { row: OpenAttempt }
+): Promise<Ended> {
+  const { row, wanted, backup, userId, gaveUp } = resumed;
   // Stripe was never asked: nothing can have been charged.
   if (!row.askedAt) return endRefused(db, stripe, held, change);
-  try {
-    if (isFreePauseWork(change)) return await resumePause(db, stripe, held, change);
-    const { plan, stand } = await readSettled(db, stripe, held, change);
-    const isWanted = !!wanted && sameChange(wanted, change);
-    if (stand === 'changed') return await endChanged(db, stripe, held, change, plan);
-    if (change.over) return await endRefused(db, stripe, held, change);
-    if (stand === 'settling') return await endUnclear(db, held);
-    if (stand === 'approval' && !gaveUp) {
-      // An open question is no refusal, so nothing else may take its place.
-      if (userId !== row.userId || (wanted && !isWanted)) refuse(PLAN_CHANGE_AT_BANK_MESSAGE);
-      return await waitForBank(db, held, plan);
-    }
-    if (stand !== 'gone') {
-      const endedBy = endedByColleague(stand, row, userId);
-      return await takeBack(db, stripe, held, { ...change, endedBy });
-    }
-    return await resumeUnseen(db, stripe, held, change, { row, plan, backup, isWanted });
-  } catch (error) {
-    await leaveOpen(db, held);
-    throw error;
+  if (isFreePauseWork(change)) return resumePause(db, stripe, held, change);
+  const { plan, stand } = await readSettled(db, stripe, held, change);
+  const isWanted = !!wanted && sameChange(wanted, change);
+  if (stand === 'changed') return endChanged(db, stripe, held, change, plan);
+  if (change.over) return endRefused(db, stripe, held, change);
+  if (stand === 'settling') return endUnclear(db, held);
+  if (stand === 'approval' && !gaveUp) return goOnAtBank(db, held, change, { ...resumed, plan });
+  if (stand !== 'gone') {
+    const endedBy = endedByColleague(stand, row, userId);
+    return takeBack(db, stripe, held, { ...change, endedBy });
   }
+  return resumeUnseen(db, stripe, held, change, { row, plan, backup, isWanted });
 }
 
 /**
@@ -250,7 +299,7 @@ async function resume(
 export async function clearTheWay(
   db: Db,
   stripe: PlanChangeStripe,
-  { tenantId, userId, plan }: PlanOrder,
+  { tenantId, userId, plan, switchOn }: PlanOrder,
   resumed: Pick<Resumed, 'wanted' | 'backup'> = {}
 ): Promise<ChangeOutcome | undefined> {
   const row = await openRow(db, tenantId);
@@ -267,7 +316,8 @@ export async function clearTheWay(
   }
   const { wanted } = resumed;
   // Without the same wish the person is nobody here: a waiting payment is not theirs to go on with.
-  const work = () => resume(db, stripe, row, change, { ...resumed, userId: wanted && userId });
+  const work = () =>
+    resume(db, stripe, row, change, { ...resumed, switchOn, userId: wanted && userId });
   const ended = await mayHaveCharged(namesOf(heldFrom(row)), work);
   // A second click on a change that is paid hears of that, whatever is still to be put right.
   const isAnswer = ended.status === 'changed' && !!wanted && sameAim(wanted, change);
@@ -370,6 +420,19 @@ export const lock = (
     async () => requestOf(change),
     attemptId
   );
+
+/**
+ * Work for whoever pays for the plan, one at a time. When it is not our turn nothing was begun, so the
+ * new row ends and the workspace is free at once.
+ */
+export async function inTurn<T>(db: Db, held: Held, work: () => Promise<T>): Promise<T> {
+  try {
+    return await underCustomerLock(db, held.customerId, work, held.id);
+  } catch (error) {
+    if (error instanceof CustomerBusyError) await fail(db, held);
+    throw error;
+  }
+}
 
 /**
  * Whoever is second hears of a payment, unless the open row says that there is none: it was written
@@ -494,12 +557,11 @@ export async function changePlanNow(
 ): Promise<ChangeOutcome> {
   refuseHalted(order.plan);
   const { own, otherCard } = order;
-  let change: PlanChange = {
+  const wanted: PlanChange = {
     ...changeOf(order.plan, order.target, order.prorationDate),
     ...(otherCard && { otherCard, refusedBefore: true }),
   };
   const backup = otherCard ? undefined : own;
-  const wanted = change;
   const { earlier, held } = await whenFree(db, order, async () => {
     const ended = await clearTheWay(db, stripe, order, { wanted, backup });
     if (ended) return { earlier: ended };
@@ -507,7 +569,16 @@ export async function changePlanNow(
     return { held: await lock(db, order, wanted) };
   });
   if (earlier) return earlier;
+  return inTurn(db, held, () => payForChange(db, stripe, held, { order, wanted, backup }));
+}
 
+async function payForChange(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  { order, wanted, backup }: { order: OrderNow; wanted: PlanChange; backup?: OwnCard }
+): Promise<ChangeOutcome> {
+  let change = wanted;
   try {
     await prepare(db, stripe, held, { order, wanted }, (noted) => (change = noted));
   } catch (error) {
@@ -567,9 +638,10 @@ export async function underLock(
   db: Db,
   stripe: PlanChangeStripe,
   order: PlanOrder,
-  { work, isDone, plannedBefore, pause: pauseWork }: FreeWork
+  free: FreeWork
 ): Promise<PlanInStripe> {
   const { plan } = order;
+  const { plannedBefore, pause: pauseWork } = free;
   const id = randomUUID();
   const change = {
     ...freeChangeOf(plan, plannedBefore),
@@ -579,6 +651,15 @@ export async function underLock(
     await clearTheWay(db, stripe, order);
     return lock(db, order, change, id);
   });
+  return inTurn(db, held, () => workFree(db, stripe, held, { plan, change, ...free }));
+}
+
+async function workFree(
+  db: Db,
+  stripe: PlanChangeStripe,
+  held: Held,
+  { plan, change, work, isDone }: FreeWork & { plan: PlanInStripe; change: PlanChange }
+): Promise<PlanInStripe> {
   const keepHold = () => hold(db, held);
   const noteAsked = async () => {
     if (!(await keepToAsk(db, held))) refuse(PLAN_BEING_CHANGED_MESSAGE);
@@ -675,6 +756,17 @@ function endAtBank(
   return { status: 'cancelled', plan };
 }
 
+async function outcomeAtBank(
+  stripe: PlanChangeStripe,
+  change: PlanChange,
+  ended: Ended,
+  gaveUp: boolean
+): Promise<ChangeOutcome> {
+  if (ended.status !== 'refused') return ended;
+  const plan = await readPlan(stripe, change.subscriptionId);
+  return endAtBank(change, ended, { gaveUp, plan });
+}
+
 /** How a change ended that somebody else has closed already, or undefined while it is open. */
 async function closedAlready(
   stripe: PlanChangeStripe,
@@ -689,6 +781,12 @@ async function closedAlready(
   return endAtBank(change, ended, { gaveUp, plan });
 }
 
+/** Someone else has taken the change over at that moment, so how it ends is in its row soon. */
+function waitWhenTaken(error: unknown): undefined {
+  if (error instanceof TRPCError && error.message === CHECKOUT_RUNNING_MESSAGE) return;
+  throw error;
+}
+
 /**
  * Goes on with a change that waits for the customer's bank: finishes it when Stripe has the bank's
  * answer, and otherwise gives the bank's question once more. A closed browser or a lost connection is
@@ -697,9 +795,15 @@ async function closedAlready(
 export async function finishPlanChange(
   db: Db,
   stripe: PlanChangeStripe,
-  asked: { tenantId: string; userId: string; changeId: string; gaveUp: boolean }
+  asked: {
+    tenantId: string;
+    userId: string;
+    changeId: string;
+    gaveUp: boolean;
+    switchOn: SwitchOn;
+  }
 ): Promise<ChangeOutcome> {
-  const { tenantId, userId, changeId, gaveUp } = asked;
+  const { tenantId, userId, changeId, gaveUp, switchOn } = asked;
   for (const wait of [...WEBHOOK_WAITS_MS, 0]) {
     await readDbClock(db);
     const row = await db.billingCheckoutAttempt.findFirst({ where: { id: changeId, tenantId } });
@@ -710,11 +814,9 @@ export async function finishPlanChange(
     const closed = await closedAlready(stripe, row.state, change, gaveUp);
     if (closed) return closed;
     if (row.workedOnUntil <= dbTime()) {
-      const work = () => resume(db, stripe, row, change, { userId, gaveUp });
-      const ended = await mayHaveCharged(namesOf(heldFrom(row)), work);
-      if (ended.status !== 'refused') return ended;
-      const plan = await readPlan(stripe, change.subscriptionId);
-      return endAtBank(change, ended, { gaveUp, plan });
+      const work = () => resume(db, stripe, row, change, { userId, gaveUp, switchOn });
+      const ended = await mayHaveCharged(namesOf(heldFrom(row)), work).catch(waitWhenTaken);
+      if (ended) return outcomeAtBank(stripe, change, ended, gaveUp);
     }
     await pause(wait);
   }
@@ -743,11 +845,12 @@ export async function waitingChange(
 export async function endChangeOfGonePlan(
   db: Db,
   stripe: PlanChangeStripe,
-  tenantId: string
+  tenantId: string,
+  switchOn: SwitchOn
 ): Promise<void> {
   const row = await openRow(db, tenantId);
   const change = row && planChangeIn(row.request);
-  if (row && change) await resume(db, stripe, row, change, { gaveUp: true });
+  if (row && change) await resume(db, stripe, row, change, { gaveUp: true, switchOn });
 }
 
 /**
@@ -758,7 +861,8 @@ export async function endChangeOfGonePlan(
 export async function followPlanChange(
   db: Db,
   stripe: PlanChangeStripe,
-  tenantId: string
+  tenantId: string,
+  switchOn: SwitchOn
 ): Promise<void> {
   const row = await openRow(db, tenantId);
   const change = row && planChangeIn(row.request);
@@ -768,7 +872,7 @@ export async function followPlanChange(
     const isGone = stand === 'gone' && !isWithin(IN_FLIGHT_MS, row.askedAt);
     if (stand !== 'changed' && !isGone) return;
   }
-  await resume(db, stripe, row, change, {}).catch((error: unknown) => {
+  await resume(db, stripe, row, change, { switchOn }).catch((error: unknown) => {
     // Someone else has just taken it over, and ends it.
     if (!(error instanceof TRPCError && error.code === 'CONFLICT')) throw error;
   });

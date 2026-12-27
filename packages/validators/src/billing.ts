@@ -350,6 +350,10 @@ export const PLAN_ALREADY_PLANNED_MESSAGE =
 export const PLAN_BEING_CHANGED_MESSAGE =
   'Another change to your plan is being made. Try again in a moment.';
 
+/** Something else is under way for the customer who pays: in another workspace of theirs, or with a card. */
+export const PAYER_IS_BUSY_MESSAGE =
+  'Another change to this plan or to its cards is not finished yet, so nothing was changed or charged now. Try again in a few minutes.';
+
 /** What was planned could not be removed, so nothing new was started. */
 export const PLANNED_CHANGE_STAYS_MESSAGE =
   'The change you had planned could not be removed, so nothing was changed or charged. Try again in a moment.';
@@ -608,6 +612,7 @@ export const CHECKOUT_REFUSALS: readonly string[] = [
   PLAN_NOT_SOLD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
   PAYMENT_HELD_MESSAGE,
+  PAYER_IS_BUSY_MESSAGE,
   PRICE_CHANGED_MESSAGE,
 ];
 

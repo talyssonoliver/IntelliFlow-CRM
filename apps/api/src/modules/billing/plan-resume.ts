@@ -26,15 +26,24 @@ import {
   PRICE_CHANGED_MESSAGE,
 } from '@intelliflow/validators';
 import { BEFORE_RENEWAL_MS, dayOf } from './before-renewal';
-import { hold, mayHaveCharged, namesOf, refuse, valueOf, type Db } from './one-subscription';
+import {
+  hold,
+  mayHaveCharged,
+  namesOf,
+  refuse,
+  valueOf,
+  type Db,
+  type Held,
+} from './one-subscription';
 import { pauseOf, secondsOf } from './pause-dates';
 import type { MonthPrice } from './pause-price';
 import { cannot } from './pause-refusals';
 import { turnPauseOff } from './pause-switch';
-import { cardsFor } from './plan-change-cards';
+import { cardsFor, type OwnCard } from './plan-change-cards';
 import {
   changeOf,
   clearTheWay,
+  inTurn,
   lock,
   planToChange,
   putCardOn,
@@ -159,8 +168,24 @@ export async function resumePlan(
     return { started: { plan, change, held: await lock(db, order, change, id) } };
   });
   if (earlier) return earlier;
+  const { held } = started;
+  return inTurn(db, held, () => payForMonth(db, stripe, order, { ...started, expected, backup }));
+}
 
-  const { plan, held } = started;
+async function payForMonth(
+  db: Db,
+  stripe: PlanChangeStripe,
+  order: PlanOrder & CardChoice,
+  started: {
+    plan: PlanInStripe;
+    held: Held;
+    change: ResumeChange;
+    expected: MonthShown;
+    backup?: OwnCard;
+  }
+): Promise<ChangeOutcome | PriceChanged> {
+  const { plan, held, expected, backup } = started;
+  const { otherCard } = order;
   let { change } = started;
   const keepHold = () => hold(db, held);
   let other: PriceChanged['month'] | undefined;

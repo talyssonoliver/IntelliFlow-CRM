@@ -501,7 +501,11 @@ async function handleStripeWebhookRoute(
     settleCard: (id) =>
       settleCardOf(prisma as unknown as import('@intelliflow/db').PrismaClient, id),
     followPlanChange: (tenantId) =>
-      followOpenPlanChange(prisma as unknown as import('@intelliflow/db').PrismaClient, tenantId),
+      followOpenPlanChange(
+        prisma as unknown as import('@intelliflow/db').PrismaClient,
+        tenantId,
+        container
+      ),
     workspaceExists: async (id) => (await prisma.tenant.count({ where: { id } })) > 0,
     onSubscriptionEnded: createEndedSubscriptionExportHook(
       prisma as unknown as import('@intelliflow/db').PrismaClient,
@@ -626,7 +630,7 @@ async function followOpenChanges(): Promise<void> {
   const { prisma } = await import('@intelliflow/db');
   const { followOpenPlanChange } = await import('./modules/billing/billing.router.js');
   const db = prisma as unknown as import('@intelliflow/db').PrismaClient;
-  await lookAtOpenChanges(db, (tenantId) => followOpenPlanChange(db, tenantId));
+  await lookAtOpenChanges(db, (tenantId) => followOpenPlanChange(db, tenantId, container));
 }
 
 export function startApiServer(options: ApiServerOptions = {}): http.Server {

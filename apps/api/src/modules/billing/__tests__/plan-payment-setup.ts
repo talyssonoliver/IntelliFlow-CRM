@@ -41,6 +41,17 @@ type Person = {
   tenantId?: string;
 };
 
+/** The module service, which switches a plan on for its workspace. */
+export const container = {
+  get: () => ({
+    syncModulesToPlan: async (_tenant: string, plan: string) => void switchedTo.push(plan),
+  }),
+} as never;
+/** Somebody else works for this customer, and does not come to an end. */
+export const keepBusy = (customer = 'cus_1') =>
+  void db.customers.set(customer, { holder: '/other', until: Infinity, askedAt: null });
+const follow = (tenantId = 't1') => followOpenPlanChange(db as never, tenantId, container);
+
 export const api = (person: Person = {}) =>
   billingRouter.createCaller({
     user: {
@@ -49,11 +60,7 @@ export const api = (person: Person = {}) =>
       ...person,
     },
     prisma: db,
-    container: {
-      get: () => ({
-        syncModulesToPlan: async (_tenant: string, plan: string) => void switchedTo.push(plan),
-      }),
-    },
+    container,
   } as never);
 
 /** Runs it to its end, however long it waits. A refusal is its message. */
@@ -84,10 +91,9 @@ export const toProYear = { planId: 'professional', billingCycle: 'annual' } as c
 export const states = () => db.attempts.map(({ state }) => state);
 export const finish = (gaveUp = false) =>
   run(api().finishPlanChange({ changeId: db.attempts.at(-1)!.id, gaveUp }));
-export const webhook = () => run(followOpenPlanChange(db as never, 't1'));
+export const webhook = () => run(follow());
 /** The hourly look, when no event came. */
-export const look = () =>
-  run(lookAtOpenChanges(db as never, (tenantId) => followOpenPlanChange(db as never, tenantId)));
+export const look = () => run(lookAtOpenChanges(db as never, follow));
 export const alarms = () =>
   vi.mocked(captureException).mock.calls.map(([error]) => (error as Error).message);
 

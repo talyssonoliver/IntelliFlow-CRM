@@ -28,6 +28,7 @@ import {
   change,
   confirm,
   finish,
+  later,
   look,
   run,
   startWith,
@@ -130,6 +131,7 @@ describe('a smaller plan', () => {
     expect(await change(toProYear)).toBe(PLANNED_CHANGE_STAYS_MESSAGE);
     expect(stripe.asked).not.toContain(CHARGE);
     expect(stripe.schedule).toMatchObject(BY_YEAR);
+    later(5 * MINUTE);
     expect(await run(api().keepPlan())).toBe(PLANNED_CHANGE_STAYS_MESSAGE);
   });
 
@@ -207,6 +209,10 @@ describe('a smaller plan', () => {
     expect(await run(api().cancelSubscription({ atPeriodEnd: true }))).toBe('lost on the way');
     expect(stripe.schedule).toMatchObject({ next: STARTER });
     stripe.loseRequest = () => false;
+    expect(await run(api().cancelSubscription({ atPeriodEnd: true }))).toBe(
+      'Not cancelled yet. Try again in a few minutes.'
+    );
+    later(5 * MINUTE);
     await run(api().cancelSubscription({ atPeriodEnd: true }));
     expect(stripe.schedule).toBeNull();
     expect(stripe.cancelAtPeriodEnd).toBe(true);

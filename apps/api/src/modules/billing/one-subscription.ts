@@ -27,13 +27,14 @@ import {
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
+import { underCustomerLock } from './customer-lock';
 import { dbTime, freeSince, readDbClock } from './db-clock';
 import { cardLabel, withoutCardLabel } from './default-card';
 import { isPauseDone, planChangeIn, type PlanChange } from './plan-change-request';
 
 export type Db = Pick<
   PrismaClient,
-  'user' | 'stripeSubscription' | 'billingCheckoutAttempt' | '$queryRaw'
+  'user' | 'stripeSubscription' | 'billingCheckoutAttempt' | '$queryRaw' | '$executeRaw'
 >;
 
 export interface StripeFailure {
@@ -784,11 +785,15 @@ export async function releaseHeldAttempt(
   const held = heldFrom(open);
   await hold(db, held);
   try {
-    const found = await madeBy(stripe, held);
-    const change = planChangeIn(held.request);
-    if (change && !(await putBack(change, !!found, () => hold(db, held)))) {
-      refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
-    }
+    const close = async () => {
+      const made = await madeBy(stripe, held);
+      const change = planChangeIn(held.request);
+      if (change && !(await putBack(change, !!made, () => hold(db, held)))) {
+        refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
+      }
+      return made;
+    };
+    const found = await underCustomerLock(db, held.customerId, close, held.id);
     const done = found ? await settle(db, held, found.id) : await fail(db, held);
     if (!done) refuse('Someone else has just finished this checkout.');
     const counts = !!found && (TAKEN.has(found.status) || isSettling(found));
