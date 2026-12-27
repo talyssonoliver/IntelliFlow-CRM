@@ -66,6 +66,14 @@ const mockGetBillingInformation = vi.fn<() => MockQueryReturn<typeof mockBilling
   error: null,
 }));
 
+interface NextBill {
+  amountDue: number | null;
+  currency: string;
+}
+const mockGetUpcomingInvoice = vi.fn<
+  () => { data: NextBill | null | undefined; error: Error | null }
+>(() => ({ data: { amountDue: 7_900, currency: 'GBP' }, error: null }));
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({
@@ -74,9 +82,7 @@ vi.mock('@/lib/trpc', () => ({
     billing: {
       getWaitingPlanChange: { useQuery: () => ({ data: null }) },
       getEndedPlanChange: { useQuery: () => ({ data: null }) },
-      getUpcomingInvoice: {
-        useQuery: () => ({ data: { amountDue: 7_900, currency: 'GBP' }, error: null }),
-      },
+      getUpcomingInvoice: { useQuery: () => mockGetUpcomingInvoice() },
       previewPlanChange: { useQuery: () => ({ data: undefined, isFetching: false, error: null }) },
       updateSubscription: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
@@ -121,6 +127,10 @@ describe('BillingPortal', () => {
     vi.clearAllMocks();
     // Reset to defaults
     mockGetSubscription.mockReturnValue({ data: mockSubscription, isLoading: false, error: null });
+    mockGetUpcomingInvoice.mockReturnValue({
+      data: { amountDue: 7_900, currency: 'GBP' },
+      error: null,
+    });
     mockGetPaymentMethods.mockReturnValue({
       data: mockPaymentMethods,
       isLoading: false,
@@ -135,6 +145,37 @@ describe('BillingPortal', () => {
       data: mockBillingInfo,
       isLoading: false,
       error: null,
+    });
+  });
+
+  describe('the next bill', () => {
+    const bill = { amountDue: 7_900, currency: 'GBP' };
+    it.each([
+      ['its amount', bill, null, 'Amount due: £79.00'],
+      ['that it is worked out', undefined, null, 'Amount due: working it out…'],
+      ['that nobody can say it yet', { ...bill, amountDue: null }, null, 'Amount due: --'],
+      [
+        'that it could not be read',
+        undefined,
+        new Error('no'),
+        'Amount due: we could not read it. Try again in a moment.',
+      ],
+    ])('says %s', (_name, data, error, line) => {
+      mockGetUpcomingInvoice.mockReturnValue({ data, error });
+      render(<BillingPortal />);
+      expect(screen.getByText(line)).toBeInTheDocument();
+    });
+
+    it.each([
+      ['there is none', null, false],
+      ['the plan ends before it', undefined, true],
+    ])('names no amount when %s', (_name, data, cancelAtPeriodEnd) => {
+      mockGetUpcomingInvoice.mockReturnValue({ data, error: null });
+      const ending = { ...mockSubscription, cancelAtPeriodEnd };
+      mockGetSubscription.mockReturnValue({ data: ending, isLoading: false, error: null });
+      render(<BillingPortal />);
+      expect(screen.getByText('Next Billing Date')).toBeInTheDocument();
+      expect(screen.queryByText(/Amount due/)).not.toBeInTheDocument();
     });
   });
 

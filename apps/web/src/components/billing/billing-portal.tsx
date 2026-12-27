@@ -55,12 +55,16 @@ interface BillingPortalProps {
 // Sub-Components
 // ============================================
 
-/** The next bill as Stripe works it out: seats, discounts and what is planned for that day. */
+/**
+ * The next bill as Stripe works it out: discounts and what is planned for that day. Nothing when
+ * there is no next bill.
+ */
 function NextBill() {
   const { data: bill, error } = trpc.billing.getUpcomingInvoice.useQuery(
     {},
     { staleTime: 5 * 60 * 1000, retry: 1 }
   );
+  if (bill === null && !error) return null;
   let amount = 'working it out…';
   if (error) amount = 'we could not read it. Try again in a moment.';
   else if (typeof bill?.amountDue === 'number') {
@@ -173,7 +177,7 @@ function SubscriptionOverviewCard() {
             <p className="text-lg font-semibold text-slate-900 dark:text-white">
               {nextBillDay ? formatBillingDate(nextBillDay) : '--'}
             </p>
-            <NextBill />
+            {!subscription.cancelAtPeriodEnd && <NextBill />}
           </div>
         </div>
 
