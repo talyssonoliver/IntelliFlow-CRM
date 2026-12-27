@@ -1739,6 +1739,21 @@ model BillingCheckoutAttempt {
   @@map("billing_checkout_attempts")
 }
 
+/// Held by whoever changes something at Stripe for this customer. It has no tenant: a person can pay
+/// for several workspaces, with the same cards. Read and written by customer-lock.ts alone, in SQL,
+/// because only the database's clock counts. A row is there while it is held, and for a few minutes
+/// after a request that got no answer.
+model BillingCustomerLock {
+  stripeCustomerId String    @id
+  /// One piece of work. Another one never has the same.
+  holder           String
+  heldUntil        DateTime  @db.Timestamptz(3)
+  /// When something was last asked for whose result is not known. Nobody takes over for 5 minutes.
+  askedAt          DateTime? @db.Timestamptz(3)
+
+  @@map("billing_customer_locks")
+}
+
 // ============================================
 // DEAL FILES (Attachments)
 // ============================================

@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-27T03:23:16.911Z",
+  "timestamp": "2026-12-27T05:22:58.217Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1557,9 +1557,9 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 234,
-    "total_fields": 3528,
-    "total_indexes": 1020,
+    "total_tables": 235,
+    "total_fields": 3532,
+    "total_indexes": 1021,
     "total_relations": 349,
     "tables_with_embeddings": 4,
     "enums": 87,
@@ -3193,6 +3193,13 @@
         "fields": 5,
         "indexes": 1,
         "relations": 1,
+        "hasEmbedding": false
+      },
+      {
+        "name": "BillingCustomerLock",
+        "fields": 4,
+        "indexes": 1,
+        "relations": 0,
         "hasEmbedding": false
       },
       {
