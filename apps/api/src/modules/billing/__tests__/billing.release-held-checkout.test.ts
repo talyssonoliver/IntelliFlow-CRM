@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { billingRouter } from '../billing.router';
 import { createTenantScopedPrisma } from '../../../security/tenant-context';
 import { requestOf } from '../plan-change-request';
+import { PAYMENT_HELD_MESSAGE } from '@intelliflow/validators';
 import { checkoutDb } from './checkout-db';
 import { fakeStripePlan } from './stripe-plan-fake';
 
@@ -102,6 +103,72 @@ describe('billing.releaseHeldCheckout', () => {
     expect(stripe.schedule).toMatchObject({ next: { quantity: 1 }, card: 'pm_plan' });
   });
 
+  describe('a plan change', () => {
+    const target = { priceId: 'price_pro', quantity: 1 };
+    const change = {
+      ...{ subscriptionId: 'sub_1', itemId: 'si_1', ...target, prorationDate: 1 },
+      ...{ from: { priceId: 'price_starter', quantity: 1 }, billBefore: 'in_0' },
+    };
+    let stripe: ReturnType<typeof fakeStripePlan>;
+    beforeEach(() => {
+      vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter');
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      stripe = fakeStripePlan();
+      stripe.invoice = { id: 'in_1', status: 'open', payment: 'requires_action', amount: 1 };
+    });
+
+    it('that waits at the bank can not be paid after the release', async () => {
+      stripe.pending = { price: 'price_pro', quantity: 1 };
+      db.attempts[0]!.request = requestOf(change);
+      await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).resolves.toMatchObject({
+        released: true,
+        plannedChangeLost: false,
+      });
+      expect(stripe.invoice.status).toBe('void');
+      expect(stripe.pending).toBeNull();
+      expect(db.attempts).toMatchObject([{ state: 'FAILED' }]);
+    });
+
+    it('that is being paid at this moment stays open', async () => {
+      stripe.pending = { price: 'price_pro', quantity: 1 };
+      stripe.invoice.payment = 'processing';
+      db.attempts[0]!.request = requestOf({
+        ...change,
+        prorationDate: Math.floor(Date.now() / 1_000) - 3_600,
+      });
+      await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).rejects.toThrow(
+        PAYMENT_HELD_MESSAGE
+      );
+      expect(db.attempts).toMatchObject([{ state: 'ASKING' }]);
+      expect(stripe.invoice.status).toBe('open');
+    });
+
+    it('says so when the smaller plan of the customer could not be put back', async () => {
+      stripe.refuseRequest = (request) =>
+        request.startsWith('POST /subscription_schedules') ? { status: 400 } : undefined;
+      const planned = { priceId: 'price_starter', quantity: 1 };
+      const from = { priceId: 'price_starter', quantity: 2 };
+      stripe.plan = { price: 'price_starter', quantity: 2 };
+      db.attempts[0]!.request = requestOf({ ...change, from, planned });
+      await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).resolves.toMatchObject({
+        released: true,
+        plannedChangeLost: true,
+      });
+    });
+
+    it('gives the workspace its plan when it was paid after all', async () => {
+      stripe.plan = { price: 'price_pro', quantity: 1 };
+      stripe.invoice.status = 'paid';
+      stripe.metadata = { tenantId: held.tenantId };
+      db.attempts[0]!.request = requestOf(change);
+      await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).resolves.toEqual({
+        ...{ released: false, stripeSubscriptionId: 'sub_1', status: 'active' },
+        ...{ planSwitchedOn: true, plannedChangeLost: false },
+      });
+      expect(db.attempts).toMatchObject([{ state: 'SETTLED' }]);
+    });
+  });
+
   it('switches the plan on when the payment had gone through', async () => {
     stripeHas('active');
     await expect(caller(OPERATOR, db).releaseHeldCheckout(held)).resolves.toEqual({
@@ -109,6 +176,7 @@ describe('billing.releaseHeldCheckout', () => {
       stripeSubscriptionId: 'sub_1',
       status: 'active',
       planSwitchedOn: true,
+      plannedChangeLost: false,
     });
     expect(syncModulesToPlan).toHaveBeenCalledWith(held.tenantId, 'PROFESSIONAL');
   });
@@ -143,6 +211,7 @@ describe('billing.releaseHeldCheckout', () => {
       stripeSubscriptionId: 'sub_1',
       status: 'incomplete',
       planSwitchedOn: false,
+      plannedChangeLost: false,
     });
     expect(syncModulesToPlan).not.toHaveBeenCalled();
   });

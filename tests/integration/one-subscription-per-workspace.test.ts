@@ -13,10 +13,8 @@ import {
   workspacePlansInStripe,
 } from '../../apps/api/src/modules/billing/billing.router';
 import { settleLevel } from '../../apps/api/src/modules/billing/settle-plan';
-import {
-  releaseHeldAttempt,
-  settleAttemptOf,
-} from '../../apps/api/src/modules/billing/one-subscription';
+import { settleAttemptOf } from '../../apps/api/src/modules/billing/one-subscription';
+import { releaseByHand } from '../../apps/api/src/modules/billing/plan-change-release';
 
 const describeDb = process.env.DATABASE_URL ? describe : describe.skip;
 const TAG = `onesub_${Date.now()}`;
@@ -565,11 +563,11 @@ describeDb('one subscription per workspace (real database)', () => {
       const { StripeAdapter } = await import('../../packages/adapters/src/payments/stripe/adapter');
       const adapter = new StripeAdapter({ secretKey: 'x'.repeat(16) } as never);
       const release = (workspace: string) =>
-        releaseHeldAttempt(
+        releaseByHand(
           prisma,
           adapter as never,
           { tenantId: workspace, attemptId: id },
-          async () => true
+          async () => undefined
         );
       await expect(release('another-workspace')).rejects.toMatchObject({ code: 'NOT_FOUND' });
       // Two operators at once: one of them ends it.

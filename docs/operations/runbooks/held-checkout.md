@@ -69,6 +69,15 @@ customer who writes to us first may be held without an alert.
      For `past_due`, `unpaid` or `paused` the customer must settle that
      subscription first.
    - `This checkout is not held`: it already ended, or was never held.
+   - For a change of a plan, `released: true` means that nothing was paid and
+     nothing can be paid any more: a bill that still waited for the customer's
+     bank is void. `released: false` means that it was paid and is on.
+   - `plannedChangeLost: true`: the customer had planned a smaller plan for the
+     end of the period, and it could not be put back. Tell them, or plan it for
+     them: otherwise they pay for the larger one.
+   - `Your last plan change is still being finished`, or that a payment could
+     not be confirmed: Stripe is settling the payment, or a card or a pause is
+     not back yet. Nothing was given up. Try again in an hour.
 
 Do not change the row in the database by hand: that skips the last look.
 

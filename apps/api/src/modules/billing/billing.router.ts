@@ -76,7 +76,6 @@ import { lookAgainSoon } from './look-again';
 import {
   alarm,
   buyPlan,
-  releaseHeldAttempt,
   customerOf,
   isCardOpen,
   isSettling,
@@ -101,7 +100,7 @@ import {
   lockGuard,
   underCustomerLock,
 } from './customer-lock';
-import { putBackByHand } from './plan-change-payment';
+import { releaseByHand } from './plan-change-release';
 import {
   readPlan,
   type ChangeOutcome,
@@ -2194,18 +2193,18 @@ export const billingRouter = createTRPCRouter({
         });
       }
       const stripe = await getStripeAdapter();
-      const { released, stripeCustomerId, subscription } = await releaseHeldAttempt(
+      const { stripeCustomerId, subscription, ...ended } = await releaseByHand(
         createTenantScopedPrisma(ctx.prisma, serviceTenantContext(input.tenantId)),
         stripe,
         input,
-        putBackByHand(stripe, input.attemptId)
+        switchOnWith(ctx, stripe)
       );
       invalidateBillingCache(stripeCustomerId);
       // A payment that went through gives its plan here too: its webhook may never have worked.
       const paid =
         !!subscription && grantsPlan('customer.subscription.updated', subscription.status);
       const result = {
-        released,
+        ...ended,
         stripeSubscriptionId: subscription?.id,
         status: subscription?.status,
         planSwitchedOn: paid && (await settlePlan(ctx, stripe, input.tenantId, subscription)),

@@ -23,7 +23,6 @@ import {
   CHECKOUT_RUNNING_MESSAGE,
   PAYMENT_HELD_MESSAGE,
   PAYMENT_UNCONFIRMED_MESSAGE,
-  PLAN_CHANGE_NOT_CLOSED_MESSAGE,
   UNKNOWN_SUBSCRIPTION_MESSAGE,
 } from '@intelliflow/validators';
 import { captureException } from '../../tracing/sentry';
@@ -31,12 +30,7 @@ import { CustomerBusyError, underCustomerLock } from './customer-lock';
 import { dbTime, freeSince, readDbClock } from './db-clock';
 import { cardLabel, withoutCardLabel } from './default-card';
 import { lookAgainSoon } from './look-again';
-import {
-  isPauseDone,
-  PLAN_CHANGE_MARK,
-  planChangeIn,
-  type PlanChange,
-} from './plan-change-request';
+import { PLAN_CHANGE_MARK, planChangeIn } from './plan-change-request';
 
 export type Db = Pick<
   PrismaClient,
@@ -318,6 +312,8 @@ export interface Held {
   told: boolean;
   /** A request went out and nobody knows what became of it: a refusal of a later one says nothing. */
   unclear: boolean;
+  /** An operator ends it, who has checked Stripe: nothing is waited for any more. */
+  byHand?: boolean;
 }
 
 /** Every change goes through here: only while the attempt is open and still ours. */
@@ -785,33 +781,11 @@ async function finishAttempt(
   return refuse(CHECKOUT_RUNNING_MESSAGE);
 }
 
-/** What a held attempt made: the plan it bought, or the plan it changed. */
-async function madeBy(stripe: CheckoutStripe, held: Held): Promise<FoundSubscription | undefined> {
-  const wanted = planChangeIn(held.request);
-  if (!wanted) return lookFor(stripe, held);
-  const plan = valueOf(await stripe.getSubscription(wanted.subscriptionId));
-  if (plan && wanted.pause) return isPauseDone(plan, wanted.pause) ? plan : undefined;
-  const changed = plan?.priceId === wanted.priceId && plan.quantity === wanted.quantity;
-  return changed ? plan : undefined;
-}
-
-/**
- * Ends a hold before its day is over, for a person who has checked Stripe. It looks once more itself:
- * a subscription that is there after all settles the attempt. The workspace can buy again when there
- * is none, or one that was never paid or has ended: the next checkout closes what is left of it.
- * Should Stripe still finish the old request, `settleAttemptOf` raises the alarm.
- */
-export async function releaseHeldAttempt(
+/** What an operator ends: the attempt that is held, or whose rest could not be put back yet. */
+export async function heldAttempt(
   db: Db,
-  stripe: CheckoutStripe,
-  { tenantId, attemptId }: { tenantId: string; attemptId: string },
-  /** Puts back what a plan change had taken off the plan. False: not all of it, so it stays open. */
-  putBack: (change: PlanChange, wasMade: boolean, keepHold: () => Promise<void>) => Promise<boolean>
-): Promise<{
-  released: boolean;
-  stripeCustomerId: string;
-  subscription?: FoundSubscription;
-}> {
+  { tenantId, attemptId }: { tenantId: string; attemptId: string }
+): Promise<OpenAttempt> {
   await readDbClock(db);
   const open = await db.billingCheckoutAttempt.findFirst({
     where: { id: attemptId, tenantId, state: 'ASKING' },
@@ -823,18 +797,30 @@ export async function releaseHeldAttempt(
   if (open.workedOnUntil > dbTime() || isWithin(IN_FLIGHT_MS, open.askedAt)) {
     refuse('Stripe was asked a moment ago. Try again in a few minutes.');
   }
-  const held = heldFrom(open);
+  return open;
+}
+
+/**
+ * Ends the hold of a purchase before its day is over, for a person who has checked Stripe. It looks once more itself:
+ * a subscription that is there after all settles the attempt. The workspace can buy again when there
+ * is none, or one that was never paid or has ended: the next checkout closes what is left of it.
+ * Should Stripe still finish the old request, `settleAttemptOf` raises the alarm. A plan change is
+ * released in plan-change-release.ts.
+ */
+export async function releaseHeldAttempt(
+  db: Db,
+  stripe: CheckoutStripe,
+  row: OpenAttempt
+): Promise<{
+  released: boolean;
+  stripeCustomerId: string;
+  subscription?: FoundSubscription;
+}> {
+  const held = heldFrom(row);
   await hold(db, held);
   try {
-    const close = async () => {
-      const made = await madeBy(stripe, held);
-      const change = planChangeIn(held.request);
-      if (change && !(await putBack(change, !!made, () => hold(db, held)))) {
-        refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
-      }
-      return made;
-    };
-    const found = await underCustomerLock(db, held.customerId, close, held.id);
+    const look = () => lookFor(stripe, held);
+    const found = await underCustomerLock(db, held.customerId, look, held.id);
     const done = found ? await settle(db, held, found.id) : await fail(db, held);
     if (!done) refuse('Someone else has just finished this checkout.');
     const counts = !!found && (TAKEN.has(found.status) || isSettling(found));

@@ -5,8 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StripeAdapter } from '@intelliflow/adapters';
 import { sendBillingEmail } from '../billing-email';
-import { releaseHeldAttempt } from '../one-subscription';
-import { putBackByHand } from '../plan-change-payment';
+import { releaseByHand } from '../plan-change-release';
 import { HOUR, on, pauseSetup, pauseTeardown } from './pause-setup';
 
 vi.mock('../../../tracing/sentry', async (original) => ({
@@ -120,14 +119,7 @@ describe('Stripe fails on giving it back', () => {
     });
     const attemptId = t.db.attempts.at(-1)!.id;
     const names = { tenantId: 't1', attemptId };
-    return t.run(
-      releaseHeldAttempt(
-        t.db as never,
-        stripe as never,
-        names,
-        putBackByHand(stripe as never, attemptId)
-      )
-    );
+    return t.run(releaseByHand(t.db as never, stripe as never, names, async () => undefined));
   };
   beforeEach(async () => {
     t.stripe.refuseRequest = (request) => (request === NOTE ? { status: 500 } : undefined);

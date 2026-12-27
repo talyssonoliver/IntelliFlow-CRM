@@ -16,8 +16,7 @@ import {
 } from '@intelliflow/validators';
 import { StripeAdapter } from '@intelliflow/adapters';
 import { clearBillingCache } from '../billing.router';
-import { releaseHeldAttempt } from '../one-subscription';
-import { putBack } from '../plan-change-payment';
+import { releaseByHand } from '../plan-change-release';
 import { kindFor } from '../plan-offer';
 import { PRICE_ENV } from './stripe-plan-fake';
 import {
@@ -252,10 +251,7 @@ describe('Confirm pressed twice', () => {
     const adapter = new StripeAdapter({ secretKey: PRICE_ENV.STRIPE_SECRET_KEY });
     const held = { tenantId: 't1', attemptId: db.attempts[0]!.id };
     const ended = await run(
-      releaseHeldAttempt(db as never, adapter as never, held, async (made, wasMade, keepHold) => {
-        await putBack(adapter as never, made, { attemptId: held.attemptId, wasMade, keepHold });
-        return true;
-      })
+      releaseByHand(db as never, adapter as never, held, async () => undefined)
     );
     expect(ended).toMatchObject({ released: true });
     expect(await change(toPro)).toMatchObject({ status: 'changed' });

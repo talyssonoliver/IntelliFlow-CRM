@@ -121,14 +121,6 @@ export async function putBack(
   return { ...left, plannedLost, pauseLeft };
 }
 
-/** `putBack` for an operator who ends an attempt. Says whether nothing is left of it. */
-export const putBackByHand =
-  (stripe: PlanChangeStripe, attemptId: string) =>
-  async (change: PlanChange, wasMade: boolean, keepHold: KeepHold): Promise<boolean> => {
-    const left = await putBack(stripe, change, { attemptId, keepHold, wasMade, byHand: true });
-    return !left.cardStays && !left.typedStays && !left.pauseLeft;
-  };
-
 /**
  * Nothing was charged and the plan is the old one. The lock is kept until the rest is as it was: when
  * a card cannot be taken back, the row stays open, and the next event or plan action tries again.
@@ -140,7 +132,8 @@ export async function endRefused(
   change: PlanChange
 ): Promise<Refused> {
   const keepHold = () => hold(db, held);
-  const { plannedLost, ...left } = await putBack(stripe, change, { attemptId: held.id, keepHold });
+  const work = { attemptId: held.id, keepHold, byHand: held.byHand };
+  const { plannedLost, ...left } = await putBack(stripe, change, work);
   const byBank = change.refused;
   const { removalAsked, elsewhere } = change;
   const mayBeRemoved = !!removalAsked && isWithin(IN_FLIGHT_MS, new Date(removalAsked));

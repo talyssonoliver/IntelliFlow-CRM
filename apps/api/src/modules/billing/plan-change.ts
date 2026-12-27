@@ -128,7 +128,7 @@ import {
 
 // ─── A change someone left open ──────────────────────────────────────────────
 
-interface Resumed {
+export interface Resumed {
   /** What the customer asks for now, when it may be the same change. */
   wanted?: PlanChange;
   backup?: OwnCard;
@@ -136,6 +136,8 @@ interface Resumed {
   userId?: string;
   /** That person ends the payment, whoever started it. */
   gaveUp?: boolean;
+  /** An operator ends it, who has checked Stripe. */
+  byHand?: boolean;
   switchOn: SwitchOn;
 }
 
@@ -166,7 +168,8 @@ async function resumeUnseen(
     await charge(db, stripe, held, change);
     return conclude(db, stripe, held, change, backup);
   }
-  if (!bill && isWithin(HELD_AFTER_FAILURE_MS, row.stripeFailedAt)) return endUnclear(db, held);
+  const mayCome = !bill && !held.byHand && isWithin(HELD_AFTER_FAILURE_MS, row.stripeFailedAt);
+  if (mayCome) return endUnclear(db, held);
   const isAsBefore = !change.from || sameTarget(plan, change.from);
   return (isAsBefore ? endRefused : endElsewhere)(db, stripe, held, change);
 }
@@ -240,7 +243,8 @@ async function resumeUnseenMonth(
     await charge(db, stripe, held, change);
     return conclude(db, stripe, held, change, backup);
   }
-  const mayCome = isWithin(IN_FLIGHT_MS, row.askedAt) || (isYoung && !!row.stripeFailedAt);
+  const isHeld = isYoung && !!row.stripeFailedAt && !held.byHand;
+  const mayCome = isWithin(IN_FLIGHT_MS, row.askedAt) || isHeld;
   return mayCome ? endUnclear(db, held) : endRefused(db, stripe, held, change);
 }
 
@@ -288,7 +292,7 @@ function goOnAtBank(
 }
 
 /** Goes on with an open change from what Stripe says of it. Nobody else works on it meanwhile. */
-async function resume(
+export async function resume(
   db: Db,
   stripe: PlanChangeStripe,
   row: OpenAttempt,
@@ -300,7 +304,7 @@ async function resume(
   const isPaid = now?.stand === 'changed';
   // Before the customer's lock is asked for: a paid plan waits for nobody.
   if (now && isPaid) await resumed.switchOn(row.tenantId, now.plan);
-  const held = heldFrom(row);
+  const held = { ...heldFrom(row), byHand: resumed.byHand };
   await hold(db, held);
   try {
     // Neither of the two sends anything to Stripe that changes something.

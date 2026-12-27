@@ -16,12 +16,12 @@ import { StripeAdapter } from '@intelliflow/adapters';
 import {
   buyPlan,
   customerOf,
-  releaseHeldAttempt,
   reportPaidWithoutWorkspace,
   settleAttemptOf,
   type FoundSubscription,
   type SubscriptionOrder,
 } from '../one-subscription';
+import { releaseByHand } from '../plan-change-release';
 import { captureException } from '../../../tracing/sentry';
 import { checkoutDb } from './checkout-db';
 
@@ -347,8 +347,12 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     it('can be released by hand', async () => {
       await stop(60 * MINUTE);
       const names = { tenantId: 't1', attemptId: db.attempts[0]!.id };
-      const back = async () => true;
-      const answer = await releaseHeldAttempt(db as never, stripe as never, names, back);
+      const answer = await releaseByHand(
+        db as never,
+        stripe as never,
+        names,
+        async () => undefined
+      );
       expect(answer).toMatchObject({ released: true });
     });
 
@@ -471,11 +475,11 @@ describe('buyPlan when Stripe gives no clear answer', () => {
     afterEach(() => log.mockRestore());
     const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
     const release = () =>
-      releaseHeldAttempt(
+      releaseByHand(
         db as never,
         stripe as never,
         { tenantId: 't1', attemptId: db.attempts[0]!.id },
-        async () => true
+        async () => undefined
       );
 
     it('tells us at once, and the customer that it takes longer than minutes', async () => {
