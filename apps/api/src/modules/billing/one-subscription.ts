@@ -51,7 +51,7 @@ export interface FoundSubscription {
   currentPeriodEnd: Date;
   metadata?: Record<string, string>;
   latestInvoicePaymentIntentClientSecret?: string;
-  latestInvoice?: { id: string; status: string; paymentStatus?: string };
+  latestInvoice?: { id: string; status: string; paymentStatus?: string; givenBack?: number };
   defaultPaymentMethodId?: string;
 }
 
@@ -602,8 +602,9 @@ async function finishOpenAttempt(
     const plan = valueOf(await stripe.getSubscription(planChange.subscriptionId));
     if (plan && TAKEN.has(plan.status)) refuse(ALREADY_SUBSCRIBED_MESSAGE);
     if (open.workedOnUntil > new Date()) refuse(CHECKOUT_RUNNING_MESSAGE);
-    // What it paid with may still be saved. The row is what remembers that, so it is not closed here.
-    if (planChange.cards) {
+    // The row is what remembers a card that is still saved, or a bill that is to be given back, so
+    // it is not closed here.
+    if (planChange.cards || planChange.pause?.kind === 'resume') {
       await endPlanChange();
       const left = await db.billingCheckoutAttempt.findFirst({
         where: { id: open.id, tenantId, state: 'ASKING' },

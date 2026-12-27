@@ -34,6 +34,15 @@ export interface PlanInStripe extends FoundSubscription {
   pauseCollection?: { resumesAt?: Date };
 }
 
+/** A bill of a renewal, in minor units. The part of a paid one that no card paid was credit. */
+export interface SkippedBill {
+  id: string;
+  status: string;
+  total: number;
+  paidByCard: number;
+  givenBack: number;
+}
+
 export interface PlanChangeStripe extends Pick<
   CheckoutStripe,
   'voidInvoice' | 'attachPaymentMethod'
@@ -77,6 +86,13 @@ export interface PlanChangeStripe extends Pick<
   previewNewPeriod(
     subscriptionId: string
   ): Promise<Answer<{ amountDue: number; total: number; currency: string }>>;
+  /** The bills of the plan's renewals, made from one moment until just before another. */
+  listRenewalBills(
+    subscriptionId: string,
+    made: { from: Date; until: Date }
+  ): Promise<Answer<SkippedBill[]>>;
+  /** Gives a paid bill back in full, to the card and the credit that paid it. */
+  giveBillBack(bill: SkippedBill, idempotencyKey: string): Promise<Answer<unknown>>;
   /** Charges it. The plan has the new month, and these names, only once that is paid. */
   startNewPeriod(
     subscriptionId: string,
@@ -97,7 +113,7 @@ export type ChangeOutcome =
 /** How a change ended or where it waits. `refused` becomes an error that says why. */
 export interface Refused extends Partial<CardsLeft> {
   status: 'refused';
-  /** The pause that was to end is not on again yet. */
+  /** The pause that was to end is not on again yet, or a bill it skips was taken and is not back. */
   pauseLeft?: boolean;
   plannedLost: boolean;
   /**

@@ -33,6 +33,7 @@ import {
 } from './plan-change-cards';
 import { requestOf, type PlanChange } from './plan-change-request';
 import { keepPauseOff, putPauseBack } from './pause-switch';
+import { takeBillsOff } from './skipped-bills';
 import {
   type PlanInStripe,
   type PlanChangeStripe,
@@ -83,8 +84,8 @@ export async function restorePlanned(
 }
 
 /**
- * The plan as it was before the change: its pause, its cards, and what was planned unless the change
- * is on.
+ * The plan as it was before the change: its pause and the bills that skips, its cards, and what was
+ * planned unless the change is on.
  */
 export async function putBack(
   stripe: PlanChangeStripe,
@@ -92,7 +93,9 @@ export async function putBack(
   work: { attemptId: string; keepHold: KeepHold; wasMade?: boolean }
 ): Promise<CardsLeft & { plannedLost: boolean; pauseLeft: boolean }> {
   const setPause = work.wasMade ? keepPauseOff : putPauseBack;
-  const pauseLeft = !(await setPause(stripe, change, work.keepHold));
+  const isPauseSet = await setPause(stripe, change, work.keepHold);
+  const areBillsOff = work.wasMade || (await takeBillsOff(stripe, change, work));
+  const pauseLeft = !isPauseSet || !areBillsOff;
   const left = await takeCardsBack(stripe, change, work.keepHold);
   const plannedLost = !work.wasMade && !(await restorePlanned(stripe, change, work));
   return { ...left, plannedLost, pauseLeft };
@@ -170,6 +173,8 @@ export async function endChanged(
 }
 
 const PAUSE_LEFT_MESSAGE = 'We are still putting your pause back, before your next bill.';
+export const PAUSE_NOT_CLOSED_MESSAGE =
+  'We are still putting your pause back, so nothing was changed or charged now. Try again in a moment.';
 
 export function refusal({ plannedLost, cardStays, pauseLeft }: Refused, why: string): never {
   const message = [

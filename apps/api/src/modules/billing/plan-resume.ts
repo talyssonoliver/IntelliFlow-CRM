@@ -85,7 +85,8 @@ export function whyNoResume(plan: PlanInStripe, now = new Date()): string | null
       : `Your next month starts on ${dayOf(next)}. You can resume after that day.`;
   }
   if (plan.hasPendingUpdate) return PLAN_CHANGE_AT_BANK_MESSAGE;
-  return plan.latestInvoice?.status === 'void' ? null : RESUME_CLOSING_MESSAGE;
+  const { status, givenBack } = plan.latestInvoice ?? {};
+  return status === 'void' || givenBack ? null : RESUME_CLOSING_MESSAGE;
 }
 
 function refuseResume(plan: PlanInStripe): void {

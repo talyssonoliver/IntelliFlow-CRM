@@ -365,6 +365,8 @@ interface IStripeAdapter
       | 'endPause'
       | 'previewNewPeriod'
       | 'startNewPeriod'
+      | 'listRenewalBills'
+      | 'giveBillBack'
     >,
     Pick<MonthPriceStripe, 'getReductions'>,
     OfferStripe {

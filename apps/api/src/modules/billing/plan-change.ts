@@ -37,12 +37,11 @@ import {
   PLAN_CHANGE_NOT_APPROVED_MESSAGE,
   PLAN_CHANGE_NOT_CLOSED_MESSAGE,
 } from '@intelliflow/validators';
-import { refuseBeforePlanned, refuseOtherCard } from './before-renewal';
+import { BEFORE_RENEWAL_MS, refuseBeforePlanned, refuseOtherCard } from './before-renewal';
 import {
   HELD_AFTER_FAILURE_MS,
   IN_FLIGHT_MS,
   REFUSALS,
-  alarm,
   change as writeDown,
   failureOf,
   heldFrom,
@@ -84,6 +83,7 @@ import {
   endChanged,
   refusal,
   endUnclear,
+  PAUSE_NOT_CLOSED_MESSAGE,
   takeBack,
   running,
   charge,
@@ -153,8 +153,7 @@ async function resumeUnseen(
 
 /**
  * How long the request for a new month is sent again after it was first made. Stripe forgets a key
- * after a day, and would then charge a second time. The payment also has to be over a day before the
- * next bill, which is why it may not begin later than `BEFORE_RENEWAL_MS` before that.
+ * after a day, and would then charge a second time.
  */
 export const RESEND_FOR_MS = 20 * 60 * 60_000;
 
@@ -167,17 +166,13 @@ async function resumeUnseenMonth(
   { row, plan, backup, isWanted }: Unseen
 ): Promise<Ended> {
   const { pause: work, subscriptionId } = change;
-  const { id: bill, status = '' } = plan.latestInvoice ?? {};
-  const renewed = isRenewed(plan, work);
-  if (renewed && !['draft', 'void'].includes(status)) {
-    const { tenantId } = held;
-    const names = { tenantId, subscriptionId, invoiceId: bill };
-    alarm('A paused plan was charged on its old day, while its pause was being ended', names);
-  }
   // Its bill was made and is void, or the next one was made: nothing can come of it any more.
-  if (renewed || bill !== work.billBefore) return endRefused(db, stripe, held, change);
+  const isPast = isRenewed(plan, work) || plan.latestInvoice?.id !== work.billBefore;
+  if (isPast) return endRefused(db, stripe, held, change);
   const isYoung = isWithin(RESEND_FOR_MS, dateOf(change.prorationDate));
-  if (isWanted && isYoung) {
+  // The bank may take nearly a day, and by the old day the pause has to be on again.
+  const hasTime = dateOf(work.renewsAt).getTime() - Date.now() >= BEFORE_RENEWAL_MS;
+  if (isWanted && isYoung && hasTime) {
     await turnPauseOff(stripe, subscriptionId, () => hold(db, held));
     await charge(db, stripe, held, change);
     return conclude(db, stripe, held, change, backup);
@@ -276,9 +271,9 @@ export async function clearTheWay(
   const ended = await mayHaveCharged(namesOf(heldFrom(row)), work);
   // A second click on a change that is paid hears of that, whatever is still to be put right.
   const isAnswer = ended.status === 'changed' && !!wanted && sameAim(wanted, change);
-  const isPauseLeft = ended.status === 'refused' && !!ended.pauseLeft;
-  const isClosed = !isPauseLeft && !('cardStays' in ended && (ended.cardStays || ended.typedStays));
-  if (!isClosed && !isAnswer) refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
+  if (ended.status === 'refused' && ended.pauseLeft) refuse(PAUSE_NOT_CLOSED_MESSAGE);
+  const isCardLeft = 'cardStays' in ended && (ended.cardStays || ended.typedStays);
+  if (isCardLeft && !isAnswer) refuse(PLAN_CHANGE_NOT_CLOSED_MESSAGE);
   if (ended.status === 'refused') return undefined;
   // The page knew of it already, and asks for something else now.
   if (ended.status === 'changed' && standOf(plan, change) === 'changed') return undefined;

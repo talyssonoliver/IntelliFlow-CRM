@@ -11,6 +11,11 @@ interface Invoice {
   /** What the card pays. The rest came from the customer's credit, and goes back with a void bill. */
   amount: number;
   fromCredit?: number;
+  /** Unix seconds. The bill of the first day has none. */
+  created?: number;
+  isRenewal?: boolean;
+  /** What credit notes gave back of it. */
+  givenBack?: number;
 }
 interface Target {
   price: string;
@@ -87,6 +92,10 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     pendingUntil: Infinity,
     invoice: { id: 'in_0', status: 'paid', payment: 'succeeded', amount: 0 } as Invoice,
     invoices: 0,
+    /** The bills before the newest one. */
+    earlier: [] as Invoice[],
+    /** Every credit note: the bill, what goes to its card and what to the customer's credit. */
+    givenBack: [] as string[],
     schedule: null as { id: string; next: Target | null; card?: string } | null,
     schedules: 0,
     periodStart: 1_897_580_800,
@@ -212,10 +221,17 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     return { id, unit_amount: known.amount, currency: 'gbp', recurring };
   };
   const voidBill = () => {
-    state.credit += state.invoice.fromCredit ?? 0;
+    const { fromCredit = 0, id, created, isRenewal } = state.invoice;
+    state.credit += fromCredit;
     // A void bill asks for nothing, as if the credit had paid it.
-    state.invoice = { id: state.invoice.id, status: 'void', payment: 'canceled', amount: 0 };
+    state.invoice = { id, created, isRenewal, status: 'void', payment: 'canceled', amount: 0 };
+    if (state.status === 'past_due') state.status = 'active';
   };
+  function newBill(bill: Omit<Invoice, 'id' | 'payment'>) {
+    state.earlier.push(state.invoice);
+    const id = `in_${++state.invoices}`;
+    state.invoice = { ...bill, id, payment: 'requires_payment_method' };
+  }
   const dueOf = (total: number) => ({ amount_due: Math.max(0, total - state.credit), total });
   /**
    * The bill is no draft any more: the credit goes first, and the card pays the rest. A bill below
@@ -238,9 +254,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     }
     startPhase();
     state.anchor ??= state.periodEnd;
-    const id = `in_${++state.invoices}`;
-    state.invoice = { id, status: 'draft', payment: 'requires_payment_method', amount: 0 };
-    state.invoice.amount = periodOf(state.plan, state.periodEnd);
+    const amount = periodOf(state.plan, state.periodEnd);
+    newBill({ status: 'draft', amount, created: state.periodEnd, isRenewal: true });
     state.draftUntil = state.periodEnd + DRAFT_FOR_S;
     state.periodStart = state.periodEnd;
     state.periodEnd = nextPeriodEnd();
@@ -334,6 +349,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     latest_invoice: {
       id: state.invoice.id,
       status: state.invoice.status,
+      post_payment_credit_notes_amount: state.invoice.givenBack ?? 0,
       payment_intent:
         state.invoice.status === 'draft'
           ? null
@@ -355,8 +371,7 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     if (state.pending) voidBill();
     state.pending = change;
     state.pendingUntil = Math.min(Date.now() / 1_000 + PENDING_FOR_S, state.periodEnd);
-    const id = `in_${++state.invoices}`;
-    state.invoice = { id, status: 'open', payment: 'requires_payment_method', amount };
+    newBill({ status: 'open', amount, created: nowS() });
     collect();
     return subscription();
   }
@@ -394,6 +409,39 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
       state.cancelAtPeriodEnd = form.cancel_at_period_end === 'true';
     }
     return subscription();
+  }
+  const totalOf = ({ amount, fromCredit = 0 }: Invoice) => amount + fromCredit;
+  const invoice = (one: Invoice) => ({
+    ...{ id: one.id, status: one.status, created: one.created ?? 0, currency: 'gbp' },
+    ...{ customer: 'cus_1', subscription: 'sub_1' },
+    billing_reason: one.isRenewal ? 'subscription_cycle' : 'subscription_update',
+    ...{ total: totalOf(one), amount_due: one.amount },
+    amount_paid: one.status === 'paid' ? one.amount : 0,
+    post_payment_credit_notes_amount: one.givenBack ?? 0,
+  });
+  function invoices(form: Form) {
+    const from = Number(form['created[gte]'] ?? 0);
+    const until = Number(form['created[lt]'] ?? Infinity);
+    const all = [...state.earlier, state.invoice].reverse();
+    const isIn = ({ created = 0 }: Invoice) => created >= from && created < until;
+    return { data: all.filter(isIn).map(invoice) };
+  }
+  /** Gives back what was paid: to the card, to the customer's credit, or some to each. */
+  function creditNote(form: Form) {
+    const of = [state.invoice, ...state.earlier].find(({ id }) => id === form.invoice);
+    if (of?.status !== 'paid') throw new Refused(400, 'Only a paid invoice is given back here');
+    const [amount = 0, refund = 0, credit = 0] = ['amount', 'refund_amount', 'credit_amount'].map(
+      (field) => Number(form[field] ?? 0)
+    );
+    if (refund + credit !== amount) throw new Refused(400, 'The parts must add up to the amount');
+    const { givenBack = 0 } = of;
+    if (refund > of.amount || givenBack + amount > totalOf(of)) {
+      throw new Refused(400, 'More than was paid');
+    }
+    of.givenBack = givenBack + amount;
+    state.credit += credit;
+    state.givenBack.push(`${of.id} card ${refund} credit ${credit}`);
+    return { id: 'cn_1' };
   }
   function invoiceAction(action: string, form: Form) {
     if (action === 'void') {
@@ -477,7 +525,8 @@ export function fakeStripePlan(plan: Target = { price: 'price_starter', quantity
     const [, kind, id, action = ''] = path.split('/');
     if (kind === 'prices') return price(id!);
     if (path === '/invoices/create_preview') return preview(form);
-    if (kind === 'invoices') return invoiceAction(action, form);
+    if (kind === 'invoices') return id ? invoiceAction(action, form) : invoices(form);
+    if (kind === 'credit_notes') return creditNote(form);
     if (kind === 'subscription_schedules') return schedules(method, id, action, form);
     if (kind === 'payment_methods') return paymentMethods(id, action, form);
     if (kind === 'customers') return customer(form);

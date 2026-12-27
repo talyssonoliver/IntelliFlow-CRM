@@ -121,10 +121,13 @@ function approvalSecret(latestInvoice: unknown): string | undefined {
 
 function latestInvoiceOf(latestInvoice: unknown): StripeSubscription['latestInvoice'] {
   if (typeof latestInvoice !== 'object' || latestInvoice === null) return undefined;
-  const { id, status, payment_intent: intent } = latestInvoice as Record<string, unknown>;
+  const bill = latestInvoice as Record<string, unknown>;
+  const { id, status, payment_intent: intent } = bill;
   if (typeof id !== 'string' || typeof status !== 'string') return undefined;
   const payment = (intent as { status?: unknown } | null | undefined)?.status;
-  return { id, status, paymentStatus: typeof payment === 'string' ? payment : undefined };
+  const paymentStatus = typeof payment === 'string' ? payment : undefined;
+  const givenBack = Number(bill.post_payment_credit_notes_amount ?? 0);
+  return { id, status, paymentStatus, ...(givenBack > 0 && { givenBack }) };
 }
 
 export function billingCycleOf(price: Record<string, unknown> | undefined) {

@@ -46,6 +46,9 @@ export {
 } from './invoices';
 export type { CreateInvoiceItemParams, CreateInvoiceParams } from './invoices';
 
+export { listRenewalBills, giveBillBack } from './renewal-bills';
+export type { RenewalBill } from './renewal-bills';
+
 export { getReductions } from './discounts';
 export type { PlanDiscount, PlanReductions } from './discounts';
 

@@ -64,6 +64,9 @@ import {
   payInvoice as payInvoiceHandler,
   voidInvoice as voidInvoiceHandler,
   retrieveUpcomingInvoice as retrieveUpcomingInvoiceHandler,
+  listRenewalBills as listRenewalBillsHandler,
+  giveBillBack as giveBillBackHandler,
+  type RenewalBill,
   createInvoiceItem as createInvoiceItemHandler,
   createInvoice as createInvoiceHandler,
   finalizeInvoice as finalizeInvoiceHandler,
@@ -365,6 +368,14 @@ export class StripeAdapter implements PaymentServicePort {
 
   voidInvoice(invoiceId: string) {
     return voidInvoiceHandler(this.config, invoiceId);
+  }
+
+  listRenewalBills(subscriptionId: string, made: { from: Date; until: Date }) {
+    return listRenewalBillsHandler(this.config, subscriptionId, made);
+  }
+
+  giveBillBack(bill: RenewalBill, idempotencyKey: string) {
+    return giveBillBackHandler(this.config, bill, idempotencyKey);
   }
 
   createInvoiceItem(params: CreateInvoiceItemParams) {

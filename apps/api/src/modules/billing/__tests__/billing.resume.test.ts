@@ -17,6 +17,7 @@ import { IN_FLIGHT_MS } from '../one-subscription';
 import { BEFORE_RENEWAL_MS } from '../before-renewal';
 import { PAUSE_PLANNED_MESSAGE } from '../pause-refusals';
 import { RESEND_FOR_MS } from '../plan-change';
+import { PAUSE_NOT_CLOSED_MESSAGE } from '../plan-change-payment';
 import { RESUME_CLOSING_MESSAGE, RESUME_ENDING_MESSAGE } from '../plan-resume';
 import { clearBillingCache, workspacePauseNow } from '../billing.router';
 import {
@@ -554,15 +555,104 @@ describe('the bank', () => {
     await expectPausedAsBefore();
   });
 
-  it('is never answered and nobody came for hours: the month is charged, and we hear of it', async () => {
-    t.stripe.cards.pm_plan = 'pays';
-    await t.goTo(on('2027-02-20', '23:00:00'));
-    expect(t.stripe.paid).toHaveLength(1);
-    await t.look();
-    expect(t.alarms()).toEqual([
-      'A paused plan was charged on its old day, while its pause was being ended',
-    ]);
-    expect(t.stripe.pausedUntil).toBe(seconds(on('2027-03-19')));
+  describe('is never answered and nobody came for hours after the old day', () => {
+    const CHARGED = 'A paused plan was charged on its old day, and the money was given back';
+    const NOT_BACK = 'A paused plan was charged on its old day, and the money is not back yet';
+    const nobodyComes = () => t.goTo(on('2027-02-20', '23:00:00'));
+    /** The month that stays paused costs nothing, and the plan goes on by itself on its day. */
+    async function expectOver() {
+      expect(t.states()).toEqual(['SETTLED', 'FAILED']);
+      expect(t.stripe.pausedUntil).toBe(seconds(on('2027-03-19')));
+      expect(await isPaused()).toBe(true);
+      const before = t.stripe.paid.length;
+      await t.goTo(on('2027-03-20', '20:00:00'));
+      expect(t.stripe.paid).toHaveLength(before + 1);
+    }
+
+    it('gives the month back to the card that paid it, and we hear of it', async () => {
+      t.stripe.cards.pm_plan = 'pays';
+      await nobodyComes();
+      expect(t.stripe.paid).toEqual(['pm_plan in_3 7900']);
+      await t.look();
+      expect(t.stripe.givenBack).toEqual(['in_3 card 7900 credit 0']);
+      expect(t.alarms()).toEqual([CHARGED]);
+      await t.look();
+      await t.webhook();
+      expect(t.stripe.givenBack).toHaveLength(1);
+      await expectOver();
+    });
+
+    it('gives back to the credit what the credit paid', async () => {
+      t.stripe.cards.pm_plan = 'pays';
+      t.stripe.credit = 1_000;
+      await nobodyComes();
+      expect(t.stripe.credit).toBe(0);
+      await t.look();
+      expect(t.stripe.givenBack).toEqual(['in_3 card 6900 credit 1000']);
+      expect(t.stripe.credit).toBe(1_000);
+    });
+
+    it('makes the bill void when its card was refused, so that nobody can pay it later', async () => {
+      t.stripe.cards.pm_plan = 'refused';
+      await nobodyComes();
+      expect(t.stripe).toMatchObject({ status: 'past_due', invoice: { status: 'open' } });
+      await t.look();
+      expect(t.stripe).toMatchObject({ status: 'active', invoice: { status: 'void' }, paid: [] });
+      expect(t.stripe.givenBack).toEqual([]);
+      t.stripe.cards.pm_plan = 'pays';
+      await expectOver();
+    });
+
+    it('tries again while the money is not back, and nothing else is charged until then', async () => {
+      t.stripe.cards.pm_plan = 'pays';
+      await nobodyComes();
+      t.stripe.loseRequest = (request) => request === 'POST /credit_notes';
+      expect(await resume()).toBe(PAUSE_NOT_CLOSED_MESSAGE);
+      expect(t.states()).toEqual(['SETTLED', 'ASKING']);
+      expect(t.alarms()).toEqual([NOT_BACK]);
+      t.stripe.loseRequest = () => false;
+      await t.look();
+      expect(t.stripe.givenBack).toHaveLength(1);
+      await expectOver();
+    });
+
+    it('gives it back once when the answer to that is lost, also after days', async () => {
+      t.stripe.cards.pm_plan = 'pays';
+      await nobodyComes();
+      t.stripe.loseAnswerTo = (request) => request === 'POST /credit_notes';
+      await t.look();
+      expect(t.states()).toEqual(['SETTLED', 'ASKING']);
+      t.stripe.loseAnswerTo = () => false;
+      later(3 * DAY);
+      await t.look();
+      expect(t.stripe.givenBack).toHaveLength(1);
+      await expectOver();
+    });
+
+    it('still gives it back when the plan has ended before that worked', async () => {
+      t.stripe.cards.pm_plan = 'pays';
+      await nobodyComes();
+      t.stripe.loseRequest = (request) => request === 'POST /credit_notes';
+      await t.look();
+      t.stripe.loseRequest = () => false;
+      t.stripe.status = 'canceled';
+      later(HOUR);
+      const card = { paymentMethodId: 'pm_admin', ...month };
+      const choice = { planId: 'professional', billingCycle: 'monthly' } as const;
+      await t.run(t.api().createCheckoutSubscription({ ...choice, ...card }));
+      expect(t.stripe.givenBack).toHaveLength(1);
+      expect(t.states().slice(0, 2)).toEqual(['SETTLED', 'FAILED']);
+    });
+
+    it('lets the customer resume the plan afterwards', async () => {
+      t.stripe.cards.pm_plan = 'pays';
+      await nobodyComes();
+      await t.look();
+      await t.goTo(on('2027-02-22', '09:00:00'));
+      expect(await resume()).toMatchObject({ status: 'changed' });
+      expect(t.stripe.paid).toHaveLength(2);
+      expect(t.stripe.givenBack).toHaveLength(1);
+    });
   });
 });
 
@@ -590,6 +680,19 @@ describe('the server stops on the way', () => {
     await t.look();
     expect(t.states()).toEqual(['SETTLED', 'ASKING']);
     vi.setSystemTime(today.getTime() + DAY);
+    await t.look();
+    expect(t.states()).toEqual(['SETTLED', 'FAILED']);
+    await expectPausedAsBefore();
+  });
+
+  it('before the payment arrived: it is not sent again when the old day is near', async () => {
+    const renewal = on('2027-02-20').getTime();
+    await t.goTo(new Date(renewal - BEFORE_RENEWAL_MS - HOUR));
+    await stopAt('NEW MONTH', 'before');
+    await t.goTo(new Date(renewal - BEFORE_RENEWAL_MS + HOUR));
+    expect(await resume()).toContain('We could not confirm your payment');
+    expect(t.stripe.asked.filter((request) => request === 'NEW MONTH')).toHaveLength(1);
+    await t.goTo(new Date(renewal - 6 * HOUR));
     await t.look();
     expect(t.states()).toEqual(['SETTLED', 'FAILED']);
     await expectPausedAsBefore();
