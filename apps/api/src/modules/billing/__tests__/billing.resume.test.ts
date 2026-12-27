@@ -229,17 +229,19 @@ describe('one attempt is one payment', () => {
     expect(t.stripe.asked).toEqual(PAYS);
   });
 
-  it.each([
-    ['the same person after a reload', undefined],
-    ['a second administrator', colleague],
-  ])('for %s, when nobody knew the end of the first', async (_name, person) => {
+  it('for the same person after a reload, when nobody knew the end of the first', async () => {
     // The request never arrives, and then nothing can be read.
     let isDown = false;
     t.stripe.loseRequest = (request) => (isDown ||= request === 'NEW MONTH');
     expect(await resume()).toContain('could not confirm');
     expect(await isPausedAfter(() => (t.stripe.loseRequest = () => false))).toBe(true);
     later(MINUTE);
-    expect(await resume(person)).toMatchObject({ status: 'changed' });
+    // The bank would ask a colleague about it, so that person sends nothing.
+    const asked = [...t.stripe.asked];
+    expect(await resume(colleague)).toContain('could not confirm');
+    expect(t.stripe.asked).toEqual(asked);
+    later(MINUTE);
+    expect(await resume()).toMatchObject({ status: 'changed' });
     expect(t.stripe.paid).toHaveLength(1);
     // One attempt, and one key: the row that was open is the one that is settled.
     expect(t.states()).toEqual(['SETTLED', 'SETTLED']);

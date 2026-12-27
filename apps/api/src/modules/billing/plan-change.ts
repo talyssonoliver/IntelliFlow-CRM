@@ -304,8 +304,7 @@ async function goOn(
   const { plan, stand } = await readSettled(db, stripe, held, known);
   const change = await noteBill(db, held, known, { plan, stand });
   // The bank asks in the browser of whoever sent it, so nobody else sends it again.
-  const isSender = userId === row.userId || !!change.pause;
-  const isWanted = !!wanted && isSender && sameChange(wanted, change);
+  const isWanted = !!wanted && userId === row.userId && sameChange(wanted, change);
   if (stand === 'changed') return endChanged(db, stripe, held, change, plan);
   if (change.over) return endRefused(db, stripe, held, change);
   if (stand === 'settling') {
