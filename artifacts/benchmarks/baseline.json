@@ -2,7 +2,7 @@
   "benchmark_id": "ENV-015-AI-performance-baseline",
   "title": "IntelliFlow CRM - Performance Baseline",
   "description": "Real performance baseline with all infrastructure available",
-  "timestamp": "2026-12-26T22:35:59.606Z",
+  "timestamp": "2026-12-27T06:38:41.233Z",
   "status": "COMPLETED",
   "environment": {
     "node": "v25.2.1",
@@ -1557,16 +1557,16 @@
     ]
   },
   "database_inventory": {
-    "total_tables": 233,
-    "total_fields": 3514,
-    "total_indexes": 1018,
-    "total_relations": 348,
+    "total_tables": 235,
+    "total_fields": 3533,
+    "total_indexes": 1021,
+    "total_relations": 349,
     "tables_with_embeddings": 4,
-    "enums": 86,
+    "enums": 87,
     "tables": [
       {
         "name": "Tenant",
-        "fields": 209,
+        "fields": 210,
         "indexes": 7,
         "relations": 3,
         "hasEmbedding": false
@@ -2122,6 +2122,13 @@
         "fields": 14,
         "indexes": 4,
         "relations": 3,
+        "hasEmbedding": false
+      },
+      {
+        "name": "BillingCheckoutAttempt",
+        "fields": 14,
+        "indexes": 2,
+        "relations": 1,
         "hasEmbedding": false
       },
       {
@@ -3189,6 +3196,13 @@
         "hasEmbedding": false
       },
       {
+        "name": "BillingCustomerLock",
+        "fields": 4,
+        "indexes": 1,
+        "relations": 0,
+        "hasEmbedding": false
+      },
+      {
         "name": "TaskSettings",
         "fields": 4,
         "indexes": 2,
@@ -3561,7 +3575,7 @@
   },
   "validators_inventory": {
     "total_validators": 78,
-    "total_schemas": 708,
+    "total_schemas": 712,
     "by_complexity": {
       "complex": 39,
       "moderate": 30,
@@ -3581,6 +3595,12 @@
         "complexity": "complex"
       },
       {
+        "name": "billing",
+        "file": "billing.ts",
+        "schemas": 31,
+        "complexity": "complex"
+      },
+      {
         "name": "contact",
         "file": "contact.ts",
         "schemas": 31,
@@ -3590,12 +3610,6 @@
         "name": "auth",
         "file": "auth.ts",
         "schemas": 28,
-        "complexity": "complex"
-      },
-      {
-        "name": "billing",
-        "file": "billing.ts",
-        "schemas": 27,
         "complexity": "complex"
       },
       {

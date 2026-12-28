@@ -113,6 +113,27 @@ describe('billing.handleSubscriptionWebhook outbox routing', () => {
     ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
   });
 
+  it.each([
+    ['of a client portal', { tenantSlug: 'acme' }, 0],
+    ['of the workspace', {}, 1],
+  ])('gives the workspace the plan %s: %j', async (_name, more, times) => {
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro');
+    const syncModulesToPlan = vi.fn().mockResolvedValue([]);
+    const ctx = makeCtx({ stripeSubscriptionRepository: { upsertFromWebhook }, syncModulesToPlan });
+    (ctx as unknown as { container: { get: unknown } }).container.get = vi.fn((name: string) =>
+      name === 'moduleAccess' ? { syncModulesToPlan } : undefined
+    );
+    const paid = {
+      ...{ ...EVENT.data.object, status: 'active', metadata: { tenantId: 'tenant_1', ...more } },
+      items: { data: [{ price: { id: 'price_pro' } }] },
+    };
+    const event = { ...EVENT, data: { object: paid } };
+    const done = await billingRouter.createCaller(ctx as never).handleSubscriptionWebhook(event);
+    vi.unstubAllEnvs();
+    expect(done.handled).toBe(times === 1);
+    expect(syncModulesToPlan).toHaveBeenCalledTimes(times);
+  });
+
   it('still swallows other sync failures (persist error is non-fatal)', async () => {
     upsertFromWebhook.mockRejectedValueOnce(new Error('upsert failed'));
     const ctx = makeCtx({

@@ -79,8 +79,8 @@ export default function ContactPage() {
           <div className="ac-info">
             <h2 className="as-h2 ac-h2">Let&apos;s talk</h2>
             <p className="ac-intro">
-              Fill out the form and our team will get back to you within 24 hours. You can also
-              reach us through the channels below.
+              Fill out the form and our team will reply by email within one working day, UK time.
+              You can also write to us directly.
             </p>
 
             <ul className="ac-methods">
@@ -99,16 +99,7 @@ export default function ContactPage() {
                 </span>
                 <div>
                   <h3>Response time</h3>
-                  <p>We typically respond within 24 hours during business days</p>
-                </div>
-              </li>
-              <li>
-                <span className="material-symbols-outlined ac-tile" aria-hidden="true">
-                  chat
-                </span>
-                <div>
-                  <h3>Live support</h3>
-                  <p>Monday - Friday, 9:00 AM - 6:00 PM EST</p>
+                  <p>We reply by email within one working day, UK time</p>
                 </div>
               </li>
             </ul>

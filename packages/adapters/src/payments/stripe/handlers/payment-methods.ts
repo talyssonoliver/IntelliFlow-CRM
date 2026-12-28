@@ -33,6 +33,24 @@ export async function attachPaymentMethod(
   }
 }
 
+/** A card as Stripe knows it, or null when it never existed. Without `customerId` nobody has it. */
+export async function getPaymentMethod(
+  config: StripeConfig,
+  paymentMethodId: string
+): Promise<Result<StripePaymentMethod | null, DomainError>> {
+  try {
+    const path = `/payment_methods/${encodeURIComponent(paymentMethodId)}`;
+    const response = await makeRequest(config, 'GET', path);
+    if (response.isSuccess) return Result.ok(mapToPaymentMethod(response.value));
+    const { reason } = response.error as { reason?: string };
+    return reason === 'resource_missing' ? Result.ok(null) : Result.fail(response.error);
+  } catch (error) {
+    return Result.fail(
+      new StripeConnectionError(error instanceof Error ? error.message : 'Unknown error')
+    );
+  }
+}
+
 export async function detachPaymentMethod(
   config: StripeConfig,
   paymentMethodId: string

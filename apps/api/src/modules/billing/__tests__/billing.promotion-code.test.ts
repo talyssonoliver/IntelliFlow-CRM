@@ -7,6 +7,8 @@ import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vites
 import { INVALID_PROMOTION_CODE_MESSAGE } from '@intelliflow/validators';
 import { billingRouter, clearBillingCache } from '../billing.router';
 import type { UserSession } from '../../../context';
+import { SHOWN_PRICE } from './charged-change-mock';
+import { checkoutDb } from './checkout-db';
 
 const ok = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
 const fail = (message: string) => ({ isSuccess: false, isFailure: true, error: { message } });
@@ -20,17 +22,29 @@ const promo = (over: Record<string, unknown> = {}) => ({
 const stripe = {
   attachPaymentMethod: vi.fn(),
   createSubscription: vi.fn(),
+  getSubscription: vi.fn(),
   findActivePromotionCode: vi.fn(),
   getPriceProductId: vi.fn(),
   createCustomer: vi.fn(),
+  updateCustomer: vi.fn(),
+  listSubscriptions: vi.fn(),
 };
 
 class MockStripeAdapter {
+  getPrice = async () => ok({ unitAmount: 100, currency: 'GBP', billingCycle: 'monthly' as const });
+  getPaymentMethod = async () => ok({});
   attachPaymentMethod = stripe.attachPaymentMethod;
-  createSubscription = stripe.createSubscription;
+  // What checkout sends reaches createSubscription as the order it was made from.
+  subscriptionForm = (order: object) => JSON.stringify(order);
+  sendSubscription = (form: string) => stripe.createSubscription(JSON.parse(form));
   findActivePromotionCode = stripe.findActivePromotionCode;
   getPriceProductId = stripe.getPriceProductId;
+  getSubscription = stripe.getSubscription;
   createCustomer = stripe.createCustomer;
+  updateCustomer = stripe.updateCustomer;
+  getCustomer = async (id: string) => ok({ id });
+  hasWaitingItem = async () => ok(false);
+  listSubscriptions = stripe.listSubscriptions;
 }
 
 vi.mock('@intelliflow/adapters', () => ({ StripeAdapter: MockStripeAdapter }));
@@ -46,7 +60,7 @@ const caller = () =>
       stripeCustomerId: 'cus_1',
       emailVerified: true,
     } as UserSession,
-    prisma: { user: { update: vi.fn() } },
+    prisma: checkoutDb(),
   } as never);
 
 const checkout = (promotionCode?: string) =>
@@ -54,6 +68,7 @@ const checkout = (promotionCode?: string) =>
     planId: 'professional',
     billingCycle: 'monthly',
     paymentMethodId: 'pm_1',
+    expected: SHOWN_PRICE,
     ...(promotionCode === undefined ? {} : { promotionCode }),
   });
 
@@ -73,14 +88,16 @@ describe('createCheckoutSubscription — promotion code (#1220)', () => {
     clearBillingCache();
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro_monthly');
     stripe.attachPaymentMethod.mockResolvedValue(ok({ id: 'pm_1' }));
-    stripe.createSubscription.mockResolvedValue(
-      ok({
-        id: 'sub_1',
-        status: 'active',
-        currentPeriodEnd: new Date('2026-12-07T00:00:00Z'),
-        latestInvoicePaymentIntentClientSecret: null,
-      })
-    );
+    stripe.updateCustomer.mockResolvedValue(ok({ id: 'cus_1' }));
+    stripe.listSubscriptions.mockResolvedValue(ok([]));
+    const bought = ok({
+      id: 'sub_1',
+      status: 'active',
+      currentPeriodEnd: new Date('2026-12-07T00:00:00Z'),
+      latestInvoicePaymentIntentClientSecret: null,
+    });
+    stripe.createSubscription.mockResolvedValue(bought);
+    stripe.getSubscription.mockResolvedValue(bought);
   });
 
   it('applies a live code to the subscription by its id', async () => {

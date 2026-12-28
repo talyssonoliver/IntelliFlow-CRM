@@ -216,6 +216,7 @@ describe('ContactForm', () => {
       await waitFor(() => {
         // Source: "Thank you for your message!" (contact-form.tsx:104)
         expect(screen.getByText(/thank you/i)).toBeInTheDocument();
+        expect(screen.getByText(/by email within one working day, UK time/i)).toBeInTheDocument();
       });
     });
 

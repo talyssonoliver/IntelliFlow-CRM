@@ -31,16 +31,16 @@ describe('QUOTA_PLAN_MAP', () => {
 
   it('matches the STARTER and PROFESSIONAL defaults', () => {
     expect(QUOTA_PLAN_MAP.STARTER).toEqual({
-      contacts: 2000,
-      seats: 3,
+      contacts: 1000,
+      seats: 5,
       emailsPerMonth: 500,
       aiSpendCentsPerMonth: 2000,
       aiActionsPerMonth: 1000,
       workflowsActive: 3,
     });
     expect(QUOTA_PLAN_MAP.PROFESSIONAL).toEqual({
-      contacts: 20000,
-      seats: 10,
+      contacts: 10000,
+      seats: 25,
       emailsPerMonth: 5000,
       aiSpendCentsPerMonth: 20000,
       aiActionsPerMonth: 10000,
@@ -98,7 +98,7 @@ describe('helpers', () => {
   it('returns a copy of the plan limits', () => {
     const limits = getQuotaLimitsForPlan('STARTER');
     limits.contacts = 1;
-    expect(QUOTA_PLAN_MAP.STARTER.contacts).toBe(2000);
+    expect(QUOTA_PLAN_MAP.STARTER.contacts).toBe(1000);
   });
 
   it('buckets monthly keys by UTC month and others under all', () => {

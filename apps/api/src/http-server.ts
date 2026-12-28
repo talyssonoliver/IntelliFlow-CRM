@@ -39,6 +39,12 @@ import {
   startTaskAutomationRunner,
   taskAutomationRunnerIntervalFromEnv,
 } from './modules/task/automation/task-automation-runner';
+import {
+  lookAtOpenChanges,
+  lookAtPurchases,
+  openChangesIntervalFromEnv,
+  startOpenChangesLook,
+} from './modules/billing/open-changes-look';
 
 export const API_PORT = Number(process.env.PORT ?? 4000);
 
@@ -479,11 +485,35 @@ async function handleStripeWebhookRoute(
 
   // Agreement clause 5: a subscription that ends starts the customer's data export at once.
   const { prisma } = await import('@intelliflow/db');
+  const {
+    currentStripeSubscription,
+    followOpenPlanChange,
+    settleCardOrLater,
+    workspacePlansInStripe,
+  } = await import('./modules/billing/billing.router.js');
+  const { settleAttemptOf, reportPaidWithoutWorkspace, reportOtherWorkspace } =
+    await import('./modules/billing/one-subscription.js');
   const { createEndedSubscriptionExportHook } =
     await import('./modules/workspace-export/ended-subscription-export.js');
 
   // Signed by Stripe, no session: the event names the customer it is about.
   const webhookDeps: Parameters<typeof processStripeWebhook>[2] = {
+    currentSubscription: currentStripeSubscription,
+    plansOfWorkspace: (tenantId) =>
+      workspacePlansInStripe(prisma as unknown as import('@intelliflow/db').PrismaClient, tenantId),
+    settleAttempt: (tenantId, made) =>
+      settleAttemptOf(prisma as unknown as import('@intelliflow/db').PrismaClient, tenantId, made),
+    workspaceIsGone: reportPaidWithoutWorkspace,
+    workspaceIsChanged: reportOtherWorkspace,
+    settleCard: (id) =>
+      settleCardOrLater(prisma as unknown as import('@intelliflow/db').PrismaClient, id),
+    followPlanChange: (tenantId) =>
+      followOpenPlanChange(
+        prisma as unknown as import('@intelliflow/db').PrismaClient,
+        tenantId,
+        container
+      ),
+    workspaceExists: async (id) => (await prisma.tenant.count({ where: { id } })) > 0,
     onSubscriptionEnded: createEndedSubscriptionExportHook(
       prisma as unknown as import('@intelliflow/db').PrismaClient,
       console
@@ -493,6 +523,7 @@ async function handleStripeWebhookRoute(
     setupInstalments: adapters.setupInstalmentRepository,
     moduleAccess,
     webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
+    logger: console,
   };
   const result = await runAsSystem('stripe webhook', () =>
     processStripeWebhook(rawBody, headers, webhookDeps)
@@ -601,6 +632,16 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
   });
 }
 
+/** What was left open in any workspace: nobody asks for it, so it is the system. */
+async function followOpenChanges(): Promise<void> {
+  const { prisma } = await import('@intelliflow/db');
+  const { followOpenPlanChange, settleCardOf } =
+    await import('./modules/billing/billing.router.js');
+  const db = prisma as unknown as import('@intelliflow/db').PrismaClient;
+  await lookAtOpenChanges(db, (tenantId) => followOpenPlanChange(db, tenantId, container));
+  await lookAtPurchases(db, (subscriptionId) => settleCardOf(db, subscriptionId));
+}
+
 export function startApiServer(options: ApiServerOptions = {}): http.Server {
   const port = options.port ?? API_PORT;
   const server = createApiServer(options);
@@ -645,6 +686,13 @@ export function startApiServer(options: ApiServerOptions = {}): http.Server {
         );
       });
   }
+
+  // Not behind API_BACKGROUND_JOBS: the worker has no Stripe key. Off without one here, too.
+  const stopLooking = startOpenChangesLook({
+    intervalMs: openChangesIntervalFromEnv(process.env),
+    run: () => runAsSystem('open plan changes', followOpenChanges),
+  });
+  server.once('close', stopLooking);
 
   return server;
 }

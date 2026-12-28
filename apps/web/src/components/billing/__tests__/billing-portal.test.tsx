@@ -66,9 +66,27 @@ const mockGetBillingInformation = vi.fn<() => MockQueryReturn<typeof mockBilling
   error: null,
 }));
 
+interface NextBill {
+  amountDue: number | null;
+  currency: string;
+}
+const mockGetUpcomingInvoice = vi.fn<
+  () => { data: NextBill | null | undefined; error: Error | null }
+>(() => ({ data: { amountDue: 7_900, currency: 'GBP' }, error: null }));
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({
+      billing: { invalidate: async () => undefined, getWaitingPlanChange: { setData: vi.fn() } },
+    }),
     billing: {
+      getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUsageMetrics: { useQuery: () => ({ data: undefined, isLoading: false }) },
+      getEndedPlanChange: { useQuery: () => ({ data: null }) },
+      getUpcomingInvoice: { useQuery: () => mockGetUpcomingInvoice() },
+      previewPlanChange: { useQuery: () => ({ data: undefined, isFetching: false, error: null }) },
+      updateSubscription: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getSubscription: { useQuery: () => mockGetSubscription() },
       getPaymentMethods: { useQuery: () => mockGetPaymentMethods() },
       listInvoices: { useQuery: () => mockListInvoices() },
@@ -84,6 +102,7 @@ vi.mock('@/lib/auth/AuthContext', () => ({
   useAuth: vi.fn(() => ({
     isAuthenticated: true,
     isLoading: false,
+    user: { role: 'ADMIN' },
   })),
 }));
 
@@ -109,6 +128,10 @@ describe('BillingPortal', () => {
     vi.clearAllMocks();
     // Reset to defaults
     mockGetSubscription.mockReturnValue({ data: mockSubscription, isLoading: false, error: null });
+    mockGetUpcomingInvoice.mockReturnValue({
+      data: { amountDue: 7_900, currency: 'GBP' },
+      error: null,
+    });
     mockGetPaymentMethods.mockReturnValue({
       data: mockPaymentMethods,
       isLoading: false,
@@ -124,6 +147,59 @@ describe('BillingPortal', () => {
       isLoading: false,
       error: null,
     });
+  });
+
+  describe('the next bill', () => {
+    const bill = { amountDue: 7_900, currency: 'GBP' };
+    it.each([
+      ['its amount', bill, null, 'Amount due: £79.00'],
+      ['that it is worked out', undefined, null, 'Amount due: working it out…'],
+      ['that nobody can say it yet', { ...bill, amountDue: null }, null, 'Amount due: --'],
+      [
+        'that it could not be read',
+        undefined,
+        new Error('no'),
+        'Amount due: we could not read it. Try again in a moment.',
+      ],
+    ])('says %s', (_name, data, error, line) => {
+      mockGetUpcomingInvoice.mockReturnValue({ data, error });
+      render(<BillingPortal />);
+      expect(screen.getByText(line)).toBeInTheDocument();
+    });
+
+    it.each([
+      ['there is none', null, false],
+      ['the plan ends before it', undefined, true],
+    ])(
+      'names no amount when %s, and no day for a plan that ends',
+      (_name, data, cancelAtPeriodEnd) => {
+        mockGetUpcomingInvoice.mockReturnValue({ data, error: null });
+        const ending = { ...mockSubscription, cancelAtPeriodEnd };
+        mockGetSubscription.mockReturnValue({ data: ending, isLoading: false, error: null });
+        render(<BillingPortal />);
+        const day = screen.getByText('Next Billing Date').nextElementSibling;
+        expect(day?.textContent === 'Cancelled').toBe(cancelAtPeriodEnd);
+        expect(day).not.toHaveTextContent('--');
+        const end = screen.queryByText(/^Ends on .*20\d\d$/);
+        expect(end !== null).toBe(cancelAtPeriodEnd);
+        expect(screen.queryByText(/Amount due/)).not.toBeInTheDocument();
+      }
+    );
+  });
+
+  it.each([
+    ['active', true],
+    ['trialing', true],
+    ['past_due', false],
+    ['unpaid', false],
+    ['incomplete', false],
+    ['paused', false],
+  ] as const)('names the day of the next bill of a plan that is %s: %s', (status, isKnown) => {
+    const data = { ...mockSubscription, status };
+    mockGetSubscription.mockReturnValue({ data, isLoading: false, error: null });
+    render(<BillingPortal />);
+    const day = screen.getByText('Next Billing Date').nextElementSibling;
+    expect(day?.textContent === '--').toBe(!isKnown);
   });
 
   // ============================================
@@ -254,6 +330,14 @@ describe('BillingPortal', () => {
       expect(screen.getByText('DEFAULT')).toBeInTheDocument();
     });
 
+    it('shows which card pays for the plan of this workspace, when that is not the default', () => {
+      const own = createMockPaymentMethod({ id: 'pm_own', isDefault: false, paysForPlan: true });
+      const data = [createMockPaymentMethod(), own];
+      mockGetPaymentMethods.mockReturnValue({ data, isLoading: false, error: null });
+      render(<BillingPortal />);
+      expect(screen.getAllByText('PAYS FOR THIS PLAN')).toHaveLength(1);
+    });
+
     it('displays masked card number •••• •••• •••• last4', () => {
       render(<BillingPortal />);
       expect(screen.getByText(/•••• •••• •••• 4242/)).toBeInTheDocument();
@@ -357,6 +441,8 @@ describe('BillingPortal', () => {
       mockGetBillingInformation.mockReturnValue({ data: null, isLoading: false, error: null });
       render(<BillingPortal />);
       expect(screen.getByText('No billing information on file')).toBeInTheDocument();
+      // It says nothing of invoices, which are listed beside it.
+      expect(screen.queryByText('No invoices yet')).not.toBeInTheDocument();
     });
   });
 
@@ -508,7 +594,11 @@ describe('BillingPortal', () => {
       const { container } = render(<BillingPortal />);
       const skeletons = container.querySelectorAll('[class*="animate-pulse"]');
       expect(skeletons.length).toBeGreaterThan(0);
-      useAuth.mockReturnValue({ isAuthenticated: true, isLoading: false });
+      useAuth.mockReturnValue({
+        isAuthenticated: true,
+        isLoading: false,
+        user: { role: 'ADMIN' },
+      });
     });
 
     it('does not show content during loading', () => {

@@ -23,6 +23,11 @@ interface MockSubscription {
     | 'unpaid'
     | 'paused';
   priceId: string;
+  planId?: string;
+  billingCycle?: 'monthly' | 'annual';
+  /** The smaller plan that starts at the end of the period, and one that had to go. */
+  plannedChange?: { planId: string; billingCycle: 'monthly' | 'annual'; at: Date };
+  removedChange?: { planId: string };
   quantity: number;
   currency: string;
   currentPeriodStart: Date;
@@ -44,6 +49,7 @@ interface MockPaymentMethod {
     funding?: string;
   };
   isDefault: boolean;
+  paysForPlan?: boolean;
   created: Date;
 }
 
@@ -85,11 +91,12 @@ interface MockUsageLimitMetric {
 
 interface MockUsageMetrics {
   effectivePlan: string;
+  isPlanSwitching: boolean;
   planLimits: {
     activeUsers: MockUsageLimitMetric;
     contacts: MockUsageLimitMetric;
     aiPredictions: MockUsageLimitMetric;
-    storage: MockUsageLimitMetric;
+    storage: { current: number };
   };
   crm: {
     leads: number;
@@ -198,11 +205,12 @@ export function createMockBillingInformation(
 export function createMockUsageMetrics(overrides?: Partial<MockUsageMetrics>): MockUsageMetrics {
   return {
     effectivePlan: 'professional',
+    isPlanSwitching: false,
     planLimits: {
       activeUsers: { current: 12, limit: 25 },
       contacts: { current: 4200, limit: 10000 },
       aiPredictions: { current: 8500, limit: 10000 },
-      storage: { current: 2.4, limit: 5 },
+      storage: { current: 2.4 },
     },
     crm: {
       leads: 156,

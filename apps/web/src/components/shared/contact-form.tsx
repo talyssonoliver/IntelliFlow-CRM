@@ -107,7 +107,8 @@ export function ContactForm() {
               Thank you for your message!
             </p>
             <p className="text-sm text-green-700 dark:text-green-400">
-              We&apos;ve received your inquiry and will get back to you soon.
+              We&apos;ve received your message and will reply by email within one working day, UK
+              time.
             </p>
           </div>
         </div>

@@ -20,6 +20,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { PAYMENT_UNCONFIRMED_MESSAGE } from '@intelliflow/validators';
 import type { CheckoutFormProps } from '../checkout-form';
 
 // ============================================
@@ -42,8 +43,8 @@ const elementChangeHandlers = vi.hoisted(() => ({
 // Module mocks
 // ============================================
 
-vi.mock('@stripe/react-stripe-js', () => {
-  const React = require('react');
+vi.mock('@stripe/react-stripe-js', async () => {
+  const React = await import('react');
   return {
     CardNumberElement: (props: any) => {
       // Capture onChange handler
@@ -369,6 +370,7 @@ describe('CheckoutForm - Supplementary', () => {
         expect(mockMutateAsync).toHaveBeenCalledWith({
           planId: 'professional',
           billingCycle: 'monthly',
+          expected: { amount: 7900, currency: 'GBP' },
           paymentMethodId: 'pm_test_123',
         });
       });
@@ -451,6 +453,23 @@ describe('CheckoutForm - Supplementary', () => {
   });
 
   describe('Form Submission - Error Handling', () => {
+    it('says the card was not charged, and never reports success, when it was refused', async () => {
+      const refused = 'Your card was not charged. Check its details or try another card.';
+      mockMutateAsync.mockRejectedValue(
+        Object.assign(new Error(refused), { data: { code: 'BAD_REQUEST' } })
+      );
+      const onSuccess = vi.fn();
+      const user = userEvent.setup();
+
+      render(<CheckoutForm {...defaultProps} onSuccess={onSuccess} />);
+
+      await user.type(screen.getByLabelText(/cardholder name/i), 'John Doe');
+      await user.click(screen.getByRole('button', { name: /subscribe/i }));
+
+      expect(await screen.findByText(refused)).toBeInTheDocument();
+      expect(onSuccess).not.toHaveBeenCalled();
+    });
+
     it('shows error when createPaymentMethod fails', async () => {
       mockCreatePaymentMethod.mockResolvedValue({
         error: { code: 'card_declined', decline_code: 'insufficient_funds' },
@@ -472,8 +491,8 @@ describe('CheckoutForm - Supplementary', () => {
       expect(mockMutateAsync).not.toHaveBeenCalled();
     });
 
-    it('shows error when mutation throws', async () => {
-      mockMutateAsync.mockRejectedValue(new Error('Network error'));
+    it('says the payment is not confirmed when the connection is lost, never "try again"', async () => {
+      mockMutateAsync.mockRejectedValue(new Error('Failed to fetch'));
       const onError = vi.fn();
       const user = userEvent.setup();
 
@@ -483,14 +502,14 @@ describe('CheckoutForm - Supplementary', () => {
       await user.click(screen.getByRole('button', { name: /subscribe/i }));
 
       await waitFor(() => {
-        expect(screen.getByRole('alert')).toBeInTheDocument();
+        expect(screen.getByRole('alert')).toHaveTextContent(PAYMENT_UNCONFIRMED_MESSAGE);
       });
 
       expect(onError).toHaveBeenCalled();
     });
 
     it('shows generic error for non-Error exceptions', async () => {
-      mockMutateAsync.mockRejectedValue('unknown');
+      mockCreatePaymentMethod.mockRejectedValue('unknown');
       const user = userEvent.setup();
 
       render(<CheckoutForm {...defaultProps} />);

@@ -481,7 +481,7 @@ describe('PaymentMethods', () => {
       // onSuccess fires: toast, then returns the invalidation so the mutation waits for fresh data
       mockInvalidate.mockResolvedValue('refreshed');
       const successCb = (mockUpdateMutation as any)._onSuccess;
-      await expect(successCb()).resolves.toBe('refreshed');
+      await expect(successCb({}, { setAsDefault: true })).resolves.toBe('refreshed');
 
       await waitFor(() => {
         expect(mockInvalidate).toHaveBeenCalled();
@@ -638,11 +638,12 @@ describe('PaymentMethods', () => {
 
       // Trigger success callback
       const successCb = (mockUpdateMutation as any)._onSuccess;
-      if (successCb) successCb();
+      successCb({}, { setAsDefault: true });
+      expect(await screen.findByText(/^Default card changed\. Your plans/)).toBeInTheDocument();
 
-      await waitFor(() => {
-        expect(screen.getByText('Default payment method updated')).toBeInTheDocument();
-      });
+      // The same request saves a new card, which changes no plan.
+      successCb({}, { setAsDefault: false });
+      expect(await screen.findByText('Card added')).toBeInTheDocument();
     });
 
     it('shows success toast for remove', async () => {

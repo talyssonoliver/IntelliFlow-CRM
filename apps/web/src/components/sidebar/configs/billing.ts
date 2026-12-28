@@ -77,6 +77,7 @@ export const billingSidebarConfig: SidebarConfig = {
           label: 'Cancel',
           icon: 'cancel',
           href: '/billing/cancel',
+          roles: ['ADMIN'],
         },
       ],
     },

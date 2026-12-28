@@ -24,15 +24,30 @@ import {
 } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
-import { getPlanByPriceId, formatBillingDate, type PlanFeature } from '@/lib/billing/stripe-portal';
 import {
-  getCancellationInfo,
+  getPlanOfSubscription,
+  getPlanStatusDisplay,
+  formatBillingDate,
+  isPauseSet,
+  isPlanPaused,
+  type StatusDisplay,
+  type PlanFeature,
+} from '@/lib/billing/stripe-portal';
+import {
   formatCancellationMessage,
   CANCELLATION_REASONS,
   CANCELLATION_REASON_LABELS,
 } from '@/lib/billing/plan-changes';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
-import { PauseSubscriptionModal } from './pause-subscription-modal';
+import { ErrorMessage } from './error-message';
+import {
+  PauseSubscriptionModal,
+  pauseText,
+  type PauseChoice,
+  type PauseOffer,
+} from './pause-subscription-modal';
+import { keptWithoutChange, PaymentAtBank, PlanChangeDone, PlannedChangeGoes } from './plan-change';
+import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
 
 // ============================================
 // Step configuration (leads/new pattern)
@@ -77,18 +92,8 @@ const FEATURE_LOSS_DESCRIPTIONS: Record<string, string> = {
     'AI predictions for deal outcomes, lead conversion, and revenue forecasting will stop immediately.',
   'Unlimited AI predictions':
     'All AI predictions including deal outcomes, lead conversion, and revenue forecasting will stop immediately.',
-  'Email support': 'You will lose access to customer support channels.',
-  'Priority support (4h response)':
-    'Priority support with 4-hour response time will be downgraded.',
-  '24/7 priority support': '24/7 dedicated priority support will no longer be available.',
-  'Workflow automation':
-    'All active workflows, email sequences, and automated lead routing rules will be deactivated immediately.',
-  'Advanced workflow automation':
-    'All active workflows, multi-step email sequences, and automated lead routing rules will be deactivated immediately.',
   'Custom integrations':
     'Custom API integrations and third-party connections will be disconnected.',
-  'Dedicated account manager':
-    'Your dedicated account manager will no longer be assigned to your account.',
 };
 
 function getFeatureLossDescription(feature: PlanFeature): string {
@@ -122,7 +127,7 @@ function StepIndicator({ steps, currentStepIndex, onStepClick }: Readonly<StepIn
   };
 
   return (
-    <div className="px-8 pt-8 pb-6 border-b border-slate-200 dark:border-slate-700">
+    <div className="px-4 pt-8 pb-6 border-b sm:px-8 border-slate-200 dark:border-slate-700">
       <div className="relative flex items-center justify-between w-full max-w-2xl mx-auto">
         <div className="absolute left-0 top-5 w-full h-0.5 bg-slate-100 dark:bg-slate-700 -z-10" />
         {steps.map((step, idx) => {
@@ -169,59 +174,53 @@ function StepIndicator({ steps, currentStepIndex, onStepClick }: Readonly<StepIn
 // ============================================
 
 interface PlanStepProps {
+  status: StatusDisplay;
+  isPaused: boolean;
   planName: string;
   periodEnd: string;
-  retentionOffer: { discountPercent: number } | null | undefined;
   includedFeatures: PlanFeature[];
 }
 
 function PlanStep({
+  status,
+  isPaused,
   planName,
   periodEnd,
-  retentionOffer,
   includedFeatures,
 }: Readonly<PlanStepProps>) {
+  // Everyone can write to us, with or without a plan.
+  const lost = includedFeatures.filter(({ name }) => name !== 'Email support');
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-4">
         <div className="flex items-center justify-between">
           <h3 className="text-lg font-bold text-slate-900 dark:text-white">Your Current Plan</h3>
-          <Badge variant="outline" className="text-green-700 border-green-300">
-            Active
+          <Badge
+            variant="outline"
+            className={
+              status.variant === 'success'
+                ? 'text-green-700 border-green-300 dark:text-green-400 dark:border-green-700'
+                : 'text-amber-700 border-amber-300 dark:text-amber-400 dark:border-amber-700'
+            }
+          >
+            {status.label}
           </Badge>
         </div>
         <div>
           <p className="text-xl font-bold text-slate-900 dark:text-white">{planName}</p>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Active until {formatBillingDate(periodEnd)}
+            {isPaused ? 'If you cancel, it ends on' : 'Active until'} {formatBillingDate(periodEnd)}
           </p>
         </div>
       </div>
 
-      {retentionOffer && (
-        <div className="flex items-start gap-4 p-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20">
-          <span
-            className="material-symbols-outlined text-2xl text-blue-600 dark:text-blue-400"
-            aria-hidden="true"
-          >
-            local_offer
-          </span>
-          <div>
-            <p className="font-semibold text-blue-800 dark:text-blue-300">Before you go!</p>
-            <p className="text-sm text-blue-700 dark:text-blue-400 mt-1">
-              Stay and get {retentionOffer.discountPercent}% off your next 3 months.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {includedFeatures.length > 0 && (
+      {lost.length > 0 && (
         <div className="flex flex-col gap-4">
           <h4 className="text-base font-semibold text-slate-800 dark:text-slate-200">
             What you&apos;ll lose access to:
           </h4>
           <div className="flex flex-col gap-3">
-            {includedFeatures.map((feature) => (
+            {lost.map((feature) => (
               <div
                 key={feature.name}
                 className="flex items-start gap-4 bg-white dark:bg-slate-900 p-4 rounded-xl border border-red-100 dark:border-red-900/30 shadow-sm"
@@ -248,6 +247,11 @@ function PlanStep({
             ))}
           </div>
         </div>
+      )}
+      {lost.length < includedFeatures.length && (
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          You can still write to us after that. We reply by email within one working day, UK time.
+        </p>
       )}
     </div>
   );
@@ -319,18 +323,73 @@ function ReasonStep({
 }
 
 interface ConfirmStepProps {
+  isPaused: boolean;
+  /** Why the plan cannot be paused instead, when it could be at another time. */
+  noPause?: string | null;
   planName: string;
   periodEnd: string;
+  /** The smaller plan that was to start then. */
+  planned?: { planId?: string; at: Date | string } | null;
   reason: string;
   feedback: string;
 }
 
-function ConfirmStep({ planName, periodEnd, reason, feedback }: Readonly<ConfirmStepProps>) {
+/** Why there is no pause to choose instead, and the way to a change that has to end before one. */
+function NoPauseNote({ reason }: Readonly<{ reason: string }>) {
+  const titleId = React.useId();
+  const { data: waiting } = trpc.billing.getWaitingPlanChange.useQuery(undefined, {
+    staleTime: 0,
+    retry: 1,
+  });
+  return (
+    <div
+      role="note"
+      aria-labelledby={titleId}
+      className="flex items-start gap-4 p-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-600 dark:text-slate-300"
+    >
+      <span className="material-symbols-outlined shrink-0 text-2xl" aria-hidden="true">
+        pause_circle
+      </span>
+      <div className="flex min-w-0 flex-col items-start gap-1">
+        <p id={titleId} className="text-base font-semibold text-slate-900 dark:text-white">
+          Your plan cannot be paused now
+        </p>
+        <p>{reason}</p>
+        {waiting && (
+          <Button asChild variant="outline" size="sm" className="mt-2">
+            <Link href="/billing">
+              {waiting.isMine ? (
+                <>
+                  <span className="max-[374px]:hidden">Finish or cancel the plan change</span>
+                  <span className="hidden max-[374px]:inline">Go to the plan change</span>
+                </>
+              ) : (
+                'Go to the waiting change'
+              )}
+            </Link>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ConfirmStep({
+  isPaused,
+  noPause,
+  planName,
+  periodEnd,
+  planned,
+  reason,
+  feedback,
+}: Readonly<ConfirmStepProps>) {
   return (
     <div className="flex flex-col gap-6">
+      {noPause && <NoPauseNote reason={noPause} />}
+
       <div className="flex items-start gap-4 p-5 rounded-xl border border-red-200 dark:border-red-800 bg-red-50/50 dark:bg-red-900/10">
         <span
-          className="material-symbols-outlined text-2xl text-red-600 dark:text-red-400 mt-0.5"
+          className="material-symbols-outlined shrink-0 text-2xl text-red-600 dark:text-red-400 mt-0.5"
           aria-hidden="true"
         >
           warning
@@ -338,11 +397,14 @@ function ConfirmStep({ planName, periodEnd, reason, feedback }: Readonly<Confirm
         <div className="flex flex-col gap-1">
           <p className="font-semibold text-red-800 dark:text-red-300">Confirm Cancellation</p>
           <p className="text-sm text-red-700 dark:text-red-400" aria-live="polite">
-            Your subscription will remain active until {formatBillingDate(periodEnd)}. After that,
-            you&apos;ll lose access to all {planName} features.
+            {isPaused
+              ? formatCancellationMessage(new Date(periodEnd), true, true)
+              : `Your subscription will remain active until ${formatBillingDate(periodEnd)}. After that, you'll lose access to all ${planName} features.`}
           </p>
         </div>
       </div>
+
+      <PlannedChangeGoes planned={planned} />
 
       {reason && (
         <div className="text-sm text-slate-600 dark:text-slate-400">
@@ -385,7 +447,7 @@ function CancelActionBar({
   handleConfirmCancelClick,
 }: Readonly<CancelActionBarProps>) {
   return (
-    <div className="flex items-center justify-between pt-6 border-t border-slate-200 dark:border-slate-700 mt-2">
+    <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between pt-6 border-t border-slate-200 dark:border-slate-700 mt-2">
       {/* Left button */}
       <button
         type="button"
@@ -408,12 +470,12 @@ function CancelActionBar({
       {/* Right buttons */}
       {currentStep === 'confirm' ? (
         /* Step 3: 2 right buttons (Confirm + Keep) */
-        <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <button
             type="button"
             onClick={handleConfirmCancelClick}
             disabled={cancelMutation.isPending}
-            className="flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/10 hover:bg-red-100 dark:hover:bg-red-900/20 border border-red-100 dark:border-red-900/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex items-center justify-center gap-2 whitespace-nowrap px-6 py-2.5 rounded-lg text-sm font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/10 hover:bg-red-100 dark:hover:bg-red-900/20 border border-red-100 dark:border-red-900/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             aria-label="Confirm Cancellation"
           >
             {cancelMutation.isPending ? (
@@ -442,7 +504,7 @@ function CancelActionBar({
           </button>
           <Link
             href="/billing"
-            className="flex items-center gap-2 bg-[#2a78f6] hover:bg-[#1f63d4] text-white font-bold py-2.5 px-6 rounded-lg shadow-sm shadow-[#2a78f6]/30 transition-all active:scale-95"
+            className="flex items-center justify-center gap-2 whitespace-nowrap bg-[#2a78f6] hover:bg-[#1f63d4] text-white font-bold py-2.5 px-6 rounded-lg shadow-sm shadow-[#2a78f6]/30 transition-all active:scale-95"
             aria-label="Keep My Plan"
           >
             Keep My Plan
@@ -454,7 +516,7 @@ function CancelActionBar({
           type="button"
           onClick={handleNextStep}
           disabled={currentStep === 'reason' && !reason}
-          className="flex items-center gap-2 bg-[#2a78f6] hover:bg-[#1f63d4] text-white font-bold py-2.5 px-6 rounded-lg shadow-sm shadow-[#2a78f6]/30 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="flex items-center justify-center gap-2 whitespace-nowrap bg-[#2a78f6] hover:bg-[#1f63d4] text-white font-bold py-2.5 px-6 rounded-lg shadow-sm shadow-[#2a78f6]/30 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <span>{currentStep === 'plan' ? 'Continue Cancellation' : 'Next Step'}</span>
           <svg className="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="currentColor">
@@ -466,18 +528,35 @@ function CancelActionBar({
   );
 }
 
+/** The pause instead of the end, when there is one to choose. */
+function usePauseOffer(isWanted: boolean): { offer: PauseOffer | null; noPause: string | null } {
+  const { data } = trpc.billing.previewPause.useQuery(undefined, {
+    enabled: isWanted,
+    staleTime: 0,
+    retry: 1,
+  });
+  if (!isWanted || !data) return { offer: null, noPause: null };
+  const offer = data.choices.length > 0 ? data : null;
+  return { offer, noPause: data.isOffered ? data.reason : null };
+}
+
 // ============================================
 // Component
 // ============================================
 
 export function CancelFlow() {
+  const utils = trpc.useUtils();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
   const [currentStep, setCurrentStep] = React.useState<StepId>('plan');
   const [reason, setReason] = React.useState<string>('');
   const [feedback, setFeedback] = React.useState('');
   const [showPauseModal, setShowPauseModal] = React.useState(false);
   const [pauseModalDismissed, setPauseModalDismissed] = React.useState(false);
-  const [paused, setPaused] = React.useState(false);
+  /** What this person has just chosen in the pause window. After a reload the plan says it. */
+  const [paused, setPaused] = React.useState<{ choice: PauseChoice; offer: PauseOffer } | null>(
+    null
+  );
 
   const currentStepIndex = STEPS.findIndex((s) => s.id === currentStep);
 
@@ -485,22 +564,35 @@ export function CancelFlow() {
     data: subscription,
     isLoading,
     error,
-    refetch,
   } = trpc.billing.getSubscription.useQuery(undefined, {
     enabled: isAuthenticated && !authLoading,
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
 
+  const { offer, noPause } = usePauseOffer(
+    isPlanManager &&
+      isPlanInUse(subscription) &&
+      !subscription?.cancelAtPeriodEnd &&
+      !isPauseSet(subscription)
+  );
+
   const cancelMutation = trpc.billing.cancelSubscription.useMutation({
     onSuccess: () => {
       setCurrentStep('confirm');
-      return refetch();
+      // Also the next bill, which has another amount or is gone.
+      return utils.billing.invalidate();
     },
   });
 
+  const lostChange = keptWithoutChange(subscription, 'reactivate-first');
+  /** What did not come back with a plan this person has just kept. */
+  const [kept, setKept] = React.useState<string | null>(null);
   const reactivateMutation = trpc.billing.updateSubscription.useMutation({
-    onSuccess: () => refetch(),
+    onSuccess: () => {
+      setKept(keptWithoutChange(subscription));
+      return utils.billing.invalidate();
+    },
   });
 
   const handleStepClick = (step: Step) => {
@@ -538,13 +630,14 @@ export function CancelFlow() {
     return <ErrorState message="Failed to load subscription data. Please try again later." />;
   }
 
-  if (!subscription) {
+  // One that has just been cancelled here goes on to its last step.
+  if (!subscription || !(isPlanInUse(subscription) || cancelMutation.isSuccess)) {
     return (
       <div className="max-w-3xl">
         <Card className="border border-slate-200 dark:border-slate-800">
-          <CardContent className="p-8">
+          <CardContent className="p-4 sm:p-8">
             <EmptyState icon="" entity="subscriptions" />
-            <div className="flex items-center justify-center gap-3 mt-4">
+            <div className="flex flex-wrap items-center justify-center gap-3 mt-4">
               <Button asChild variant="outline" size="sm">
                 <Link href="/billing">Back to Billing</Link>
               </Button>
@@ -554,6 +647,17 @@ export function CancelFlow() {
             </div>
           </CardContent>
         </Card>
+      </div>
+    );
+  }
+
+  if (!isPlanManager) {
+    return (
+      <div className="max-w-3xl space-y-4">
+        <PlanManagersNotice />
+        <Button asChild variant="outline" size="sm">
+          <Link href="/billing">Back to Billing</Link>
+        </Button>
       </div>
     );
   }
@@ -575,6 +679,12 @@ export function CancelFlow() {
             Your subscription will end on {formatBillingDate(subscription.currentPeriodEnd)}. You
             can reactivate to keep your plan active.
           </p>
+          {lostChange && (
+            <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">{lostChange}</p>
+          )}
+          {reactivateMutation.error && (
+            <ErrorMessage>{reactivateMutation.error.message}</ErrorMessage>
+          )}
         </CardContent>
         <CardFooter>
           <Button
@@ -592,13 +702,9 @@ export function CancelFlow() {
   }
 
   // Derive plan data
-  const plan = getPlanByPriceId(subscription.priceId);
+  const plan = getPlanOfSubscription(subscription);
   const planName = plan?.name ?? 'Current Plan';
   const includedFeatures = plan?.features.filter((f) => f.included) ?? [];
-  const cancellationInfo = getCancellationInfo(
-    new Date(subscription.currentPeriodEnd),
-    subscription.status
-  );
 
   // Paused success state
   if (paused) {
@@ -613,10 +719,9 @@ export function CancelFlow() {
               pause_circle
             </span>
           </div>
-          <h3 className="text-lg font-semibold mb-2">Subscription Paused</h3>
+          <h3 className="text-lg font-semibold mb-2">Your pause is planned</h3>
           <p className="text-sm text-slate-600 dark:text-slate-400 mb-6" aria-live="polite">
-            Your subscription has been paused. Your CRM data and AI model progress are safely
-            preserved. Billing will resume automatically at the end of your pause period.
+            {pauseText(paused.choice, paused.offer)}
           </p>
           <Button asChild variant="outline">
             <Link href="/billing">Return to Billing</Link>
@@ -641,7 +746,11 @@ export function CancelFlow() {
           </div>
           <h3 className="text-lg font-semibold mb-2">Subscription Cancelled</h3>
           <p className="text-sm text-slate-600 dark:text-slate-400 mb-6" aria-live="polite">
-            {formatCancellationMessage(new Date(subscription.currentPeriodEnd), true)}
+            {formatCancellationMessage(
+              new Date(subscription.currentPeriodEnd),
+              true,
+              isPlanPaused(subscription)
+            )}
           </p>
           <Button asChild variant="outline">
             <Link href="/billing">Return to Billing</Link>
@@ -653,7 +762,7 @@ export function CancelFlow() {
 
   // Handle "Confirm Cancellation" click — show pause modal first, or cancel directly
   const handleConfirmCancelClick = () => {
-    if (!pauseModalDismissed) {
+    if (offer && !pauseModalDismissed) {
       setShowPauseModal(true);
     } else {
       cancelMutation.mutate({ atPeriodEnd: true, reason } as Record<string, unknown>);
@@ -671,14 +780,19 @@ export function CancelFlow() {
       />
 
       {/* Step Content */}
-      <div className="p-8">
+      <div className="p-4 sm:p-8">
         <div className="flex flex-col gap-8">
+          {kept && <PlanChangeDone>{kept}</PlanChangeDone>}
+          {/* It keeps the plan from being cancelled, so it comes before the steps. */}
+          <PaymentAtBank plan={subscription} />
+
           {/* Step 1: Your Plan */}
           {currentStep === 'plan' && (
             <PlanStep
+              status={getPlanStatusDisplay(subscription)}
+              isPaused={isPlanPaused(subscription)}
               planName={planName}
               periodEnd={subscription.currentPeriodEnd}
-              retentionOffer={cancellationInfo.retentionOffer}
               includedFeatures={includedFeatures}
             />
           )}
@@ -696,8 +810,11 @@ export function CancelFlow() {
           {/* Step 3: Confirm */}
           {currentStep === 'confirm' && (
             <ConfirmStep
+              isPaused={isPlanPaused(subscription)}
+              noPause={noPause}
               planName={planName}
               periodEnd={subscription.currentPeriodEnd}
+              planned={subscription.plannedChange}
               reason={reason}
               feedback={feedback}
             />
@@ -706,6 +823,7 @@ export function CancelFlow() {
           {/* ======================= */}
           {/* Action Buttons Footer   */}
           {/* ======================= */}
+          {cancelMutation.error && <ErrorMessage>{cancelMutation.error.message}</ErrorMessage>}
           <CancelActionBar
             currentStepIndex={currentStepIndex}
             currentStep={currentStep}
@@ -719,22 +837,26 @@ export function CancelFlow() {
       </div>
 
       {/* Pause subscription modal — intercepts first cancel attempt */}
-      <PauseSubscriptionModal
-        open={showPauseModal}
-        onOpenChange={setShowPauseModal}
-        onContinueCancel={() => {
-          setShowPauseModal(false);
-          setPauseModalDismissed(true);
-          cancelMutation.mutate({ atPeriodEnd: true, reason } as Record<string, unknown>);
-        }}
-        onPauseSuccess={() => {
-          setShowPauseModal(false);
-          setPaused(true);
-          refetch().catch((err: unknown) => {
-            console.error('[CancelFlow] Failed to refresh subscription after pause:', err);
-          });
-        }}
-      />
+      {offer && (
+        <PauseSubscriptionModal
+          open={showPauseModal}
+          onOpenChange={setShowPauseModal}
+          offer={offer}
+          onContinueCancel={() => {
+            setShowPauseModal(false);
+            setPauseModalDismissed(true);
+            cancelMutation.mutate({ atPeriodEnd: true, reason } as Record<string, unknown>);
+          }}
+          onPauseSuccess={(choice) => {
+            setShowPauseModal(false);
+            setPaused({ choice, offer });
+            // Everything that names the next bill, not only the plan.
+            utils.billing.invalidate().catch((err: unknown) => {
+              console.error('[CancelFlow] Failed to refresh subscription after pause:', err);
+            });
+          }}
+        />
+      )}
     </Card>
   );
 }

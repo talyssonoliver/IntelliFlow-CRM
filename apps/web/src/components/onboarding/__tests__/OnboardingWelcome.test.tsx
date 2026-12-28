@@ -14,7 +14,7 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 // ============================================================
 // Hoisted mock factories (must be declared before vi.mock calls)
@@ -122,8 +122,11 @@ vi.mock('@stripe/stripe-js/pure', () => ({
 vi.mock('@stripe/react-stripe-js', () => ({
   Elements: ({ children }: { children: React.ReactNode; stripe?: unknown }) =>
     React.createElement('div', { 'data-testid': 'stripe-elements' }, children),
-  CardNumberElement: () =>
-    React.createElement('input', { 'data-testid': 'card-number-element', type: 'text' }),
+  CardNumberElement: ({ options }: { options: { style: unknown } }) =>
+    React.createElement('input', {
+      ...{ 'data-testid': 'card-number-element', type: 'text' },
+      'data-style': JSON.stringify(options.style),
+    }),
   CardExpiryElement: () =>
     React.createElement('input', { 'data-testid': 'card-expiry-element', type: 'text' }),
   CardCvcElement: () =>
@@ -140,6 +143,7 @@ vi.mock('@stripe/react-stripe-js', () => ({
 // Component under test (imported AFTER vi.mock calls)
 // ============================================================
 
+import { PAYMENT_UNCONFIRMED_MESSAGE } from '@intelliflow/validators';
 import { OnboardingWelcome } from '../OnboardingWelcome';
 
 // ============================================================
@@ -391,6 +395,17 @@ describe('OnboardingWelcome', () => {
       expect(screen.getByTestId('stripe-elements')).toBeDefined();
       expect(screen.getByTestId('card-number-element')).toBeDefined();
     });
+    // In a flex box Stripe's frame is one pixel wide, and nobody can type a card.
+    for (const field of ['number', 'expiry', 'cvc']) {
+      expect(screen.getByTestId(`card-${field}-element`).parentElement).not.toHaveClass('flex');
+    }
+    // The variables of our stylesheet do not exist in Stripe's frame.
+    const style = () => screen.getByTestId('card-number-element').dataset.style;
+    expect(style()).not.toContain('var(');
+    document.documentElement.style.setProperty('--foreground', '215 28% 17%');
+    await waitFor(() => expect(style()).toContain('#1f2937'));
+    document.documentElement.removeAttribute('style');
+    expect(screen.getByLabelText('Cardholder Name')).toHaveClass('text-base');
   });
 
   it('does NOT advance to an empty checkout when Stripe is not configured', async () => {
@@ -573,6 +588,7 @@ describe('OnboardingWelcome', () => {
         expect.objectContaining({
           planId: 'PROFESSIONAL',
           billingCycle: 'monthly',
+          expected: { amount: 7_900, currency: 'GBP' },
           paymentMethodId: 'pm_test_123',
         })
       );
@@ -632,8 +648,46 @@ describe('OnboardingWelcome', () => {
     fireEvent.submit(screen.getByRole('form', { name: /card payment form/i }));
 
     await waitFor(() => expect(mockConfirmCardPayment).toHaveBeenCalledWith('cs_test_secret'));
+    // The dialog is out of the way of the bank's window, and back after it.
+    expect(mockClose.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      mockConfirmCardPayment.mock.invocationCallOrder[0]!
+    );
+    await waitFor(() => expect(mockShowModal).toHaveBeenCalledTimes(2));
     // No error → success step
     await waitFor(() => expect(screen.getByText(/you're all set/i)).toBeDefined());
+  });
+
+  it('3DS branch: stays closed after the bank when it was closed while the payment was sent', async () => {
+    let answerCheckout = (_value: unknown) => {};
+    mockCreateCheckout.mockReturnValueOnce(new Promise((resolve) => (answerCheckout = resolve)));
+    let leaveBank = (_value: unknown) => {};
+    mockConfirmCardPayment.mockReturnValueOnce(new Promise((resolve) => (leaveBank = resolve)));
+
+    render(<OnboardingWelcome />);
+    const dialog = screen.getByTestId('onboarding-dialog') as HTMLDialogElement;
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    const tierBtns = screen.getAllByRole('button', { name: /professional/i });
+    fireEvent.click(tierBtns.find((b) => b.hasAttribute('aria-pressed'))!);
+    await waitFor(() => expect(screen.getByTestId('card-number-element')).toBeDefined());
+    fireEvent.change(screen.getByPlaceholderText(/jane smith/i), { target: { value: 'Alice' } });
+    fireEvent.submit(screen.getByRole('form', { name: /card payment form/i }));
+    await waitFor(() => expect(mockCreateCheckout).toHaveBeenCalled());
+
+    // Escape, while our server is still asked.
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    await waitFor(() => expect(dialog.open).toBe(false));
+
+    await act(async () =>
+      answerCheckout({ subscriptionId: 's', status: 'incomplete', clientSecret: 'cs_test_secret' })
+    );
+    await waitFor(() => expect(mockConfirmCardPayment).toHaveBeenCalled());
+    await act(async () => leaveBank({ error: null }));
+
+    // It would cover the page, and its buttons would not close it.
+    expect(dialog.open).toBe(false);
+    expect(mockShowModal).toHaveBeenCalledOnce();
+    // The payment still counts.
+    expect(mockMutate).toHaveBeenCalledWith({ selectedPlan: 'professional' });
   });
 
   it('3DS failure: confirmCardPayment returns error → form error shown', async () => {
@@ -691,8 +745,19 @@ describe('OnboardingWelcome', () => {
     expect(mockCreateCheckout).not.toHaveBeenCalled();
   });
 
-  it('createCheckoutSubscription rejection → shows generic error message', async () => {
-    mockCreateCheckout.mockRejectedValueOnce(new Error('Backend subscription error'));
+  it.each([
+    [
+      'our server refuses → says why',
+      Object.assign(new Error('Backend subscription error'), { data: { code: 'BAD_REQUEST' } }),
+      'Backend subscription error',
+    ],
+    [
+      'the connection is lost → says the payment is not confirmed',
+      new Error('Failed to fetch'),
+      PAYMENT_UNCONFIRMED_MESSAGE,
+    ],
+  ])('checkout: %s', async (_case, problem, said) => {
+    mockCreateCheckout.mockRejectedValueOnce(problem);
 
     render(<OnboardingWelcome />);
     fireEvent.click(screen.getByRole('button', { name: /continue/i }));
@@ -706,9 +771,7 @@ describe('OnboardingWelcome', () => {
     fireEvent.change(screen.getByPlaceholderText(/jane smith/i), { target: { value: 'Alice' } });
     fireEvent.submit(screen.getByRole('form', { name: /card payment form/i }));
 
-    await waitFor(() =>
-      expect(screen.getByRole('alert').textContent).toContain('Backend subscription error')
-    );
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(said));
   });
 
   it('submitting with empty name shows validation error without calling stripe', async () => {
@@ -799,9 +862,9 @@ describe('OnboardingWelcome', () => {
     fireEvent.click(starterBtn);
 
     await waitFor(() => expect(screen.getByTestId('stripe-elements')).toBeDefined());
-    // Annual pricing label for starter (£24/yr) appears in the order summary
+    // Annual pricing label for starter (£288/yr) appears in the order summary
     // and also inside the subscribe button — use getAllByText
-    expect(screen.getAllByText(/£24\/yr/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/£288\/yr/i).length).toBeGreaterThan(0);
   });
 
   // ------------------------------------------------------------------
