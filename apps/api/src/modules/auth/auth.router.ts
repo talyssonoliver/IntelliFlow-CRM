@@ -50,6 +50,7 @@ import {
   createServiceAuthFlowClient,
   resetPasswordForEmail,
   updateUserPassword,
+  verifyToken,
   type OAuthProvider,
 } from '../../lib/supabase';
 import {
@@ -62,6 +63,7 @@ import { getLoginLimiter } from '../../security/login-limiter';
 import { getAuditLogger } from '../../security/audit-logger';
 import {
   decodeSessionClaims,
+  isFreshLinkSession,
   reasonFromCause,
   ACTIVE_TENANT_HEADER,
 } from '../../security/membership';
@@ -1252,9 +1254,19 @@ export const authRouter = createTRPCRouter({
    *
    * IMPLEMENTS: IFC-120 (AC-002)
    *
-   * Uses the access token from the Supabase callback URL to update the password.
+   * Uses the access token from the Supabase callback URL to update the password. Only a session
+   * that an emailed link opened within the last hour may do this: the token of an ordinary
+   * sign-in is refused before anything is changed.
    */
   resetPassword: authProcedure.input(resetPasswordSchema).mutation(async ({ input }) => {
+    const { user } = await verifyToken(input.token);
+    if (!user || !isFreshLinkSession(decodeSessionClaims(input.token))) {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'Reset link has expired. Please request a new one.',
+      });
+    }
+
     const { error } = await updateUserPassword(input.token, input.password);
 
     if (error) {
