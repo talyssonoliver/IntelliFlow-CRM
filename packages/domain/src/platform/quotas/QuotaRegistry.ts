@@ -36,6 +36,9 @@ export type QuotaLimits = Record<QuotaKey, number | null>;
  * stays recorded as an internal cost metric only and is no longer the customer allowance:
  * nothing enforces it.
  *
+ * Seats and contacts are what the price list sells (owner ruling 2026-12-25). The plan cards, the
+ * usage page and the server all read them here, and a test compares the price list with them.
+ *
  * Default limits per plan tier. Tenants can diverge via TenantQuotaOverride rows.
  */
 export const QUOTA_PLAN_MAP: Record<PlanTier, QuotaLimits> = {
@@ -48,16 +51,16 @@ export const QUOTA_PLAN_MAP: Record<PlanTier, QuotaLimits> = {
     workflowsActive: 0,
   },
   STARTER: {
-    contacts: 2000,
-    seats: 3,
+    contacts: 1000,
+    seats: 5,
     emailsPerMonth: 500,
     aiSpendCentsPerMonth: 2000,
     aiActionsPerMonth: 1000,
     workflowsActive: 3,
   },
   PROFESSIONAL: {
-    contacts: 20000,
-    seats: 10,
+    contacts: 10000,
+    seats: 25,
     emailsPerMonth: 5000,
     aiSpendCentsPerMonth: 20000,
     aiActionsPerMonth: 10000,

@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest';
 import pricingData from '@/data/pricing-data.json';
 
 /**
- * Pricing promises only what is run today: support is by email, with no phone line,
- * response-time commitment or named account manager, and regions or deployments that
- * do not exist yet are marked planned.
+ * Pricing promises only what is run today: support is by email with a reply within one working
+ * day, UK time, the same on every plan. No phone line and no named account manager, and regions or
+ * deployments that do not exist yet are marked planned.
  */
 type Row = Record<'name' | 'starter' | 'professional' | 'enterprise' | 'custom', unknown>;
 const categories = pricingData.comparisonFeatures as Array<{ category: string; features: Row[] }>;
@@ -19,6 +19,7 @@ describe('pricing service levels', () => {
   it('says in the FAQ that support is by email and nothing more is offered yet', () => {
     const faq = pricingData.faqs.find((q) => q.question === "What's included in support?");
     expect(faq?.answer).toMatch(/support by email/);
+    expect(faq?.answer).toMatch(/within one working day, UK time/);
     expect(faq?.answer).toMatch(/not offered yet/);
     expect(faq?.answer).not.toContain('SLA');
     expect(faq?.answer.toLowerCase()).not.toContain('dedicated account manager');
@@ -33,6 +34,7 @@ describe('pricing service levels', () => {
 
   it('promises no phone support, response time, SLA or account manager in plans or the table', () => {
     expect(allText).not.toMatch(/phone/i);
+    expect(allText).not.toMatch(/priority/i);
     expect(allText.toLowerCase()).not.toContain('hour');
     expect(allText).not.toContain('4h ');
     expect(allText).not.toMatch(/\bSLA\b/);

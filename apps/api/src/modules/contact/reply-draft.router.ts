@@ -291,6 +291,38 @@ export const replyDraftRouter = createTRPCRouter({
       };
     }),
 
+  /**
+   * Owner 25/12: every reply still waiting for a click, for the approval pages. Only on leads and
+   * contacts the caller may work on (the same predicate as their pages).
+   */
+  listWaiting: tenantProcedure.query(async ({ ctx }) => {
+    const c = ctx as unknown as EmailRouterCtx;
+    const mine = createTenantWhereClause(getTenantContext(ctx).tenant, {});
+    const where = {
+      tenantId: c.tenant.tenantId,
+      status: 'DRAFT',
+      OR: [{ lead: { is: mine } }, { contact: { is: mine } }],
+    };
+    const person = { id: true, firstName: true, lastName: true, email: true };
+    const [drafts, total] = await Promise.all([
+      c.prismaWithTenant.contactReplyDraft.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        select: {
+          id: true,
+          draftSubject: true,
+          draftBody: true,
+          createdAt: true,
+          lead: { select: { ...person, company: true } },
+          contact: { select: person },
+        },
+      }),
+      c.prismaWithTenant.contactReplyDraft.count({ where }),
+    ]);
+    return { drafts, total };
+  }),
+
   /** The mail Send would send now, for the person to see first. */
   preview: tenantProcedure
     .input(draftInput)

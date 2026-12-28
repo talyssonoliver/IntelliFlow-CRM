@@ -36,6 +36,7 @@ import {
   formatBillingDateTime,
   formatCurrency,
   getInvoiceStatusDisplay,
+  type ShownBill,
   type StatusVariant,
 } from '@/lib/billing/stripe-portal';
 import {
@@ -78,6 +79,10 @@ export interface InvoiceDetailData {
   customerId: string;
   subscriptionId?: string;
   status: string;
+  /** Why Stripe made it, such as `subscription_cycle` for a renewal. */
+  billingReason?: string;
+  amountRefunded?: number;
+  isSkipped?: boolean;
   amountDue: number;
   amountPaid: number;
   amountRemaining: number;
@@ -124,8 +129,8 @@ export interface InvoiceDetailProps {
 // Status Badge Component
 // ============================================
 
-function StatusBadge({ status }: Readonly<{ status: string }>) {
-  const { label, variant } = getInvoiceStatusDisplay(status);
+function StatusBadge({ status, bill }: Readonly<{ status: string; bill: ShownBill }>) {
+  const { label, variant, icon } = getInvoiceStatusDisplay(status, bill);
 
   const variantClasses: Record<StatusVariant, string> = {
     success: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
@@ -148,7 +153,7 @@ function StatusBadge({ status }: Readonly<{ status: string }>) {
       data-testid="status-badge"
     >
       <span className="material-symbols-outlined text-sm" aria-hidden="true">
-        {variantIcons[variant]}
+        {icon ?? variantIcons[variant]}
       </span>
       {label}
     </Badge>
@@ -389,6 +394,7 @@ function TaxBreakdownSection({
 
 function TotalsSection({ invoice }: Readonly<{ invoice: InvoiceDetailData }>) {
   const { currency, subtotal, tax, discount, amountDue, amountPaid, totalAmount } = invoice;
+  const { amountRefunded = 0 } = invoice;
 
   // Total = totalAmount if provided, else compute from subtotal + tax - discount, else amountDue
   const computedTotal =
@@ -446,6 +452,15 @@ function TotalsSection({ invoice }: Readonly<{ invoice: InvoiceDetailData }>) {
             </span>
           </div>
         </>
+      )}
+
+      {amountRefunded > 0 && (
+        <div className="flex justify-between text-sm">
+          <span className="text-slate-500 dark:text-slate-400">Refunded</span>
+          <span className="text-slate-900 dark:text-white">
+            {formatCurrency(amountRefunded, currency)}
+          </span>
+        </div>
       )}
     </div>
   );
@@ -589,7 +604,7 @@ export function InvoiceDetail({
                 Created on {formatBillingDateTime(invoice.created)}
               </CardDescription>
             </div>
-            <StatusBadge status={invoice.status} />
+            <StatusBadge status={invoice.status} bill={invoice} />
           </div>
         </CardHeader>
         <CardContent>

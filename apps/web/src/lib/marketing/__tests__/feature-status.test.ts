@@ -15,7 +15,7 @@ describe('feature status', () => {
     expect(featureIcon(text)).toBe('schedule');
   });
 
-  it.each(['Your own mailbox', 'TypeScript SDK in beta', 'Priority email support'])(
+  it.each(['Your own mailbox', 'TypeScript SDK in beta', 'Email support'])(
     'keeps the tick on "%s"',
     (text) => {
       expect(isPlannedFeature(text)).toBe(false);

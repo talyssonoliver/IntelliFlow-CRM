@@ -275,6 +275,19 @@ describe('LeadService', () => {
       expect(result.value.firstName).toBe('John');
     });
 
+    it('saves a phone typed the UK way in E.164, as every enquiry path stores it', async () => {
+      const result = await leadService.createLead({
+        email: 'portal-phone@example.invalid',
+        phone: '020 7946 0000',
+        source: 'WEBSITE',
+        ownerId: 'owner-123',
+      });
+
+      expect(result.isSuccess).toBe(true);
+      const saved = await leadRepository.findById(result.value.id);
+      expect(saved?.phone?.value).toBe('+442079460000');
+    });
+
     it('should fail with invalid email', async () => {
       const result = await leadService.createLead({
         email: 'invalid-email',

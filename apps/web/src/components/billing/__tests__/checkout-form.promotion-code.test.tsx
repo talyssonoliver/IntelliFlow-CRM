@@ -49,6 +49,10 @@ vi.mock('@/lib/billing/payment-processor', () => ({
 import { INVALID_PROMOTION_CODE_MESSAGE } from '@intelliflow/validators';
 import { CheckoutForm } from '../checkout-form';
 
+/** A refusal of our server, as the client hands it over: an answer always carries data. */
+const answered = (message: string) =>
+  Object.assign(new Error(message), { data: { code: 'BAD_REQUEST' } });
+
 const props: CheckoutFormProps = {
   planId: 'professional',
   planName: 'Professional',
@@ -102,7 +106,7 @@ describe('CheckoutForm — promotion code (#1220)', () => {
   });
 
   it('says the code is not valid, instead of a generic payment error', async () => {
-    mockMutateAsync.mockRejectedValue(new Error(INVALID_PROMOTION_CODE_MESSAGE));
+    mockMutateAsync.mockRejectedValue(answered(INVALID_PROMOTION_CODE_MESSAGE));
 
     await submit('NOPE');
 
@@ -110,7 +114,7 @@ describe('CheckoutForm — promotion code (#1220)', () => {
   });
 
   it('keeps the generic message for other failures', async () => {
-    mockMutateAsync.mockRejectedValue(new Error('card network down'));
+    mockMutateAsync.mockRejectedValue(answered('card network down'));
 
     await submit('FOUNDING100');
 

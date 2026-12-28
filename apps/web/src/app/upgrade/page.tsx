@@ -11,8 +11,9 @@
  * - Module metadata from MODULE_METADATA
  * - Plan → module mapping from trpc.moduleAccess.getPlans
  * - Pricing tiers from pricing-data.json
- * - Current plan from useEnabledModules()
- * - User role from useAuth()
+ * - Current plan and the period it is paid for from trpc.billing.getSubscription; a plan by contract
+ *   or from a partner, which has no subscription, from useEnabledModules()
+ * - User role from useIsPlanManager()
  */
 
 import { Suspense, useState } from 'react';
@@ -26,8 +27,12 @@ import {
   CRM_MODULES,
 } from '@intelliflow/domain';
 import { trpc } from '@/lib/trpc';
-import { useAuth, useRequireAuth } from '@/lib/auth/AuthContext';
+import { useRequireAuth } from '@/lib/auth/AuthContext';
+import { isPlanInUse, useIsPlanManager } from '@/components/billing/plan-managers';
+import { PlanPause } from '@/components/billing/plan-pause';
+import { getPlanOfSubscription, isPauseSet } from '@/lib/billing/stripe-portal';
 import { useEnabledModules } from '@/hooks/useEnabledModules';
+import { getPlanOption } from '@/lib/billing/plan-changes';
 import { PublicFooter } from '@/components/public/PublicFooter';
 import pricingData from '@/data/pricing-data.json';
 
@@ -47,11 +52,21 @@ interface TierCtaProps {
   isAdmin: boolean;
   isRequired: boolean;
   meetsRequirement: boolean | null | undefined;
-  tierName: string;
+  /** What choosing this plan is called. */
+  label: string;
+  /** Where this very plan and period is confirmed, or bought. */
+  href: string;
 }
 
 /** CTA button rendered at the bottom of each pricing tier card. */
-function TierCta({ isCurrentPlan, isAdmin, isRequired, meetsRequirement, tierName }: TierCtaProps) {
+function TierCta({
+  isCurrentPlan,
+  isAdmin,
+  isRequired,
+  meetsRequirement,
+  label,
+  href,
+}: TierCtaProps) {
   if (isCurrentPlan) {
     return (
       <Button variant="outline" disabled className="w-full">
@@ -70,9 +85,7 @@ function TierCta({ isCurrentPlan, isAdmin, isRequired, meetsRequirement, tierNam
         )}
         variant={isRequired || meetsRequirement ? 'default' : 'outline'}
       >
-        <Link href="/billing/subscriptions">
-          {isRequired ? 'Upgrade Now' : `Select ${tierName}`}
-        </Link>
+        <Link href={href}>{isRequired ? 'Upgrade Now' : label}</Link>
       </Button>
     );
   }
@@ -104,11 +117,27 @@ const _TIER_TO_PRICING_ID: Record<string, string> = {
   CUSTOM: 'custom',
 };
 
+/** The tiers a workspace has without paying here: by contract, or from a partner. */
+const WITHOUT_SUBSCRIPTION = new Set(['CUSTOM', 'PARTNER_FREE']);
+
+/**
+ * The plan the workspace has. Its tier alone does not say so: a workspace that never paid has the
+ * Starter tier too, and must be able to buy that plan.
+ */
+function currentTierOf(
+  tier: string | null | undefined,
+  subscription: { status: string; planId?: string | null; priceId: string } | null | undefined
+): string | null {
+  if (isPlanInUse(subscription)) {
+    return getPlanOfSubscription(subscription)?.id.toUpperCase() ?? tier ?? null;
+  }
+  return tier && WITHOUT_SUBSCRIPTION.has(tier) ? tier : null;
+}
+
 function UpgradePageContent() {
   const searchParams = useSearchParams();
   const { isLoading: authLoading, isAuthenticated } = useRequireAuth();
-  const { user } = useAuth();
-  const { plan: currentPlan } = useEnabledModules();
+  const { plan: tierNow } = useEnabledModules();
 
   // Optional module context from paywall redirect
   const moduleParam = searchParams.get('module') as ModuleId | null;
@@ -124,9 +153,18 @@ function UpgradePageContent() {
     refetchOnWindowFocus: false,
   });
 
+  // The same plan can be paid by the month or by the year, so the period counts too.
+  const { data: subscription } = trpc.billing.getSubscription.useQuery(undefined, {
+    enabled: isAuthenticated && !authLoading,
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  });
+  const billingCycle = isPlanInUse(subscription) ? subscription?.billingCycle : undefined;
+  const currentPlan = currentTierOf(tierNow, subscription);
+
   const [billing, setBilling] = useState<'monthly' | 'annual'>('annual');
 
-  const isAdmin = user?.role === 'admin' || user?.role === 'owner';
+  const isAdmin = useIsPlanManager();
   const currentPlanLabel = currentPlan ? (PLAN_LABELS[currentPlan] ?? currentPlan) : null;
 
   if (authLoading || !isAuthenticated) {
@@ -168,8 +206,7 @@ function UpgradePageContent() {
                   Upgrade Your Plan
                 </h1>
                 <p className="text-base text-slate-600 dark:text-slate-400">
-                  Get more from Aurora with advanced features, AI intelligence, and dedicated
-                  support.
+                  Get more from Aurora with advanced features, AI intelligence and higher limits.
                 </p>
               </>
             )}
@@ -221,9 +258,15 @@ function UpgradePageContent() {
           </div>
         </div>
 
+        <div className="mb-6 empty:hidden">
+          <PlanPause plan={subscription} />
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           {pricingData.tiers.map((tier) => {
-            const isCurrentPlan = currentPlan?.toLowerCase() === tier.id.toLowerCase();
+            const planId = currentPlan?.toLowerCase() ?? null;
+            const option = getPlanOption(tier.id, billing, { planId, billingCycle });
+            const isCurrentPlan = option.isCurrent;
             const tierKey = tier.id.toUpperCase();
             const isRequired = requiredPlan === tierKey;
             const meetsRequirement = requiredPlan && planMeetsOrExceeds(tierKey, requiredPlan);
@@ -349,10 +392,15 @@ function UpgradePageContent() {
                 {/* CTA */}
                 <TierCta
                   isCurrentPlan={isCurrentPlan}
-                  isAdmin={isAdmin}
+                  isAdmin={isAdmin && !isPauseSet(subscription)}
                   isRequired={isRequired}
                   meetsRequirement={meetsRequirement}
-                  tierName={tier.name}
+                  label={option.isSwitch ? option.label : `Select ${tier.name}`}
+                  href={
+                    tier.price.custom
+                      ? `/contact?plan=${tier.id}`
+                      : `/billing/upgrade?plan=${tier.id}&cycle=${billing}`
+                  }
                 />
               </Card>
             );

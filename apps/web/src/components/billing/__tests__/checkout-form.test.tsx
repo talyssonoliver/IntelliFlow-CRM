@@ -16,8 +16,8 @@ import { CheckoutForm, type CheckoutFormProps } from '../checkout-form';
 // Stripe Elements mock
 // ============================================
 
-vi.mock('@stripe/react-stripe-js', () => {
-  const React = require('react');
+vi.mock('@stripe/react-stripe-js', async () => {
+  const React = await import('react');
   return {
     CardNumberElement: (props: any) =>
       React.createElement('div', { 'data-testid': 'card-number-element', ...props }),
@@ -60,6 +60,14 @@ vi.mock('@/lib/billing/payment-processor', () => ({
 }));
 
 describe('CheckoutForm', () => {
+  it('gives every card field the full width of its box', () => {
+    render(<CheckoutForm {...defaultProps} />);
+    // In a flex box Stripe's frame is one pixel wide, and nobody can type a card.
+    for (const field of ['number', 'expiry', 'cvc']) {
+      expect(screen.getByTestId(`card-${field}-element`).parentElement).not.toHaveClass('flex');
+    }
+  });
+
   const defaultProps: CheckoutFormProps = {
     planId: 'professional',
     planName: 'Professional',

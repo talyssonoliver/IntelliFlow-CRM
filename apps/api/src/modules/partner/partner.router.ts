@@ -17,6 +17,8 @@ import type { PrismaClient } from '@intelliflow/db';
 import type { ModuleAccessPort, TenantUsagePort } from '@intelliflow/application';
 import { createTRPCRouter, partnerProcedure, requirePartnerScope } from '../../trpc';
 import { assertQuota, withQuotaLock } from '../../shared/quota-guard';
+import { container } from '../../container';
+import { notifyOperatorOfNewWorkspace } from '../auth/new-workspace-notice';
 import { issueLoginLink } from './login-link';
 import { listMembers, removeMember, setMemberRole } from './members';
 import {
@@ -201,6 +203,32 @@ async function resolveSlug(
   return `${slugify(name)}-${externalRef.slice(0, 8)}`;
 }
 
+/**
+ * Tells the operator about a workspace a partner created, like a sign-up does: started after
+ * the transaction committed, never awaited, and a failure is only logged. The owner did not
+ * confirm the address themselves, so it counts as not verified.
+ */
+function announcePartnerWorkspace(tenantId: string, ownerEmail: string): void {
+  Promise.resolve()
+    .then(() =>
+      notifyOperatorOfNewWorkspace(
+        {
+          tenantId,
+          createdAt: new Date(),
+          provider: 'partner',
+          emailVerified: false,
+          email: ownerEmail,
+        },
+        { env: process.env, sender: container.adapters?.notificationService }
+      )
+    )
+    .catch((error: unknown) =>
+      console.error(
+        '[partner] New workspace notice failed:',
+        error instanceof Error ? error.name : 'unknown'
+      )
+    );
+}
 // ============================================================================
 // Router
 // ============================================================================
@@ -243,7 +271,7 @@ export const partnerRouter = createTRPCRouter({
       const emailLockKey = `partner-provision-email:${ownerEmail}`;
       let authUser: EnsuredAuthUser | undefined;
       try {
-        return await prisma.$transaction(
+        const outcome = await prisma.$transaction(
           async (tx) => {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${refLockKey}, 0))`;
 
@@ -313,6 +341,9 @@ export const partnerRouter = createTRPCRouter({
           },
           { maxWait: 10_000, timeout: 30_000 }
         );
+        // After the commit, and only for a workspace this call really created.
+        if (outcome.created) announcePartnerWorkspace(outcome.tenantId, ownerEmail);
+        return outcome;
       } catch (error) {
         // The transaction rolled back, so no CRM row references the Auth user we created.
         if (authUser) await discardAuthUser(prisma, authUser);

@@ -7,7 +7,7 @@ describe('buildReceiptEmail', () => {
 
   it('builds subject and plain-text body', () => {
     const { subject, textBody } = buildReceiptEmail(num, amount, { status: 'paid' });
-    expect(subject).toBe('Your Receipt RC-1001 from IntelliFlow');
+    expect(subject).toBe('Your Receipt RC-1001 from IntelliFlow CRM');
     expect(textBody).toContain('Receipt: RC-1001');
     expect(textBody).toContain('Amount: £167.00');
     expect(textBody).toContain('Status: paid');
@@ -22,6 +22,23 @@ describe('buildReceiptEmail', () => {
     expect(htmlBody).toContain('crm@leangency.com');
     expect(htmlBody).toContain('>Receipt RC-1001</h1>');
     expect(htmlBody).toContain('£167.00');
+  });
+
+  it('ends as our other emails do, and says how to reach us', () => {
+    const { htmlBody, textBody } = buildReceiptEmail(num, amount, { status: 'paid' });
+    expect(htmlBody).toContain('Sent by IntelliFlow CRM &middot; crm@leangency.com');
+    for (const body of [htmlBody, textBody]) {
+      expect(body).toContain('Questions? Write to crm@leangency.com.');
+      expect(body).toContain('We reply by email within one working day, UK time.');
+    }
+  });
+
+  it.each([
+    ['in summer, when the UK is an hour ahead', '2026-06-09T23:30:00Z', '10 Jun 2026'],
+    ['in winter', '2026-12-09T23:30:00Z', '9 Dec 2026'],
+  ])('gives the day it was paid in UK time %s', (_case, paidAt, day) => {
+    const receipt = { status: 'paid', paidAt: new Date(paidAt) };
+    expect(buildReceiptEmail(num, amount, receipt).textBody).toContain(`Paid: ${day}`);
   });
 
   it('formats and shows the Paid row/line only when paidAt is given', () => {

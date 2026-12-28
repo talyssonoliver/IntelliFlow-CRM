@@ -305,6 +305,36 @@ describe('contact.listReplyDrafts (MVP-012)', () => {
   });
 });
 
+describe('replyDraft.listWaiting (owner 25/12)', () => {
+  const asked = async (role: string) => {
+    (prismaMock.contactReplyDraft.findMany as any).mockResolvedValue([{ id: 'draft-1' }]);
+    (prismaMock.contactReplyDraft.count as any).mockResolvedValue(1);
+    const base = createTestContext() as any;
+    const list = replyDraftRouter.createCaller({ ...base, user: { ...base.user, role } } as never);
+    expect(await list.listWaiting()).toEqual({ drafts: [{ id: 'draft-1' }], total: 1 });
+    const { where } = (prismaMock.contactReplyDraft.findMany as any).mock.calls[0][0];
+    expect((prismaMock.contactReplyDraft.count as any).mock.calls[0][0]).toEqual({ where });
+    return { where, user: base.user };
+  };
+
+  it('lists only waiting drafts on the caller’s own leads and contacts', async () => {
+    const { where, user } = await asked('USER');
+    const mine = { tenantId: user.tenantId, ownerId: user.userId };
+    expect(where).toEqual({
+      tenantId: user.tenantId,
+      status: 'DRAFT',
+      OR: [{ lead: { is: mine } }, { contact: { is: mine } }],
+    });
+  });
+
+  it('shows an admin the whole workspace, never another one', async () => {
+    const { where, user } = await asked('ADMIN');
+    const all = { tenantId: user.tenantId };
+    expect(where).toMatchObject({ ...all, OR: [{ lead: { is: all } }, { contact: { is: all } }] });
+    expect(JSON.stringify(where)).not.toContain('ownerId');
+  });
+});
+
 describe('replyDraft.dismiss (MVP-012)', () => {
   it('sets the draft aside without sending it', async () => {
     await expect(caller().dismiss({ draftId: 'draft-1' })).resolves.toEqual({ dismissed: true });

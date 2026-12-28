@@ -17,11 +17,14 @@ import {
   isLow,
   judge,
   listedFingerprints,
+  localFindingsPath,
   lookupReview,
   lowFindingsLine,
+  lowFindingsMode,
   makeReviewIo,
   NO_CACHE_ENV,
   recordLowFindings,
+  recordLowFindingsLocally,
   recordToStore,
   reviewReport,
 } from '../lib/codex-review-cache.mjs';
@@ -481,10 +484,13 @@ describe('makeReviewIo', () => {
     };
   }
   const sections = [{ file: 'apps/web/src/a.tsx', text: 'diff --git a b' }];
-  function spawnFor(gh: (args: string[]) => { status: number; stdout: string; stderr: string }) {
+  type Run = { status: number; stdout: string; stderr: string };
+  const unmarked = (): Run => ({ status: 1, stdout: '', stderr: '' });
+  function spawnFor(gh: (args: string[]) => Run, config: (args: string[]) => Run = unmarked) {
     return vi.fn((bin: string, args: string[]) => {
       if (bin === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD')
         return { status: 0, stdout: 'abc123def456\n' };
+      if (bin === 'git' && args[0] === 'config') return config(args);
       if (bin === 'git') return { status: 0, stdout: 'feat/x\n' };
       return gh(args);
     });
@@ -564,6 +570,7 @@ describe('makeReviewIo', () => {
     const { io } = make(fs, spawnFor(gh));
     const report = complete(io, null, [finding('l1', 'low')]);
     expect(report.verdict).toBe('PASS');
+    expect(report.lowError).toBeUndefined();
     expect(report.lowLine).toContain('issues/99');
     const body = fs.files.get(path.join('/repo/artifacts/codex-review', 'low-followup.md'));
     expect(body).toContain('Pull request: #12');
@@ -575,6 +582,126 @@ describe('makeReviewIo', () => {
   it('has no low line when there is nothing LOW', () => {
     const { io } = make(memFs());
     expect(complete(io, null, []).lowLine).toBeUndefined();
+  });
+
+  describe('a branch marked to keep LOW findings in a local file', () => {
+    const local = path.join('/repo/artifacts/codex-review', 'low-findings-feat_x.md');
+    const marked = (args: string[]): Run =>
+      args.join(' ') === 'config --get branch.feat/x.reviewFindings'
+        ? { status: 0, stdout: 'local\n', stderr: '' }
+        : unmarked();
+
+    it('writes the local file, opens no issue and prints the path with the count', () => {
+      const fs = memFs();
+      const gh = vi.fn(() => ({ status: 0, stdout: '[]', stderr: '' }));
+      const { io } = make(fs, spawnFor(gh, marked));
+      const report = complete(io, null, [finding('aa1', 'low'), finding('bb2', 'low')]);
+      expect(gh).not.toHaveBeenCalled();
+      expect(report.verdict).toBe('PASS');
+      expect(report.lowError).toBeUndefined();
+      expect(report.lowLine).toBe(`[codex-review] 2 LOW finding(s) in ${local}\n`);
+      expect(fs.files.get(local)).toContain('<!-- fp:aa1 -->');
+      expect(fs.files.get(local)).toContain('<!-- fp:bb2 -->');
+      expect(fs.files.get(local)).toContain('Branch: `feat/x`');
+      // a second run adds only what is new (fingerprints are hex, as the real ones)
+      complete(io, null, [finding('aa1', 'low'), finding('cc3', 'low')]);
+      expect(fs.files.get(local)!.match(/fp:aa1 /g)).toHaveLength(1);
+      expect(fs.files.get(local)).toContain('<!-- fp:cc3 -->');
+    });
+
+    it('reports a file that cannot be written, and still opens no issue', () => {
+      const fs = memFs();
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (p: string, t: string) => {
+        if (p === local) throw new Error('EACCES: permission denied');
+        write(p, t);
+      };
+      const gh = vi.fn(() => ({ status: 0, stdout: '[]', stderr: '' }));
+      const { io } = make(fs, spawnFor(gh, marked));
+      const report = complete(io, null, [finding('l1', 'low')]);
+      expect(gh).not.toHaveBeenCalled();
+      expect(report.verdict).toBe('PASS');
+      expect(report.lowError).toBe(`could not write ${local}: EACCES: permission denied`);
+      expect(report.lowLine).toContain('ERROR: LOW findings not recorded');
+    });
+
+    it('treats a mark with another value as an error, never as an issue', () => {
+      const gh = vi.fn(() => ({ status: 0, stdout: '[]', stderr: '' }));
+      const typo = (): Run => ({ status: 0, stdout: 'locl\n', stderr: '' });
+      const { io } = make(memFs(), spawnFor(gh, typo));
+      const report = complete(io, null, [finding('l1', 'low')]);
+      expect(gh).not.toHaveBeenCalled();
+      expect(report.lowError).toMatch(/branch\.feat\/x\.reviewFindings is "locl"/);
+    });
+
+    it('treats an unreadable git config as an error, never as an issue', () => {
+      const gh = vi.fn(() => ({ status: 0, stdout: '[]', stderr: '' }));
+      const broken = (): Run => ({ status: 128, stdout: '', stderr: 'fatal: bad config line 3' });
+      const { io } = make(memFs(), spawnFor(gh, broken));
+      const report = complete(io, null, [finding('l1', 'low')]);
+      expect(gh).not.toHaveBeenCalled();
+      expect(report.lowError).toMatch(/could not read git config .*bad config line 3/);
+    });
+
+    it('keeps HIGH and MEDIUM blocking', () => {
+      const fs = memFs();
+      const { io } = make(fs, spawnFor(unmarked, marked));
+      const report = complete(io, null, [
+        finding('h1', 'high'),
+        finding('m1', 'medium'),
+        finding('l1', 'low'),
+      ]);
+      expect(report.verdict).toBe('FAIL');
+      expect(report.blocking.map((f: { fingerprint: string }) => f.fingerprint)).toEqual([
+        'h1',
+        'm1',
+      ]);
+      expect(fs.files.get(local)).toContain('<!-- fp:l1 -->');
+      expect(fs.files.get(local)).not.toContain('fp:h1');
+    });
+  });
+});
+
+describe('lowFindingsMode and localFindingsPath', () => {
+  it('reads no mark on a detached head and an issue without one', () => {
+    const spawn = vi.fn(() => ({ status: 1, stdout: '', stderr: '' }));
+    expect(lowFindingsMode(spawn, '/r', 'HEAD')).toEqual({ mode: 'issue' });
+    expect(lowFindingsMode(spawn, '/r', '')).toEqual({ mode: 'issue' });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(lowFindingsMode(spawn, '/r', 'feat/x')).toEqual({ mode: 'issue' });
+  });
+
+  it('reads a spawn error as an error', () => {
+    const spawn = vi.fn(() => ({
+      status: null,
+      error: new Error('ENOENT'),
+      stdout: '',
+      stderr: '',
+    }));
+    expect(lowFindingsMode(spawn, '/r', 'feat/x')).toEqual({
+      error: 'could not read git config branch.feat/x.reviewFindings: Error: ENOENT',
+    });
+  });
+
+  it('keeps the file name to safe characters', () => {
+    expect(localFindingsPath('/o', 'fix/a b#c')).toBe(path.join('/o', 'low-findings-fix_a_b_c.md'));
+  });
+
+  it('reports an unreadable existing file', () => {
+    const r = recordLowFindingsLocally({
+      fs: {
+        existsSync: () => true,
+        readFileSync: () => {
+          throw new Error('EISDIR');
+        },
+        writeFileSync: () => undefined,
+      },
+      filePath: '/o/f.md',
+      branch: 'b',
+      head: 'h',
+      findings: [finding('a', 'low')],
+    });
+    expect(r).toEqual({ ok: false, message: 'could not write /o/f.md: EISDIR' });
   });
 });
 

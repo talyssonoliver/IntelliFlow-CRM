@@ -24,6 +24,9 @@ import {
   planSchema,
   planFeatureSchema,
   createCheckoutInputSchema,
+  finishPlanChangeInputSchema,
+  previewPlanChangeInputSchema,
+  shownPlanChangeSchema,
   billingCycleSchema,
   paymentErrorCodeSchema,
   cardBrandSchema,
@@ -500,33 +503,18 @@ describe('Billing Validators', () => {
       expect(result.success).toBe(true);
     });
 
-    it('should accept with quantity only', () => {
-      const result = updateSubscriptionInputSchema.safeParse({
-        quantity: 10,
-      });
-      expect(result.success).toBe(true);
+    it('should reject a quantity alone: a workspace has one plan', () => {
+      expect(updateSubscriptionInputSchema.safeParse({ quantity: 10 }).success).toBe(false);
     });
 
-    it('should accept with both priceId and quantity', () => {
-      const result = updateSubscriptionInputSchema.safeParse({
-        priceId: 'price_new_plan',
-        quantity: 10,
-      });
-      expect(result.success).toBe(true);
+    it('should drop a quantity that comes with a price', () => {
+      expect(
+        updateSubscriptionInputSchema.parse({ priceId: 'price_new_plan', quantity: 10 })
+      ).toEqual({ priceId: 'price_new_plan' });
     });
 
-    it('should reject empty object (refinement: either priceId or quantity)', () => {
+    it('should reject empty object (refinement: a plan, a price or cancelAtPeriodEnd)', () => {
       const result = updateSubscriptionInputSchema.safeParse({});
-      expect(result.success).toBe(false);
-    });
-
-    it('should reject quantity below 1', () => {
-      const result = updateSubscriptionInputSchema.safeParse({ quantity: 0 });
-      expect(result.success).toBe(false);
-    });
-
-    it('should reject non-integer quantity', () => {
-      const result = updateSubscriptionInputSchema.safeParse({ quantity: 2.5 });
       expect(result.success).toBe(false);
     });
   });
@@ -604,17 +592,10 @@ describe('Billing Validators', () => {
       expect(result.success).toBe(true);
     });
 
-    it('should accept with priceId and quantity', () => {
-      const result = getUpcomingInvoiceInputSchema.safeParse({
+    it('should accept a priceId, and drop a quantity', () => {
+      expect(getUpcomingInvoiceInputSchema.parse({ priceId: 'price_xyz', quantity: 5 })).toEqual({
         priceId: 'price_xyz',
-        quantity: 5,
       });
-      expect(result.success).toBe(true);
-    });
-
-    it('should reject quantity below 1', () => {
-      const result = getUpcomingInvoiceInputSchema.safeParse({ quantity: 0 });
-      expect(result.success).toBe(false);
     });
   });
 
@@ -752,6 +733,7 @@ describe('Billing Validators', () => {
       planId: 'plan_professional',
       billingCycle: 'monthly' as const,
       paymentMethodId: 'pm_1234567890',
+      expected: { amount: 7_900, currency: 'GBP' },
     };
 
     it('should accept valid checkout input', () => {
@@ -955,7 +937,10 @@ describe('promotionCodeSchema (#1220)', () => {
   });
 
   it('is optional in the checkout input', () => {
-    const base = { planId: 'professional', billingCycle: 'monthly', paymentMethodId: 'pm_1' };
+    const base = {
+      ...{ planId: 'professional', billingCycle: 'monthly', paymentMethodId: 'pm_1' },
+      expected: { amount: 7_900, currency: 'GBP' },
+    };
     expect(createCheckoutInputSchema.parse(base).promotionCode).toBeUndefined();
     expect(createCheckoutInputSchema.parse({ ...base, promotionCode: 'ABC' }).promotionCode).toBe(
       'ABC'
@@ -985,7 +970,61 @@ describe('updateSubscriptionInputSchema — plan changes (#1239)', () => {
     ).toBe(false);
   });
 
+  it.each([true, false])('refuses a plan together with cancelAtPeriodEnd %s', (ends) => {
+    for (const change of [{ planId: 'professional' }, { priceId: 'price_x' }]) {
+      const both = updateSubscriptionInputSchema.safeParse({ ...change, cancelAtPeriodEnd: ends });
+      expect(both.success).toBe(false);
+    }
+    expect(updateSubscriptionInputSchema.safeParse({ cancelAtPeriodEnd: ends }).success).toBe(true);
+  });
+
   it('still refuses an empty change', () => {
     expect(updateSubscriptionInputSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('takes another card only as Stripe names it', () => {
+    const card = (paymentMethodId: string) =>
+      updateSubscriptionInputSchema.safeParse({ planId: 'starter', paymentMethodId }).success;
+    expect(card('pm_1AbC')).toBe(true);
+    expect(card('../customers')).toBe(false);
+  });
+});
+
+describe('the price the customer saw (#1697)', () => {
+  const shown = { amount: 7_900, currency: 'gbp', amountToday: 500, prorationDate: 1_798_200_000 };
+
+  it('is compared in capitals, whatever the page sends', () => {
+    expect(shownPlanChangeSchema.parse(shown).currency).toBe('GBP');
+  });
+
+  it.each([
+    { amount: -1 },
+    { amount: 79.5 },
+    { amount: undefined },
+    { currency: 'pounds' },
+    { amountToday: -5 },
+    { prorationDate: 0 },
+  ])('is refused when it cannot be one: %o', (wrong) => {
+    expect(shownPlanChangeSchema.safeParse({ ...shown, ...wrong }).success).toBe(false);
+  });
+
+  it('may be missing from an old page, which the server then answers in words', () => {
+    const purchase = { planId: 'starter', billingCycle: 'monthly', paymentMethodId: 'pm_1' };
+    const read = (expected?: object) =>
+      createCheckoutInputSchema.safeParse({ ...purchase, expected }).success;
+    expect(read()).toBe(true);
+    expect(read({ amount: -1, currency: 'gbp' })).toBe(false);
+  });
+
+  it('is asked for a plan or a price, and for nothing else', () => {
+    const asks = (input: object) => previewPlanChangeInputSchema.safeParse(input).success;
+    expect([{ planId: 'starter' }, { priceId: 'price_1' }].map(asks)).toEqual([true, true]);
+    expect(asks({ quantity: 2 })).toBe(false);
+    expect(asks({ billingCycle: 'annual' })).toBe(false);
+  });
+
+  it('ends at the bank as approved, unless the page says otherwise', () => {
+    expect(finishPlanChangeInputSchema.parse({ changeId: 'att_1' }).gaveUp).toBe(false);
+    expect(finishPlanChangeInputSchema.safeParse({ changeId: '' }).success).toBe(false);
   });
 });

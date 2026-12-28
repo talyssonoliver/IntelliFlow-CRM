@@ -14,7 +14,7 @@
  */
 
 import * as React from 'react';
-import { useState, useCallback } from 'react';
+import { useCallback, useId, useState } from 'react';
 import {
   Card,
   CardHeader,
@@ -54,6 +54,11 @@ import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { getStripePromise } from '@/lib/billing/stripe-client';
 import {
+  CARD_FIELD_BOX_CLASS,
+  CARD_FORM_INPUT_CLASS,
+  useCardFieldStyle,
+} from '@/lib/billing/card-field-style';
+import {
   getCardDisplayInfo,
   sortPaymentMethods,
   canRemoveCard,
@@ -61,6 +66,7 @@ import {
   formatMaskedCardNumber,
 } from '@/lib/billing/card-manager';
 import type { BillingPaymentMethod } from '@/lib/billing/stripe-portal';
+import { ERROR_TEXT_CLASS, ErrorMessage } from './error-message';
 
 // ============================================
 // Types
@@ -69,18 +75,6 @@ import type { BillingPaymentMethod } from '@/lib/billing/stripe-portal';
 interface PaymentMethodsProps {
   className?: string;
 }
-
-/** Stripe Elements styling to match shadcn input look */
-const stripeElementStyle = {
-  style: {
-    base: {
-      fontSize: '14px',
-      color: 'hsl(var(--foreground))',
-      '::placeholder': { color: 'hsl(var(--muted-foreground))' },
-    },
-    invalid: { color: 'hsl(var(--destructive))' },
-  },
-};
 
 // ============================================
 // Sub-Components
@@ -95,6 +89,8 @@ interface PaymentMethodCardProps {
   onRemove: (id: string) => void;
   isSettingDefault: boolean;
   isRemoving: boolean;
+  /** The note that says what a new default card does. */
+  defaultNoteId?: string;
 }
 
 function PaymentMethodCard({
@@ -103,6 +99,7 @@ function PaymentMethodCard({
   onRemove,
   isSettingDefault,
   isRemoving,
+  defaultNoteId,
 }: Readonly<PaymentMethodCardProps>) {
   const displayInfo = getCardDisplayInfo(paymentMethod);
 
@@ -143,13 +140,18 @@ function PaymentMethodCard({
 
       {/* Card Details */}
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-foreground">
             {brandName} {formatMaskedCardNumber(last4).slice(-9)}
           </span>
           {isDefault && (
             <Badge variant="secondary" className="text-xs">
               Default
+            </Badge>
+          )}
+          {paymentMethod.paysForPlan && (
+            <Badge variant="secondary" className="text-xs">
+              Pays for this plan
             </Badge>
           )}
           {status.isExpired && (
@@ -176,6 +178,7 @@ function PaymentMethodCard({
             onClick={() => onSetDefault(paymentMethod.id)}
             disabled={isActionInProgress}
             title="Set as default"
+            aria-describedby={defaultNoteId}
             className="h-8 w-8 p-0"
           >
             {isSettingDefault ? (
@@ -247,13 +250,27 @@ interface AddCardFormProps {
   onClose: () => void;
   isAdding: boolean;
   setIsAdding: (v: boolean) => void;
+  /** Why the card could not be saved. Shown here: a message on the page is hidden by the dialog. */
+  problem?: string | null;
+  submitLabel?: string;
+  busyLabel?: string;
 }
 
-function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<AddCardFormProps>) {
+export function AddCardForm({
+  onSuccess,
+  onClose,
+  isAdding,
+  setIsAdding,
+  problem,
+  submitLabel,
+  busyLabel = 'Adding...',
+}: Readonly<AddCardFormProps>) {
   const stripe = useStripe();
   const elements = useElements();
   const [cardholderName, setCardholderName] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const fieldOptions = { style: useCardFieldStyle() };
+  const shownError = formError ?? problem;
 
   const handleSubmit = async (e: React.SyntheticEvent) => {
     e.preventDefault();
@@ -295,25 +312,13 @@ function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<Add
   return (
     <form onSubmit={handleSubmit}>
       <div className="space-y-4 py-4">
-        {formError && (
-          <div
-            role="alert"
-            className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-sm text-destructive"
-          >
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-base" aria-hidden="true">
-                error
-              </span>{' '}
-              {formError}
-            </div>
-          </div>
-        )}
+        {shownError && <ErrorMessage hasIcon>{shownError}</ErrorMessage>}
 
         {/* Card Number — Stripe Element */}
         <div className="space-y-1.5">
           <p className="text-sm font-medium">Card Number</p>
-          <div className="h-10 rounded-md border border-input bg-background px-3 py-2.5">
-            <CardNumberElement options={stripeElementStyle} />
+          <div className={CARD_FIELD_BOX_CLASS}>
+            <CardNumberElement options={fieldOptions} />
           </div>
         </div>
 
@@ -321,14 +326,14 @@ function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<Add
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <p className="text-sm font-medium">Expiry Date</p>
-            <div className="h-10 rounded-md border border-input bg-background px-3 py-2.5">
-              <CardExpiryElement options={stripeElementStyle} />
+            <div className={CARD_FIELD_BOX_CLASS}>
+              <CardExpiryElement options={fieldOptions} />
             </div>
           </div>
           <div className="space-y-1.5">
             <p className="text-sm font-medium">CVC</p>
-            <div className="h-10 rounded-md border border-input bg-background px-3 py-2.5">
-              <CardCvcElement options={stripeElementStyle} />
+            <div className={CARD_FIELD_BOX_CLASS}>
+              <CardCvcElement options={fieldOptions} />
             </div>
           </div>
         </div>
@@ -340,6 +345,7 @@ function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<Add
           </label>
           <Input
             id="billing-cardholder-name"
+            className={CARD_FORM_INPUT_CLASS}
             type="text"
             autoComplete="cc-name"
             placeholder="John Doe"
@@ -350,7 +356,7 @@ function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<Add
         </div>
       </div>
 
-      <DialogFooter>
+      <DialogFooter className="gap-2 sm:gap-0">
         <Button type="button" variant="outline" onClick={onClose} disabled={isAdding}>
           Cancel
         </Button>
@@ -363,14 +369,14 @@ function AddCardForm({ onSuccess, onClose, isAdding, setIsAdding }: Readonly<Add
               >
                 progress_activity
               </span>{' '}
-              Adding...
+              {busyLabel}
             </>
           ) : (
             <>
               <span className="material-symbols-outlined text-lg mr-2" aria-hidden="true">
-                add
+                {submitLabel ? 'lock' : 'add'}
               </span>{' '}
-              Add Card
+              {submitLabel ?? 'Add Card'}
             </>
           )}
         </Button>
@@ -388,6 +394,7 @@ interface AddCardDialogProps {
   onAddSuccess: (paymentMethodId: string) => void;
   isAdding: boolean;
   setIsAdding: (v: boolean) => void;
+  problem: string | null;
 }
 
 function AddCardDialog({
@@ -396,6 +403,7 @@ function AddCardDialog({
   onAddSuccess,
   isAdding,
   setIsAdding,
+  problem,
 }: Readonly<AddCardDialogProps>) {
   const handleClose = () => {
     if (!isAdding) {
@@ -423,6 +431,7 @@ function AddCardDialog({
               onClose={handleClose}
               isAdding={isAdding}
               setIsAdding={setIsAdding}
+              problem={problem}
             />
           </Elements>
         )}
@@ -442,6 +451,17 @@ interface RemoveCardDialogProps {
   isRemoving: boolean;
   warningMessage?: string;
   canRemove?: boolean;
+}
+
+/** What the default card takes over. The default itself cannot be removed while it pays for a plan. */
+function paidWithIt({ isDefault, paysForPlan, paysElsewhere }: BillingPaymentMethod): string {
+  const plans = [
+    paysForPlan && "for this workspace's plan",
+    paysElsewhere && 'for another plan of yours',
+  ].filter(Boolean);
+  if (isDefault || plans.length === 0) return '';
+  const all = plans.length > 1 ? 'them' : 'it';
+  return ` It pays ${plans.join(' and ')}. Your default card will pay for ${all} from then on.`;
 }
 
 function RemoveCardDialog({
@@ -464,7 +484,7 @@ function RemoveCardDialog({
           {/* Icon */}
           <div className="w-12 h-12 mx-auto mb-2 rounded-full bg-destructive/10 flex items-center justify-center">
             <span
-              className="material-symbols-outlined text-2xl text-destructive"
+              className={cn('material-symbols-outlined text-2xl', ERROR_TEXT_CLASS)}
               aria-hidden="true"
             >
               delete
@@ -472,7 +492,7 @@ function RemoveCardDialog({
           </div>
           <AlertDialogTitle>Remove Payment Method?</AlertDialogTitle>
           <AlertDialogDescription>
-            Are you sure you want to remove <strong>{displayString}</strong>?
+            Are you sure you want to remove <strong>{displayString}</strong>?{paidWithIt(card)}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
@@ -522,9 +542,13 @@ function RemoveCardDialog({
 // Main Component
 // ============================================
 
+const DEFAULT_CHANGED =
+  'Default card changed. Your plans are charged to it from now on, and a plan with a payment under way once that is done.';
+
 export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const utils = trpc.useUtils();
+  const defaultNoteId = useId();
 
   // State
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
@@ -543,8 +567,10 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
   });
 
   const updatePaymentMethodMutation = trpc.billing.updatePaymentMethod.useMutation({
-    onSuccess: () => {
-      showToast('success', 'Default payment method updated');
+    onSuccess: (_answer, { setAsDefault }) => {
+      // Someone's first card becomes the default, too, but changes nothing else.
+      const isChange = setAsDefault && !!paymentMethods?.length;
+      showToast('success', isChange ? DEFAULT_CHANGED : 'Card added');
       return utils.billing.getPaymentMethods.invalidate();
     },
     onError: (error) => {
@@ -604,17 +630,19 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
   }, [removeCard, removePaymentMethodMutation]);
 
   const [isAddingCard, setIsAddingCard] = useState(false);
+  const [addProblem, setAddProblem] = useState<string | null>(null);
 
   const handleAddCardSuccess = useCallback(
     async (paymentMethodId: string) => {
+      setAddProblem(null);
       try {
         await updatePaymentMethodMutation.mutateAsync({
           paymentMethodId,
           setAsDefault: !paymentMethods || paymentMethods.length === 0,
         });
         setIsAddDialogOpen(false);
-      } catch {
-        // Error handled by mutation onError callback
+      } catch (problem) {
+        setAddProblem(problem instanceof Error ? problem.message : 'Failed to add card');
       } finally {
         setIsAddingCard(false);
       }
@@ -678,12 +706,12 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
           {error && (
             <div className="text-center py-8">
               <span
-                className="material-symbols-outlined text-4xl text-destructive mb-2 block"
+                className={cn('material-symbols-outlined text-4xl mb-2 block', ERROR_TEXT_CLASS)}
                 aria-hidden="true"
               >
                 error
               </span>
-              <p className="text-destructive mb-4">Failed to load payment methods</p>
+              <p className={cn('mb-4', ERROR_TEXT_CLASS)}>Failed to load payment methods</p>
               <Button
                 variant="outline"
                 onClick={() => utils.billing.getPaymentMethods.invalidate()}
@@ -717,8 +745,15 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
                   onRemove={handleRemoveClick}
                   isSettingDefault={settingDefaultId === pm.id}
                   isRemoving={removingId === pm.id}
+                  defaultNoteId={sortedPaymentMethods.length > 1 ? defaultNoteId : undefined}
                 />
               ))}
+              {sortedPaymentMethods.length > 1 && (
+                <p id={defaultNoteId} className="text-sm text-muted-foreground">
+                  Make a card the default and all your plans are charged to it from then on, in
+                  every workspace you pay for.
+                </p>
+              )}
             </div>
           )}
         </CardContent>
@@ -735,10 +770,14 @@ export function PaymentMethods({ className }: Readonly<PaymentMethodsProps>) {
       {/* Add Card Dialog */}
       <AddCardDialog
         isOpen={isAddDialogOpen}
-        onClose={() => setIsAddDialogOpen(false)}
+        onClose={() => {
+          setIsAddDialogOpen(false);
+          setAddProblem(null);
+        }}
         onAddSuccess={handleAddCardSuccess}
         isAdding={isAddingCard}
         setIsAdding={setIsAddingCard}
+        problem={addProblem}
       />
 
       {/* Remove Card Dialog */}

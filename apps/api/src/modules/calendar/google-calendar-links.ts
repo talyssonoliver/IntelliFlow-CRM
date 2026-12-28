@@ -119,6 +119,16 @@ export interface SyncContext {
   failed: Map<string, number>;
   /** Called with the state saved when the account changed, so a retry in the same run starts from it. */
   rememberState?: (state: string) => void;
+  /** Tells the booker of a public booking cancelled from Google (the booking cancellation notice). */
+  notifyCancelled?: (appointment: CancelledBookingRef) => Promise<unknown>;
+}
+
+/** The cancelled appointment as the booking cancellation notice needs it. */
+export interface CancelledBookingRef {
+  id: string;
+  tenantId: string;
+  bookedVia: string;
+  bookerEmail: string;
 }
 
 /**

@@ -19,7 +19,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 // Polyfill pointer capture methods for Radix UI Select in jsdom
@@ -50,21 +50,49 @@ const mockSubscriptionQueryResult = vi.hoisted(() => ({
 
 const mockUpdateSubscription = vi.hoisted(() => ({
   mutate: mockMutateUpdate,
+  mutateAsync: mockMutateUpdate,
+  reset: vi.fn(),
   isPending: false,
+  error: null as { message: string } | null,
 }));
+const mockPush = vi.hoisted(() => vi.fn());
 
 const mockCancelSubscription = vi.hoisted(() => ({
   mutate: mockMutateCancel,
   isPending: false,
 }));
 
+const mockShown = vi.hoisted(() => ({
+  ...{ amount: 19_900, currency: 'GBP', amountToday: 750, prorationDate: 1_798_200_000 },
+  ...{ replaces: null, kind: 'now', at: null },
+}));
+const mockOffer = vi.hoisted(() => ({ ...mockShown, kind: 'now', credit: 0 }));
+
 // ============================================
 // Module mocks
 // ============================================
 
+vi.mock('@/lib/auth/AuthContext', () => ({
+  useAuth: () => ({ isAuthenticated: true, isLoading: false, user: { role: 'ADMIN' } }),
+}));
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({
+      billing: { invalidate: async () => undefined, getWaitingPlanChange: { setData: vi.fn() } },
+    }),
     billing: {
+      getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUsageMetrics: {
+        useQuery: () => ({ data: { planLimits: { activeUsers: { current: 1 } } } }),
+      },
+      previewPlanChange: {
+        useQuery: () => ({ data: mockOffer, isFetching: false, error: null }),
+      },
+      finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      keepPlan: { useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }) },
       getSubscription: {
         useQuery: (_input: unknown, _opts?: unknown) => mockSubscriptionQueryResult,
       },
@@ -84,12 +112,14 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
-vi.mock('@/lib/billing/stripe-portal', () => ({
+vi.mock('@/lib/billing/stripe-portal', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/billing/stripe-portal')>()),
+  formatCurrency: (amount: number) => `£${(amount / 100).toFixed(2)}`,
   formatBillingDate: (d: string | Date) => {
     const date = typeof d === 'string' ? new Date(d) : d;
     return date.toLocaleDateString('en-GB');
   },
-  getSubscriptionStatusDisplay: (status: string) => {
+  getPlanStatusDisplay: ({ status }: { status: string }) => {
     const map: Record<string, any> = {
       active: { label: 'Active', variant: 'success' },
       canceled: { label: 'Cancelled', variant: 'error' },
@@ -133,13 +163,14 @@ vi.mock('@/lib/billing/stripe-portal', () => ({
     };
     return plans[id] ?? null;
   },
-  getPlanByPriceId: (priceId: string) => {
+  getPlanOfSubscription: ({ priceId }: { priceId: string }) => {
     if (priceId.includes('pro'))
       return {
         id: 'professional',
         name: 'Professional',
         description: 'Advanced plan',
         priceId,
+        priceMonthly: 7_900,
         currency: 'gbp',
         features: [],
         popular: true,
@@ -177,10 +208,10 @@ const mockCanChangeAllowed = vi.hoisted(() => ({ value: true }));
 
 vi.mock('@/lib/billing/plan-changes', () => ({
   comparePlans: (currentId: string | null, targetId: string) => {
-    if (!currentId || currentId === targetId) return null;
-    // Downgrade when going from higher to lower tier
+    if (currentId === targetId) return null;
+    // Downgrade when going from higher to lower tier. No plan yet counts as an upgrade.
     const tierOrder = ['starter', 'professional', 'enterprise'];
-    const currentTier = tierOrder.indexOf(currentId);
+    const currentTier = tierOrder.indexOf(currentId ?? '');
     const targetTier = tierOrder.indexOf(targetId);
     const isDowngrade = targetTier < currentTier;
     return {
@@ -196,19 +227,19 @@ vi.mock('@/lib/billing/plan-changes', () => ({
     icon: direction === 'upgrade' ? 'upgrade' : 'downgrade',
     description: direction === 'upgrade' ? 'Upgrade your plan' : 'Downgrade your plan',
   }),
-  formatPriceDifference: (diff: number, _currency: string) => ({
-    formatted:
-      diff > 0 ? `+£${(diff / 100).toFixed(0)}/mo` : `-£${(Math.abs(diff) / 100).toFixed(0)}/mo`,
-    isIncrease: diff > 0,
-    isDecrease: diff < 0,
+  getPlanOption: (id: string, _interval: string, { planId }: { planId: string | null }) => ({
+    isCurrent: id === planId,
+    isSwitch: false,
+    direction: planId && id === 'starter' ? 'downgrade' : 'upgrade',
   }),
-  canChangeToPlan: (_currentId: string | null, _targetId: string, _quantity: number) => ({
+  canChangeToPlan: (_currentId: string | null, _targetId: string) => ({
     allowed: mockCanChangeAllowed.value,
     reason: mockCanChangeAllowed.value ? null : 'User limit exceeded',
   }),
   getCancellationInfo: (periodEnd: Date, _status: string) => ({
     effectiveDate: periodEnd.toISOString(),
-    retentionOffer: { description: 'Get 50% off for 3 months' },
+    // Even if something still brought one, the dialog must not show an offer that nothing gives.
+    retentionOffer: { discountPercent: 20, description: 'Stay and get 20% off' },
   }),
   formatCancellationMessage: (_date: Date, _active: boolean) =>
     'Your subscription will end on the next billing date.',
@@ -259,9 +290,7 @@ vi.mock('@/lib/billing/plan-changes', () => ({
     formattedPerMonth: '£79/mo',
     savings: interval === 'annual' ? 'Save 20%' : undefined,
   }),
-  estimateProration: (_fromPlan: any, _toPlan: any, daysRemaining: number, _totalDays: number) =>
-    Math.round(daysRemaining * 50),
-  getDaysRemainingInPeriod: (_periodEnd: Date) => 15,
+
   CANCELLATION_REASONS: [
     'too_expensive',
     'missing_features',
@@ -306,7 +335,7 @@ describe('SubscriptionManager', () => {
   beforeEach(() => {
     mockSubscriptionQueryResult.data = null;
     mockSubscriptionQueryResult.isLoading = false;
-    mockMutateUpdate.mockClear();
+    mockMutateUpdate.mockReset().mockResolvedValue({ status: 'changed' });
     mockMutateCancel.mockClear();
     mockOnPlanChange.mockClear();
   });
@@ -423,10 +452,10 @@ describe('SubscriptionManager', () => {
       expect(screen.getByText('Annual')).toBeInTheDocument();
     });
 
-    it('shows Save 20% on annual toggle', () => {
+    it('shows the saving of the price list on the annual toggle', () => {
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
-      expect(screen.getByText('Save 20%')).toBeInTheDocument();
+      expect(screen.getByText('Save 17%')).toBeInTheDocument();
     });
   });
 
@@ -442,15 +471,15 @@ describe('SubscriptionManager', () => {
       expect(screen.getByText(/are you sure/i)).toBeInTheDocument();
     });
 
-    it('shows retention offer in cancel dialog', async () => {
+    it('promises no discount that nothing gives', async () => {
       const user = userEvent.setup();
 
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
       await user.click(screen.getByRole('button', { name: /cancel subscription/i }));
 
-      expect(screen.getByText('Stay with us!')).toBeInTheDocument();
-      expect(screen.getByText(/50% off/i)).toBeInTheDocument();
+      expect(screen.queryByText('Stay with us!')).not.toBeInTheDocument();
+      expect(screen.queryByText(/% off/i)).not.toBeInTheDocument();
     });
 
     it('shows features that will be lost', async () => {
@@ -504,7 +533,7 @@ describe('SubscriptionManager', () => {
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
       // There should be no plan change confirmation dialog rendered
-      expect(screen.queryByText('Price Change')).not.toBeInTheDocument();
+      expect(screen.queryByText('To pay today')).not.toBeInTheDocument();
     });
   });
 
@@ -530,8 +559,8 @@ describe('SubscriptionManager', () => {
       const enterpriseBtn = screen.getByRole('button', { name: /upgrade to enterprise/i });
       await user.click(enterpriseBtn);
 
-      // Dialog should show price change info
-      expect(screen.getByText('Price Change')).toBeInTheDocument();
+      // Dialog should show what is paid
+      expect(screen.getByText('To pay today')).toBeInTheDocument();
     });
 
     it('T2: confirm plan change sends the plan and period for the server to price (#1239)', async () => {
@@ -554,7 +583,31 @@ describe('SubscriptionManager', () => {
       expect(mockMutateUpdate).toHaveBeenCalledWith({
         planId: 'enterprise',
         billingCycle: 'monthly',
+        expected: mockShown,
       });
+    });
+
+    it('says in the dialog why a plan change was refused', async () => {
+      const refused = new Error('The payment for this change did not go through.');
+      mockMutateUpdate.mockRejectedValue(Object.assign(refused, { data: {} }));
+      const user = userEvent.setup();
+      render(<SubscriptionManager subscription={mockActiveSubscription} />);
+      await user.click(screen.getByRole('button', { name: /upgrade to enterprise/i }));
+      await user.click(screen.getByRole('button', { name: /confirm upgrade/i }));
+      expect(screen.getByRole('alert')).toHaveTextContent('did not go through');
+    });
+
+    it('sends a first purchase to checkout, since there is no plan to change', async () => {
+      const user = userEvent.setup();
+      render(<SubscriptionManager />);
+      await user.click(screen.getByRole('button', { name: /view plans/i }));
+      const choices = screen.getAllByRole('button', {
+        name: /enterprise|select|choose|get started/i,
+      });
+      await user.click(choices[choices.length - 1]!);
+      await user.click(screen.getByRole('button', { name: /confirm/i }));
+      expect(mockPush).toHaveBeenCalledWith('/billing/checkout?plan=enterprise&cycle=monthly');
+      expect(mockMutateUpdate).not.toHaveBeenCalled();
     });
 
     it('T3: toggle to annual then confirm sends the annual period', async () => {
@@ -580,10 +633,11 @@ describe('SubscriptionManager', () => {
       expect(mockMutateUpdate).toHaveBeenCalledWith({
         planId: 'enterprise',
         billingCycle: 'annual',
+        expected: mockShown,
       });
     });
 
-    it('T9: downgrade plan shows "Features You\'ll Lose" and period-end text', async () => {
+    it('T9: downgrade plan shows "Features You\'ll Lose"', async () => {
       const user = userEvent.setup();
       // Use enterprise subscription so Starter is a downgrade
       const enterpriseSub = {
@@ -597,12 +651,11 @@ describe('SubscriptionManager', () => {
       await user.click(starterBtn);
 
       expect(screen.getByText(/features you.ll lose/i)).toBeInTheDocument();
-      expect(screen.getByText(/end of your current billing period/i)).toBeInTheDocument();
     });
   });
 
   describe('Mutation callbacks', () => {
-    it('T4: updateSubscription.onSuccess closes dialog and calls onPlanChange', async () => {
+    it('T4: a change that is made closes the dialog and calls onPlanChange', async () => {
       const user = userEvent.setup();
       render(
         <SubscriptionManager
@@ -616,13 +669,12 @@ describe('SubscriptionManager', () => {
       await user.click(enterpriseBtn);
 
       // Dialog should be open
-      expect(screen.getByText('Price Change')).toBeInTheDocument();
+      expect(screen.getByText('To pay today')).toBeInTheDocument();
 
-      // Simulate onSuccess callback
-      const opts = (mockUpdateSubscription as any)._opts;
-      opts?.onSuccess?.();
+      await user.click(screen.getByRole('button', { name: /confirm upgrade/i }));
 
       expect(mockOnPlanChange).toHaveBeenCalled();
+      expect(screen.queryByText('To pay today')).not.toBeInTheDocument();
     });
 
     it('T5: cancelSubscription.onSuccess closes dialog and calls onPlanChange', async () => {
@@ -648,16 +700,15 @@ describe('SubscriptionManager', () => {
   describe('Loading states', () => {
     it('T6: shows "Processing..." spinner in ChangePlanDialog when isPending', async () => {
       const user = userEvent.setup();
-      mockUpdateSubscription.isPending = true;
+      mockMutateUpdate.mockReturnValue(new Promise(() => {}));
 
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
       const enterpriseBtn = screen.getByRole('button', { name: /upgrade to enterprise/i });
       await user.click(enterpriseBtn);
+      await user.click(screen.getByRole('button', { name: /confirm upgrade/i }));
 
       expect(screen.getByText('Processing...')).toBeInTheDocument();
-
-      mockUpdateSubscription.isPending = false;
     });
 
     it('T7: shows "Cancelling..." spinner in CancelDialog when isPending', async () => {
@@ -692,7 +743,7 @@ describe('SubscriptionManager', () => {
   });
 
   describe('Fallback text', () => {
-    it('T10: shows "Current Plan" fallback when getPlanByPriceId returns null', () => {
+    it('T10: shows "Current Plan" fallback when the plan is not one of ours', () => {
       const unknownSub = {
         ...mockActiveSubscription,
         priceId: 'price_unknown_plan',
@@ -759,6 +810,30 @@ describe('SubscriptionManager', () => {
     });
   });
 
+  describe('A smaller plan that was planned', () => {
+    const LOST = /The change you had planned .* was removed.*Professional is £79\.00 a month/;
+
+    it('is named in the cancel dialog, because it goes too', async () => {
+      const plannedChange = { planId: 'starter', at: '2025-02-01T00:00:00Z' };
+      render(<SubscriptionManager subscription={{ ...mockActiveSubscription, plannedChange }} />);
+      expect(screen.queryByText(/will be removed/)).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: /cancel subscription/i }));
+      expect(screen.getByText(/Your change to Starter on .* will be removed/)).toBeInTheDocument();
+    });
+
+    it('is named again, with the price, before and after the plan is kept', async () => {
+      const ending = { ...mockActiveSubscription, cancelAtPeriodEnd: true };
+      const { rerender } = render(
+        <SubscriptionManager subscription={{ ...ending, removedChange: { planId: 'starter' } }} />
+      );
+      expect(screen.getByText(LOST)).toHaveTextContent('again once you have reactivated your plan');
+      await userEvent.click(screen.getByRole('button', { name: /reactivate subscription/i }));
+      await act(async () => (mockUpdateSubscription as any)._opts.onSuccess());
+      rerender(<SubscriptionManager subscription={mockActiveSubscription} />);
+      expect(screen.getByText(LOST)).toHaveTextContent('Plan it again if you still want it.');
+    });
+  });
+
   describe('Cancellation reason (C1)', () => {
     it('T12: cancel dialog shows reason selector', async () => {
       const user = userEvent.setup();
@@ -796,8 +871,8 @@ describe('SubscriptionManager', () => {
     });
   });
 
-  describe('Proration estimate (C3)', () => {
-    it('T13: upgrade dialog shows estimated proration amount', async () => {
+  describe('Price of the change (C3)', () => {
+    it("T13: upgrade dialog shows the server's amount for today", async () => {
       const user = userEvent.setup();
       render(<SubscriptionManager subscription={mockActiveSubscription} />);
 
@@ -805,9 +880,7 @@ describe('SubscriptionManager', () => {
       const enterpriseBtn = screen.getByRole('button', { name: /upgrade to enterprise/i });
       await user.click(enterpriseBtn);
 
-      // Should show estimated proration text
-      expect(screen.getByText(/estimated charge today/i)).toBeInTheDocument();
-      expect(screen.getByText(/prorated for.*remaining days/i)).toBeInTheDocument();
+      expect(screen.getByText('To pay today').parentElement).toHaveTextContent('£7.50');
     });
   });
 });

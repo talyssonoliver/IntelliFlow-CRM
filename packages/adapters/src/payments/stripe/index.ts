@@ -11,6 +11,9 @@ export type { PaymentServicePort } from './adapter';
 // Types
 export type {
   StripeConfig,
+  StripeGuard,
+  StripeRequest,
+  StripeOutcome,
   StripeCustomer,
   StripePaymentMethod,
   StripePaymentIntent,
@@ -32,6 +35,7 @@ export {
   StripeRateLimitError,
   StripeInvalidRequestError,
   StripeConnectionError,
+  StripeNotSentError,
 } from './errors';
 
 // Mappers (for testing/extension)

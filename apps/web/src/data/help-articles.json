@@ -973,8 +973,8 @@
             "type": "steps",
             "items": [
               "Starter — Up to 5 users, 1GB storage, basic CRM features, email integration",
-              "Professional — Up to 25 users, 10GB storage, AI scoring, pipeline forecasting, API access",
-              "Enterprise — Unlimited users, unlimited storage, advanced AI, custom integrations, dedicated support"
+              "Professional — Up to 25 users, 5GB storage, AI scoring, pipeline forecasting, API access (planned)",
+              "Enterprise — Unlimited users, unlimited storage, advanced AI, email support"
             ]
           },
           {

@@ -94,6 +94,13 @@ describe('customers handler', () => {
       expect(r.value).toBeNull();
     });
 
+    it('is null for a customer that was deleted, which Stripe still answers with', async () => {
+      mockMakeRequest.mockResolvedValue(Result.ok({ id: 'cus_123', deleted: true }));
+      const r = await getCustomer(config, 'cus_123');
+      expect(r.isSuccess).toBe(true);
+      expect(r.value).toBeNull();
+    });
+
     it('should propagate non-STRIPE_INVALID_REQUEST', async () => {
       mockMakeRequest.mockResolvedValue(
         Result.fail({ message: 'x', code: 'STRIPE_RATE_LIMIT' } as any)

@@ -115,7 +115,8 @@ describe('Stripe Subscription Handlers', () => {
         config,
         'POST',
         '/subscriptions',
-        expect.any(URLSearchParams)
+        expect.any(URLSearchParams),
+        expect.any(String)
       );
 
       // Verify URLSearchParams contents
@@ -246,6 +247,20 @@ describe('Stripe Subscription Handlers', () => {
 
       const body = mockMakeRequest.mock.calls[0][3] as URLSearchParams;
       expect(body.get('items[0][quantity]')).toBe('10');
+    });
+
+    it.each([
+      ['a new price', { priceId: 'price_new' }, 'error_if_incomplete'],
+      ['another quantity', { quantity: 10 }, 'error_if_incomplete'],
+      ['a cancellation', { cancelAtPeriodEnd: true }, null],
+      ['another card', { defaultPaymentMethodId: 'pm_1' }, null],
+    ])('changes the plan only when it is paid: %s', async (_name, change, behaviour) => {
+      mockMakeRequest.mockResolvedValue(Result.ok(createSubscriptionApiResponse()));
+
+      await updateSubscription(config, 'sub_123', change);
+
+      const body = mockMakeRequest.mock.calls[0][3] as URLSearchParams;
+      expect(body.get('payment_behavior')).toBe(behaviour);
     });
 
     it('should update cancel_at_period_end', async () => {
@@ -393,7 +408,11 @@ describe('Stripe Subscription Handlers', () => {
       const result = await getSubscription(config, 'sub_123');
 
       expect(result.isSuccess).toBe(true);
-      expect(mockMakeRequest).toHaveBeenCalledWith(config, 'GET', '/subscriptions/sub_123');
+      expect(mockMakeRequest).toHaveBeenCalledWith(
+        config,
+        'GET',
+        '/subscriptions/sub_123?expand%5B%5D=latest_invoice.payment_intent&expand%5B%5D=schedule'
+      );
     });
 
     it('should return null for STRIPE_INVALID_REQUEST (not found)', async () => {

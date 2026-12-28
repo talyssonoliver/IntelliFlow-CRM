@@ -198,11 +198,9 @@ IFC-084:
   acceptance_owner: 'PM'
   debt_allowed: yes
   waiver_expiry: '2026-06-30'
-  override_deps_remove:
-    - IFC-050 # Sprint 26 dependency removed from Sprint 25 task
   evidence_required:
     - docs/planning/release-plan.md
-  notes: 'CROSS-SPRINT FIX: IFC-050 (Sprint 26) dependency adjusted.'
+  notes: "Starts 28/12/2026. Ten or more videos of what works today are ready by 08/01/2027. The row closes (24/01/2027) when the import and payment videos and the viewers' feedback are in; those need the features live. The IFC-050 dependency is removed in Sprint_plan.csv itself (25/12/2026), so no override is needed."
 
 PG-049:
   tier: B
@@ -3649,6 +3647,7 @@ _meta:
 # on production; the evidence is his screenshot of the step working for Leangency.
 MVP-001:
   tier: A
+  notes: "Counted on 25/12/2026 against the DoD: connect, send, receive and thread code is on main (PR 1626, squash cde4b41b3). Missing: the end-to-end evidence, PR 1631 (open, review due 05/01/2027). About 24 h (counted hours, not comparable with the plan's estimates): fix and merge the PR, re-run on main, attestation (8 h of that is papers). Percentage left as it is."
   gate_profile:
     - typecheck
     - lint
@@ -3776,6 +3775,7 @@ MVP-010:
 # Owner ruling 2026-11-18: Gmail inbound read for Workspace domains that trust Aurora.
 MVP-011:
   tier: A
+  notes: "Counted on 25/12/2026: Gmail read, admin-trust card, check again, personal Gmail notice and the labelled-corpus match test are on main. Missing: the run on a local production build against the fake Gmail history API with screenshots (PR 1631 holds no MVP-011 evidence) and the attestation. About 40 h (12 h papers) (counted hours, not comparable with the plan's estimates). Percentage left as it is."
   gate_profile:
     - typecheck
     - lint
@@ -3788,6 +3788,7 @@ MVP-011:
 # Owner promise to Acme Handyman 2026-11-18: Aurora drafts replies for him to check.
 MVP-012:
   tier: A
+  notes: "Counted on 25/12/2026: draft card with Send, Edit, Dismiss and the local run with screenshots are on main (attestation in sprint-26/attestations/MVP-012, a stub stood in for the model). Missing: drafts from the production model on 5 varied enquiries, judged, plus the attestation update. About 24 h (8 h papers) (counted hours, not comparable with the plan's estimates); needs a production model key on the machine that runs it."
   gate_profile:
     - typecheck
     - lint
@@ -4268,3 +4269,54 @@ PG-081:
   override_deps_remove:
     - PG-080 # Activities (Sprint 38): the task list does not need the activity feed
   notes: 'CROSS-SPRINT FIX: PG-081 moved to Sprint 26 (owner 30/11); the PG-080 (Sprint 38) dependency is deferred.'
+
+IFC-340:
+  tier: A
+  gate_profile:
+    - typecheck
+    - lint
+    - unit
+    - build
+    - manual_review
+  acceptance_owner: 'Tech Lead'
+  debt_allowed: no
+  evidence_required:
+    - .specify/sprints/sprint-26/attestations/IFC-340/attestation.json
+    - artifacts/reports/first-customer-journey.md
+  acceptance_criteria:
+    - 'The first run lists every gap with the row that closes it'
+    - 'The final run passes all 5 steps at 390px and 1440px on a local production build, with no step needing help'
+    - 'Payment is proven in the payment provider test mode only; no real customer data is used'
+  notes: 'A first run on what is ready happens earlier (week of 04/01/2027); the final run closes the row after IFC-234. Runs twice: a first run to find the gaps, a final run after IFC-234, PG-067, PG-016 and the subscription payment work are merged. No hard dependency is set, so the first run can start.'
+
+IFC-341:
+  tier: A
+  gate_profile:
+    - typecheck
+    - lint
+    - unit
+    - build
+    - integration_test
+  acceptance_owner: 'Tech Lead'
+  debt_allowed: no
+  evidence_required:
+    - .specify/sprints/sprint-28/attestations/IFC-341/attestation.json
+  acceptance_criteria:
+    - 'Two workspaces with one form each: every enquiry arrives in the workspace it was sent for, proven on a real database'
+    - 'The same submission sent twice is stored once'
+    - 'The existing inbound route gives the same results as before'
+    - 'A form sent at 390px on a test website is in Aurora within 60 seconds'
+  notes: 'Approved by the owner on 24/12/2026. Starts after the first run of IFC-340.'
+
+IFC-051:
+  tier: C
+  notes: 'Pilot criteria and a shortlist need no investment decision, so the IFC-049 dependency was removed on 25/12/2026. Root row on purpose. The first contact with any pilot customer goes through the owner. Outside people must say yes.'
+
+IFC-048:
+  notes: 'Starts 18/01/2027, after the final first-customer run (IFC-340, ends 17/01/2027). The scenarios and the tester list can be prepared before that date as part of this row, without a split row. That preparation is not a start date.'
+
+MVP-013:
+  notes: "Counted on 25/12/2026: calendar connection table, own connect flow, two-way sync with idempotency, reconnect card, real-database suite against a fake Google Calendar with two tenants are on main. Missing: the local-stack run with screenshots and the attestation. About 28 h (8 h papers) (counted hours, not comparable with the plan's estimates)."
+
+IFC-339:
+  notes: "Counted on 25/12/2026: schema, Stripe invoice calls, subscription persistence, portal sync port, deal-won handler, daily sweep and webhook signature check are on main. Missing: PR 1668 (owner authorisation of setup-fee invoices) and PR 1670 (idempotency keys, recorded finalisation), both open and conflicting with main, plus spec, plan, attestation and coverage proof. About 100 h (24 h papers) (counted hours, not comparable with the plan's estimates)."

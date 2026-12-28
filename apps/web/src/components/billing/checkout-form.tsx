@@ -27,8 +27,17 @@ import type {
 } from '@stripe/stripe-js';
 import { cn } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
-import { getPaymentErrorMessage } from '@/lib/billing/payment-processor';
 import {
+  CARD_FIELD_BOX_CLASS,
+  CARD_FORM_INPUT_CLASS,
+  useCardFieldStyle,
+} from '@/lib/billing/card-field-style';
+import { getPaymentErrorMessage } from '@/lib/billing/payment-processor';
+import { checkoutAnswer } from '@/lib/billing/checkout-answer';
+import pricingData from '@/data/pricing-data.json';
+import { ERROR_TEXT_CLASS, ErrorMessage } from './error-message';
+import {
+  CHECKOUT_REFUSALS,
   INVALID_PROMOTION_CODE_MESSAGE,
   promotionCodeSchema,
   type BillingCycle,
@@ -68,23 +77,6 @@ const CARD_BRAND_LABELS: Record<string, string> = {
   jcb: 'JCB',
   unionpay: 'UnionPay',
   unknown: 'Card',
-};
-
-// ============================================
-// Stripe Element Styling
-// ============================================
-
-const ELEMENT_STYLE = {
-  base: {
-    fontSize: '14px',
-    color: 'hsl(var(--foreground))',
-    '::placeholder': {
-      color: 'hsl(var(--muted-foreground))',
-    },
-  },
-  invalid: {
-    color: 'hsl(var(--destructive))',
-  },
 };
 
 // ============================================
@@ -207,12 +199,15 @@ export function CheckoutForm({
       }
 
       // Step 2: Create subscription via backend
-      const result = await createCheckoutMutation.mutateAsync({
-        planId,
-        billingCycle,
-        paymentMethodId: paymentMethod.id,
-        promotionCode: code.data,
-      });
+      const result = await checkoutAnswer(
+        createCheckoutMutation.mutateAsync({
+          planId,
+          billingCycle,
+          expected: { amount: displayPrice, currency: pricingData.metadata.currency },
+          paymentMethodId: paymentMethod.id,
+          promotionCode: code.data,
+        })
+      );
 
       // Step 3: Handle 3D Secure if needed (Stripe returns 'incomplete' status when SCA is required)
       if (result.status === 'incomplete' && result.clientSecret) {
@@ -231,12 +226,13 @@ export function CheckoutForm({
       // Step 4: Success
       onSuccess?.(result.subscriptionId);
     } catch (error) {
-      // A refused promotion code says so; a generic payment error would hide what to fix.
-      const isInvalidCode =
-        error instanceof Error && error.message === INVALID_PROMOTION_CODE_MESSAGE;
+      // A refused code or card says so; a generic payment error would hide what to fix.
+      const known = CHECKOUT_REFUSALS.find(
+        (message) => error instanceof Error && error.message === message
+      );
       let errorMessage = 'An unexpected error occurred';
-      if (isInvalidCode) {
-        errorMessage = INVALID_PROMOTION_CODE_MESSAGE;
+      if (known) {
+        errorMessage = known;
       } else if (error instanceof Error) {
         errorMessage = getPaymentErrorMessage(
           (error as { code?: string }).code || 'PROCESSING_ERROR'
@@ -253,8 +249,10 @@ export function CheckoutForm({
   // Render
   // ============================================
 
+  const fieldOptions = { style: useCardFieldStyle(), disabled: isSubmitting };
   const elementClasses = cn(
-    'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background',
+    CARD_FIELD_BOX_CLASS,
+    'ring-offset-background',
     'focus-within:outline-none focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
     isSubmitting && 'cursor-not-allowed opacity-50'
   );
@@ -278,19 +276,7 @@ export function CheckoutForm({
       </div>
 
       {/* Form Error */}
-      {formError && (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
-        >
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              error
-            </span>
-            {formError}
-          </div>
-        </div>
-      )}
+      {formError && <ErrorMessage hasIcon>{formError}</ErrorMessage>}
 
       {/* Card Number — Stripe Element */}
       <div className="space-y-2">
@@ -305,7 +291,7 @@ export function CheckoutForm({
             aria-describedby={elementErrors.cardNumber ? `${formId}-card-number-error` : undefined}
           >
             <CardNumberElement
-              options={{ style: ELEMENT_STYLE, disabled: isSubmitting }}
+              options={fieldOptions}
               onChange={handleCardNumberChange}
               onReady={(el) => {
                 cardNumberRef.current = el;
@@ -323,7 +309,11 @@ export function CheckoutForm({
           </div>
         </div>
         {elementErrors.cardNumber && (
-          <p id={`${formId}-card-number-error`} className="text-sm text-destructive" role="alert">
+          <p
+            id={`${formId}-card-number-error`}
+            className={cn('text-sm', ERROR_TEXT_CLASS)}
+            role="alert"
+          >
             {elementErrors.cardNumber}
           </p>
         )}
@@ -342,13 +332,14 @@ export function CheckoutForm({
             aria-invalid={!!elementErrors.cardExpiry}
             aria-describedby={elementErrors.cardExpiry ? `${formId}-expiry-error` : undefined}
           >
-            <CardExpiryElement
-              options={{ style: ELEMENT_STYLE, disabled: isSubmitting }}
-              onChange={handleCardExpiryChange}
-            />
+            <CardExpiryElement options={fieldOptions} onChange={handleCardExpiryChange} />
           </div>
           {elementErrors.cardExpiry && (
-            <p id={`${formId}-expiry-error`} className="text-sm text-destructive" role="alert">
+            <p
+              id={`${formId}-expiry-error`}
+              className={cn('text-sm', ERROR_TEXT_CLASS)}
+              role="alert"
+            >
               {elementErrors.cardExpiry}
             </p>
           )}
@@ -365,13 +356,10 @@ export function CheckoutForm({
             aria-invalid={!!elementErrors.cardCvc}
             aria-describedby={elementErrors.cardCvc ? `${formId}-cvc-error` : undefined}
           >
-            <CardCvcElement
-              options={{ style: ELEMENT_STYLE, disabled: isSubmitting }}
-              onChange={handleCardCvcChange}
-            />
+            <CardCvcElement options={fieldOptions} onChange={handleCardCvcChange} />
           </div>
           {elementErrors.cardCvc && (
-            <p id={`${formId}-cvc-error`} className="text-sm text-destructive" role="alert">
+            <p id={`${formId}-cvc-error`} className={cn('text-sm', ERROR_TEXT_CLASS)} role="alert">
               {elementErrors.cardCvc}
             </p>
           )}
@@ -399,7 +387,8 @@ export function CheckoutForm({
           aria-invalid={nameTouched && !!nameError}
           aria-describedby={nameError ? `${formId}-name-error` : undefined}
           className={cn(
-            'flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm ring-offset-background',
+            'flex h-10 w-full rounded-md border bg-background px-3 py-2 ring-offset-background',
+            CARD_FORM_INPUT_CLASS,
             'placeholder:text-muted-foreground',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
             'disabled:cursor-not-allowed disabled:opacity-50',
@@ -407,7 +396,7 @@ export function CheckoutForm({
           )}
         />
         {nameTouched && nameError && (
-          <p id={`${formId}-name-error`} className="text-sm text-destructive" role="alert">
+          <p id={`${formId}-name-error`} className={cn('text-sm', ERROR_TEXT_CLASS)} role="alert">
             {nameError}
           </p>
         )}
@@ -429,7 +418,8 @@ export function CheckoutForm({
           onChange={(e) => setPromotionCode(e.target.value)}
           disabled={isSubmitting}
           className={cn(
-            'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background',
+            'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 ring-offset-background',
+            CARD_FORM_INPUT_CLASS,
             'placeholder:text-muted-foreground',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
             'disabled:cursor-not-allowed disabled:opacity-50'
