@@ -194,6 +194,24 @@ export function decodeSessionClaims(token: string): SessionClaims {
   }
 }
 
+/**
+ * True when a link from an email opened this session within the link lifetime.
+ *
+ * Supabase writes `otp` for a password-reset link too, never `recovery`, and a token refresh keeps
+ * the original method and time. A magic link or an invitation therefore looks the same as a reset.
+ * Same rule as {@link decodeSessionClaims}: only for a token that `verifyToken` accepted.
+ */
+export function isFreshLinkSession(claims: SessionClaims, now: number = Date.now()): boolean {
+  return claims.amr.some((entry) => {
+    const age = now - entry.timestamp * 1000;
+    return (
+      LINK_AMR_METHODS.has(entry.method) &&
+      age >= -GRANT_CLOCK_LEEWAY_MS &&
+      age <= SUPABASE_OTP_LIFETIME_SECONDS * 1000
+    );
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Active-tenant resolution
 // ---------------------------------------------------------------------------

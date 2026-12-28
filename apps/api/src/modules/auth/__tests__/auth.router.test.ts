@@ -1327,11 +1327,14 @@ describe('authRouter', () => {
 
     it('should successfully call resetPassword — authProcedure does not block', async () => {
       mockUpdateUserPassword.mockResolvedValue({ data: {}, error: null });
+      mockVerifyToken.mockResolvedValueOnce({ user: { id: 'u1' }, error: null });
       const mockContext = createMockContext();
       const caller = authRouter.createCaller(mockContext);
+      const openedAt = Math.floor(Date.now() / 1000);
+      const claims = JSON.stringify({ amr: [{ method: 'otp', timestamp: openedAt }] });
 
       const result = await caller.resetPassword({
-        token: 'a'.repeat(20),
+        token: ['header', Buffer.from(claims).toString('base64url'), 'sig'].join('.'),
         password: fixtureValue('NewSecur', 'eP@ss12'),
         confirmPassword: fixtureValue('NewSecur', 'eP@ss12'),
       });
