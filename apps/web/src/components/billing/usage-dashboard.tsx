@@ -207,12 +207,13 @@ export function UsageDashboard() {
     return <ErrorState message="Unable to load usage data. Please try again later." />;
   }
 
-  const plan = getPlanOfSubscription(subscription);
+  const planInUse = isPlanInUse(subscription) ? subscription : null;
+  const plan = getPlanOfSubscription(planInUse);
   const planName = plan?.name ?? 'Free';
   const { planLimits, crm, ai, activity, content } = usage;
 
   // Without a plan it is a purchase, which is open to everyone.
-  const canUpgrade = isPlanManager || !isPlanInUse(subscription);
+  const canUpgrade = isPlanManager || !planInUse;
 
   const isMetricNearLimit = (current: number, limit: number) =>
     !isUnlimited(limit) && isNearUsageLimit(current, limit);
@@ -242,7 +243,7 @@ export function UsageDashboard() {
       </Card>
 
       {/* No paid subscription: a calm note, not an error */}
-      {!subscription && (
+      {!planInUse && (
         <p
           role="note"
           className="text-sm text-slate-600 dark:text-slate-400 rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-3"

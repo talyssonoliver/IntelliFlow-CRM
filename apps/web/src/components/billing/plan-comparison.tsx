@@ -62,9 +62,10 @@ export function PlanComparison() {
     return <ErrorState message="Failed to load subscription data. Please try again later." />;
   }
 
-  const currentPlan = getPlanOfSubscription(subscription) ?? null;
-  const currentPlanId = currentPlan?.id ?? null;
-  const locked = isPlanInUse(subscription) && !isPlanManager;
+  // What was never paid for, or has ended, can be bought: it is not the current plan.
+  const planInUse = isPlanInUse(subscription) ? subscription : null;
+  const currentPlanId = getPlanOfSubscription(planInUse)?.id ?? null;
+  const locked = !!planInUse && !isPlanManager;
   const isPaused = isPauseSet(subscription);
   const pauseNote = locked ? undefined : pauseBlocks(subscription);
 
@@ -109,7 +110,7 @@ export function PlanComparison() {
         {PLANS.map((plan) => {
           const option = getPlanOption(plan.id, interval, {
             planId: currentPlanId,
-            billingCycle: subscription?.billingCycle,
+            billingCycle: planInUse?.billingCycle,
           });
           const priceInfo = getPlanPriceForInterval(plan, interval);
           const savings = getAnnualSavingsPercent(plan);

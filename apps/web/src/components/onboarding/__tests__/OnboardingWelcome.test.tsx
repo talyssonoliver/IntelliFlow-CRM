@@ -14,7 +14,7 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 // ============================================================
 // Hoisted mock factories (must be declared before vi.mock calls)
@@ -655,6 +655,39 @@ describe('OnboardingWelcome', () => {
     await waitFor(() => expect(mockShowModal).toHaveBeenCalledTimes(2));
     // No error → success step
     await waitFor(() => expect(screen.getByText(/you're all set/i)).toBeDefined());
+  });
+
+  it('3DS branch: stays closed after the bank when it was closed while the payment was sent', async () => {
+    let answerCheckout = (_value: unknown) => {};
+    mockCreateCheckout.mockReturnValueOnce(new Promise((resolve) => (answerCheckout = resolve)));
+    let leaveBank = (_value: unknown) => {};
+    mockConfirmCardPayment.mockReturnValueOnce(new Promise((resolve) => (leaveBank = resolve)));
+
+    render(<OnboardingWelcome />);
+    const dialog = screen.getByTestId('onboarding-dialog') as HTMLDialogElement;
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    const tierBtns = screen.getAllByRole('button', { name: /professional/i });
+    fireEvent.click(tierBtns.find((b) => b.hasAttribute('aria-pressed'))!);
+    await waitFor(() => expect(screen.getByTestId('card-number-element')).toBeDefined());
+    fireEvent.change(screen.getByPlaceholderText(/jane smith/i), { target: { value: 'Alice' } });
+    fireEvent.submit(screen.getByRole('form', { name: /card payment form/i }));
+    await waitFor(() => expect(mockCreateCheckout).toHaveBeenCalled());
+
+    // Escape, while our server is still asked.
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    await waitFor(() => expect(dialog.open).toBe(false));
+
+    await act(async () =>
+      answerCheckout({ subscriptionId: 's', status: 'incomplete', clientSecret: 'cs_test_secret' })
+    );
+    await waitFor(() => expect(mockConfirmCardPayment).toHaveBeenCalled());
+    await act(async () => leaveBank({ error: null }));
+
+    // It would cover the page, and its buttons would not close it.
+    expect(dialog.open).toBe(false);
+    expect(mockShowModal).toHaveBeenCalledOnce();
+    // The payment still counts.
+    expect(mockMutate).toHaveBeenCalledWith({ selectedPlan: 'professional' });
   });
 
   it('3DS failure: confirmCardPayment returns error → form error shown', async () => {

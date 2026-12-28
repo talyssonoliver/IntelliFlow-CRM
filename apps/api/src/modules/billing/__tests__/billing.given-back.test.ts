@@ -103,6 +103,24 @@ describe('a bill that Stripe never gives back', () => {
     }
   );
 
+  it('is not closed before the bill says that a person settles it', async () => {
+    const bill = 'POST /invoices/in_3';
+    const disputed = { status: 400, code: 'charge_disputed' };
+    let noted = false;
+    t.stripe.refuseRequest = (request) => {
+      if (request === bill && !noted) return { status: 500 };
+      return request === NOTE ? disputed : undefined;
+    };
+    await t.look();
+    expect(t.states()).toEqual(['SETTLED', 'ASKING']);
+    expect(t.alarms()).toEqual([BY_HAND, NOT_BACK]);
+    noted = true;
+    vi.setSystemTime(Date.now() + HOUR);
+    await t.look();
+    expect(t.states()).toEqual(['SETTLED', 'FAILED']);
+    expect(t.stripe.givenBack).toEqual([]);
+  });
+
   it('is tried again when our Stripe balance was only too low', async () => {
     const low = { status: 400, code: 'balance_insufficient' };
     t.stripe.refuseRequest = (request) => (request === NOTE ? low : undefined);

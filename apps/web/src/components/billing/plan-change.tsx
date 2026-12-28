@@ -200,7 +200,8 @@ export function usePlanChange(
   }
 
   async function confirm(card: Card = {}) {
-    const offer = preview.data;
+    // A price that could not be read again is not shown, so nobody agreed to it.
+    const offer = preview.error ? undefined : preview.data;
     if (offer) await payWith(card, () => change(offer, card), choice ?? {});
   }
 
@@ -238,6 +239,7 @@ export function usePlanChange(
       setCancelled(null);
     },
     ready:
+      !preview.error &&
       !!preview.data &&
       preview.data.kind !== 'none' &&
       !preview.data.isEnding &&

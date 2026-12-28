@@ -24,6 +24,8 @@ const api = vi.hoisted(() => ({
   subscription: null as unknown,
   offer: {} as Record<string, unknown>,
   previewError: null as { message: string } | null,
+  /** The price was read before, and asking for it again failed: the query then has both. */
+  keepsOffer: false,
   asked: [] as unknown[],
   update: vi.fn(),
   finish: vi.fn(),
@@ -100,7 +102,7 @@ vi.mock('@/lib/trpc', () => {
         previewPlanChange: {
           useQuery: (choice: unknown, { enabled }: { enabled: boolean }) => {
             if (enabled) api.asked.push(choice);
-            const data = enabled && !api.previewError ? api.offer : undefined;
+            const data = enabled && (!api.previewError || api.keepsOffer) ? api.offer : undefined;
             const error = enabled ? api.previewError : null;
             return { ...answer(data), isFetching: api.isFetching, error };
           },
@@ -175,7 +177,7 @@ beforeEach(() => {
   api.bill.mockReturnValue({ data: { amountDue: 7_900, currency: 'GBP' }, error: null });
   Object.assign(api, { offer: TODAY, previewError: null, keepError: null, asked: [], search: '' });
   Object.assign(api, { waiting: null, ended: null, isFetching: false, people: 1 });
-  api.isCounting = false;
+  Object.assign(api, { isCounting: false, keepsOffer: false });
   // Stripe's own price id, which no page can know: the server names the plan.
   api.subscription = {
     ...createMockSubscription({ priceId: 'price_1AbC', quantity: 1 }),
@@ -247,6 +249,13 @@ describe.each(pages)('a bigger plan on %s', (_name, open, expectDone) => {
     api.previewError = { message: 'Stripe did not answer' };
     await open();
     expect(screen.getByRole('alert')).toHaveTextContent('Stripe did not answer');
+    expect(screen.getByText('No amount can be shown right now.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /confirm/i })).toBeDisabled();
+  });
+
+  it('cannot be confirmed at an earlier price that is no longer shown', async () => {
+    Object.assign(api, { previewError: { message: 'Stripe did not answer' }, keepsOffer: true });
+    await open();
     expect(screen.getByText('No amount can be shown right now.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /confirm/i })).toBeDisabled();
   });

@@ -41,7 +41,7 @@ import {
 } from '@/lib/billing/stripe-portal';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
 import { EndedPlanChange, PaymentAtBank, PlannedChange } from './plan-change';
-import { PlanManagersNotice, useIsPlanManager } from './plan-managers';
+import { isPlanInUse, PlanManagersNotice, useIsPlanManager } from './plan-managers';
 
 // ============================================
 // Types
@@ -137,6 +137,7 @@ function SubscriptionOverviewCard() {
   const nextBillDate = nextBillDay ? formatBillingDate(nextBillDay) : '--';
 
   const planName = plan?.name ?? 'Current Plan';
+  const planInUse = isPlanInUse(subscription);
 
   return (
     <Card className="border border-slate-200 dark:border-slate-800">
@@ -199,7 +200,7 @@ function SubscriptionOverviewCard() {
           </div>
         )}
 
-        {subscription.cancelAtPeriodEnd && (
+        {planInUse && subscription.cancelAtPeriodEnd && (
           <div className="mt-6 flex items-start gap-3 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
             <span
               className="material-symbols-outlined shrink-0 text-amber-600 dark:text-amber-400"
@@ -218,7 +219,14 @@ function SubscriptionOverviewCard() {
         )}
       </CardContent>
       <CardFooter className="flex flex-wrap gap-3 pt-0">
-        {isPlanManager ? (
+        {/* Without a plan it is a purchase, which is open to everyone. */}
+        {!planInUse && (
+          <Button asChild>
+            <Link href="/upgrade">View Plans</Link>
+          </Button>
+        )}
+        {planInUse && !isPlanManager && <PlanManagersNotice />}
+        {planInUse && isPlanManager && (
           <>
             {!isPauseSet(subscription) && (
               <Button asChild>
@@ -233,8 +241,6 @@ function SubscriptionOverviewCard() {
               <Link href="/billing/cancel">Cancel Subscription</Link>
             </Button>
           </>
-        ) : (
-          <PlanManagersNotice />
         )}
       </CardFooter>
     </Card>

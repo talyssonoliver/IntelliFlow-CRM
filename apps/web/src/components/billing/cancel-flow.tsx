@@ -630,7 +630,8 @@ export function CancelFlow() {
     return <ErrorState message="Failed to load subscription data. Please try again later." />;
   }
 
-  if (!subscription) {
+  // One that has just been cancelled here goes on to its last step.
+  if (!subscription || !(isPlanInUse(subscription) || cancelMutation.isSuccess)) {
     return (
       <div className="max-w-3xl">
         <Card className="border border-slate-200 dark:border-slate-800">

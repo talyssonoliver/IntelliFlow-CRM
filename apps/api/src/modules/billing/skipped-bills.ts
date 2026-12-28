@@ -44,7 +44,10 @@ const isFinal = ({ code = '', reason = '' }: StripeFailure) =>
   REFUSALS.has(code) && !FOR_NOW.has(reason);
 const FOR_NOW = new Set(['balance_insufficient', 'lock_timeout']);
 
-/** A person settles this bill from here on: it holds the workspace no longer, and we are told once. */
+/**
+ * A person settles this bill from here on, and it holds the workspace no longer. Only the note on it
+ * says so: without the note the bill stays open, and the next look asks and tells us again.
+ */
 async function leaveToPerson(
   stripe: Bills,
   invoiceId: string,
@@ -54,7 +57,7 @@ async function leaveToPerson(
   const what =
     'A paused plan was charged on its old day, and Stripe does not give the money back: settle it by hand';
   alarm(what, { subscriptionId, invoiceId }, new Error(why));
-  await stripe.noteOnBill(invoiceId, { givenBack: 'refused' });
+  valueOf(await stripe.noteOnBill(invoiceId, { givenBack: 'refused' }));
 }
 
 /**

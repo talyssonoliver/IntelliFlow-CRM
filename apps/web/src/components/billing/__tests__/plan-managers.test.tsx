@@ -5,8 +5,10 @@
  * Who is offered what in Billing (#1697): anyone may buy a plan while the workspace has none, and
  * only its admins change, pause, cancel or resume the one it has.
  */
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import type { ReactElement } from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PLAN_MANAGERS_ONLY_MESSAGE } from '@intelliflow/validators';
 import { createMockSubscription, createMockUsageMetrics } from '@/test/fixtures/billing-data';
@@ -161,6 +163,77 @@ describe('changing the plan is offered to its managers only', () => {
     render(<PlanComparison />);
     expect(notice()).toEqual([]);
     expect(offered().length).toBeGreaterThan(0);
+  });
+
+  /** What the workspace has never paid for, or no longer has, is not its plan on any page. */
+  describe.each(['incomplete', 'incomplete_expired', 'canceled'] as const)(
+    'with only a %s one',
+    (status) => {
+      beforeEach(() => {
+        seen.subscription = {
+          ...createMockSubscription({ status, cancelAtPeriodEnd: true }),
+          billingCycle: 'monthly',
+        };
+      });
+
+      it.each(screens)('sends nobody to an admin on %s', (_name, page, search) => {
+        seen.search = search;
+        render(page());
+        expect(notice()).toEqual([]);
+      });
+
+      it.each(screens)('gives an admin nothing to end or resume on %s', (_name, page, search) => {
+        seen.role = 'ADMIN';
+        seen.search = search;
+        render(page());
+        const wrong = /cancel subscription|continue to cancel|reactivate|pause/i;
+        expect(offered().filter(({ textContent }) => wrong.test(textContent ?? ''))).toEqual([]);
+        expect(screen.queryByText(/reactivate/i)).not.toBeInTheDocument();
+      });
+
+      it('sells that plan on the plans page', () => {
+        render(<PlanComparison />);
+        fireEvent.click(screen.getByRole('button', { name: 'Monthly' }));
+        expect(screen.queryByRole('button', { name: 'Current Plan' })).not.toBeInTheDocument();
+        const links = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
+        expect(links).toContain('/billing/upgrade?plan=professional&cycle=monthly');
+      });
+
+      it('does not count the use against it', () => {
+        render(<UsageDashboard />);
+        expect(screen.queryByText('Professional')).not.toBeInTheDocument();
+        expect(screen.getByText(/^No paid subscription on this workspace/)).toBeInTheDocument();
+      });
+
+      it('leads anyone from Billing to the plans', () => {
+        render(<BillingPortal />);
+        expect(screen.getByRole('link', { name: /view plans/i })).toHaveAttribute(
+          'href',
+          '/upgrade'
+        );
+      });
+    }
+  );
+
+  /** A page that is not in this list has to be added to `screens` above, or tested like them. */
+  it('knows every page that reads the subscription', () => {
+    const src = path.resolve(__dirname, '../../..');
+    const readers = readdirSync(src, { recursive: true, encoding: 'utf8' })
+      .map((file) => file.replaceAll('\\', '/'))
+      .filter((file) => /\.tsx?$/.test(file) && !/__tests__|\.test\./.test(file))
+      .filter((file) =>
+        /getSubscription\s*\.use\w+\((?!\))/.test(readFileSync(path.join(src, file), 'utf8'))
+      );
+    expect([...readers].sort((a, b) => a.localeCompare(b))).toEqual([
+      // Has its own tests for the same: app/upgrade/__tests__/page.test.tsx.
+      'app/upgrade/page.tsx',
+      'components/billing/billing-portal.tsx',
+      'components/billing/cancel-flow.tsx',
+      'components/billing/plan-comparison.tsx',
+      'components/billing/subscription-manager.tsx',
+      'components/billing/upgrade-flow.tsx',
+      'components/billing/usage-dashboard.tsx',
+    ]);
   });
 
   it('sends the first purchase of anyone to checkout', () => {

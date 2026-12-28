@@ -842,7 +842,7 @@ export function SubscriptionManager({
       {subscription ? (
         <CurrentPlanCard
           subscription={subscription}
-          canManage={isPlanManager}
+          canManage={isPlanManager && planInUse}
           onCancelClick={() => setShowCancelDialog(true)}
           onReactivate={() => resume.mutate({ cancelAtPeriodEnd: false })}
           isReactivating={resume.isPending}

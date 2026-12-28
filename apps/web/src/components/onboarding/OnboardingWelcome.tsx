@@ -581,7 +581,10 @@ function OnboardingWelcomeInner() {
     !needsBusinessType &&
     (onboardingState?.flowDone === false || needsEmailVerify);
 
+  /** For what comes back later, such as the bank's answer: the welcome may be closed by then. */
+  const shouldShowNow = useRef(shouldShow);
   useEffect(() => {
+    shouldShowNow.current = shouldShow;
     const el = dialogRef.current;
     if (!el) return;
     if (shouldShow && !el.open) {
@@ -689,7 +692,7 @@ function OnboardingWelcomeInner() {
   const handleBank = useCallback((open: boolean) => {
     const el = dialogRef.current;
     if (open) el?.close();
-    else if (el && !el.open) el.showModal();
+    else if (el && !el.open && shouldShowNow.current) el.showModal();
   }, []);
 
   const handleCheckoutSuccess = useCallback(
