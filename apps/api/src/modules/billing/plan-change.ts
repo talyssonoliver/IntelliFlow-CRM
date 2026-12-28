@@ -395,7 +395,7 @@ export async function planToChange(
 const samePause = (a: PlanInStripe, b: PlanInStripe) =>
   (a.metadata?.pauseId || '') === (b.metadata?.pauseId || '') &&
   (a.metadata?.resumeId || '') === (b.metadata?.resumeId || '') &&
-  !a.pauseCollection === !b.pauseCollection;
+  Boolean(a.pauseCollection) === Boolean(b.pauseCollection);
 
 /** What was planned is there still. Without a clear no from Stripe it may be removed later. */
 export class PlannedStaysError extends TRPCError {
