@@ -7,6 +7,7 @@
  * @implements PG-030 (Subscriptions)
  */
 
+import pricingData from '@/data/pricing-data.json';
 import { type Plan, PLANS, getPlanById, formatCurrency, formatBillingDate } from './stripe-portal';
 
 // ============================================
@@ -80,6 +81,37 @@ export function getPlanChangeDirection(
   if (toTier > fromTier) return 'upgrade';
   if (toTier < fromTier) return 'downgrade';
   return 'same';
+}
+
+/**
+ * How a plan card stands to the plan in use. A plan is the current one only with the period it is
+ * paid for: the same plan with the other period is a change like any other.
+ */
+export function getPlanOption(
+  planId: string,
+  interval: 'monthly' | 'annual',
+  current: { planId: string | null; billingCycle?: 'monthly' | 'annual' }
+): {
+  isCurrent: boolean;
+  isSwitch: boolean;
+  direction: PlanChangeDirection;
+  label: string;
+  icon: string;
+} {
+  const isSamePlan = planId === current.planId;
+  if (isSamePlan && current.billingCycle && current.billingCycle !== interval) {
+    const isYearly = interval === 'annual';
+    return {
+      isCurrent: false,
+      isSwitch: true,
+      direction: isYearly ? 'upgrade' : 'downgrade',
+      label: isYearly ? 'Switch to yearly' : 'Switch to monthly',
+      icon: 'sync',
+    };
+  }
+  const direction = getPlanChangeDirection(current.planId, planId);
+  const { label, icon } = getPlanChangeDirectionDisplay(direction);
+  return { isCurrent: isSamePlan, isSwitch: false, direction, label, icon };
 }
 
 /**
@@ -298,12 +330,11 @@ export function formatPriceDifference(
 // ============================================
 
 /**
- * Check if a plan change is allowed
+ * Check if a plan change is allowed. A plan for fewer people than there are is: see PeopleNote.
  */
 export function canChangeToPlan(
   currentPlanId: string | null,
-  targetPlanId: string,
-  currentUsers: number
+  targetPlanId: string
 ): {
   allowed: boolean;
   reason?: string;
@@ -311,14 +342,6 @@ export function canChangeToPlan(
   const targetPlan = getPlanById(targetPlanId);
   if (!targetPlan) {
     return { allowed: false, reason: 'Invalid plan selected' };
-  }
-
-  // Check user limits
-  if (targetPlan.maxUsers !== null && currentUsers > targetPlan.maxUsers) {
-    return {
-      allowed: false,
-      reason: `This plan only supports ${targetPlan.maxUsers} users. You currently have ${currentUsers} users.`,
-    };
   }
 
   // Can't switch to same plan
@@ -367,10 +390,6 @@ export interface CancellationInfo {
   canReactivate: boolean;
   daysRemaining: number;
   refundEligible: boolean;
-  retentionOffer?: {
-    discountPercent: number;
-    description: string;
-  };
 }
 
 /**
@@ -383,29 +402,27 @@ export function getCancellationInfo(periodEnd: Date, subscriptionStatus: string)
   // Refund eligible if more than 25 days remaining (within first 5 days)
   const refundEligible = daysRemaining > 25;
 
-  // Retention offer for professional plan users
-  const retentionOffer =
-    daysRemaining > 14
-      ? {
-          discountPercent: 20,
-          description: 'Stay with us and get 20% off your next 3 months',
-        }
-      : undefined;
-
   return {
     effectiveDate: periodEnd,
     canReactivate,
     daysRemaining,
     refundEligible,
-    retentionOffer,
   };
 }
 
 /**
  * Format cancellation date message
  */
-export function formatCancellationMessage(periodEnd: Date, atPeriodEnd: boolean): string {
+export function formatCancellationMessage(
+  periodEnd: Date,
+  atPeriodEnd: boolean,
+  isPaused = false
+): string {
   const formattedDate = formatBillingDate(periodEnd);
+
+  if (atPeriodEnd && isPaused) {
+    return `Your subscription is paused and will end on ${formattedDate}. It does not start again after that.`;
+  }
 
   if (atPeriodEnd) {
     return `Your subscription will remain active until ${formattedDate}. After that, you'll lose access to premium features.`;
@@ -453,7 +470,7 @@ export function getBillingIntervals(): Array<{
     {
       id: 'annual',
       label: 'Annual',
-      description: 'Save up to 20% with annual billing',
+      description: `Save ${pricingData.metadata.annualDiscountPercent}% with annual billing`,
     },
   ];
 }

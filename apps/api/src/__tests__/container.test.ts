@@ -10,7 +10,7 @@
  * - Security services initialization
  */
 
-import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
 import type { Container } from '../container.js';
 
 // PG-203: constructor arguments, to prove the real restriction adapter reaches LeadService
@@ -22,7 +22,20 @@ const wiring = vi.hoisted(() => ({
   dsarTransferDeps: null as Record<string, unknown> | null,
   auditAdapterClient: null as unknown,
   scopedClient: null as unknown,
+  realNotificationArgs: null as unknown[] | null,
 }));
+
+// The real email sender is built when EMAIL_PROVIDER is resend and a key is present; the key is
+// a placeholder assembled here and only ever reaches the mocked adapter.
+const emailEnv = vi.hoisted(() => {
+  const names = ['EMAIL_PROVIDER', 'RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'EMAIL_FROM_NAME'];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  process.env.EMAIL_PROVIDER = 'resend';
+  process.env.RESEND_API_KEY = ['local', 'placeholder'].join('-');
+  process.env.RESEND_FROM_EMAIL = 'Aurora Bookings <bookings@example.invalid>';
+  delete process.env.EMAIL_FROM_NAME;
+  return { saved };
+});
 
 // Mock PrismaClient as a class constructor
 const mockPrismaInstance = {
@@ -298,7 +311,8 @@ vi.mock('@intelliflow/adapters', () => ({
     }
   },
   RealNotificationServiceAdapter: class {
-    constructor() {
+    constructor(...args: unknown[]) {
+      wiring.realNotificationArgs = args;
       return {
         name: 'realNotificationService',
         sendEmail: vi.fn(),
@@ -566,6 +580,21 @@ describe('Container', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterAll(() => {
+    for (const [name, value] of Object.entries(emailEnv.saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it('gives the real email sender the name and address read from the sender setting', () => {
+    expect(wiring.realNotificationArgs).not.toBeNull();
+    expect(wiring.realNotificationArgs![1]).toEqual({
+      fromAddress: 'bookings@example.invalid',
+      fromName: 'Aurora Bookings',
+    });
   });
 
   it('should export container with required services', () => {

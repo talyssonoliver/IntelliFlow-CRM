@@ -36,13 +36,42 @@ const mockGetSubscription = vi.fn<
 
 const mockCancelMutate = vi.fn();
 const mockCancelIsSuccess = { value: false };
+const problem: { cancel: Error | null; reactivate: Error | null } = {
+  cancel: null,
+  reactivate: null,
+};
 const mockReactivateMutate = vi.fn();
 const mockPauseMutate = vi.fn();
+const mockInvalidate = vi.fn(async () => undefined);
+const JANUARY = new Date('2027-01-20T10:00:00Z');
+const MARCH = new Date('2027-03-20T10:00:00Z');
+/** What the server offers instead of the end of the plan. */
+const mockPauseOffer = {
+  ...{ isOffered: true, reason: null, currency: 'GBP' },
+  choices: [
+    { months: 1, from: JANUARY, until: new Date('2027-02-20T10:00:00Z'), amountDue: 7_900 },
+    { months: 2, from: JANUARY, until: MARCH, amountDue: 7_900 },
+    { months: 3, from: JANUARY, until: new Date('2027-04-20T10:00:00Z'), amountDue: 7_900 },
+  ],
+};
+
+/** What the server says about a pause, and whether it has answered yet. */
+const pauseQuery: { data?: object; isLoading: boolean } = {
+  data: mockPauseOffer,
+  isLoading: false,
+};
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({
+      billing: { invalidate: mockInvalidate, getWaitingPlanChange: { setData: vi.fn() } },
+    }),
     billing: {
       getSubscription: { useQuery: () => mockGetSubscription() },
+      getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUsageMetrics: { useQuery: () => ({ data: undefined, isLoading: false }) },
+      previewPlanChange: { useQuery: () => ({ data: undefined, error: null }) },
+      finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       cancelSubscription: {
         useMutation: (opts?: Record<string, unknown>) => ({
           mutate: (...args: unknown[]) => {
@@ -52,7 +81,7 @@ vi.mock('@/lib/trpc', () => ({
           },
           isPending: false,
           isSuccess: mockCancelIsSuccess.value,
-          error: null,
+          error: problem.cancel,
         }),
       },
       updateSubscription: {
@@ -64,9 +93,10 @@ vi.mock('@/lib/trpc', () => ({
           },
           isPending: false,
           isSuccess: false,
-          error: null,
+          error: problem.reactivate,
         }),
       },
+      previewPause: { useQuery: () => pauseQuery },
       pauseSubscription: {
         useMutation: (opts?: Record<string, unknown>) => ({
           mutate: (...args: unknown[]) => {
@@ -84,7 +114,11 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/auth/AuthContext', () => ({
-  useAuth: vi.fn(() => ({ isAuthenticated: true, isLoading: false })),
+  useAuth: vi.fn(() => ({
+    isAuthenticated: true,
+    isLoading: false,
+    user: { role: 'ADMIN' },
+  })),
 }));
 
 vi.mock('next/link', () => ({
@@ -105,7 +139,10 @@ describe('CancelFlow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRefetch.mockResolvedValue(undefined);
+    mockInvalidate.mockResolvedValue(undefined);
     mockCancelIsSuccess.value = false;
+    Object.assign(pauseQuery, { data: mockPauseOffer, isLoading: false });
+    Object.assign(problem, { cancel: null, reactivate: null });
     mockGetSubscription.mockReturnValue({
       data: mockSubscription,
       isLoading: false,
@@ -175,30 +212,42 @@ describe('CancelFlow', () => {
     expect(screen.getByText('Professional')).toBeInTheDocument();
   });
 
-  it('step 1: shows retention offer when >14 days remaining', () => {
+  it('step 1: promises no discount that nothing gives', () => {
     render(<CancelFlow />);
-    expect(screen.getByText(/20% off/i)).toBeInTheDocument();
+    expect(screen.queryByText(/% off/i)).not.toBeInTheDocument();
   });
 
-  it('step 1: no retention offer when <=14 days', () => {
-    const nearEndDate = new Date();
-    nearEndDate.setUTCDate(nearEndDate.getUTCDate() + 10);
+  it('says why the plan was not cancelled', () => {
+    problem.cancel = new Error('A payment is waiting for the bank.');
+    render(<CancelFlow />);
+    expect(screen.getByRole('alert')).toHaveTextContent('A payment is waiting for the bank.');
+  });
+
+  it('says why the plan was not resumed', () => {
+    problem.reactivate = new Error('Stripe did not answer.');
     mockGetSubscription.mockReturnValue({
-      data: createMockSubscription({ currentPeriodEnd: nearEndDate }),
+      data: createMockSubscription({ cancelAtPeriodEnd: true }),
       isLoading: false,
       error: null,
       refetch: mockRefetch,
     });
     render(<CancelFlow />);
-    expect(screen.queryByText(/20% off/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Stripe did not answer.');
   });
 
   it('step 1: shows dynamic feature loss cards for plan', () => {
     render(<CancelFlow />);
-    // Professional plan has 6 included features
     expect(screen.getByText("What you'll lose access to:")).toBeInTheDocument();
     expect(screen.getByText('Up to 25 users')).toBeInTheDocument();
-    expect(screen.getByText('Workflow automation')).toBeInTheDocument();
+    // Everyone can write to us, with or without a plan.
+    expect(screen.queryByText('Email support')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'You can still write to us after that. We reply by email within one working day, UK time.'
+      )
+    ).toBeInTheDocument();
+    // Planned, so nobody can lose it.
+    expect(screen.queryByText(/workflow automation/i)).not.toBeInTheDocument();
   });
 
   it('step 1: "Back to Billing" link goes to /billing', () => {
@@ -323,6 +372,75 @@ describe('CancelFlow', () => {
     expect(screen.getByText('Pause Your Subscription')).toBeInTheDocument();
   });
 
+  describe('with a smaller plan planned for the end of the period', () => {
+    const show = (more: Partial<typeof mockSubscription>) =>
+      mockGetSubscription.mockReturnValue({
+        ...{ isLoading: false, error: null, refetch: mockRefetch },
+        data: { ...mockSubscription, planId: 'professional', billingCycle: 'monthly', ...more },
+      });
+    const LOST = /The change you had planned .* was removed.*Professional is £79(\.00)? a month/;
+
+    it('says before the last click that the change goes too', () => {
+      show({ plannedChange: { planId: 'starter', billingCycle: 'monthly', at: futureDate } });
+      render(<CancelFlow />);
+      fireEvent.click(screen.getByRole('button', { name: /continue cancellation/i }));
+      fireEvent.click(screen.getAllByRole('radio')[0]!);
+      fireEvent.click(screen.getByRole('button', { name: /next step/i }));
+      expect(
+        screen.getByText(/Your change to Starter, paid by the month, on .* will be removed/)
+      ).toBeInTheDocument();
+    });
+
+    it('names the period when that is what would have changed', () => {
+      show({ plannedChange: { planId: 'professional', billingCycle: 'annual', at: futureDate } });
+      render(<CancelFlow />);
+      fireEvent.click(screen.getByRole('button', { name: /continue cancellation/i }));
+      fireEvent.click(screen.getAllByRole('radio')[0]!);
+      fireEvent.click(screen.getByRole('button', { name: /next step/i }));
+      expect(
+        screen.getByText(/Your change to Professional, paid by the year, on .* will be removed/)
+      ).toBeInTheDocument();
+    });
+
+    it('says it again, with the price, before and after the customer keeps the plan', () => {
+      show({ cancelAtPeriodEnd: true, removedChange: { planId: 'starter' } });
+      const { rerender } = render(<CancelFlow />);
+      // While the plan is to end, no change can be planned for it.
+      expect(screen.getByText(LOST)).toHaveTextContent('again once you have reactivated your plan');
+      expect(screen.queryByText(/Plan it again if/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /reactivate/i }));
+      show({ cancelAtPeriodEnd: false });
+      rerender(<CancelFlow />);
+      expect(screen.getByText(LOST)).toHaveTextContent('Plan it again if you still want it.');
+    });
+
+    it('says nothing of it when no change was planned', () => {
+      show({ cancelAtPeriodEnd: true });
+      render(<CancelFlow />);
+      expect(screen.queryByText(LOST)).toBeNull();
+    });
+  });
+
+  it('reads everything of Billing again once the plan is cancelled or kept', () => {
+    render(<CancelFlow />).unmount();
+    expect(mockInvalidate).not.toHaveBeenCalled();
+    pauseQuery.data = { isOffered: false, reason: null, choices: [], currency: null };
+    const { unmount } = render(<CancelFlow />);
+    fireEvent.click(screen.getByText('Continue Cancellation'));
+    fireEvent.click(screen.getByDisplayValue('too_expensive'));
+    fireEvent.click(screen.getByText('Next Step'));
+    fireEvent.click(screen.getByRole('button', { name: /confirm cancellation/i }));
+    expect(mockInvalidate).toHaveBeenCalledTimes(1);
+    unmount();
+    mockGetSubscription.mockReturnValue({
+      data: { ...mockSubscription, cancelAtPeriodEnd: true },
+      ...{ isLoading: false, error: null, refetch: mockRefetch },
+    });
+    render(<CancelFlow />);
+    fireEvent.click(screen.getByRole('button', { name: /reactivate/i }));
+    expect(mockInvalidate).toHaveBeenCalledTimes(2);
+  });
+
   // --- Reactivation ---
 
   it('shows reactivation option when cancelAtPeriodEnd is true', () => {
@@ -386,7 +504,26 @@ describe('CancelFlow', () => {
     fireEvent.click(screen.getByRole('button', { name: /confirm cancellation/i }));
     // Click "Pause Subscription" in modal
     fireEvent.click(screen.getByRole('button', { name: /pause subscription/i }));
-    expect(mockPauseMutate).toHaveBeenCalledWith({ durationMonths: 2 });
+    expect(mockPauseMutate).toHaveBeenCalledWith({ durationMonths: 2, until: MARCH });
+  });
+
+  describe('while pausing is switched off', () => {
+    const off = { isOffered: false, reason: null, choices: [], currency: null };
+
+    it('cancels with the first click and says nothing of a pause', () => {
+      pauseQuery.data = off;
+      const { container } = render(<CancelFlow />);
+      const saysNothing = () => expect(container.ownerDocument.body).not.toHaveTextContent(/paus/i);
+      saysNothing();
+      fireEvent.click(screen.getByText('Continue Cancellation'));
+      saysNothing();
+      fireEvent.click(screen.getByDisplayValue('too_expensive'));
+      fireEvent.click(screen.getByText('Next Step'));
+      saysNothing();
+      fireEvent.click(screen.getByRole('button', { name: /confirm cancellation/i }));
+      saysNothing();
+      expect(mockCancelMutate).toHaveBeenCalledWith({ atPeriodEnd: true, reason: 'too_expensive' });
+    });
   });
 
   function openPauseModalAndPause() {
@@ -401,14 +538,14 @@ describe('CancelFlow', () => {
   it('refreshes the subscription and shows the paused state after a successful pause', async () => {
     openPauseModalAndPause();
 
-    expect(mockRefetch).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText('Subscription Paused')).toBeInTheDocument();
+    expect(mockInvalidate).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Your pause is planned')).toBeInTheDocument();
   });
 
   it('logs the failure when refreshing the subscription after a pause rejects', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const failure = new Error('refetch failed');
-    mockRefetch.mockRejectedValue(failure);
+    mockInvalidate.mockRejectedValue(failure);
 
     openPauseModalAndPause();
 

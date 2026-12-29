@@ -625,6 +625,29 @@ async function redactAppointment(
   else await decideAgain(ctx, event, retry, (again) => updateFromEvent(ctx, again, event, false));
 }
 
+/**
+ * A public booking cancelled from Google: its booker gets the same email as for a cancel made in
+ * Aurora. Started after the cancellation is stored, not awaited, and a failure never reaches the
+ * round. The link is marked cancelled in the same write, so a later round does not come back here.
+ */
+function tellBooker(ctx: SyncContext, appointment: any): void {
+  const notify = ctx.notifyCancelled;
+  if (!notify || appointment.bookedVia !== 'PUBLIC_LINK' || !appointment.bookerEmail) return;
+  const record = {
+    id: appointment.id,
+    tenantId: ctx.connection.tenantId,
+    bookedVia: appointment.bookedVia,
+    bookerEmail: appointment.bookerEmail,
+  };
+  Promise.resolve()
+    .then(() => notify(record))
+    .catch((error: unknown) =>
+      console.warn('[calendar-sync] Booking cancellation email failed', {
+        reason: error instanceof Error ? error.name : 'unknown',
+      })
+    );
+}
+
 /** An event deleted or cancelled in Google cancels its appointment (kept, with the reason). */
 export async function applyCancelled(
   ctx: SyncContext,
@@ -647,6 +670,7 @@ export async function applyCancelled(
     const linkData = { remoteCancelledAt: ctx.now, etag: null };
     if (await updateBoth(ctx, appointment, cancelled, link.id, linkData)) {
       ctx.report.cancelled += 1;
+      tellBooker(ctx, appointment);
     } else if (retry) {
       await applyCancelled(ctx, googleEventId, false);
     } else {

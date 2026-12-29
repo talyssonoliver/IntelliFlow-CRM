@@ -159,6 +159,13 @@ export interface AppointmentRepository {
   saveAll(appointments: Appointment[]): Promise<void>;
 
   /**
+   * Store a cancellation made on the entity (status, cancelledAt, reason), only while the
+   * stored row is not cancelled yet. Returns false when it already was, so exactly one of
+   * two cancels of the same appointment reports a change.
+   */
+  saveCancellation(appointment: Appointment): Promise<boolean>;
+
+  /**
    * Batch update appointment status with an explicit tenant guard.
    * The tenantId parameter is intentional: it prevents cross-tenant bulk
    * mutations in cases where IDs may be supplied from untrusted input.

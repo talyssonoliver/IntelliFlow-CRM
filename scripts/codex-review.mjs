@@ -41,8 +41,9 @@
  * (summary: node scripts/codex-review-metrics.mjs).
  *
  * Policy and reuse (lib/codex-review-cache.mjs): an unwaived critical/high/medium
- * finding blocks; an unwaived LOW goes to the branch's follow-up issue; a review of
- * the same head + diff is reused, never repeated.
+ * finding blocks; an unwaived LOW goes to the branch's follow-up issue, or to a local
+ * file when `git config branch.<name>.reviewFindings local` is set (see the lib); a
+ * review of the same head + diff is reused, never repeated.
  *   This gate runs LOCAL-ONLY (codex OAuth / Claude CLI session); there is NO CI
  *   enforcement and NO API key is required.
  *

@@ -107,6 +107,35 @@ describe('FeedbackSurveyAnalyticsService', () => {
     expect(result.nps!.score).toBe(100);
   });
 
+  it('keeps a real NPS of 0: as many promoters as detractors', async () => {
+    mockRepo.getDashboardSummary.mockResolvedValue({
+      totalResponses: 2,
+      npsScores: [10, 0],
+      csatScores: [],
+      cesScores: [],
+      hasData: true,
+    });
+    mockRepo.getNPSDistribution.mockResolvedValue({
+      promoters: 1,
+      passives: 0,
+      detractors: 1,
+      total: 2,
+    });
+    mockRepo.getSentimentBreakdown.mockResolvedValue({
+      positive: 1,
+      neutral: 0,
+      negative: 1,
+      total: 2,
+    });
+    mockRepo.getTrendData.mockResolvedValue([]);
+    mockRepo.getResponseRateByType.mockResolvedValue([]);
+
+    const result = await service.getDashboardSummary('tenant1', defaultFilters);
+
+    expect(result.nps).not.toBeNull();
+    expect(result.nps!.score).toBe(0);
+  });
+
   it('returns CSAT data when type filter is CSAT', async () => {
     mockRepo.getDashboardSummary.mockResolvedValue({
       totalResponses: 3,
@@ -139,6 +168,8 @@ describe('FeedbackSurveyAnalyticsService', () => {
     expect(result.csat).not.toBeNull();
     expect(result.csat!.score).toBe(67);
     expect(result.csat!.totalResponses).toBe(3);
+    // Nobody answered an NPS question: no score, not 0.
+    expect(result.nps).toBeNull();
   });
 
   it('returns CES data when type filter is CES', async () => {
@@ -172,6 +203,7 @@ describe('FeedbackSurveyAnalyticsService', () => {
     expect(result.hasData).toBe(true);
     expect(result.ces).not.toBeNull();
     expect(result.ces!.score).toBe(5);
+    expect(result.nps).toBeNull();
   });
 
   it('handles CUSTOM type', async () => {
@@ -203,6 +235,7 @@ describe('FeedbackSurveyAnalyticsService', () => {
     });
 
     expect(result.hasData).toBe(true);
+    expect(result.nps).toBeNull();
   });
 
   it('calls repo with tenantId', async () => {

@@ -336,7 +336,7 @@ describeDb('PG-203 event types and public booking (real DB)', () => {
     });
   };
 
-  function context() {
+  function context(client = prisma, sendEmail = vi.fn(async () => ({ success: true }))) {
     ipCounter += 1;
     const leadService = new LeadService(
       new PrismaLeadRepository(prisma) as never,
@@ -347,12 +347,12 @@ describeDb('PG-203 event types and public booking (real DB)', () => {
       null as never
     );
     return {
-      prisma,
+      prisma: client,
       req: new Request('http://booking.example.invalid/', {
         headers: { 'x-forwarded-for': `198.51.100.${ipCounter}` },
       }),
       services: { lead: leadService },
-      adapters: { notificationService: { sendEmail: vi.fn(async () => ({ success: true })) } },
+      adapters: { notificationService: { sendEmail } },
       user: undefined,
     } as never;
   }
@@ -597,6 +597,60 @@ describeDb('PG-203 event types and public booking (real DB)', () => {
       // The container wires an InMemoryEventBus (no outbox table is written): the
       // LeadCreated event is published through the bus with the lead's transaction.
       expect(eventBus.getPublishedEvents().map((e) => e.eventType)).toContain('lead.created');
+    });
+
+    it.each([
+      { name: 'is on the lead', hour: 14, fails: false },
+      {
+        name: 'can fail without losing the booking, the lead or their link',
+        hour: 15,
+        fails: true,
+      },
+    ])('the note about a phone that cannot be read $name', async ({ hour, fails }) => {
+      await eventType(TENANT_B, HOST_B, { slug: `note-${hour}` });
+      const email = `${RUN}-note-${hour}@example.invalid`;
+      const refused = vi.fn();
+      // The note names a lead that does not exist: Postgres itself refuses the insert.
+      const failing = prisma.$extends({
+        query: {
+          leadActivity: {
+            createMany: ({ args, query }: any) =>
+              query({ ...args, data: { ...args.data, leadId: `${RUN}_none` } }).catch(
+                (error: unknown) => {
+                  refused(pgCode(error));
+                  throw error;
+                }
+              ),
+          },
+        },
+      });
+      const sendEmail = vi.fn(async () => ({ success: true }));
+
+      await publicBookingRouter.createCaller(context(fails ? failing : prisma, sendEmail)).book({
+        handle: HANDLE_B,
+        slug: `note-${hour}`,
+        start: futureMonday(hour).toISOString(),
+        name: 'Ada Lovelace',
+        email,
+        answers: { phone: '7700900000' },
+        consent: true,
+      });
+      // The emails go out last, after the lead and its notes.
+      await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+
+      const lead = await prisma.lead.findFirst({ where: { tenantId: TENANT_B, email } });
+      expect(lead).toMatchObject({ phone: null, ownerId: HOST_B });
+      const bookings = await prisma.appointment.findMany({ where: { bookerEmail: email } });
+      expect(bookings).toEqual([expect.objectContaining({ leadId: lead.id })]);
+      const notes = await prisma.leadActivity.findMany({ where: { leadId: lead.id } });
+      expect(notes.map((note: { title: string }) => note.title).sort()).toEqual([
+        'Lead created from a booking',
+        ...(fails ? [] : ['Phone number to check']),
+      ]);
+      if (fails) {
+        expect(refused).toHaveBeenCalledOnce();
+        expect(FOREIGN_KEY).toContain(refused.mock.calls[0][0]);
+      }
     });
 
     it('the lock serialises two bookings of one slot: one appointment, the second gets CONFLICT', async () => {

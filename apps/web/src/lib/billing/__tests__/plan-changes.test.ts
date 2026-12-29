@@ -81,6 +81,7 @@ import {
   getDaysRemainingInPeriod,
   formatProrationPreview,
   getPlanChangeDirectionDisplay,
+  getPlanOption,
   getFeatureChangeBadge,
   formatPriceDifference,
   canChangeToPlan,
@@ -305,6 +306,25 @@ describe('formatProrationPreview', () => {
 // getPlanChangeDirectionDisplay
 // ============================================
 
+describe('getPlanOption', () => {
+  const monthly = { planId: 'professional', billingCycle: 'monthly' } as const;
+
+  it.each([
+    ['professional', 'monthly', monthly, 'Current Plan', true],
+    ['professional', 'annual', monthly, 'Switch to yearly', false],
+    ['professional', 'monthly', { ...monthly, billingCycle: 'annual' }, 'Switch to monthly', false],
+    // A period nobody knows is no reason to offer a switch.
+    ['professional', 'annual', { planId: 'professional' }, 'Current Plan', true],
+    ['enterprise', 'annual', monthly, 'Upgrade', false],
+    ['starter', 'annual', monthly, 'Downgrade', false],
+    ['starter', 'monthly', { planId: null }, 'Upgrade', false],
+  ] as const)('%s, %s, for %j: %s', (id, interval, current, label, isCurrent) => {
+    const option = getPlanOption(id, interval, current);
+    expect(option).toMatchObject({ label, isCurrent });
+    expect(option.isSwitch).toBe(label.startsWith('Switch'));
+  });
+});
+
 describe('getPlanChangeDirectionDisplay', () => {
   it('returns upgrade display', () => {
     const result = getPlanChangeDirectionDisplay('upgrade');
@@ -389,33 +409,21 @@ describe('formatPriceDifference', () => {
 
 describe('canChangeToPlan', () => {
   it('returns not allowed for invalid target plan', () => {
-    const result = canChangeToPlan('starter', 'nonexistent', 3);
+    const result = canChangeToPlan('starter', 'nonexistent');
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe('Invalid plan selected');
   });
 
-  it('returns not allowed when user count exceeds plan limit', () => {
-    const result = canChangeToPlan('enterprise', 'starter', 10);
-    expect(result.allowed).toBe(false);
-    expect(result.reason).toContain('only supports 5 users');
-    expect(result.reason).toContain('currently have 10');
-  });
-
   it('returns not allowed when switching to same plan', () => {
-    const result = canChangeToPlan('starter', 'starter', 3);
+    const result = canChangeToPlan('starter', 'starter');
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe('You are already on this plan');
   });
 
-  it('allows changing to a plan with sufficient user capacity', () => {
-    const result = canChangeToPlan('starter', 'professional', 3);
+  it('allows changing to another plan', () => {
+    const result = canChangeToPlan('starter', 'professional');
     expect(result.allowed).toBe(true);
     expect(result.reason).toBeUndefined();
-  });
-
-  it('allows changing to enterprise (unlimited users)', () => {
-    const result = canChangeToPlan('starter', 'enterprise', 100);
-    expect(result.allowed).toBe(true);
   });
 });
 
@@ -475,21 +483,6 @@ describe('getCancellationInfo', () => {
     periodEnd.setDate(periodEnd.getDate() + 20);
     const result = getCancellationInfo(periodEnd, 'active');
     expect(result.refundEligible).toBe(false);
-  });
-
-  it('offers retention discount when more than 14 days remaining', () => {
-    const periodEnd = new Date();
-    periodEnd.setDate(periodEnd.getDate() + 20);
-    const result = getCancellationInfo(periodEnd, 'active');
-    expect(result.retentionOffer).toBeDefined();
-    expect(result.retentionOffer!.discountPercent).toBe(20);
-  });
-
-  it('does not offer retention when 14 or fewer days remaining', () => {
-    const periodEnd = new Date();
-    periodEnd.setDate(periodEnd.getDate() + 10);
-    const result = getCancellationInfo(periodEnd, 'active');
-    expect(result.retentionOffer).toBeUndefined();
   });
 
   it('cannot reactivate when status is canceled', () => {
@@ -585,7 +578,7 @@ describe('getBillingIntervals', () => {
     expect(intervals[0].label).toBe('Monthly');
     expect(intervals[1].label).toBe('Annual');
     expect(intervals[0].description).toBeTruthy();
-    expect(intervals[1].description).toContain('20%');
+    expect(intervals[1].description).toBe('Save 17% with annual billing');
   });
 });
 

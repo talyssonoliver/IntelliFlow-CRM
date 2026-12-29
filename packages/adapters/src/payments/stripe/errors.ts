@@ -22,6 +22,15 @@ export class StripeCardError extends DomainError {
   }
 }
 
+/** The request was held back on our side. Stripe has not seen it, so nothing can come of it. */
+export class StripeNotSentError extends DomainError {
+  readonly code = 'STRIPE_NOT_SENT';
+
+  constructor() {
+    super('The request was not sent to Stripe');
+  }
+}
+
 export class StripeRateLimitError extends DomainError {
   readonly code = 'STRIPE_RATE_LIMIT';
   readonly retryAfterSeconds: number;
@@ -34,16 +43,22 @@ export class StripeRateLimitError extends DomainError {
 
 export class StripeInvalidRequestError extends DomainError {
   readonly code = 'STRIPE_INVALID_REQUEST';
+  /** Stripe's own code for it, e.g. `resource_missing`. */
+  readonly reason?: string;
 
-  constructor(message: string) {
+  constructor(message: string, reason?: string) {
     super(message);
+    this.reason = reason;
   }
 }
 
 export class StripeConnectionError extends DomainError {
   readonly code = 'STRIPE_CONNECTION_ERROR';
+  /** Stripe answered with a failure of its own (5xx): it may still finish the request later. */
+  readonly stripeFailed: boolean;
 
-  constructor(message: string) {
+  constructor(message: string, stripeFailed = false) {
     super(message);
+    this.stripeFailed = stripeFailed;
   }
 }

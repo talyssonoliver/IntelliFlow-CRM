@@ -24,20 +24,38 @@ import {
   platformAdminProcedure,
 } from '../../trpc';
 import {
+  createTenantScopedPrisma,
+  isTenantIdFormat,
+  serviceTenantContext,
+} from '../../security/tenant-context';
+import {
   listInvoicesInputSchema,
   getInvoiceInputSchema,
   payInvoiceInputSchema,
   updatePaymentMethodInputSchema,
   updateSubscriptionInputSchema,
+  previewPlanChangeInputSchema,
+  finishPlanChangeInputSchema,
+  shownPriceSchema,
   cancelSubscriptionInputSchema,
   pauseSubscriptionInputSchema,
+  resumePlanInputSchema,
   getUpcomingInvoiceInputSchema,
   updateBillingInformationInputSchema,
   PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_ISSUE_SUBSCRIPTION_STATUSES,
-  PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
+  PAUSE_DURATIONS,
+  PAUSE_IS_OFF_MESSAGE,
+  PLAN_MANAGERS_ONLY_MESSAGE,
   promotionCodeSchema,
+  CARD_NOT_CHARGED_MESSAGE,
+  CARD_NOT_SAVED_MESSAGE,
   INVALID_PROMOTION_CODE_MESSAGE,
+  NO_SUCH_CARD_MESSAGE,
+  PAID_FOR_OTHER_PLAN_MESSAGE,
+  PAYMENT_UNCONFIRMED_MESSAGE,
+  PLAN_CHANGED_MEANWHILE_MESSAGE,
+  PRICE_UNREADABLE_MESSAGE,
 } from '@intelliflow/validators';
 import { callStripeAPI } from '../../shared/external-service-wrapper';
 import { mapErrorToTRPCError } from '../../shared/error-mapper';
@@ -46,16 +64,110 @@ import {
   createOutboxPortalPushEnqueuer,
   PortalPushEnqueueError,
 } from './subscription-sync';
+import {
+  chargePlansTo,
+  chosenDefault,
+  defaultOf,
+  freePlansOfCard,
+  isCharged,
+  mayUseCard,
+  refuseDefaultCard,
+  settleCardOfPurchase,
+} from './default-card';
 import { buildReceiptEmail } from './receipt-email';
+import { refuseBeforePlanned } from './before-renewal';
+import { lookAgainSoon } from './look-again';
+import {
+  alarm,
+  buyPlan,
+  customerOf,
+  isCardOpen,
+  isSettling,
+  compareFirstBill,
+  isCardSettled,
+  isNotSent,
+  refuseNotSent,
+  noteCardSettled,
+  payersOf,
+  refuse,
+  valueOf,
+  type CheckoutStripe,
+} from './one-subscription';
+import {
+  changePlanLater,
+  changePlanNow,
+  endChangeOfGonePlan,
+  finishPlanChange,
+  followPlanChange,
+  keepPlan,
+  waitingChange,
+  type CardChoice,
+} from './plan-change';
+import {
+  CustomerBusyError,
+  knowinglyWithoutLock,
+  lockGuard,
+  underCustomerLock,
+} from './customer-lock';
+import { releaseByHand } from './plan-change-release';
+import {
+  readPlan,
+  type ChangeOutcome,
+  type PlanChangeStripe,
+  type PlanInStripe,
+  type SwitchOn,
+} from './plan-change-stand';
+import { endedForPerson } from './plan-change-people';
+import type { Target } from './plan-change-request';
+import { endPlan, keepGoing, removedChangeMarks } from './plan-ending';
+import { isPauseOn, pauseChoices, pausePlan, removePause, whyNoPause } from './plan-pause';
+import { addMonths, pauseOf } from './pause-dates';
+import { monthPrices, type MonthPriceStripe, type NextBill } from './pause-price';
+import { refusePaused, whyNeverPaused } from './pause-refusals';
+import { resumePlan, whyNoResume } from './plan-resume';
+import { isWorkspacePaused, type WorkspacePause } from './workspace-paused';
+import {
+  refuseCardInUse,
+  isTypedCard,
+  refuseTypedElsewhere,
+  plansWithOtherCard,
+  withoutTypedCards,
+} from './plan-change-cards';
+import {
+  kindFor,
+  offerFor,
+  refuseOtherCheckoutPrice,
+  refuseOtherPrice,
+  refuseOtherStart,
+  type OfferStripe,
+} from './plan-offer';
+import { isLive, planToShow, plansPaidBy } from './workspace-plan';
 import { resolvePlanState } from './plan-state';
+import {
+  followPlan,
+  settleLevel,
+  switchPlanOn,
+  type ModuleSwitch,
+  type PlanNow,
+} from './settle-plan';
+import {
+  billingCycleForPriceId,
+  grantsPlan,
+  isPriceSold,
+  planTierForPriceId,
+  planTierOfPaidPrice,
+  resolvePriceId,
+  sellablePriceId,
+} from './plan-price';
 import type { QuotaService } from '@intelliflow/application';
 import {
-  PLAN_TIERS,
   type PlanTier,
+  type QuotaLimits,
   getQuotaLimitsForPlan,
   SubscriptionCanceledEvent,
   SubscriptionPausedEvent,
 } from '@intelliflow/domain';
+import { sendBillingEmail } from './billing-email';
 import { formatDateTimeInTimezone } from '../../lib/timezone-utils';
 
 /**
@@ -84,97 +196,72 @@ const QUOTA_PLAN_FOR_KEY: Record<string, PlanTier> = {
   enterprise: 'ENTERPRISE',
 };
 
+type UsageQuota = Pick<QuotaService, 'getLimits' | 'getKeyUsage'> | undefined;
+
 /**
- * AI actions used this month and the plan's limit (-1 = unlimited, as the usage card renders
- * it), from QuotaService, which enforces the same number: plan default plus any tenant override.
- * Without a quota service (only an unwired test context; production fails closed without one)
- * the registry default for the plan is used and nothing has been counted, so used is 0.
+ * The limits the usage page shows: the very ones QuotaService refuses at, which are the defaults of
+ * the workspace's own plan plus what was agreed for it. Without a quota service (only an unwired test context;
+ * production fails closed without one), or when it cannot be read, the plan's own defaults.
  */
-async function resolveAiActionsUsage(
-  quota: Pick<QuotaService, 'getLimits' | 'getKeyUsage'> | undefined,
+async function usageLimits(
+  quota: UsageQuota,
   tenantId: string,
   planKey: string
-): Promise<{ current: number; limit: number }> {
+): Promise<QuotaLimits> {
   if (quota) {
     try {
-      const [limits, used] = await Promise.all([
-        quota.getLimits(tenantId),
-        quota.getKeyUsage(tenantId, 'aiActionsPerMonth'),
-      ]);
-      return { current: used, limit: limits.aiActionsPerMonth ?? -1 };
+      return await quota.getLimits(tenantId);
     } catch (error) {
-      // The AI card must not take the whole usage view down; fall back to the plan default.
-      console.warn('[billing] could not read the AI actions usage', { tenantId, error });
+      // The usage view stays up; what the plan gives by default is still true for most.
+      console.warn('[billing] could not read the limits of the workspace', { tenantId, error });
     }
   }
-  const plan = QUOTA_PLAN_FOR_KEY[planKey] ?? 'PARTNER_FREE';
-  return { current: 0, limit: getQuotaLimitsForPlan(plan).aiActionsPerMonth ?? -1 };
+  return getQuotaLimitsForPlan(QUOTA_PLAN_FOR_KEY[planKey] ?? 'PARTNER_FREE');
+}
+
+/** AI actions used this month. Nothing has been counted without a quota service. */
+async function aiActionsUsed(quota: UsageQuota, tenantId: string): Promise<number> {
+  try {
+    return (await quota?.getKeyUsage(tenantId, 'aiActionsPerMonth')) ?? 0;
+  } catch (error) {
+    // The AI card must not take the whole usage view down.
+    console.warn('[billing] could not read the AI actions usage', { tenantId, error });
+    return 0;
+  }
 }
 
 /**
- * Plan key from the customer's Stripe subscription price id; 'free' when there is no
- * subscription, the price id is not a known plan, or Stripe is unavailable.
+ * The plan the workspace pays for, from its price, whoever pays (#1697). Undefined without one, and
+ * when Stripe cannot be asked. Limits and access never follow it: they follow the workspace's own plan.
  */
-async function resolveStripePlanKey(customerId: string, planKeys: string[]): Promise<string> {
+async function paidPlanTier(
+  ctx: { prisma: import('@intelliflow/db').PrismaClient },
+  user: { tenantId: string; stripeCustomerId?: string | null }
+): Promise<PlanTier | undefined> {
+  const payers = await payersOf(ctx.prisma, user);
+  if (payers.length === 0) return undefined;
   try {
     const stripe = await getStripeAdapter();
-    const subsResult = await callStripeAPI(() => stripe.listSubscriptions(customerId));
-    if (subsResult.isSuccess && subsResult.value.length > 0) {
-      const activeSub =
-        subsResult.value.find((s) => s.status === 'active' || s.status === 'trialing') ??
-        subsResult.value[0];
-      const parts = activeSub.priceId.split('_');
-      if (parts.length >= 2 && planKeys.includes(parts[1])) {
-        return parts[1];
-      }
-    }
-  } catch {
-    // Stripe unavailable — fall back to free tier limits
+    const plans = await plansPaidBy(
+      ctx.prisma,
+      user.tenantId,
+      payers,
+      (customerId) => callStripeAPI(() => stripe.listSubscriptions(customerId)),
+      (error) => mapErrorToTRPCError(error)
+    );
+    const live = plans.find(isLive);
+    return live && planTierForPriceId(live.priceId);
+  } catch (error) {
+    console.warn('[billing] could not read the paid plan', { tenantId: user.tenantId, error });
+    return undefined;
   }
-  return 'free';
 }
 
 // ============================================
 // Price ID Resolution (incident 2026-06-16 onboarding redesign)
 // ============================================
 
-/**
- * Map (planId, billingCycle) to the real Stripe price ID from environment
- * variables. Throws clearly if the required env var is missing so a mis-config
- * surfaces at request time rather than silently passing a synthetic ID to Stripe.
- *
- * planId  must be one of: starter | professional | enterprise | custom (case-insensitive)
- * billingCycle must be: monthly | annual
- *
- * Env var pattern: STRIPE_PRICE_<TIER>_<CYCLE> e.g. STRIPE_PRICE_STARTER_MONTHLY
- */
-export function resolvePriceId(planId: string, billingCycle: 'monthly' | 'annual'): string {
-  const tier = planId.toUpperCase();
-  const cycle = billingCycle.toUpperCase();
-  const envKey = `STRIPE_PRICE_${tier}_${cycle}`;
-  const priceId = process.env[envKey];
-  if (!priceId) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: `Stripe price not configured. Missing environment variable: ${envKey}`,
-    });
-  }
-  return priceId;
-}
-
-/**
- * Reverse of resolvePriceId: the plan tier a configured Stripe price ID belongs to, or
- * undefined when the price is not one of the STRIPE_PRICE_<TIER>_<CYCLE> env prices.
- */
-export function planTierForPriceId(priceId: string): PlanTier | undefined {
-  for (const tier of PLAN_TIERS) {
-    for (const cycle of ['MONTHLY', 'ANNUAL']) {
-      const configured = process.env[`STRIPE_PRICE_${tier}_${cycle}`];
-      if (configured && configured === priceId) return tier;
-    }
-  }
-  return undefined;
-}
+export { resolvePriceId, planTierForPriceId };
 
 // ============================================
 // Local Type Definitions (from StripeAdapter)
@@ -184,6 +271,7 @@ export interface StripeConfig {
   secretKey: string;
   webhookSecret?: string;
   apiVersion?: string;
+  guard?: import('@intelliflow/adapters').StripeGuard;
 }
 
 export interface StripeSubscription {
@@ -200,7 +288,13 @@ export interface StripeSubscription {
     | 'paused';
   /** The plan item's id; a price change must name it (#1239). */
   itemId?: string;
+  defaultPaymentMethodId?: string;
   priceId: string;
+  priceMetadata?: Record<string, string>;
+  billingCycle?: 'monthly' | 'annual';
+  hasPendingUpdate?: boolean;
+  scheduleId?: string;
+  plannedChange?: { priceId: string; quantity: number; at: Date };
   quantity: number;
   currency: string;
   currentPeriodStart: Date;
@@ -209,6 +303,7 @@ export interface StripeSubscription {
   canceledAt?: Date;
   trialStart?: Date;
   trialEnd?: Date;
+  metadata?: Record<string, string>;
   latestInvoicePaymentIntentClientSecret?: string;
 }
 
@@ -226,8 +321,14 @@ export interface StripeInvoice {
   customerId: string;
   subscriptionId?: string;
   status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void';
+  /** Why it was made. A renewal that is void was skipped by a pause. */
+  billingReason?: string;
   amountDue: number;
   amountPaid: number;
+  /** What of it was given back. */
+  amountRefunded?: number;
+  /** A renewal that a pause skipped. */
+  isSkipped?: boolean;
   amountRemaining: number;
   currency: string;
   dueDate?: Date;
@@ -297,20 +398,43 @@ interface StripeResult<T> {
   isSuccess: boolean;
   isFailure: boolean;
   value: T;
-  error: { message: string };
+  error: { message: string; code?: string; reason?: string };
 }
 
 // Mock StripeAdapter interface for type safety
-interface IStripeAdapter {
-  createCustomer(params: {
-    email?: string;
-    name?: string;
-    metadata?: Record<string, string>;
-  }): Promise<StripeResult<StripeCustomer>>;
+interface IStripeAdapter
+  extends
+    Pick<CheckoutStripe, 'subscriptionForm' | 'sendSubscription' | 'hasWaitingItem'>,
+    Pick<
+      PlanChangeStripe,
+      | 'chargePlanChange'
+      | 'payInvoiceWithCard'
+      | 'schedulePlanChange'
+      | 'releaseSchedule'
+      | 'getPaymentMethod'
+      | 'pauseSubscription'
+      | 'endPause'
+      | 'previewNewPeriod'
+      | 'startNewPeriod'
+      | 'listRenewalBills'
+      | 'giveBillBack'
+      | 'noteOnBill'
+    >,
+    Pick<MonthPriceStripe, 'getReductions'>,
+    OfferStripe {
+  createCustomer(
+    params: { email?: string; name?: string; metadata?: Record<string, string> },
+    idempotencyKey?: string
+  ): Promise<StripeResult<StripeCustomer>>;
   getCustomer(customerId: string): Promise<StripeResult<StripeCustomer | null>>;
   getInvoice(invoiceId: string): Promise<StripeResult<StripeInvoice | null>>;
   payInvoice(invoiceId: string): Promise<StripeResult<StripeInvoice>>;
-  listSubscriptions(customerId: string): Promise<StripeResult<StripeSubscription[]>>;
+  voidInvoice(invoiceId: string): Promise<StripeResult<StripeInvoice>>;
+  getSubscription(subscriptionId: string): Promise<StripeResult<StripeSubscription | null>>;
+  listSubscriptions(
+    customerId: string,
+    options?: { withPayment?: boolean; ended?: boolean }
+  ): Promise<StripeResult<StripeSubscription[]>>;
   listInvoices(customerId: string): Promise<StripeResult<StripeInvoice[]>>;
   listPaymentMethods(customerId: string): Promise<StripeResult<StripePaymentMethod[]>>;
   attachPaymentMethod(
@@ -329,23 +453,16 @@ interface IStripeAdapter {
   ): Promise<StripeResult<StripeCustomer>>;
   updateSubscription(
     subscriptionId: string,
-    params: { itemId?: string; priceId?: string; quantity?: number; cancelAtPeriodEnd?: boolean }
+    params: {
+      cancelAtPeriodEnd?: boolean;
+      defaultPaymentMethodId?: string | null;
+      metadata?: Record<string, string>;
+    }
   ): Promise<StripeResult<StripeSubscription>>;
   cancelSubscription(
     subscriptionId: string,
     atPeriodEnd?: boolean
   ): Promise<StripeResult<StripeSubscription>>;
-  pauseSubscription(
-    subscriptionId: string,
-    resumesAt: Date
-  ): Promise<StripeResult<StripeSubscription>>;
-  createSubscription(params: {
-    customerId: string;
-    priceId: string;
-    paymentMethodId: string;
-    promotionCodeId?: string;
-    metadata?: Record<string, string>;
-  }): Promise<StripeResult<StripeSubscription>>;
   /** #1220: the active promotion code with this exact code, or null. */
   findActivePromotionCode(
     code: string,
@@ -353,6 +470,11 @@ interface IStripeAdapter {
   ): Promise<
     StripeResult<{ id: string; customerId: string | null; productIds: string[] | null } | null>
   >;
+  /** What the plan's next bill comes to, or null when there is none. */
+  previewNextBill(plan: {
+    id: string;
+    scheduleId?: string;
+  }): Promise<StripeResult<NextBill | null>>;
   /** #1220: the product a price belongs to. */
   getPriceProductId(priceId: string): Promise<StripeResult<string | null>>;
 }
@@ -407,7 +529,7 @@ async function usablePromotionCodeId(
 /**
  * The Stripe price a plan change moves to (#1239), or undefined when the plan isn't changing.
  * A plan and billing period resolve on the server, as checkout does. A raw price id must be
- * one of the configured plan prices: the browser can't pick an arbitrary price.
+ * one of the plan prices sold today: the browser can't pick an arbitrary or a retired price.
  */
 function planChangePriceId(input: {
   planId?: string;
@@ -416,25 +538,79 @@ function planChangePriceId(input: {
 }): string | undefined {
   if (input.planId) return resolvePriceId(input.planId, input.billingCycle ?? 'monthly');
   if (input.priceId === undefined) return undefined;
-  if (!planTierForPriceId(input.priceId)) {
+  if (!isPriceSold(input.priceId)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That price is not one of the plans.' });
   }
   return input.priceId;
 }
 
 /**
+ * Gives the workspace the plan it has in Stripe: its modules and Tenant.plan. The payment has
+ * already gone through, so a failure is logged, never thrown; the subscription webhook does the
+ * same and Stripe repeats it until it works. Says whether the plan is on.
+ */
+async function settlePlan(
+  ctx: { container?: { get<T>(name: string): T }; prisma: import('@intelliflow/db').PrismaClient },
+  stripe: Pick<IStripeAdapter, 'getSubscription' | 'listSubscriptions'>,
+  tenantId: string,
+  plan: PlanNow & { id: string }
+): Promise<boolean> {
+  let level: PlanTier | undefined;
+  try {
+    const modules = ctx.container?.get<ModuleSwitch>('moduleAccess');
+    await followPlan<PlanNow>(
+      plan,
+      async () => {
+        const now = valueOf(await stripe.getSubscription(plan.id));
+        if (!now) throw new Error('Stripe does not know this subscription');
+        return now;
+      },
+      async (now) => {
+        level = await switchPlanOn(modules, tenantId, now);
+      }
+    );
+    const readAll = () => plansInStripe(ctx.prisma, stripe, tenantId);
+    await settleLevel(modules, tenantId, level, readAll);
+  } catch (error) {
+    console.error('[Billing] The plan could not be switched on', { id: plan.id, tenantId, error });
+  }
+  return level !== undefined;
+}
+
+/** Every plan of a workspace as it is in Stripe now, whoever pays for it. */
+async function plansInStripe(
+  db: import('@intelliflow/db').PrismaClient,
+  stripe: Pick<IStripeAdapter, 'listSubscriptions'>,
+  tenantId: string
+): Promise<StripeSubscription[]> {
+  const list = (customerId: string) => stripe.listSubscriptions(customerId);
+  const payers = await payersOf(db, { tenantId });
+  return plansPaidBy(db, tenantId, payers, list, ({ message }) => new Error(message));
+}
+
+/** The same for the webhook. */
+export async function workspacePlansInStripe(
+  db: import('@intelliflow/db').PrismaClient,
+  tenantId: string
+): Promise<StripeSubscription[]> {
+  return plansInStripe(db, await getStripeAdapter(), tenantId);
+}
+
+/** The same for a change that is found paid, whoever finds it. */
+const switchOnWith =
+  (ctx: Parameters<typeof settlePlan>[0], stripe: IStripeAdapter): SwitchOn =>
+  (tenantId, plan) =>
+    settlePlan(ctx, stripe, tenantId, plan);
+
+/**
  * The subscription a change applies to: the active or trialing one. Without one, says why:
  * a subscription whose last payment failed must have its payment fixed first (#1239).
  */
 function changeableSubscription(subscriptions: StripeSubscription[]): StripeSubscription {
-  const live = subscriptions.find((sub) => sub.status === 'active' || sub.status === 'trialing');
+  const live = subscriptions.find(isLive);
   if (live) return live;
-  if (subscriptions.some((sub) => sub.status === 'paused')) {
-    throw new TRPCError({
-      code: 'PRECONDITION_FAILED',
-      message: PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
-    });
-  }
+  // Stripe's own status, of a trial that ended without a card.
+  for (const plan of subscriptions) refusePaused(plan);
   const needsPayment = subscriptions.some((sub) =>
     (PAYMENT_ISSUE_SUBSCRIPTION_STATUSES as readonly string[]).includes(sub.status)
   );
@@ -445,18 +621,11 @@ function changeableSubscription(subscriptions: StripeSubscription[]): StripeSubs
   );
 }
 
-/**
- * The plan item a price or seat change must name (#1239). Without its id Stripe adds a second,
- * separately billed item, so a change that needs one and has none is refused, not sent.
- */
-function planItemId(subscription: StripeSubscription, changesItem: boolean): string | undefined {
-  if (changesItem && !subscription.itemId) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'The subscription has no plan item to change.',
-    });
-  }
-  return subscription.itemId;
+/** A subscription as it is in Stripe now, or null when this Stripe account has no such one. */
+export async function currentStripeSubscription(id: string): Promise<StripeSubscription | null> {
+  const result = await (await getStripeAdapter()).getSubscription(id);
+  if (result.isFailure) throw new Error(result.error.message);
+  return result.value;
 }
 
 async function getStripeAdapter(): Promise<IStripeAdapter> {
@@ -476,6 +645,7 @@ async function getStripeAdapter(): Promise<IStripeAdapter> {
     secretKey,
     webhookSecret,
     apiVersion: '2024-12-18.acacia',
+    guard: lockGuard,
   };
 
   return new StripeAdapterClass(config);
@@ -618,50 +788,434 @@ async function syncSubscriptionFromWebhook(
   }
 }
 
+/** The cached plan of one payer in one workspace. The customer comes first: see invalidateBillingCache. */
+const planCacheKey = (customerId: string, tenantId: string) =>
+  `${customerId}:subscription:${tenantId}`;
+
+/**
+ * For everything that changes a plan the workspace already has. Buying one stays open to anyone with
+ * a confirmed email. Nobody is stored as a workspace's owner: whoever starts a workspace is its
+ * first admin, so the admins are the owner and the admins.
+ */
+const planManagerProcedure = verifiedTenantProcedure.use(({ ctx, next }) => {
+  if (ctx.user.role !== 'ADMIN') {
+    throw new TRPCError({ code: 'FORBIDDEN', message: PLAN_MANAGERS_ONLY_MESSAGE });
+  }
+  return next();
+});
+
+/** Every plan of the caller's workspace, whoever pays for it, to change one of them. */
+async function workspacePlans(
+  ctx: { prisma: import('@intelliflow/db').PrismaClient },
+  stripe: IStripeAdapter,
+  user: { tenantId: string; stripeCustomerId?: string | null }
+): Promise<StripeSubscription[]> {
+  const payers = await payersOf(ctx.prisma, user);
+  if (payers.length === 0) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'No billing account found.' });
+  }
+  return plansPaidBy(
+    ctx.prisma,
+    user.tenantId,
+    payers,
+    (customerId) => stripe.listSubscriptions(customerId),
+    ({ message }) => new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message })
+  );
+}
+
+/** The plan of the caller's workspace, kept for a while when it is in use. */
+async function currentPlanOf(ctx: {
+  prisma: import('@intelliflow/db').PrismaClient;
+  user: { tenantId: string; stripeCustomerId?: string | null };
+}): Promise<StripeSubscription | null> {
+  const { tenantId, stripeCustomerId } = ctx.user;
+  const payers = await payersOf(ctx.prisma, ctx.user);
+  for (const customerId of payers) {
+    const cached = getCached<StripeSubscription>(planCacheKey(customerId, tenantId));
+    if (cached) return cached;
+  }
+  if (payers.length === 0) return null;
+  try {
+    const stripe = await getStripeAdapter();
+    const plans = await plansPaidBy(
+      ctx.prisma,
+      tenantId,
+      payers,
+      // With the last bill: it says whether the first one after a pause is taken yet.
+      (customerId) =>
+        callStripeAPI(() => stripe.listSubscriptions(customerId, { withPayment: true })),
+      (error) => mapErrorToTRPCError(error)
+    );
+    const plan = planToShow(plans, stripeCustomerId);
+    // "No plan yet" is not kept: a payment may land any moment, and the customer comes to see it.
+    if (plan && isLive(plan)) setCache(planCacheKey(plan.customerId, tenantId), plan);
+    return plan;
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    throw mapErrorToTRPCError(error);
+  }
+}
+
+/**
+ * The person asking, with their Stripe customer. The session is kept for a minute, so it does not know
+ * one that was made a moment ago, with their first card or purchase.
+ */
+async function withCustomer<T extends { userId: string; stripeCustomerId?: string | null }>(ctx: {
+  prisma: import('@intelliflow/db').PrismaClient;
+  user: T;
+}): Promise<T> {
+  const { user } = ctx;
+  if (user.stripeCustomerId) return user;
+  const stored = await ctx.prisma.user.findUnique({
+    where: { id: user.userId },
+    select: { stripeCustomerId: true },
+  });
+  return { ...user, stripeCustomerId: stored?.stripeCustomerId ?? undefined };
+}
+
+const nowInSeconds = () => Math.floor(Date.now() / 1000);
+
+/** What a price is sold as, for the pages: they know plans by name, not by Stripe's ids. */
+const planIdOf = (priceId: string) => planTierForPriceId(priceId)?.toLowerCase();
+
+/**
+ * A plan as the pages see it. Every member of the workspace may, so what belongs to the person who
+ * pays stays here: their Stripe customer, their card, and who they are.
+ */
+function shownPlan(plan: StripeSubscription) {
+  const { plannedChange, metadata } = plan;
+  const removed = plan.cancelAtPeriodEnd && metadata?.removedChange;
+  return {
+    id: plan.id,
+    status: plan.status,
+    priceId: plan.priceId,
+    planId: planIdOf(plan.priceId),
+    billingCycle: plan.billingCycle,
+    quantity: plan.quantity,
+    currency: plan.currency,
+    currentPeriodStart: plan.currentPeriodStart,
+    currentPeriodEnd: plan.currentPeriodEnd,
+    cancelAtPeriodEnd: plan.cancelAtPeriodEnd,
+    canceledAt: plan.canceledAt,
+    trialStart: plan.trialStart,
+    trialEnd: plan.trialEnd,
+    plannedChange: plannedChange && {
+      ...plannedChange,
+      planId: planIdOf(plannedChange.priceId),
+      billingCycle: billingCycleForPriceId(plannedChange.priceId),
+    },
+    /** What was planned for the end of the period before the plan was set to end. */
+    removedChange: removed
+      ? { planId: planIdOf(removed), billingCycle: billingCycleForPriceId(removed) }
+      : undefined,
+    /** Every page goes by this one: Stripe's status stays `active` during a pause. */
+    pause: pauseOf(plan),
+  };
+}
+
+/** What is planned for the end of the period, as one word that a page sends back with a change. */
+const plannedWord = ({ plannedChange: planned }: StripeSubscription): string | null =>
+  planned ? `${planned.priceId}:${planned.quantity}` : null;
+
+/** Refuses to replace a planned change that the page did not show: someone else has made it since. */
+function refuseUnseenPlan(plan: StripeSubscription, replaces: string | null | undefined): void {
+  if (replaces === undefined || replaces === plannedWord(plan)) return;
+  throw new TRPCError({ code: 'CONFLICT', message: PLAN_CHANGED_MEANWHILE_MESSAGE });
+}
+
+/** What a change asks for: one plan per workspace, also when the plan has another quantity now. */
+function targetOfChange(
+  plan: StripeSubscription,
+  input: Parameters<typeof planChangePriceId>[0]
+): Target {
+  return { priceId: planChangePriceId(input) ?? plan.priceId, quantity: 1 };
+}
+
+/** A saved card, and what it is used for. */
+type ShownCard = StripePaymentMethod & {
+  isDefault: boolean;
+  paysForPlan: boolean;
+  /** Another plan this person pays for names it. Nothing says which one: see shownPlan. */
+  paysElsewhere: boolean;
+};
+
+/**
+ * The cards that pay for this customer's plans outside this workspace, or undefined: nobody knows.
+ * One that names none is charged to the default.
+ */
+async function cardsElsewhere(
+  stripe: IStripeAdapter,
+  customerId: string,
+  { hereId, defaultCard }: { hereId: string | undefined; defaultCard: string | null | undefined }
+): Promise<Set<string | undefined> | undefined> {
+  const listed = await stripe.listSubscriptions(customerId);
+  if (listed.isFailure) return undefined;
+  const others = listed.value.filter((plan) => plan.id !== hereId && isCharged(plan));
+  return new Set(others.map((plan) => plan.defaultPaymentMethodId ?? defaultCard ?? undefined));
+}
+
+/** The card Stripe charges the plan to. */
+async function cardOfPlan(
+  stripe: IStripeAdapter,
+  plan: { customerId: string; defaultPaymentMethodId?: string }
+) {
+  return plan.defaultPaymentMethodId ?? (await defaultOf(stripe, plan.customerId)).card;
+}
+
+/**
+ * The card of the person who changes the plan, when the plan's own is another one and is refused.
+ * Stripe charges only cards of the plan's own customer, so for a colleague's plan there is none.
+ */
+async function ownBackupCard(
+  stripe: IStripeAdapter,
+  plan: { customerId: string; defaultPaymentMethodId?: string },
+  stripeCustomerId: string | null | undefined
+): Promise<string | undefined> {
+  if (stripeCustomerId !== plan.customerId) return undefined;
+  const { card: own } = await defaultOf(stripe, plan.customerId);
+  return own === (await cardOfPlan(stripe, plan)) ? undefined : own;
+}
+
+/** What the work on a plan needs to know of the person who asks for it, and of the plan. */
+const orderFor = <T extends PlanInStripe>(
+  ctx: Parameters<typeof settlePlan>[0] & { user: { userId: string; tenantId: string } },
+  stripe: IStripeAdapter,
+  plan: T
+) => ({
+  userId: ctx.user.userId,
+  tenantId: ctx.user.tenantId,
+  plan,
+  switchOn: switchOnWith(ctx, stripe),
+});
+
+/** The cards that may pay for a change besides the plan's own, for the person who asks. */
+const cardChoiceOf = (
+  ctx: {
+    prisma: import('@intelliflow/db').PrismaClient;
+    user: { tenantId: string; stripeCustomerId?: string | null };
+  },
+  stripe: IStripeAdapter,
+  plan: { customerId: string },
+  input: { paymentMethodId?: string; otherCardFirst?: boolean }
+): CardChoice => ({
+  own: (current) => ownBackupCard(stripe, current, ctx.user.stripeCustomerId),
+  // A card the customer typed is the one they want to pay with, and no other.
+  otherCard: input.paymentMethodId ?? (input.otherCardFirst ? 'own' : undefined),
+  isPayer: plan.customerId === ctx.user.stripeCustomerId,
+  refuseTyped: (card) => refuseTypedElsewhere(ctx.prisma, ctx.user.tenantId, card),
+});
+
+/** The end of a change, for the page. The new plan goes on only when it is paid. */
+async function changeAnswer(
+  ctx: Parameters<typeof settlePlan>[0],
+  tenantId: string,
+  outcome: ChangeOutcome
+) {
+  if (outcome.status === 'needs_approval') return outcome;
+  const plan = outcome.plan as StripeSubscription;
+  invalidateBillingCache(plan.customerId);
+  if (outcome.status === 'changed' && isLive(plan)) {
+    await settlePlan(ctx, await getStripeAdapter(), tenantId, plan);
+  }
+  if (outcome.status === 'changed' && outcome.isOther) refuse(PAID_FOR_OTHER_PLAN_MESSAGE);
+  const cardNotBack = outcome.status === 'changed' && !!outcome.cardStays;
+  return { status: outcome.status, subscription: shownPlan(plan), cardNotBack };
+}
+
+/** The webhook brought news of a subscription: an open change of this workspace may be over. */
+export async function followOpenPlanChange(
+  db: import('@intelliflow/db').PrismaClient,
+  tenantId: string,
+  container?: { get<T>(name: string): T }
+): Promise<void> {
+  const stripe = await getStripeAdapter();
+  await followPlanChange(db, stripe, tenantId, switchOnWith({ container, prisma: db }, stripe));
+}
+
+/**
+ * A plan was bought: which card pays from now on is decided once it is paid, and written down when it
+ * is done. Says whether that is so. Without a payment there is nothing to decide.
+ */
+export async function settleCardOf(
+  db: import('@intelliflow/db').PrismaClient,
+  subscriptionId: string
+): Promise<boolean> {
+  const stripe = await getStripeAdapter();
+  const read = async () => {
+    const plan = valueOf(await stripe.getSubscription(subscriptionId));
+    if (plan) return plan;
+    throw new Error('Stripe does not know this subscription');
+  };
+  if (await isCardSettled(db, subscriptionId)) return true;
+  const bought = await read();
+  const { status, customerId, metadata } = bought;
+  if (status === 'incomplete') return false;
+  const note = async () => {
+    if (await noteCardSettled(db, subscriptionId)) compareFirstBill(bought);
+    return true;
+  };
+  if (!isCharged({ status })) return note();
+  const settle = async () => {
+    // Asked again: before our turn came, somebody may have settled it or chosen another card.
+    if (await isCardSettled(db, subscriptionId)) return true;
+    const plan = await read();
+    // A change is under way, which another card may pay. Its card is not the plan's.
+    if (plan.hasPendingUpdate) return false;
+    if ((await plansWithOtherCard(db, customerId)).has(subscriptionId)) return false;
+    return (await settleCardOfPurchase(stripe, customerId, plan)) && note();
+  };
+  return underCustomerLock(db, customerId, settle, metadata?.attemptId).finally(() =>
+    invalidateBillingCache(customerId)
+  );
+}
+
+/**
+ * The same for news from Stripe. When somebody else works for this customer, or the plan waits at the
+ * bank, the row of the purchase says that it is still to be done. Without one the event has to come
+ * again.
+ */
+export async function settleCardOrLater(
+  db: import('@intelliflow/db').PrismaClient,
+  subscriptionId: string
+): Promise<void> {
+  let problem: unknown = new Error('Which card pays for this plan is not settled yet');
+  try {
+    if (await settleCardOf(db, subscriptionId)) return;
+  } catch (error) {
+    if (!(error instanceof CustomerBusyError)) throw error;
+    problem = error;
+  }
+  if (!(await isCardOpen(db, subscriptionId))) throw problem;
+  lookAgainSoon();
+}
+
+/**
+ * Whether plans are charged to this card. A card paid with at checkout can be a plan's without being
+ * the default (#1697): without a default there is no other card the plan could move to.
+ */
+function plansNeedCard(
+  cardId: string,
+  defaultCardId: string | null | undefined,
+  plans: StripeSubscription[]
+): boolean {
+  if (defaultCardId) return cardId === defaultCardId;
+  return plans.some((plan) => plan.defaultPaymentMethodId === cardId);
+}
+
+type Db = import('@intelliflow/db').PrismaClient;
+
+/** Saves a card on the customer, and makes it their default when they want that. */
+async function saveCard(
+  db: Db,
+  stripe: IStripeAdapter,
+  customerId: string,
+  { paymentMethodId, setAsDefault }: { paymentMethodId: string; setAsDefault?: boolean }
+) {
+  const isTheirs =
+    !(await isTypedCard(db, customerId, paymentMethodId)) &&
+    (await mayUseCard(stripe, customerId, { card: paymentMethodId, orNew: true }));
+  if (!isTheirs) throw new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_SAVED_MESSAGE });
+  const saved = await stripe.attachPaymentMethod(paymentMethodId, customerId);
+  if (saved.isFailure) {
+    const { code, message } = saved.error;
+    if (isNotSent({ code })) refuseNotSent();
+    const isUnusable = code === 'STRIPE_INVALID_REQUEST';
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: isUnusable ? CARD_NOT_SAVED_MESSAGE : message,
+    });
+  }
+  if (!setAsDefault) return saved.value;
+  valueOf(await stripe.updateCustomer(customerId, chosenDefault(paymentMethodId)));
+  const busy = await plansWithOtherCard(db, customerId);
+  await chargePlansTo(
+    stripe,
+    customerId,
+    paymentMethodId,
+    (plan) => !plan.metadata?.tenantSlug && !busy.has(plan.id)
+  );
+  return saved.value;
+}
+
+/** Takes a card off the customer. Every plan that is charged needs one that can be charged. */
+async function removeCard(
+  db: Db,
+  stripe: IStripeAdapter,
+  customerId: string,
+  paymentMethodId: string
+): Promise<void> {
+  const isTheirs =
+    !(await isTypedCard(db, customerId, paymentMethodId)) &&
+    (await mayUseCard(stripe, customerId, { card: paymentMethodId }));
+  if (!isTheirs) throw new TRPCError({ code: 'NOT_FOUND', message: NO_SUCH_CARD_MESSAGE });
+  await refuseCardInUse(db, customerId, paymentMethodId);
+  // Also a plan whose last bill is not paid. When Stripe does not answer, nobody knows whether the
+  // card is needed, so it stays.
+  const plans = valueOf(await stripe.listSubscriptions(customerId)).filter(isCharged);
+  if (plans.length > 0) {
+    const { card: defaultCard } = await defaultOf(stripe, customerId);
+    const saved = valueOf(await stripe.listPaymentMethods(customerId));
+    const cards = await withoutTypedCards(db, customerId, saved);
+    if (!cards.some(({ id }) => id !== paymentMethodId)) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Cannot remove your only payment method while you have an active subscription. Please add another payment method first.',
+      });
+    }
+    if (plansNeedCard(paymentMethodId, defaultCard, plans)) refuseDefaultCard();
+    if (defaultCard) {
+      const move = { card: paymentMethodId, instead: defaultCard };
+      await freePlansOfCard(stripe, customerId, move);
+    }
+  }
+  const removed = await stripe.detachPaymentMethod(paymentMethodId);
+  if (removed.isFailure) {
+    if (isNotSent(removed.error)) refuseNotSent();
+    throw new TRPCError({ code: 'BAD_REQUEST', message: removed.error.message });
+  }
+}
+
+/**
+ * Whether a workspace is paused now. This is the function to ask before something is closed to a
+ * paused workspace. It throws when Stripe cannot be read.
+ */
+export async function workspacePauseNow(
+  db: import('@intelliflow/db').PrismaClient,
+  tenantId: string
+): Promise<WorkspacePause> {
+  return isWorkspacePaused(db, await getStripeAdapter(), tenantId);
+}
+
+/** What the plan's next bill comes to, or null when there is none. */
+async function nextBill(stripe: IStripeAdapter, plan: { id: string; scheduleId?: string }) {
+  const bill = await stripe.previewNextBill(plan);
+  if (!bill.isFailure) return bill.value;
+  console.error('[Billing] The next bill could not be read', { error: bill.error.message });
+  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: PRICE_UNREADABLE_MESSAGE });
+}
+
+/** The plan in use, to cancel or pause it. */
+function livePlan(plans: StripeSubscription[]): StripeSubscription {
+  const live = plans.find(isLive);
+  if (!live) throw new TRPCError({ code: 'NOT_FOUND', message: 'No active subscription found.' });
+  return live;
+}
+
 // ============================================
 // Billing Router
 // ============================================
 
 export const billingRouter = createTRPCRouter({
   /**
-   * Get current subscription for the authenticated user
+   * Get the plan of the caller's workspace, whoever pays for it
    *
-   * Returns null if user has no Stripe customer ID or no active subscription.
+   * Returns null when nobody has bought one.
    * Uses server-side cache to avoid hitting Stripe on every page load.
    */
   getSubscription: tenantProcedure.query(async ({ ctx }) => {
-    const user = ctx.user;
-
-    if (!user?.stripeCustomerId) {
-      return null;
-    }
-
-    const cacheKey = `${user.stripeCustomerId}:subscription`;
-    const cached = getCached<StripeSubscription | null>(cacheKey);
-    if (cached !== undefined) return cached;
-
-    try {
-      const stripe = await getStripeAdapter();
-      const result = await callStripeAPI(() => stripe.listSubscriptions(user.stripeCustomerId!));
-
-      if (result.isFailure) {
-        throw mapErrorToTRPCError(result.error);
-      }
-
-      const subscriptions = result.value;
-      const activeSubscription = subscriptions.find(
-        (sub) => sub.status === 'active' || sub.status === 'trialing'
-      );
-
-      const data = activeSubscription ?? (subscriptions.length > 0 ? subscriptions[0] : null);
-      setCache(cacheKey, data);
-      return data;
-    } catch (error) {
-      if (error instanceof TRPCError) {
-        throw error;
-      }
-      throw mapErrorToTRPCError(error);
-    }
+    const plan = await currentPlanOf(ctx);
+    return plan && shownPlan(plan);
   }),
 
   /**
@@ -672,9 +1226,9 @@ export const billingRouter = createTRPCRouter({
    * cursor-based pagination (starting_after param) when customers exceed this threshold.
    */
   listInvoices: tenantProcedure.input(listInvoicesInputSchema).query(async ({ ctx, input }) => {
-    const user = ctx.user;
+    const user = await withCustomer(ctx);
 
-    if (!user?.stripeCustomerId) {
+    if (!user.stripeCustomerId) {
       return {
         invoices: [] as StripeInvoice[],
         total: 0,
@@ -807,7 +1361,8 @@ export const billingRouter = createTRPCRouter({
         });
       }
 
-      const payResult = await stripe.payInvoice(input.invoiceId);
+      // It is charged once however often it is asked for, and changes no plan and no card.
+      const payResult = await knowinglyWithoutLock(() => stripe.payInvoice(input.invoiceId));
 
       if (payResult.isFailure) {
         throw new TRPCError({
@@ -826,14 +1381,15 @@ export const billingRouter = createTRPCRouter({
    * Returns cached data when available.
    */
   getPaymentMethods: tenantProcedure.query(async ({ ctx }) => {
-    const user = ctx.user;
+    const user = await withCustomer(ctx);
 
-    if (!user?.stripeCustomerId) {
-      return [] as (StripePaymentMethod & { isDefault: boolean })[];
+    if (!user.stripeCustomerId) {
+      return [] as ShownCard[];
     }
 
-    const cacheKey = `${user.stripeCustomerId}:paymentMethods`;
-    const cached = getCached<(StripePaymentMethod & { isDefault: boolean })[]>(cacheKey);
+    // Kept per workspace: which card pays is about the plan of this one.
+    const cacheKey = `${user.stripeCustomerId}:paymentMethods:${user.tenantId}`;
+    const cached = getCached<ShownCard[]>(cacheKey);
     if (cached !== undefined) return cached;
 
     const stripe = await getStripeAdapter();
@@ -852,13 +1408,29 @@ export const billingRouter = createTRPCRouter({
       ? customerResult.value?.defaultPaymentMethodId
       : null;
 
-    // Map payment methods with isDefault flag
-    const data = result.value.map((pm) => ({
+    let isPlanRead = true;
+    const plan = await currentPlanOf(ctx).catch((error: unknown) => {
+      // The cards are there all the same. Only the word on which one pays is missing.
+      console.warn('[billing] could not read the plan for the cards', { error });
+      isPlanRead = false;
+      return null;
+    });
+    const isOwnPlan = !!plan && plan.customerId === user.stripeCustomerId && isCharged(plan);
+    const payingCard = isOwnPlan && (plan.defaultPaymentMethodId ?? defaultPaymentMethodId);
+    const elsewhere = await cardsElsewhere(stripe, user.stripeCustomerId, {
+      hereId: plan?.id,
+      defaultCard: defaultPaymentMethodId,
+    });
+    const own = await withoutTypedCards(ctx.prisma, user.stripeCustomerId, result.value);
+    const data = own.map((pm) => ({
       ...pm,
       isDefault: pm.id === defaultPaymentMethodId,
+      paysForPlan: pm.id === payingCard,
+      // Without the plan of this workspace, nobody can say which ones are outside it.
+      paysElsewhere: isPlanRead && !!elsewhere?.has(pm.id),
     }));
 
-    setCache(cacheKey, data);
+    if (isPlanRead && elsewhere) setCache(cacheKey, data);
     return data;
   }),
 
@@ -868,47 +1440,13 @@ export const billingRouter = createTRPCRouter({
   updatePaymentMethod: verifiedTenantProcedure
     .input(updatePaymentMethodInputSchema)
     .mutation(async ({ ctx, input }) => {
-      const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'No billing account found. Please set up billing first.',
-        });
-      }
-
       const stripe = await getStripeAdapter();
-
-      // Attach payment method to customer
-      const result = await stripe.attachPaymentMethod(input.paymentMethodId, user.stripeCustomerId);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
-      }
-
-      // Set as default payment method if requested
-      if (input.setAsDefault) {
-        const updateResult = await stripe.updateCustomer(user.stripeCustomerId, {
-          defaultPaymentMethodId: input.paymentMethodId,
-        });
-
-        if (updateResult.isFailure) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: updateResult.error.message,
-          });
-        }
-      }
-
-      invalidateBillingCache(user.stripeCustomerId);
-
-      return {
-        success: true,
-        paymentMethod: result.value,
-      };
+      // Someone on a trial has no customer yet: their first card makes it, as checkout does.
+      const stripeCustomerId = await customerOf(ctx.prisma, stripe, ctx.user);
+      const paymentMethod = await underCustomerLock(ctx.prismaWithTenant, stripeCustomerId, () =>
+        saveCard(ctx.prisma, stripe, stripeCustomerId, input)
+      ).finally(() => invalidateBillingCache(stripeCustomerId));
+      return { success: true, paymentMethod };
     }),
 
   /**
@@ -917,9 +1455,9 @@ export const billingRouter = createTRPCRouter({
   removePaymentMethod: verifiedTenantProcedure
     .input(updatePaymentMethodInputSchema.pick({ paymentMethodId: true }))
     .mutation(async ({ ctx, input }) => {
-      const user = ctx.user;
+      const user = await withCustomer(ctx);
 
-      if (!user?.stripeCustomerId) {
+      if (!user.stripeCustomerId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'No billing account found.',
@@ -927,299 +1465,309 @@ export const billingRouter = createTRPCRouter({
       }
 
       const stripe = await getStripeAdapter();
-
-      // Check subscription guard before removing
-      const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
-      const hasActiveSub = subsResult.isSuccess
-        ? subsResult.value.some((sub) => sub.status === 'active' || sub.status === 'trialing')
-        : false;
-
-      if (hasActiveSub) {
-        const customerResult = await stripe.getCustomer(user.stripeCustomerId);
-        const defaultPaymentMethodId = customerResult.isSuccess
-          ? customerResult.value?.defaultPaymentMethodId
-          : null;
-        const isDefault = input.paymentMethodId === defaultPaymentMethodId;
-
-        // Check if there are other payment methods
-        const pmResult = await stripe.listPaymentMethods(user.stripeCustomerId);
-        const otherMethods = pmResult.isSuccess
-          ? pmResult.value.filter((pm) => pm.id !== input.paymentMethodId)
-          : [];
-
-        if (otherMethods.length === 0) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message:
-              'Cannot remove your only payment method while you have an active subscription. Please add another payment method first.',
-          });
-        }
-
-        if (isDefault) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message:
-              'Cannot remove default payment method while you have an active subscription. Please set another card as default first.',
-          });
-        }
-      }
-
-      const result = await stripe.detachPaymentMethod(input.paymentMethodId);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
-      }
-
-      invalidateBillingCache(user.stripeCustomerId);
+      const { stripeCustomerId } = user;
+      await underCustomerLock(ctx.prismaWithTenant, stripeCustomerId, () =>
+        removeCard(ctx.prisma, stripe, stripeCustomerId, input.paymentMethodId)
+      );
+      invalidateBillingCache(stripeCustomerId);
       return { success: true };
     }),
 
   /**
-   * Update subscription (change plan or quantity)
+   * What a plan change costs and when it happens. The page shows it, and sends it back to confirm.
    */
-  updateSubscription: verifiedTenantProcedure
+  previewPlanChange: planManagerProcedure
+    .input(previewPlanChangeInputSchema)
+    .query(async ({ ctx, input }) => {
+      const { user } = ctx;
+      const stripe = await getStripeAdapter();
+      const plan = changeableSubscription(await workspacePlans(ctx, stripe, user));
+      refusePaused(plan);
+      const offer = await offerFor(stripe, plan, targetOfChange(plan, input), nowInSeconds());
+      if (offer.kind === 'now') refuseBeforePlanned(plan);
+      const backup =
+        offer.kind === 'now' && offer.amountToday > 0
+          ? await ownBackupCard(stripe, plan, user.stripeCustomerId)
+          : undefined;
+      return {
+        ...offer,
+        /** This change takes the place of the one planned for the end of the period. */
+        replacesPlanned: !!plan.plannedChange,
+        replaces: plannedWord(plan),
+        hasBackupCard: !!backup,
+        /** Nothing can be changed until the plan is resumed. */
+        isEnding: plan.cancelAtPeriodEnd,
+        /** The first bill comes when the trial is over. */
+        trialEnd: plan.status === 'trialing' ? (plan.trialEnd ?? plan.currentPeriodEnd) : null,
+      };
+    }),
+
+  /**
+   * Change the plan, or resume a plan that was set to end.
+   *
+   * More plan is charged now and is on once that is paid; less starts at the end of the paid period.
+   */
+  updateSubscription: planManagerProcedure
     .input(updateSubscriptionInputSchema)
     .mutation(async ({ ctx, input }) => {
-      const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'No billing account found.',
-        });
-      }
-
+      const { user, prismaWithTenant } = ctx;
       const stripe = await getStripeAdapter();
+      const plan = changeableSubscription(await workspacePlans(ctx, stripe, user));
 
-      // Get current subscription
-      const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
-
-      if (subsResult.isFailure) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: subsResult.error.message,
-        });
+      if (!input.planId && !input.priceId) {
+        const { cancelAtPeriodEnd } = input;
+        const order = orderFor(ctx, stripe, plan);
+        const ask = (now: PlanInStripe, removed?: Target) => {
+          const metadata = removedChangeMarks(now, { isEnding: !!cancelAtPeriodEnd, removed });
+          return stripe.updateSubscription(now.id, {
+            cancelAtPeriodEnd,
+            ...(metadata && { metadata }),
+          });
+        };
+        const work = cancelAtPeriodEnd
+          ? endPlan(prismaWithTenant, stripe, order, { ask, atPeriodEnd: true })
+          : keepGoing(prismaWithTenant, stripe, order, ask);
+        // Also after a failure: without a clear answer the change may have gone through.
+        const changed = await work.finally(() => invalidateBillingCache(plan.customerId));
+        return {
+          status: 'changed' as const,
+          subscription: shownPlan(changed as StripeSubscription),
+        };
       }
 
-      const activeSubscription = changeableSubscription(subsResult.value);
-
-      const priceId = planChangePriceId(input);
-      const updateParams: {
-        itemId?: string;
-        priceId?: string;
-        quantity?: number;
-        cancelAtPeriodEnd?: boolean;
-      } = {
-        itemId: planItemId(activeSubscription, Boolean(priceId || input.quantity)),
-        priceId,
-        // A plan change keeps the seats the customer has unless the change sets them (#1239).
-        quantity: input.quantity ?? (priceId ? activeSubscription.quantity : undefined),
+      const target = targetOfChange(plan, input);
+      const { expected } = input;
+      const prorationDate = expected?.prorationDate ?? 0;
+      const checkPrice = async (current: PlanInStripe) => {
+        const offer = await offerFor(stripe, current, target, prorationDate);
+        refuseOtherPrice(offer, expected);
+        return offer.total;
       };
-      if (input.cancelAtPeriodEnd !== undefined) {
-        // The adapter reads cancelAtPeriodEnd; a snake_case key here was silently dropped.
-        updateParams.cancelAtPeriodEnd = input.cancelAtPeriodEnd;
-      }
-
-      const result = await stripe.updateSubscription(activeSubscription.id, updateParams);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
-      }
-
-      // IFC-211: Sync modules after plan change
-      if (user.tenantId && priceId) {
-        try {
-          const moduleAccess =
-            ctx.container?.get<import('@intelliflow/application').ModuleAccessPort>('moduleAccess');
-          if (moduleAccess) {
-            // Sync to the tier the NEW price belongs to (syncModulesToPlan also records it on
-            // Tenant.plan). Re-reading the current plan here would be a no-op sync.
-            const plan = planTierForPriceId(priceId);
-            if (plan) {
-              await moduleAccess.syncModulesToPlan(user.tenantId, plan);
-            } else {
-              console.warn(
-                `[Billing] Price ${priceId} is not a configured plan price; ` +
-                  'Tenant.plan will be synced by the subscription webhook.'
-              );
-            }
-          }
-        } catch (err) {
-          // Module sync failure should not block subscription update
-          console.error('[Billing] Failed to sync modules after plan change:', err);
-        }
-      }
-
-      invalidateBillingCache(user.stripeCustomerId);
-      return result.value;
+      refuseUnseenPlan(plan, expected?.replaces);
+      const { kind } = await kindFor(stripe, plan, target);
+      if (kind !== 'none') refuseOtherStart(kind, expected);
+      const order = { ...orderFor(ctx, stripe, plan), target, checkPrice };
+      const change = (): Promise<ChangeOutcome> => {
+        if (kind === 'none') return Promise.resolve({ status: 'changed', plan });
+        if (kind === 'later') return changePlanLater(prismaWithTenant, stripe, order);
+        const cards = cardChoiceOf(ctx, stripe, plan, input);
+        return changePlanNow(prismaWithTenant, stripe, { ...order, prorationDate, ...cards });
+      };
+      const outcome = await change().finally(() => invalidateBillingCache(plan.customerId));
+      return changeAnswer(ctx, user.tenantId, outcome);
     }),
+
+  /** After the customer's bank has answered: the change is paid and on, or taken back. */
+  finishPlanChange: planManagerProcedure
+    .input(finishPlanChangeInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { tenantId, userId } = ctx.user;
+      const stripe = await getStripeAdapter();
+      const asked = { tenantId, userId, ...input, switchOn: switchOnWith(ctx, stripe) };
+      const outcome = await finishPlanChange(ctx.prismaWithTenant, stripe, asked);
+      return changeAnswer(ctx, tenantId, outcome);
+    }),
+
+  /**
+   * The payment that waits for a bank, for every page an administrator opens after it began. The
+   * person who started it goes on with it through finishPlanChange, and anyone may end it there.
+   */
+  getWaitingPlanChange: planManagerProcedure.query(async ({ ctx }) => {
+    const { tenantId, userId } = ctx.user;
+    const stripe = await getStripeAdapter();
+    const waiting = await waitingChange(ctx.prismaWithTenant, stripe, { tenantId, userId });
+    if (!waiting) return null;
+    return {
+      changeId: waiting.changeId,
+      isMine: waiting.startedBy === null,
+      startedBy: waiting.startedBy,
+      /** It pays the month that ends a pause, and not another plan. */
+      resumes: waiting.resumes,
+      planId: planIdOf(waiting.priceId),
+      billingCycle: billingCycleForPriceId(waiting.priceId),
+    };
+  }),
+
+  /** For the person whose payment another administrator ended: who it was. Null for everyone else. */
+  getEndedPlanChange: planManagerProcedure.query(async ({ ctx }) => {
+    const { tenantId, userId } = ctx.user;
+    const ended = await endedForPerson(ctx.prismaWithTenant, { tenantId, userId });
+    if (!ended) return null;
+    const { by, priceId } = ended;
+    return { by, planId: planIdOf(priceId), billingCycle: billingCycleForPriceId(priceId) };
+  }),
+
+  /** Takes back what was planned for the end of the paid period. */
+  keepPlan: planManagerProcedure.mutation(async ({ ctx }) => {
+    const stripe = await getStripeAdapter();
+    const plan = changeableSubscription(await workspacePlans(ctx, stripe, ctx.user));
+    const order = orderFor(ctx, stripe, plan);
+    const kept = await keepPlan(ctx.prismaWithTenant, stripe, order).finally(() =>
+      invalidateBillingCache(plan.customerId)
+    );
+    return changeAnswer(ctx, ctx.user.tenantId, { status: 'changed', plan: kept });
+  }),
 
   /**
    * Cancel subscription
    */
-  cancelSubscription: verifiedTenantProcedure
+  cancelSubscription: planManagerProcedure
     .input(cancelSubscriptionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'No billing account found.',
-        });
-      }
-
       const stripe = await getStripeAdapter();
+      const activeSubscription = livePlan(await workspacePlans(ctx, stripe, user));
 
-      // Get current subscription
-      const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
-
-      if (subsResult.isFailure) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: subsResult.error.message,
-        });
-      }
-
-      const activeSubscription = subsResult.value.find(
-        (sub) => sub.status === 'active' || sub.status === 'trialing'
-      );
-
-      if (!activeSubscription) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No active subscription found.',
-        });
-      }
-
-      const result = await stripe.cancelSubscription(activeSubscription.id, input.atPeriodEnd);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
-      }
+      const { atPeriodEnd } = input;
+      const order = orderFor(ctx, stripe, activeSubscription);
+      const ask = (plan: PlanInStripe, removed?: Target) => {
+        const metadata = atPeriodEnd && removedChangeMarks(plan, { isEnding: true, removed });
+        return metadata
+          ? stripe.updateSubscription(plan.id, { cancelAtPeriodEnd: true, metadata })
+          : stripe.cancelSubscription(plan.id, atPeriodEnd);
+      };
+      const canceled = (await endPlan(ctx.prismaWithTenant, stripe, order, {
+        ask,
+        atPeriodEnd,
+      }).finally(() =>
+        invalidateBillingCache(activeSubscription.customerId)
+      )) as StripeSubscription;
 
       // Emit domain event
       const cancelEvent = new SubscriptionCanceledEvent(
         activeSubscription.id,
-        user.stripeCustomerId,
+        activeSubscription.customerId,
         input.reason,
         input.atPeriodEnd,
-        new Date(result.value.currentPeriodEnd),
+        new Date(canceled.currentPeriodEnd),
         user.tenantId
       );
       const eventBus = ctx.container?.adapters?.eventBus;
       if (eventBus) await eventBus.publish(cancelEvent);
 
-      invalidateBillingCache(user.stripeCustomerId);
-      return result.value;
+      invalidateBillingCache(activeSubscription.customerId);
+      return shownPlan(canceled);
     }),
 
-  /**
-   * Pause subscription for a specified duration
-   *
-   * Uses Stripe's pause_collection to temporarily suspend billing.
-   * CRM data and AI training progress are preserved during pause.
-   */
-  pauseSubscription: verifiedTenantProcedure
+  /** How the plan can be paused, with the days and the amount, or why it cannot be now. */
+  previewPause: planManagerProcedure.query(async ({ ctx }) => {
+    if (!isPauseOn()) return { isOffered: false, reason: null, choices: [], currency: null };
+    const stripe = await getStripeAdapter();
+    const { id } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+    // With its last bill, which the list does not have.
+    const plan = await readPlan(stripe, id);
+    const reason = await whyNoPause(ctx.prismaWithTenant, ctx.user.tenantId, plan);
+    if (reason) {
+      return { isOffered: !whyNeverPaused(plan), reason, choices: [], currency: null };
+    }
+    const bill = await nextBill(stripe, plan);
+    const lengths = pauseChoices(plan, PAUSE_DURATIONS);
+    const days = lengths.map(({ until }) => until);
+    const amounts = bill ? await monthPrices(stripe, plan, bill, days) : [];
+    /** Each length with the first bill after it, or null when nobody can say that amount. */
+    const choices = lengths.map((length, at) => ({
+      ...length,
+      amountDue: amounts[at]?.amount ?? null,
+    }));
+    return { isOffered: true, reason: null, choices, currency: bill?.currency ?? null };
+  }),
+
+  /** Skips the next one, two or three monthly bills. The paid period is used to its end first. */
+  pauseSubscription: planManagerProcedure
     .input(pauseSubscriptionInputSchema)
     .mutation(async ({ ctx, input }) => {
-      const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'No billing account found.',
-        });
+      if (!isPauseOn()) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: PAUSE_IS_OFF_MESSAGE });
       }
-
+      const { tenantId } = ctx.user;
       const stripe = await getStripeAdapter();
+      const { id, customerId } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+      const { durationMonths: months, until } = input;
+      const order = orderFor(ctx, stripe, await readPlan(stripe, id));
+      const paused = await pausePlan(ctx.prismaWithTenant, stripe, order, {
+        months,
+        until,
+      }).finally(() => invalidateBillingCache(customerId));
 
-      // Get current subscription
-      const subsResult = await stripe.listSubscriptions(user.stripeCustomerId);
-
-      if (subsResult.isFailure) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: subsResult.error.message,
-        });
-      }
-
-      const activeSubscription = subsResult.value.find(
-        (sub) => sub.status === 'active' || sub.status === 'trialing'
-      );
-
-      if (!activeSubscription) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No active subscription found.',
-        });
-      }
-
-      // Calculate resume date
-      const resumesAt = new Date();
-      resumesAt.setMonth(resumesAt.getMonth() + input.durationMonths);
-
-      const result = await stripe.pauseSubscription(activeSubscription.id, resumesAt);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: result.error.message,
-        });
-      }
-
-      // Emit domain event
-      const pauseEvent = new SubscriptionPausedEvent(
-        activeSubscription.id,
-        user.stripeCustomerId,
-        input.durationMonths,
-        resumesAt,
-        user.tenantId
-      );
+      const event = new SubscriptionPausedEvent(id, customerId, months, until, tenantId);
       const eventBus = ctx.container?.adapters?.eventBus;
-      if (eventBus) await eventBus.publish(pauseEvent);
-
-      invalidateBillingCache(user.stripeCustomerId);
-      return {
-        ...result.value,
-        pauseDurationMonths: input.durationMonths,
-        resumesAt,
-      };
+      if (eventBus) await eventBus.publish(event);
+      return shownPlan(paused as StripeSubscription);
     }),
 
+  /** What it costs to end the pause today, and what changes, or why it cannot be ended now. */
+  previewResume: planManagerProcedure.query(async ({ ctx }) => {
+    const stripe = await getStripeAdapter();
+    const { id } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+    const plan = await readPlan(stripe, id);
+    const reason = whyNoResume(plan);
+    if (reason) return { reason, month: null };
+    const bill = await nextBill(stripe, plan);
+    if (!bill) return { reason: PRICE_UNREADABLE_MESSAGE, month: null };
+    // Without an amount the page asks for one with `resumePlan`, which charges only what was shown.
+    const now = new Date();
+    const [price] = await monthPrices(stripe, plan, bill, [now]);
+    const { amount, fromCredit } = price ?? { amount: null, fromCredit: 0 };
+    const backup =
+      amount === 0 ? undefined : await ownBackupCard(stripe, plan, ctx.user.stripeCustomerId);
+    const { currency } = bill;
+    const days = { nextBillAt: addMonths(now, 1) };
+    return {
+      reason: null,
+      month: { amount, fromCredit, currency, ...days, hasBackupCard: !!backup },
+    };
+  }),
+
   /**
-   * Get upcoming invoice (proration preview)
+   * Ends the pause while it runs: a full month is paid today, and the plan is on once it is. When it
+   * costs another amount than the page showed, nothing is charged and the page gets that amount.
+   */
+  resumePlan: planManagerProcedure.input(resumePlanInputSchema).mutation(async ({ ctx, input }) => {
+    const { tenantId } = ctx.user;
+    const stripe = await getStripeAdapter();
+    const { id, customerId } = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+    const cards = cardChoiceOf(ctx, stripe, { customerId }, input);
+    const order = { ...orderFor(ctx, stripe, await readPlan(stripe, id)), ...cards };
+    const outcome = await resumePlan(ctx.prismaWithTenant, stripe, order, input.expected).finally(
+      () => invalidateBillingCache(customerId)
+    );
+    if (outcome.status === 'price_changed') return outcome;
+    return changeAnswer(ctx, tenantId, outcome);
+  }),
+
+  /** Takes a pause off before it begins: nothing is charged, and the next bill comes as usual. */
+  removePause: planManagerProcedure.mutation(async ({ ctx }) => {
+    const stripe = await getStripeAdapter();
+    const plan = livePlan(await workspacePlans(ctx, stripe, ctx.user));
+    const order = orderFor(ctx, stripe, plan);
+    const kept = await removePause(ctx.prismaWithTenant, stripe, order).finally(() =>
+      invalidateBillingCache(plan.customerId)
+    );
+    return shownPlan(kept as StripeSubscription);
+  }),
+  /**
+   * What the workspace's next bill comes to, whoever pays it: Stripe's own preview, with the seats,
+   * the discounts and what is planned for that day, and its day. After a pause it is the first bill
+   * that is taken, and its amount is null when nobody can say it yet.
+   * Null when there is no next bill, or when nobody can say its day.
    */
   getUpcomingInvoice: tenantProcedure
     .input(getUpcomingInvoiceInputSchema)
     .query(async ({ ctx }) => {
-      const user = ctx.user;
-
-      if (!user?.stripeCustomerId) {
-        return null;
-      }
-
+      if ((await payersOf(ctx.prisma, ctx.user)).length === 0) return null;
       const stripe = await getStripeAdapter();
-      const result = await (stripe as any).retrieveUpcomingInvoice(user.stripeCustomerId);
-
-      if (result.isFailure) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: result.error.message,
-        });
-      }
-
-      // null means no upcoming invoice (e.g. no active subscription)
-      return result.value;
+      const plan = (await workspacePlans(ctx, stripe, ctx.user)).find(isLive);
+      if (!plan || plan.cancelAtPeriodEnd) return null;
+      const pause = pauseOf(plan);
+      const isPaused = !!pause && pause.state !== 'ended';
+      const at = isPaused ? pause.until : plan.currentPeriodEnd;
+      if (!at) return null;
+      const bill = await nextBill(stripe, plan);
+      if (!bill) return null;
+      const [first] = isPaused
+        ? await monthPrices(stripe, plan, bill, [at])
+        : [{ amount: bill.amountDue }];
+      return { amountDue: first?.amount ?? null, currency: bill.currency, at };
     }),
 
   /**
@@ -1239,38 +1787,29 @@ export const billingRouter = createTRPCRouter({
       });
     }
 
-    // If user already has a Stripe customer ID, return the customer
+    const read = async (customerId: string) => {
+      const answer = await stripe.getCustomer(customerId);
+      if (!answer.isFailure) return answer.value;
+      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: answer.error.message });
+    };
+    const known = user.stripeCustomerId && (await read(user.stripeCustomerId));
+    if (known) return known;
     if (user.stripeCustomerId) {
-      const result = await stripe.getCustomer(user.stripeCustomerId);
-      if (result.isSuccess && result.value) {
-        return result.value;
-      }
-    }
-
-    // Create new Stripe customer
-    const result = await stripe.createCustomer({
-      email: user.email,
-      name: user.name || undefined,
-      metadata: {
-        userId: user.userId,
-        tenantId: user.tenantId,
-      },
-    });
-
-    if (result.isFailure) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: result.error.message,
+      // Stripe no longer has this one. Someone else may have stored a new one already.
+      await ctx.prisma.user.updateMany({
+        where: { id: user.userId, stripeCustomerId: user.stripeCustomerId },
+        data: { stripeCustomerId: null },
       });
     }
-
-    // Update user with stripeCustomerId
-    await ctx.prismaWithTenant.user.update({
-      where: { id: user.userId },
-      data: { stripeCustomerId: result.value.id },
+    // Made where checkout makes it, so that nobody gets two.
+    const made = await read(
+      await customerOf(ctx.prisma, stripe, { ...user, stripeCustomerId: null })
+    );
+    if (made) return made;
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'The billing account was not found.',
     });
-
-    return result.value;
   }),
 
   /**
@@ -1282,69 +1821,35 @@ export const billingRouter = createTRPCRouter({
    * - API calls: count of audit log entries this billing period
    * - Storage: estimated from document + attachment counts
    *
-   * Limits are derived from the subscription's plan tier. A tenant with no Stripe
-   * customer (contracted or free workspace) still gets its own real counts, measured
-   * against the free tier; only billing-specific data is absent (getSubscription
-   * returns null for it).
+   * Limits are the ones the server enforces, so they come from the workspace's own plan, also
+   * while a plan that was just paid for is not switched on yet (`isPlanSwitching`). A tenant with
+   * no Stripe customer gets its real counts too; only billing-specific data is absent
+   * (getSubscription returns null for it).
    */
   getUsageMetrics: tenantProcedure.query(async ({ ctx }) => {
     const user = ctx.user;
 
-    // Plan tier limits — aligned with pricing-data.json comparisonFeatures. The AI allowance is
-    // not in this table: it is aiActionsPerMonth in QuotaRegistry (see aiActions below).
-    // "Unlimited" is represented as -1 (frontend renders as "Unlimited")
-    const PLAN_LIMITS: Record<
-      string,
-      {
-        maxUsers: number;
-        contacts: number;
-        storageGB: number;
-      }
-    > = {
-      free: { maxUsers: 5, contacts: 500, storageGB: 0.5 },
-      starter: { maxUsers: 5, contacts: 1000, storageGB: 1 },
-      professional: { maxUsers: 25, contacts: 10000, storageGB: 5 },
-      enterprise: { maxUsers: -1, contacts: -1, storageGB: -1 },
-    };
-
-    // Resolve plan tier from subscription (default to free if no subscription)
-    let planKey = 'free';
-    // Plan the limits actually come from, reported to the UI ('contract' = Tenant.plan CUSTOM)
-    let effectivePlan: string | undefined;
-
-    if (user?.stripeCustomerId) {
-      planKey = await resolveStripePlanKey(user.stripeCustomerId, Object.keys(PLAN_LIMITS));
-    }
-
-    // Super admin (no stripeCustomerId, dev/seed environment) gets enterprise limits
-    if (!user?.stripeCustomerId && user.role === 'SUPER_ADMIN') {
-      planKey = 'enterprise';
-    } else if (!user?.stripeCustomerId) {
-      // No Stripe customer: the workspace may be on a contract plan billed outside Stripe
-      // (Tenant.plan = CUSTOM, unlimited quotas), so read the tenant's own plan.
-      const tenantRow = await ctx.prismaWithTenant.tenant.findUnique({
-        where: { id: user.tenantId },
-        select: { plan: true },
-      });
-      planKey = planKeyForTenantPlan(tenantRow?.plan);
-      if (tenantRow?.plan === 'CUSTOM') effectivePlan = 'contract';
-    }
-
-    effectivePlan ??= planKey;
-    const limits = { ...PLAN_LIMITS[planKey]! };
-
-    // No Stripe customer: seats and contacts follow the quotas the application enforces
-    // (QuotaRegistry defaults plus tenant overrides); null means unlimited (-1 here).
-    if (!user?.stripeCustomerId && user.role !== 'SUPER_ADMIN' && ctx.services?.quota) {
-      const quotaLimits = await ctx.services.quota.getLimits(user.tenantId);
-      limits.maxUsers = quotaLimits.seats ?? -1;
-      limits.contacts = quotaLimits.contacts ?? -1;
-    }
     const tenantId = user.tenantId;
+    const [paidTier, tenantRow] = await Promise.all([
+      paidPlanTier(ctx, user),
+      ctx.prismaWithTenant.tenant.findUnique({ where: { id: tenantId }, select: { plan: true } }),
+    ]);
+    // The plan the limits come from. A contract (Tenant.plan CUSTOM) is billed outside Stripe.
+    const isContract = tenantRow?.plan === 'CUSTOM';
+    const planKey = planKeyForTenantPlan(tenantRow?.plan);
+    const effectivePlan = isContract ? 'contract' : planKey;
+    // Paid at Stripe, and our own record of the plan follows with Stripe's message.
+    const isPlanSwitching =
+      !isContract && paidTier !== undefined && planKeyForTenantPlan(paidTier) !== planKey;
 
-    // AI allowance: AI actions this month against aiActionsPerMonth, the one number the pricing
-    // page, the enforcement and this card share (QuotaRegistry plus any tenant override).
-    const aiActions = await resolveAiActionsUsage(ctx.services?.quota, tenantId, planKey);
+    const quota = ctx.services?.quota;
+    // Unlimited is null there, and -1 for the page.
+    const enforced = await usageLimits(quota, tenantId, planKey);
+    const limits = { maxUsers: enforced.seats ?? -1, contacts: enforced.contacts ?? -1 };
+    const aiActions = {
+      current: await aiActionsUsed(quota, tenantId),
+      limit: enforced.aiActionsPerMonth ?? -1,
+    };
 
     // Billing period start (first day of current month)
     const periodStart = new Date();
@@ -1418,14 +1923,16 @@ export const billingRouter = createTRPCRouter({
     const estimatedStorageGB = Math.round(((documentCount * 50) / (1024 * 1024)) * 100) / 100;
 
     return {
-      // Plan the limits above come from: free | starter | professional | enterprise | contract
+      // Plan the limits below come from: free | starter | professional | enterprise | contract
       effectivePlan,
+      isPlanSwitching,
       // Plan-limited metrics (with progress bars)
       planLimits: {
         activeUsers: { current: userCount, limit: limits.maxUsers },
         contacts: { current: contactCount, limit: limits.contacts },
         aiPredictions: aiActions,
-        storage: { current: estimatedStorageGB, limit: limits.storageGB },
+        // No limit: nothing refuses an upload for its size, and the number is an estimate.
+        storage: { current: estimatedStorageGB },
       },
       // CRM data counts
       crm: {
@@ -1473,9 +1980,9 @@ export const billingRouter = createTRPCRouter({
    * default payment method. Uses server-side cache.
    */
   getBillingInformation: tenantProcedure.query(async ({ ctx }) => {
-    const user = ctx.user;
+    const user = await withCustomer(ctx);
 
-    if (!user?.stripeCustomerId) {
+    if (!user.stripeCustomerId) {
       return null;
     }
 
@@ -1583,7 +2090,11 @@ export const billingRouter = createTRPCRouter({
         }
 
         if (Object.keys(updateParams).length > 0) {
-          const result = await stripe.updateCustomer(user.stripeCustomerId, updateParams);
+          const { stripeCustomerId } = user;
+          // A name and an address. No work on plans or cards reads them or writes them.
+          const result = await knowinglyWithoutLock(() =>
+            stripe.updateCustomer(stripeCustomerId, updateParams)
+          );
           if (result.isFailure) {
             throw new TRPCError({
               code: 'INTERNAL_SERVER_ERROR',
@@ -1616,6 +2127,8 @@ export const billingRouter = createTRPCRouter({
         paymentMethodId: z.string().regex(/^pm_[a-zA-Z0-9]+$/, 'Invalid payment method ID format'),
         // #1220: a code such as a founding-customer discount, created in Stripe by the owner.
         promotionCode: promotionCodeSchema.optional(),
+        // The price the page shows. Nothing is charged when Stripe's is another one, or without it.
+        expected: shownPriceSchema.optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -1629,98 +2142,124 @@ export const billingRouter = createTRPCRouter({
         });
       }
 
-      // Ensure customer exists
-      let customerId = user.stripeCustomerId;
-      if (!customerId) {
-        const result = await stripe.createCustomer({
-          email: user.email,
-          name: user.name || undefined,
-          metadata: {
-            userId: user.userId,
-            tenantId: user.tenantId,
-          },
-        });
+      // The server picks the price, and refuses before the card is touched when it can't be sold.
+      const priceId = sellablePriceId(input.planId, input.billingCycle);
 
-        if (result.isFailure) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: result.error.message,
-          });
-        }
-
-        customerId = result.value.id;
-
-        // Update user with stripeCustomerId
-        await ctx.prismaWithTenant.user.update({
-          where: { id: user.userId },
-          data: { stripeCustomerId: customerId },
-        });
-      }
-
-      // Attach payment method to customer
-      const attachResult = await stripe.attachPaymentMethod(input.paymentMethodId, customerId);
-
-      if (attachResult.isFailure) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: attachResult.error.message,
-        });
-      }
-
-      // Map planId + billingCycle to the real Stripe price ID (env-sourced)
-      const priceId = resolvePriceId(input.planId, input.billingCycle);
-
-      // A typed code must be live, usable by this customer and cover this plan's product:
-      // otherwise it is refused, rather than the plan being charged at full price.
-      let promotionCodeId: string | undefined;
-      if (input.promotionCode) {
-        promotionCodeId = await usablePromotionCodeId(stripe, input.promotionCode, {
-          customerId,
-          priceId,
-        });
-      }
-
-      // Create real Stripe subscription
-      const subscriptionResult = await stripe.createSubscription({
+      const customerId = await customerOf(ctx.prisma, stripe, user);
+      // A typed code must be live, usable by this customer and cover this plan's product: otherwise
+      // it is refused, rather than the plan being charged at full price.
+      const { promotionCode } = input;
+      const promotionCodeId = promotionCode
+        ? () => usablePromotionCodeId(stripe, promotionCode, { customerId, priceId })
+        : undefined;
+      const subscription = await buyPlan(ctx.prisma, stripe, {
+        userId: user.userId,
+        tenantId: user.tenantId,
         customerId,
         priceId,
         paymentMethodId: input.paymentMethodId,
         promotionCodeId,
-        metadata: {
-          userId: user.userId,
-          tenantId: user.tenantId,
-          planTier: input.planId.toUpperCase(),
-        },
+        checkPrice: () =>
+          refuseOtherCheckoutPrice(
+            stripe,
+            { priceId, billingCycle: input.billingCycle },
+            input.expected
+          ),
+        planTier: input.planId.toUpperCase(),
+        endPlanChange: () =>
+          endChangeOfGonePlan(
+            ctx.prismaWithTenant,
+            stripe,
+            user.tenantId,
+            switchOnWith(ctx, stripe)
+          ),
+      }).catch((error: unknown) => {
+        // The message may send the customer to Billing, which must not show what it had before.
+        invalidateBillingCache(customerId);
+        // Stripe applies a code's own limits (first purchase only, minimum amount) itself and refuses
+        // before charging: say the code isn't valid rather than show Stripe's text.
+        const text =
+          error instanceof TRPCError && error.code === 'BAD_REQUEST' ? error.message : '';
+        if (promotionCodeId && /promotion|coupon|discount/i.test(text)) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: INVALID_PROMOTION_CODE_MESSAGE });
+        }
+        throw error;
       });
-
-      if (subscriptionResult.isFailure) {
-        // Stripe applies a code's own limits (first purchase only, minimum amount) itself and
-        // refuses before charging: say the code isn't valid rather than show Stripe's text.
-        const refusedCode =
-          promotionCodeId !== undefined &&
-          /promotion|coupon|discount/i.test(subscriptionResult.error.message);
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: refusedCode ? INVALID_PROMOTION_CODE_MESSAGE : subscriptionResult.error.message,
-        });
-      }
-
-      const subscription = subscriptionResult.value;
 
       invalidateBillingCache(customerId);
 
+      // The bank is asked for a first payment only. A renewal that waits for it is not a purchase.
+      const { status, latestInvoicePaymentIntentClientSecret: secret } = subscription;
+      const clientSecret = status === 'incomplete' ? (secret ?? null) : null;
+      const paid = status === 'active' || status === 'trialing';
+      if (!paid && !clientSecret) {
+        // The card was refused, or Stripe still settles the payment. The next checkout closes a
+        // refused one, and Stripe does after a day. One with another status was paid at some time.
+        const neverPaid = status.startsWith('incomplete') && !isSettling(subscription);
+        throw neverPaid
+          ? new TRPCError({ code: 'BAD_REQUEST', message: CARD_NOT_CHARGED_MESSAGE })
+          : new TRPCError({ code: 'CONFLICT', message: PAYMENT_UNCONFIRMED_MESSAGE });
+      }
+      // The webhook switches the plan on too, and is the only one to when the bank approves later.
+      // An earlier try may have made this subscription and its plan changed since: its price counts.
+      if (paid) {
+        await settlePlan(ctx, stripe, user.tenantId, subscription);
+        // The customer has paid and has the plan: what goes wrong here is not theirs to hear.
+        await settleCardOrLater(ctx.prisma, subscription.id).catch((error: unknown) => {
+          const names = { tenantId: user.tenantId, stripeSubscriptionId: subscription.id };
+          alarm('The card that paid for a plan could not be made the default', names, error);
+        });
+      }
+
       return {
         subscriptionId: subscription.id,
-        status: subscription.status as
-          | 'active'
-          | 'incomplete'
-          | 'past_due'
-          | 'canceled'
-          | 'trialing'
-          | 'unpaid',
-        clientSecret: subscription.latestInvoicePaymentIntentClientSecret ?? null,
+        status: status as 'active' | 'incomplete' | 'past_due' | 'canceled' | 'trialing' | 'unpaid',
+        clientSecret,
         currentPeriodEnd: new Date(subscription.currentPeriodEnd).toISOString(),
       };
+    }),
+
+  /**
+   * Lets a workspace buy again after Stripe failed on its payment, without waiting for the day the
+   * checkout is held. For platform operators, after checking Stripe:
+   * docs/operations/runbooks/held-checkout.md.
+   *
+   * The operator names the workspace; it is not their own. The checkout is read and ended on a
+   * client scoped to the named workspace. The plan is switched on by the module service, which has
+   * its own client and is given the same workspace id.
+   */
+  releaseHeldCheckout: platformAdminProcedure
+    .input(z.object({ tenantId: z.string().min(1), attemptId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      if (!isTenantIdFormat(input.tenantId)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'This is not a workspace id. Copy the tenantId from the alert.',
+        });
+      }
+      const stripe = await getStripeAdapter();
+      const { stripeCustomerId, subscription, ...ended } = await releaseByHand(
+        createTenantScopedPrisma(ctx.prisma, serviceTenantContext(input.tenantId)),
+        stripe,
+        input,
+        switchOnWith(ctx, stripe)
+      );
+      invalidateBillingCache(stripeCustomerId);
+      // A payment that went through gives its plan here too: its webhook may never have worked.
+      const paid =
+        !!subscription && grantsPlan('customer.subscription.updated', subscription.status);
+      const result = {
+        ...ended,
+        stripeSubscriptionId: subscription?.id,
+        status: subscription?.status,
+        planSwitchedOn: paid && (await settlePlan(ctx, stripe, input.tenantId, subscription)),
+      };
+      console.warn('[Billing] A held checkout was ended by hand', {
+        ...input,
+        ...result,
+        by: ctx.user?.userId,
+      });
+      return result;
     }),
 
   /**
@@ -1794,21 +2333,8 @@ export const billingRouter = createTRPCRouter({
       );
 
       try {
-        const { createEmailServiceAdapter } =
-          (await import('@intelliflow/adapters')) as typeof import('@intelliflow/adapters');
-
-        const emailAdapter = createEmailServiceAdapter({
-          resendApiKey: process.env.RESEND_API_KEY,
-          sendgridApiKey: process.env.SENDGRID_API_KEY,
-        });
-
-        // Prefer the verified Resend sender — Resend rejects unverified `from` domains.
-        const fromEmail =
-          process.env.RESEND_FROM_EMAIL || process.env.BILLING_FROM_EMAIL || 'crm@leangency.com';
-
-        const sendResult = await emailAdapter.sendEmail({
-          from: { email: fromEmail, name: 'IntelliFlow Billing' },
-          recipients: [{ email: recipientEmail, type: 'to' }],
+        const sendResult = await sendBillingEmail({
+          to: recipientEmail,
           subject,
           textBody,
           htmlBody,
@@ -1823,7 +2349,7 @@ export const billingRouter = createTRPCRouter({
           });
         }
 
-        return { success: true, messageId: sendResult.value.messageId };
+        return { success: true, messageId: sendResult.messageId };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
         throw new TRPCError({
@@ -1862,6 +2388,7 @@ export const billingRouter = createTRPCRouter({
                 data: z.array(
                   z.object({
                     price: z.object({
+                      id: z.string().optional(),
                       metadata: z.record(z.string(), z.string()).optional(),
                     }),
                   })
@@ -1880,29 +2407,23 @@ export const billingRouter = createTRPCRouter({
 
       await syncSubscriptionFromWebhook(ctx, input);
 
-      if (
-        input.type !== 'customer.subscription.updated' &&
-        input.type !== 'customer.subscription.created'
-      ) {
+      if (!grantsPlan(input.type, input.data.object.status ?? 'active')) {
         return { handled: false };
       }
 
       const subscription = input.data.object;
+      // What a client buys from a workspace is not the plan of that workspace.
+      if (subscription.metadata?.tenantSlug) return { handled: false };
       const tenantId = subscription.metadata?.tenantId;
       if (!tenantId) {
         console.warn('[Billing Webhook] No tenantId in subscription metadata');
         return { handled: false };
       }
 
-      // Extract plan tier from subscription price metadata
-      const priceMetadata = subscription.items?.data?.[0]?.price?.metadata;
-      const planTierRaw = priceMetadata?.planTier?.toUpperCase();
-      const planTier = PLAN_TIERS.includes(planTierRaw as PlanTier)
-        ? (planTierRaw as PlanTier)
-        : undefined;
+      const planTier = planTierOfPaidPrice(subscription.items?.data?.[0]?.price);
 
       if (!planTier) {
-        console.warn('[Billing Webhook] No valid planTier in price metadata');
+        console.warn('[Billing Webhook] The subscription price belongs to no plan');
         return { handled: false };
       }
 

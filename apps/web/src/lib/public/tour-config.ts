@@ -40,7 +40,7 @@ const RAW_CONFIG: OnboardingConfig = {
         {
           id: 'automation',
           targetSelector: '[data-tour="workflow-automation"]',
-          title: 'Workflow Automation',
+          title: 'Workflow automation (planned)',
           description:
             'Build multi-step workflows, and extend the builder with your own node and action types.',
           placement: 'left',

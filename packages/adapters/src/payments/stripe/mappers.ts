@@ -110,6 +110,116 @@ export function mapToRefund(data: Record<string, unknown>): StripeRefund {
   };
 }
 
+/** The first payment's secret while the customer's bank still has to approve it, else undefined. */
+function approvalSecret(latestInvoice: unknown): string | undefined {
+  if (typeof latestInvoice !== 'object' || latestInvoice === null) return undefined;
+  const intent = (latestInvoice as Record<string, unknown>).payment_intent;
+  if (typeof intent !== 'object' || intent === null) return undefined;
+  const { status, client_secret: secret } = intent as Record<string, unknown>;
+  return status === 'requires_action' && typeof secret === 'string' ? secret : undefined;
+}
+
+/** What we wrote on a bill about giving it back: see `noteOnBill`. */
+export function noteOf(bill: Record<string, unknown>): string | undefined {
+  const note = (bill.metadata as { givenBack?: unknown } | null | undefined)?.givenBack;
+  return typeof note === 'string' && note ? note : undefined;
+}
+
+function latestInvoiceOf(latestInvoice: unknown): StripeSubscription['latestInvoice'] {
+  if (typeof latestInvoice !== 'object' || latestInvoice === null) return undefined;
+  const bill = latestInvoice as Record<string, unknown>;
+  const { id, status, payment_intent: intent } = bill;
+  if (typeof id !== 'string' || typeof status !== 'string') return undefined;
+  const payment = (intent as { status?: unknown } | null | undefined)?.status;
+  const paymentStatus = typeof payment === 'string' ? payment : undefined;
+  const givenBack = Number(bill.post_payment_credit_notes_amount ?? 0);
+  const note = noteOf(bill);
+  const { total, billing_reason: reason } = bill;
+  return {
+    ...{ id, status, paymentStatus },
+    ...(typeof total === 'number' && { total }),
+    ...(typeof reason === 'string' && { billingReason: reason }),
+    ...(givenBack > 0 && { givenBack }),
+    ...(note && { note }),
+  };
+}
+
+export function billingCycleOf(price: Record<string, unknown> | undefined) {
+  const { interval, interval_count: count = 1 } =
+    (price?.recurring as { interval?: string; interval_count?: number } | null | undefined) ?? {};
+  if (count !== 1) return undefined;
+  if (interval === 'month') return 'monthly' as const;
+  return interval === 'year' ? ('annual' as const) : undefined;
+}
+
+function pauseCollectionOf(pause: unknown): StripeSubscription['pauseCollection'] {
+  if (typeof pause !== 'object' || pause === null) return undefined;
+  const { resumes_at: until } = pause as { resumes_at?: number | null };
+  return until ? { resumesAt: new Date(until * 1000) } : {};
+}
+
+interface SchedulePhase {
+  start_date?: number;
+  items?: { price?: string | { id?: string }; quantity?: number }[];
+}
+
+/** The next phase of a schedule that is still running: what the plan becomes, and when. */
+function plannedChangeOf(schedule: unknown): StripeSubscription['plannedChange'] {
+  if (typeof schedule !== 'object' || schedule === null) return undefined;
+  const { current_phase: current, phases = [] } = schedule as {
+    current_phase?: { end_date?: number } | null;
+    phases?: SchedulePhase[];
+  };
+  const end = current?.end_date;
+  if (!end) return undefined;
+  const next = phases.find(({ start_date: start = 0 }) => start >= end);
+  const item = next?.items?.[0];
+  const priceId = typeof item?.price === 'object' ? item.price.id : item?.price;
+  if (!priceId) return undefined;
+  return { priceId, quantity: item?.quantity ?? 1, at: new Date(end * 1000) };
+}
+
+function scheduleIdOf(schedule: unknown): string | undefined {
+  if (typeof schedule === 'string') return schedule;
+  return (schedule as { id?: string } | null | undefined)?.id;
+}
+
+/** Phases after the one that runs now. A plan of ours has one at most. */
+function stepsPlanned(schedule: unknown): number {
+  if (typeof schedule !== 'object' || schedule === null) return 0;
+  const { current_phase: current, phases = [] } = schedule as {
+    current_phase?: { end_date?: number } | null;
+    phases?: SchedulePhase[];
+  };
+  const end = current?.end_date ?? Infinity;
+  return phases.filter(({ start_date: start = 0 }) => start >= end).length;
+}
+
+const hasSome = (list: unknown): boolean => Array.isArray(list) && list.length > 0;
+
+/**
+ * What only a person can have set up at Stripe. Our pages do not show it, and a change made here
+ * would leave some of it out.
+ */
+function handMadeOf(
+  data: Record<string, unknown>,
+  items: Record<string, unknown>[]
+): string[] | undefined {
+  const isTaxed = (data.automatic_tax as { enabled?: boolean } | null | undefined)?.enabled;
+  const found = {
+    'several items': items.length > 1,
+    'a quantity above 1': items.some(({ quantity }) => Number(quantity ?? 1) > 1),
+    'another currency': typeof data.currency === 'string' && data.currency.toUpperCase() !== 'GBP',
+    'bills that are sent': data.collection_method === 'send_invoice',
+    tax:
+      !!isTaxed || hasSome(data.default_tax_rates) || items.some((one) => hasSome(one.tax_rates)),
+    'a discount on an item': items.some((one) => hasSome(one.discounts)),
+    'several planned steps': stepsPlanned(data.schedule) > 1,
+  };
+  const names = Object.entries(found).flatMap(([name, isThere]) => (isThere ? [name] : []));
+  return names.length > 0 ? names : undefined;
+}
+
 export function mapToSubscription(data: Record<string, unknown>): StripeSubscription {
   const items = data.items as Record<string, unknown> | undefined;
   const itemsData = (items?.data as Array<Record<string, unknown>>) ?? [];
@@ -122,7 +232,19 @@ export function mapToSubscription(data: Record<string, unknown>): StripeSubscrip
     status: ((data.status as string | null | undefined) ??
       'incomplete') as StripeSubscription['status'],
     priceId: price ? ((price.id as string | null | undefined) ?? '') : '',
+    priceMetadata: price?.metadata as Record<string, string> | undefined,
     itemId: typeof firstItem.id === 'string' ? firstItem.id : undefined,
+    defaultPaymentMethodId:
+      typeof data.default_payment_method === 'string' ? data.default_payment_method : undefined,
+    billingCycle: billingCycleOf(price),
+    billingCycleAnchor: data.billing_cycle_anchor
+      ? new Date(Number(data.billing_cycle_anchor) * 1000)
+      : undefined,
+    pauseCollection: pauseCollectionOf(data.pause_collection),
+    hasPendingUpdate: data.pending_update ? true : undefined,
+    scheduleId: scheduleIdOf(data.schedule),
+    plannedChange: plannedChangeOf(data.schedule),
+    handMade: handMadeOf(data, itemsData),
     quantity: Number(firstItem.quantity ?? 1),
     currency: (data.currency as string | null | undefined) ?? 'GBP',
     currentPeriodStart: new Date(Number(data.current_period_start ?? 0) * 1000),
@@ -132,6 +254,8 @@ export function mapToSubscription(data: Record<string, unknown>): StripeSubscrip
     trialStart: data.trial_start ? new Date(Number(data.trial_start) * 1000) : undefined,
     trialEnd: data.trial_end ? new Date(Number(data.trial_end) * 1000) : undefined,
     metadata: data.metadata as Record<string, string> | undefined,
+    latestInvoicePaymentIntentClientSecret: approvalSecret(data.latest_invoice),
+    latestInvoice: latestInvoiceOf(data.latest_invoice),
   };
 }
 
@@ -193,6 +317,23 @@ function mapInvoiceBillingAddress(data: Record<string, unknown>):
   };
 }
 
+/** What was given back of a bill, by a credit note or as a refund of its charge made by hand. */
+export function refundedOf(data: Record<string, unknown>): number {
+  const charge = data.charge as { amount_refunded?: unknown } | string | null | undefined;
+  const byHand = typeof charge === 'object' ? charge?.amount_refunded : 0;
+  return Math.max(Number(data.post_payment_credit_notes_amount ?? 0), Number(byHand ?? 0));
+}
+
+/**
+ * A pause makes a renewal's bill void before any card is asked, and we write it on one that we made
+ * void ourselves. Any other void bill was asked for first.
+ */
+function wasSkipped(data: Record<string, unknown>): boolean {
+  if (data.status !== 'void' || data.billing_reason !== 'subscription_cycle') return false;
+  const { skipped } = (data.metadata ?? {}) as { skipped?: unknown };
+  return skipped === 'pause' || data.attempt_count === 0;
+}
+
 export function mapToInvoice(data: Record<string, unknown>): StripeInvoice {
   const lineItems = mapInvoiceLineItems(data);
   const billingAddress = mapInvoiceBillingAddress(data);
@@ -207,9 +348,13 @@ export function mapToInvoice(data: Record<string, unknown>): StripeInvoice {
     customerId: (data.customer as string | null | undefined) ?? '',
     subscriptionId: data.subscription ? (data.subscription as string) : undefined,
     status: ((data.status as string | null | undefined) ?? 'draft') as StripeInvoice['status'],
+    billingReason: typeof data.billing_reason === 'string' ? data.billing_reason : undefined,
     amountDue: Number(data.amount_due ?? 0),
     amountPaid: Number(data.amount_paid ?? 0),
+    amountRefunded: refundedOf(data),
+    isSkipped: wasSkipped(data),
     amountRemaining: Number(data.amount_remaining ?? 0),
+    total: data.total == null ? undefined : Number(data.total),
     currency: (data.currency as string | null | undefined) ?? 'GBP',
     dueDate: data.due_date ? new Date(Number(data.due_date) * 1000) : undefined,
     paidAt: data.status_transitions

@@ -14,20 +14,28 @@ import * as React from 'react';
 import { cn } from '@intelliflow/ui';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/lib/auth/AuthContext';
-import { PLANS, getPlanByPriceId, getAnnualSavingsPercent } from '@/lib/billing/stripe-portal';
+import {
+  PLANS,
+  getPlanOfSubscription,
+  getAnnualSavingsPercent,
+  isPauseSet,
+} from '@/lib/billing/stripe-portal';
 import {
   getPlanPriceForInterval,
-  getPlanChangeDirection,
-  getPlanChangeDirectionDisplay,
+  getPlanOption,
   canChangeToPlan,
 } from '@/lib/billing/plan-changes';
 import pricingData from '@/data/pricing-data.json';
 import { PlanCard } from './plan-card';
 import { PlanComparisonTable, PlanFaq } from './plan-comparison-table';
 import { ErrorState, CardSkeleton } from './billing-shared';
+import { pauseBlocks, PlanPause } from './plan-pause';
+import { PlanManagersNotice, isPlanInUse, useIsPlanManager } from './plan-managers';
+import { PLAN_MANAGERS_ONLY_MESSAGE } from '@intelliflow/validators';
 
 export function PlanComparison() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
   const [interval, setInterval] = React.useState<'monthly' | 'annual'>('annual');
 
   const {
@@ -54,8 +62,12 @@ export function PlanComparison() {
     return <ErrorState message="Failed to load subscription data. Please try again later." />;
   }
 
-  const currentPlan = subscription ? getPlanByPriceId(subscription.priceId) : null;
-  const currentPlanId = currentPlan?.id ?? null;
+  // What was never paid for, or has ended, can be bought: it is not the current plan.
+  const planInUse = isPlanInUse(subscription) ? subscription : null;
+  const currentPlanId = getPlanOfSubscription(planInUse)?.id ?? null;
+  const locked = !!planInUse && !isPlanManager;
+  const isPaused = isPauseSet(subscription);
+  const pauseNote = locked ? undefined : pauseBlocks(subscription);
 
   return (
     <div className="space-y-8">
@@ -90,15 +102,19 @@ export function PlanComparison() {
         </div>
       </div>
 
+      <PlanPause plan={subscription} />
+      {locked && <PlanManagersNotice />}
+
       {/* Plan cards grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {PLANS.map((plan) => {
-          const isCurrent = plan.id === currentPlanId;
-          const direction = getPlanChangeDirection(currentPlanId, plan.id);
-          const directionDisplay = getPlanChangeDirectionDisplay(direction);
+          const option = getPlanOption(plan.id, interval, {
+            planId: currentPlanId,
+            billingCycle: planInUse?.billingCycle,
+          });
           const priceInfo = getPlanPriceForInterval(plan, interval);
           const savings = getAnnualSavingsPercent(plan);
-          const changeCheck = canChangeToPlan(currentPlanId, plan.id, subscription?.quantity ?? 0);
+          const changeCheck = canChangeToPlan(currentPlanId, plan.id);
 
           return (
             <PlanCard
@@ -115,12 +131,13 @@ export function PlanComparison() {
               savingsPercent={interval === 'annual' ? savings : undefined}
               features={plan.features}
               isPopular={plan.popular}
-              isCurrent={isCurrent}
-              direction={direction}
-              directionLabel={directionDisplay.label}
-              directionIcon={directionDisplay.icon}
-              changeAllowed={changeCheck.allowed}
-              changeBlockedReason={changeCheck.reason}
+              isCurrent={option.isCurrent}
+              direction={option.direction}
+              directionLabel={option.label}
+              directionIcon={option.icon}
+              changeAllowed={(changeCheck.allowed || option.isSwitch) && !locked && !isPaused}
+              changeBlockedReason={locked ? PLAN_MANAGERS_ONLY_MESSAGE : changeCheck.reason}
+              changeNote={pauseNote}
               href={`/billing/upgrade?plan=${plan.id}&cycle=${interval}`}
               compact
             />

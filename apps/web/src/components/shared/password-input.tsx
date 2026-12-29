@@ -49,6 +49,8 @@ export interface PasswordInputProps {
   error?: string;
   /** Error ID for aria-describedby */
   errorId?: string;
+  /** More ids for aria-describedby, such as a rules list under the field. */
+  describedBy?: string;
   /** Whether the input is disabled */
   disabled?: boolean;
   /** Autocomplete attribute for password managers */
@@ -74,6 +76,7 @@ export function PasswordInput({
   placeholder = 'Enter your password',
   error,
   errorId,
+  describedBy,
   disabled = false,
   autoComplete = 'current-password',
   className,
@@ -83,6 +86,7 @@ export function PasswordInput({
   const [showPassword, setShowPassword] = React.useState(false);
 
   const resolvedErrorId = errorId || (error ? `${id}-error` : undefined);
+  const describedByIds = [resolvedErrorId, describedBy].filter(Boolean).join(' ') || undefined;
 
   return (
     <div className={cn('space-y-2', className)}>
@@ -119,7 +123,7 @@ export function PasswordInput({
             error ? 'border-red-500/50' : 'border-white/10 hover:border-white/20'
           )}
           placeholder={placeholder}
-          aria-describedby={resolvedErrorId}
+          aria-describedby={describedByIds}
           aria-invalid={!!error}
           disabled={disabled}
         />
@@ -140,10 +144,13 @@ export function PasswordInput({
       {error && (
         <p
           id={resolvedErrorId}
-          className="text-sm text-red-400 flex items-center gap-1 animate-in fade-in slide-in-from-top-1 duration-200"
+          className="text-sm text-red-400 flex items-start gap-1 animate-in fade-in slide-in-from-top-1 duration-200"
           role="alert"
         >
-          <span className="material-symbols-outlined text-base" aria-hidden="true">
+          <span
+            className="material-symbols-outlined inline-flex h-5 w-5 shrink-0 items-center justify-center text-base leading-none"
+            aria-hidden="true"
+          >
             error
           </span>
           {error}

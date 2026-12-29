@@ -16,7 +16,12 @@
 
 import { TRPCError } from '@trpc/server';
 import { PrismaClient } from '@intelliflow/db';
+import { QUOTA_PLAN_MAP } from '@intelliflow/domain';
 import { TenantAwareContext } from './tenant-context';
+
+/** The contacts a plan is sold with, from the one place that has them. */
+const contactsOf = (plan: 'STARTER' | 'PROFESSIONAL') =>
+  QUOTA_PLAN_MAP[plan].contacts ?? Number.MAX_SAFE_INTEGER;
 
 /**
  * Resource types that can be limited
@@ -77,7 +82,7 @@ export const DEFAULT_LIMITS: Record<string, TenantLimits> = {
   },
   STARTER: {
     maxLeads: 1000,
-    maxContacts: 1000,
+    maxContacts: contactsOf('STARTER'),
     maxAccounts: 100,
     maxOpportunities: 100,
     maxTasks: 500,
@@ -89,7 +94,7 @@ export const DEFAULT_LIMITS: Record<string, TenantLimits> = {
   },
   PROFESSIONAL: {
     maxLeads: 10000,
-    maxContacts: 10000,
+    maxContacts: contactsOf('PROFESSIONAL'),
     maxAccounts: 500,
     maxOpportunities: 500,
     maxTasks: 2000,

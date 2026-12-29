@@ -45,6 +45,10 @@ export interface BillingPaymentMethod {
     expYear: number;
   };
   isDefault: boolean;
+  /** Whether the plan of this workspace is charged to it. A plan can name another than the default. */
+  paysForPlan?: boolean;
+  /** Whether another plan this person pays for, outside this workspace, is charged to it. */
+  paysElsewhere?: boolean;
 }
 
 export interface UsageLimitMetric {
@@ -57,7 +61,8 @@ export interface UsageMetrics {
     activeUsers: UsageLimitMetric;
     contacts: UsageLimitMetric;
     aiPredictions: UsageLimitMetric;
-    storage: UsageLimitMetric;
+    /** In GB, an estimate. Nothing enforces a limit, so there is none to show. */
+    storage: { current: number };
   };
   crm: {
     leads: number;
@@ -111,6 +116,9 @@ export function formatCurrency(amount: number, currency: string): string {
   }).format(amount / 100);
 }
 
+/** The plan is sold in the UK, so every day and time of it is the one there, wherever it is read. */
+const PLAN_ZONE = { timeZone: 'Europe/London' };
+
 /**
  * Format date for billing display
  */
@@ -121,7 +129,18 @@ export function formatBillingDate(date: Date | string): string {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
+    ...PLAN_ZONE,
   }).format(dateObj);
+}
+
+/** Said of a bill after a pause whose amount depends on something only Stripe can work out. */
+export const NO_PRICE_YET = 'We cannot show the price of that bill yet.';
+
+/** A day of the plan in a sentence. */
+export function formatPlanDay(date: Date | string): string {
+  return new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', ...PLAN_ZONE }).format(
+    new Date(date)
+  );
 }
 
 /**
@@ -136,6 +155,7 @@ export function formatBillingDateTime(date: Date | string): string {
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    ...PLAN_ZONE,
   }).format(dateObj);
 }
 
@@ -145,9 +165,21 @@ export function formatBillingDateTime(date: Date | string): string {
 
 export type StatusVariant = 'success' | 'warning' | 'error' | 'default';
 
+/** What of a bill its status is told from, besides the status itself. */
+export interface ShownBill {
+  /** A renewal that a pause skipped. */
+  isSkipped?: boolean;
+  amountPaid?: number;
+  /** What of it was given back. */
+  amountRefunded?: number;
+  currency?: string;
+}
+
 export interface StatusDisplay {
   label: string;
   variant: StatusVariant;
+  /** Material Symbol, when the one of the variant does not fit. */
+  icon?: string;
 }
 
 /**
@@ -174,10 +206,61 @@ export function getSubscriptionStatusDisplay(status: string): StatusDisplay {
   }
 }
 
+/** The pause of a plan, as the server gives it. Without days it was made at Stripe by hand. */
+export interface ShownPause {
+  state: 'planned' | 'running' | 'ended';
+  from: Date | string | null;
+  until: Date | string | null;
+}
+
+interface PausablePlan {
+  pause?: ShownPause | null;
+}
+
+/** Whether the plan is paused now. The server decides: Stripe calls such a plan active. */
+export const isPlanPaused = (plan: PausablePlan | null | undefined): boolean =>
+  plan?.pause?.state === 'running';
+
+/** Whether a pause is planned or on, so that the plan cannot be changed before it has ended. */
+export const isPauseSet = (plan: PausablePlan | null | undefined): boolean =>
+  isPlanPaused(plan) || plan?.pause?.state === 'planned';
+
+/** The plans whose next bill comes at the end of the period, or after their pause. */
+const BILLED_NEXT = new Set(['active', 'trialing']);
+
+/** How a page calls the state of the plan. */
+export const getPlanStatusDisplay = (plan: PausablePlan & { status: string }): StatusDisplay =>
+  getSubscriptionStatusDisplay(isPlanPaused(plan) ? 'paused' : plan.status);
+
 /**
- * Get display properties for invoice status
+ * The day of the next bill, or null when there is none or nobody knows it: a plan whose last bill is
+ * not paid is charged again when Stripe tries that one, not at the end of its period.
  */
-export function getInvoiceStatusDisplay(status: string): StatusDisplay {
+export function getNextBillDay(
+  plan: PausablePlan & {
+    status: string;
+    currentPeriodEnd: Date | string;
+    cancelAtPeriodEnd: boolean;
+  }
+): Date | string | null {
+  if (plan.cancelAtPeriodEnd || !BILLED_NEXT.has(plan.status)) return null;
+  return isPauseSet(plan) ? (plan.pause?.until ?? null) : plan.currentPeriodEnd;
+}
+
+/**
+ * Get display properties for invoice status.
+ */
+export function getInvoiceStatusDisplay(status: string, bill: ShownBill = {}): StatusDisplay {
+  const { amountPaid = 0, amountRefunded = 0, currency = 'GBP' } = bill;
+  if (status === 'void' && bill.isSkipped) {
+    return { label: 'Skipped (pause)', variant: 'default' };
+  }
+  if (status === 'paid' && amountRefunded > 0) {
+    if (amountRefunded >= amountPaid)
+      return { label: 'Refunded', variant: 'default', icon: 'undo' };
+    const label = `Paid, ${formatCurrency(amountRefunded, currency)} refunded`;
+    return { label, variant: 'success' };
+  }
   switch (status) {
     case 'paid':
       return { label: 'Paid', variant: 'success' };
@@ -250,7 +333,31 @@ export interface Plan {
 /**
  * Stripe-specific plan overlay (fields not suitable for public pricing JSON)
  */
+import { QUOTA_PLAN_MAP } from '@intelliflow/domain';
 import pricingData from '@/data/pricing-data.json';
+
+// What the server enforces, so that a plan card cannot promise anything else (#1697).
+const LIMITS = {
+  starter: QUOTA_PLAN_MAP.STARTER,
+  professional: QUOTA_PLAN_MAP.PROFESSIONAL,
+  enterprise: QUOTA_PLAN_MAP.ENTERPRISE,
+} as const;
+
+/** The plan's users, contacts and AI predictions, as the cards list them. */
+function limitFeatures(planId: keyof typeof LIMITS, aiFeature: string): PlanFeature[] {
+  const { seats, contacts, aiActionsPerMonth } = LIMITS[planId];
+  const counted = (limit: number | null, what: string, per = ''): PlanFeature => {
+    if (limit === null) return { name: `Unlimited ${what}`, included: true };
+    const count = limit.toLocaleString('en-GB');
+    return { name: `${count} ${what}${per}`, included: true, limit: count };
+  };
+  return [
+    { name: seats === null ? 'Unlimited users' : `Up to ${seats} users`, included: true },
+    counted(contacts, 'contacts'),
+    { name: aiFeature, included: true },
+    counted(aiActionsPerMonth, 'AI predictions', '/month'),
+  ];
+}
 
 interface StripePlanOverlay {
   priceId: string;
@@ -261,12 +368,9 @@ interface StripePlanOverlay {
 const STRIPE_PLAN_OVERLAY: Record<string, StripePlanOverlay> = {
   starter: {
     priceId: 'price_starter_monthly',
-    maxUsers: 5,
+    maxUsers: LIMITS.starter.seats,
     features: [
-      { name: 'Up to 5 users', included: true },
-      { name: '1,000 contacts', included: true, limit: '1,000' },
-      { name: 'Basic AI lead scoring', included: true },
-      { name: '1,000 AI predictions/month', included: true, limit: '1,000' },
+      ...limitFeatures('starter', 'Basic AI lead scoring'),
       { name: 'Email support', included: true },
       { name: 'Workflow automation', included: false },
       { name: 'Custom integrations', included: false },
@@ -275,30 +379,24 @@ const STRIPE_PLAN_OVERLAY: Record<string, StripePlanOverlay> = {
   },
   professional: {
     priceId: 'price_professional_monthly',
-    maxUsers: 25,
+    maxUsers: LIMITS.professional.seats,
     features: [
-      { name: 'Up to 25 users', included: true },
-      { name: '10,000 contacts', included: true, limit: '10,000' },
-      { name: 'Advanced AI insights', included: true },
-      { name: '10,000 AI predictions/month', included: true, limit: '10,000' },
-      { name: 'Priority support (4h response)', included: true },
-      { name: 'Workflow automation', included: true },
+      ...limitFeatures('professional', 'Advanced AI insights'),
+      { name: 'Email support', included: true },
+      { name: 'Workflow automation (planned)', included: false },
       { name: 'Custom integrations', included: false },
       { name: 'Dedicated account manager', included: false },
     ],
   },
   enterprise: {
     priceId: 'price_enterprise_monthly',
-    maxUsers: null,
+    maxUsers: LIMITS.enterprise.seats,
     features: [
-      { name: 'Unlimited users', included: true },
-      { name: 'Unlimited contacts', included: true },
-      { name: 'Full AI suite', included: true },
-      { name: 'Unlimited AI predictions', included: true },
-      { name: '24/7 priority support', included: true },
-      { name: 'Advanced workflow automation', included: true },
-      { name: 'Custom integrations', included: true },
-      { name: 'Dedicated account manager', included: true },
+      ...limitFeatures('enterprise', 'Full AI suite'),
+      { name: 'Email support', included: true },
+      { name: 'Workflow automation (planned)', included: false },
+      { name: 'Custom integrations', included: false },
+      { name: 'Dedicated account manager', included: false },
     ],
   },
 };
@@ -337,6 +435,17 @@ export function getPlanById(planId: string): Plan | undefined {
  */
 export function getPlanByPriceId(priceId: string): Plan | undefined {
   return PLANS.find((plan) => plan.priceId === priceId);
+}
+
+/**
+ * The plan of a subscription. The server names it: the price ids above are placeholders, and
+ * Stripe's own differ per account (#1697).
+ */
+export function getPlanOfSubscription(
+  subscription: { planId?: string | null; priceId: string } | null | undefined
+): Plan | undefined {
+  if (!subscription) return undefined;
+  return getPlanById(subscription.planId ?? '') ?? getPlanByPriceId(subscription.priceId);
 }
 
 /**

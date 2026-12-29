@@ -13,8 +13,10 @@
 import { Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Elements } from '@stripe/react-stripe-js';
+import { cn } from '@intelliflow/ui';
 import { PageHeader } from '@/components/shared/page-header';
 import { CheckoutForm } from '@/components/billing/checkout-form';
+import { ERROR_TEXT_CLASS, ErrorMessage } from '@/components/billing/error-message';
 import { getStripePromise } from '@/lib/billing/stripe-client';
 import { getPlanById, getAnnualSavingsPercent } from '@/lib/billing/stripe-portal';
 import type { BillingCycle } from '@intelliflow/validators';
@@ -43,7 +45,10 @@ function CheckoutContent() {
   if (!plan) {
     return (
       <div className="mx-auto max-w-md py-12 text-center">
-        <span className="material-symbols-outlined text-4xl text-destructive" aria-hidden="true">
+        <span
+          className={cn('material-symbols-outlined text-4xl', ERROR_TEXT_CLASS)}
+          aria-hidden="true"
+        >
           error
         </span>
         <h2 className="mt-4 text-xl font-semibold">Plan not found</h2>
@@ -144,12 +149,9 @@ function CheckoutContent() {
         <div className="rounded-xl border border-border bg-card p-6 shadow-sm">
           <h2 className="mb-6 text-lg font-semibold">Payment Details</h2>
           {getStripePromise() === null ? (
-            <div
-              className="rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive"
-              role="alert"
-            >
+            <ErrorMessage className="p-4">
               Payment processing is temporarily unavailable. Please try again later.
-            </div>
+            </ErrorMessage>
           ) : (
             <Elements stripe={getStripePromise()}>
               <CheckoutForm

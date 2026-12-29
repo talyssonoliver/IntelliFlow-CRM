@@ -28,18 +28,9 @@ function createContactId(id: string): ContactId {
   return result.value;
 }
 
-/**
- * Helper to convert string to PhoneNumber Value Object
- */
+/** A saved phone always opens: one today's rule refuses is kept as saved, never dropped. */
 function toPhoneNumber(phone: string | null): PhoneNumber | undefined {
-  if (!phone) return undefined;
-  const result = PhoneNumber.create(phone);
-  if (result.isFailure) {
-    // Log warning but don't throw - data might be legacy
-    console.warn(`Invalid phone number in database: ${phone}`);
-    return undefined;
-  }
-  return result.value;
+  return phone ? PhoneNumber.fromStored(phone) : undefined;
 }
 
 /**

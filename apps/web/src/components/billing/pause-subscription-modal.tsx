@@ -20,72 +20,93 @@ import {
   DialogFooter,
   Button,
 } from '@intelliflow/ui';
+import { type PauseDuration } from '@intelliflow/validators';
 import { trpc } from '@/lib/trpc';
+import { formatCurrency, formatPlanDay, NO_PRICE_YET } from '@/lib/billing/stripe-portal';
+import { ErrorMessage } from './error-message';
 
-type PauseDuration = 1 | 2 | 3;
-
-interface PauseOption {
-  months: PauseDuration;
-  label: string;
-  description: string;
-  recommended?: boolean;
+/** One length of the pause, with its days as the server worked them out. */
+export interface PauseChoice {
+  months: number;
+  from: Date | string;
+  until: Date | string;
+  /** The first bill after it. Null when nobody can say that amount yet. */
+  amountDue: number | null;
 }
 
-const PAUSE_OPTIONS: PauseOption[] = [
-  {
-    months: 1,
-    label: '1 Month',
-    description: 'Resume automatically after 30 days. All data retained.',
-  },
-  {
-    months: 2,
-    label: '2 Months',
-    description: 'Resume automatically after 60 days. All data retained.',
-    recommended: true,
-  },
-  {
-    months: 3,
-    label: '3 Months',
-    description: 'Resume automatically after 90 days. All data retained.',
-  },
-];
+/** What the server offers: each length, and what its first bill is paid in. */
+export interface PauseOffer {
+  choices: PauseChoice[];
+  currency: string | null;
+}
+
+const RECOMMENDED = 2;
+
+/** How the sentence with the first day ends: with the price, or with the word that there is none. */
+const priceOf = ({ amountDue }: PauseChoice, { currency }: PauseOffer): string =>
+  amountDue !== null && currency
+    ? ` for ${formatCurrency(amountDue, currency)}.`
+    : `. ${NO_PRICE_YET}`;
+
+/** What a pause does, in the customer's words. */
+export function pauseText(choice: PauseChoice, offer: PauseOffer): string {
+  const { from, until } = choice;
+  const start = formatPlanDay(from);
+  return `Your plan pauses on ${start} and starts again on ${formatPlanDay(until)}${priceOf(choice, offer)} You keep full access until ${start}.`;
+}
+
+function choiceText(choice: PauseChoice, offer: PauseOffer): string {
+  const { months, from, until } = choice;
+  const start = formatPlanDay(from);
+  const skipped =
+    months === 1 ? `No bill on ${start}.` : `No bills for ${months} months from ${start}.`;
+  return `${skipped} Your plan starts again on ${formatPlanDay(until)}${priceOf(choice, offer)}`;
+}
 
 interface PauseSubscriptionModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  offer: PauseOffer;
   onContinueCancel: () => void;
-  onPauseSuccess: () => void;
+  onPauseSuccess: (choice: PauseChoice) => void;
 }
 
 export function PauseSubscriptionModal({
   open,
   onOpenChange,
+  offer,
   onContinueCancel,
   onPauseSuccess,
-}: PauseSubscriptionModalProps) {
-  const [selectedDuration, setSelectedDuration] = React.useState<PauseDuration>(2);
+}: Readonly<PauseSubscriptionModalProps>) {
+  const [selectedDuration, setSelectedDuration] = React.useState<number>(RECOMMENDED);
+  const { choices } = offer;
+  const selected = choices.find(({ months }) => months === selectedDuration) ?? choices[0];
 
   const pauseMutation = trpc.billing.pauseSubscription.useMutation({
     onSuccess: () => {
-      onPauseSuccess();
+      if (selected) onPauseSuccess(selected);
     },
   });
 
   const handlePause = () => {
-    pauseMutation.mutate({ durationMonths: selectedDuration });
+    if (!selected) return;
+    pauseMutation.mutate({
+      durationMonths: selected.months as PauseDuration,
+      until: new Date(selected.until),
+    });
   };
 
+  if (!selected) return null;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="text-xl font-bold text-slate-900 dark:text-white">
             Pause Your Subscription
           </DialogTitle>
           <DialogDescription className="text-sm text-slate-500 dark:text-slate-400">
-            Are you sure you want to pause your subscription? Your access will be temporarily
-            suspended, but your data and AI model progress will be safely saved. Billing will resume
-            automatically after the selected period.
+            Pause your plan instead of cancelling it. It starts again by itself after the time you
+            choose.
           </DialogDescription>
         </DialogHeader>
 
@@ -94,28 +115,29 @@ export function PauseSubscriptionModal({
           <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
             Select Pause Duration
           </p>
-          <div className="grid grid-cols-3 gap-3">
-            {PAUSE_OPTIONS.map((option) => (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-3">
+            {choices.map((option) => (
               <button
                 key={option.months}
                 type="button"
+                aria-pressed={selected.months === option.months}
                 onClick={() => setSelectedDuration(option.months)}
                 className={`relative flex flex-col items-start p-4 rounded-xl border-2 transition-all text-left ${
-                  selectedDuration === option.months
+                  selected.months === option.months
                     ? 'border-[#2a78f6] bg-[#2a78f6]/5 dark:border-[#2a78f6] dark:bg-[#2a78f6]/10 shadow-sm'
                     : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
                 }`}
               >
-                {option.recommended && (
+                {option.months === RECOMMENDED && (
                   <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 inline-flex items-center rounded-full bg-[#2a78f6] text-white text-[10px] font-bold px-2 py-0.5 leading-none">
                     Recommended
                   </span>
                 )}
                 <span className="text-base font-bold text-slate-900 dark:text-white">
-                  {option.label}
+                  {option.months === 1 ? '1 Month' : `${option.months} Months`}
                 </span>
                 <span className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                  {option.description}
+                  {choiceText(option, offer)}
                 </span>
               </button>
             ))}
@@ -124,18 +146,27 @@ export function PauseSubscriptionModal({
           {/* Data safety assurances */}
           <div className="flex flex-col gap-2 mt-2">
             <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
-              <span className="material-symbols-outlined text-lg text-[#2a78f6]" aria-hidden="true">
+              <span
+                className="material-symbols-outlined shrink-0 text-lg text-[#2a78f6]"
+                aria-hidden="true"
+              >
                 shield
               </span>{' '}
-              CRM Data securely stored and accessible upon return.
+              You keep full access until {formatPlanDay(selected.from)}. Your data stays safe during
+              the pause.
             </div>
             <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
-              <span className="material-symbols-outlined text-lg text-[#2a78f6]" aria-hidden="true">
-                model_training
+              <span
+                className="material-symbols-outlined shrink-0 text-lg text-[#2a78f6]"
+                aria-hidden="true"
+              >
+                event_repeat
               </span>{' '}
-              AI model progress and configurations saved.
+              You can pause once in 12 months.
             </div>
           </div>
+
+          {pauseMutation.error && <ErrorMessage>{pauseMutation.error.message}</ErrorMessage>}
         </div>
 
         <DialogFooter className="flex items-center justify-between sm:justify-between border-t border-slate-200 dark:border-slate-700 pt-4">

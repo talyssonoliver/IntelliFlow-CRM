@@ -241,6 +241,8 @@ model Tenant {
   termsAcceptances          TermsAcceptance[]          @relation("TenantTermsAcceptances") @ignore // IFC-309
   complianceSnapshots       ComplianceSnapshot[]       // PG-194
 
+  billingCheckoutAttempts BillingCheckoutAttempt[]
+
   @@unique([partnerId, externalRef])
   @@index([partnerId])
   @@index([slug])
@@ -1698,6 +1700,61 @@ model StripeSubscription {
   @@index([tenantSlug])
   @@index([status])
   @@map("stripe_subscriptions")
+}
+
+enum BillingCheckoutAttemptState {
+  ASKING
+  SETTLED
+  FAILED
+}
+
+/// One attempt to buy the workspace's plan, written before Stripe is asked. Its id is Stripe's
+/// idempotency key, so an answer that was lost is asked for again and never charged again.
+/// SQL-only (the migration): one ASKING row per workspace, which makes the open row its lock.
+// Prisma cannot express that index: `billing_checkout_attempts_one_open_key`, unique on `tenantId`
+// WHERE state = 'ASKING', of migration 20261222100000. A generated migration may want to drop it.
+// Take that line out: without the index, a workspace can be charged twice.
+model BillingCheckoutAttempt {
+  id                   String                      @id
+  tenantId             String
+  tenant               Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId               String
+  stripeCustomerId     String
+  /// The exact form sent to Stripe (ids only, no card data): a key is refused with other values.
+  request              String                      @db.Text
+  state                BillingCheckoutAttemptState @default(ASKING)
+  stripeSubscriptionId String?
+  /// Someone works on it until then. Taking it over is one conditional update.
+  workedOnUntil        DateTime
+  /// When Stripe was last asked. NULL: never, so nothing can have been charged.
+  askedAt              DateTime?
+  /// Set: held for a day from then, as Stripe may still finish the request. Written with askedAt, as
+  /// the same time, before Stripe is asked, and cleared after a plain timeout. Another time than
+  /// askedAt: Stripe failed on it (5xx) or it was found without an end, and we were told.
+  stripeFailedAt       DateTime?
+  createdAt            DateTime                    @default(now())
+  settledAt            DateTime?
+  /// It bought a plan, and which card pays for that from now on is decided. NULL on a SETTLED purchase:
+  /// it is still to be done, and the hourly look does it.
+  cardSettledAt        DateTime?
+
+  @@index([tenantId, createdAt])
+  @@map("billing_checkout_attempts")
+}
+
+/// Held by whoever changes something at Stripe for this customer. It has no tenant: a person can pay
+/// for several workspaces, with the same cards. Read and written by customer-lock.ts alone, in SQL,
+/// because only the database's clock counts. A row is there while it is held, and for a few minutes
+/// after a request that got no answer.
+model BillingCustomerLock {
+  stripeCustomerId String    @id
+  /// One piece of work. Another one never has the same.
+  holder           String
+  heldUntil        DateTime  @db.Timestamptz(3)
+  /// When something was last asked for whose result is not known. Nobody takes over for 5 minutes.
+  askedAt          DateTime? @db.Timestamptz(3)
+
+  @@map("billing_customer_locks")
 }
 
 // ============================================

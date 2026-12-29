@@ -759,7 +759,7 @@ export default function Contact360Page() {
                   <div className="flex flex-col">
                     <span className="text-xs text-slate-400 uppercase font-semibold">Phone</span>
                     <a
-                      href={`tel:${contact.phone.replaceAll(/\D/g, '')}`}
+                      href={`tel:${contact.phone.replaceAll(/[^+\d]/g, '')}`}
                       className="text-sm text-slate-700 dark:text-slate-300 hover:text-[#2a78f6]"
                     >
                       {contact.phone}

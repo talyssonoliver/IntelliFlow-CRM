@@ -35,7 +35,6 @@ export interface StripeCheckoutOptions {
 /** Client-side subscription type. Dates are ISO strings (no superjson transformer). */
 export interface StripeSubscription {
   id: string;
-  customerId: string;
   status:
     | 'incomplete'
     | 'incomplete_expired'
@@ -173,23 +172,6 @@ export async function cancelSubscription(options?: {
   const result = await client.billing.cancelSubscription.mutate({
     atPeriodEnd: options?.atPeriodEnd ?? true,
     reason: options?.reason,
-  });
-  return result as StripeSubscription;
-}
-
-/**
- * Update the current user's subscription seat count.
- *
- * The backend finds the active subscription from the authenticated
- * session — no subscriptionId parameter needed.
- *
- * @param newQuantity - The new seat/quantity count
- * @returns The updated subscription with new quantity.
- */
-export async function updateSubscriptionQuantity(newQuantity: number): Promise<StripeSubscription> {
-  const client = getBillingClient();
-  const result = await client.billing.updateSubscription.mutate({
-    quantity: newQuantity,
   });
   return result as StripeSubscription;
 }

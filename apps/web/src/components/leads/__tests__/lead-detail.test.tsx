@@ -149,6 +149,14 @@ describe('LeadDetail', () => {
     expect(screen.getByText('enterprise')).toBeInTheDocument();
   });
 
+  it('keeps the plus in the call link, so the phone dials the country', () => {
+    render(<LeadDetail lead={makeLead({ phone: '+44 7700 900000' })} leadMetrics={metrics} />);
+    expect(screen.getByRole('link', { name: '+44 7700 900000' })).toHaveAttribute(
+      'href',
+      'tel:+447700900000'
+    );
+  });
+
   it('shows a tracking-URL website as its clean host, linked without tracking (#1277)', () => {
     render(
       <LeadDetail

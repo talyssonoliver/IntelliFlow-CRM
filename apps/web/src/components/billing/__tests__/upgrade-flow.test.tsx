@@ -26,23 +26,35 @@ const mockGetSubscription = vi.fn<() => MockQueryReturn<typeof mockSubscription>
 }));
 
 const mockMutate = vi.fn();
+const shown = {
+  ...{ amount: 19_900, currency: 'GBP', amountToday: 750, prorationDate: 1_798_200_000 },
+  ...{ replaces: null, kind: 'now', at: null },
+};
+const offer = { ...shown, kind: 'now', credit: 0 };
 let mockUpdateError: { message: string } | null = null;
 const mockPush = vi.fn();
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({
+      billing: { invalidate: async () => undefined, getWaitingPlanChange: { setData: vi.fn() } },
+    }),
     billing: {
+      getWaitingPlanChange: { useQuery: () => ({ data: null }) },
+      getUsageMetrics: {
+        useQuery: () => ({ data: { planLimits: { activeUsers: { current: 1 } } } }),
+      },
+      previewPlanChange: {
+        useQuery: () => ({ data: offer, isFetching: false, error: mockUpdateError }),
+      },
+      finishPlanChange: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       getSubscription: { useQuery: () => mockGetSubscription() },
       updateSubscription: {
-        useMutation: (opts?: Record<string, unknown>) => ({
-          mutate: (...args: unknown[]) => {
+        useMutation: () => ({
+          mutateAsync: async (...args: unknown[]) => {
             mockMutate(...args);
-            if (opts && typeof (opts as Record<string, unknown>).onSuccess === 'function')
-              (opts as { onSuccess: () => void }).onSuccess();
+            return { status: 'changed' };
           },
-          isPending: false,
-          isSuccess: false,
-          error: mockUpdateError,
         }),
       },
     },
@@ -50,7 +62,11 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/auth/AuthContext', () => ({
-  useAuth: vi.fn(() => ({ isAuthenticated: true, isLoading: false })),
+  useAuth: vi.fn(() => ({
+    isAuthenticated: true,
+    isLoading: false,
+    user: { role: 'ADMIN' },
+  })),
 }));
 
 vi.mock('next/link', () => ({
@@ -88,7 +104,7 @@ describe('UpgradeFlow', () => {
   it('shows loading skeleton when data is loading', () => {
     mockGetSubscription.mockReturnValue({ data: undefined, isLoading: true, error: null });
     render(<UpgradeFlow />);
-    expect(screen.queryByText('Estimated Cost')).not.toBeInTheDocument();
+    expect(screen.queryByText('What you pay')).not.toBeInTheDocument();
   });
 
   it('shows error state when query fails', () => {
@@ -157,8 +173,8 @@ describe('UpgradeFlow', () => {
 
   it('shows confirmation view with ?plan= param', () => {
     render(<UpgradeFlow />);
-    expect(screen.getByText('Estimated Cost')).toBeInTheDocument();
-    expect(screen.getByText(/estimated prorated charge/i)).toBeInTheDocument();
+    expect(screen.getByText('What you pay')).toBeInTheDocument();
+    expect(screen.getByText('To pay today').parentElement).toHaveTextContent('£7.50');
   });
 
   it('shows current plan summary when switching plans', () => {
@@ -192,9 +208,9 @@ describe('UpgradeFlow', () => {
     expect(screen.getByText('Downgrade')).toBeInTheDocument();
   });
 
-  it('shows price difference for target plan', () => {
+  it('shows no amount that it worked out itself', () => {
     render(<UpgradeFlow />);
-    expect(screen.getByText(/price difference/i)).toBeInTheDocument();
+    expect(screen.queryByText(/price difference/i)).not.toBeInTheDocument();
   });
 
   it('has Cancel link back to /billing/plans', () => {
@@ -265,7 +281,7 @@ describe('UpgradeFlow', () => {
     expect(screen.getByText('Billed monthly')).toBeInTheDocument();
   });
 
-  it.each(['canceled', 'incomplete_expired'])(
+  it.each(['canceled', 'incomplete_expired', 'incomplete'])(
     'sends a customer whose subscription is %s to checkout, since it cannot be changed',
     async (status) => {
       const { useSearchParams } = await import('next/navigation');
@@ -288,7 +304,7 @@ describe('UpgradeFlow', () => {
     }
   );
 
-  it.each(['past_due', 'unpaid', 'incomplete'])(
+  it.each(['past_due', 'unpaid'])(
     'asks a %s subscriber to update the payment method, never starting a second subscription (#1239)',
     async (status) => {
       const { useSearchParams } = await import('next/navigation');
@@ -325,7 +341,11 @@ describe('UpgradeFlow', () => {
       >
     );
     mockGetSubscription.mockReturnValue({
-      data: { ...mockSubscription, status: 'paused' } as typeof mockSubscription,
+      // Stripe calls it active: our server says that it is paused, and that nobody knows for how long.
+      data: {
+        ...mockSubscription,
+        pause: { state: 'running', from: null, until: null },
+      } as typeof mockSubscription,
       isLoading: false,
       error: null,
     });
@@ -351,7 +371,10 @@ describe('UpgradeFlow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /confirm plan change/i }));
 
-    expect(mockMutate).toHaveBeenCalledWith({ planId: 'enterprise', billingCycle: 'annual' });
+    expect(mockMutate).toHaveBeenCalledWith({
+      ...{ planId: 'enterprise', billingCycle: 'annual' },
+      expected: shown,
+    });
   });
   it('shows why a plan change was refused', () => {
     mockUpdateError = { message: 'Update your payment method before changing plans.' };
@@ -364,7 +387,7 @@ describe('UpgradeFlow', () => {
   it('does not show proration for new subscriptions', () => {
     mockGetSubscription.mockReturnValue({ data: null, isLoading: false, error: null });
     render(<UpgradeFlow />);
-    expect(screen.queryByText('Estimated Cost')).not.toBeInTheDocument();
+    expect(screen.queryByText('What you pay')).not.toBeInTheDocument();
     expect(screen.queryByText('Current Plan')).not.toBeInTheDocument();
   });
 });

@@ -102,6 +102,7 @@ export const EXCLUDED_MODELS: Readonly<Record<string, string>> = {
 
   // Billing, plan and legal acceptance
   StripeSubscription: BILLING,
+  BillingCheckoutAttempt: BILLING,
   SetupInstalment: BILLING,
   DealRelease: 'release gate written by the platform operator for its own delivery billing',
   PortalPmDelivery: BILLING,

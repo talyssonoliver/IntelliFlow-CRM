@@ -19,7 +19,18 @@ import {
   createSubscriptionSyncHandler,
   type SubscriptionWebhookEvent,
 } from '../modules/billing/subscription-sync';
-import type { StripeSubscriptionRepository, PortalSubscriptionStatus } from '@intelliflow/domain';
+import {
+  followPlan,
+  settleLevel,
+  switchPlanOn,
+  type ModuleSwitch,
+  type PlanNow,
+} from '../modules/billing/settle-plan';
+import type {
+  PlanTier,
+  PortalSubscriptionStatus,
+  StripeSubscriptionRepository,
+} from '@intelliflow/domain';
 
 const STRIPE_SOURCE = 'stripe';
 
@@ -27,6 +38,9 @@ const SUBSCRIPTION_EVENTS = [
   'customer.subscription.created',
   'customer.subscription.updated',
   'customer.subscription.deleted',
+  // A plan change that waited for its payment was paid, or given up.
+  'customer.subscription.pending_update_applied',
+  'customer.subscription.pending_update_expired',
 ];
 
 // IFC-314 step 8: a paid setup-fee invoice marks its instalment PAID.
@@ -79,15 +93,52 @@ interface PortalSyncClient {
   }): Promise<{ isFailure: boolean; error?: { message: string } }>;
 }
 
-interface ModuleAccessLike {
-  syncModulesToPlan(tenantId: string, planTier: string): Promise<string[]>;
+/** A subscription as Stripe has it at this moment. */
+export interface CurrentSubscription extends PlanNow {
+  customerId: string;
+  cancelAtPeriodEnd: boolean;
 }
 
 export interface StripeWebhookDeps {
+  /** Asks Stripe. Null: this account has no such subscription. Throws when Stripe can't be asked. */
+  currentSubscription(subscriptionId: string): Promise<CurrentSubscription | null>;
+  /** Every plan of this workspace, whoever pays for it. Throws when Stripe can't be asked. */
+  plansOfWorkspace(tenantId: string): Promise<PlanNow[]>;
+  workspaceExists(tenantId: string): Promise<boolean>;
+  /** Settles the checkout attempt that made this subscription. It never asks Stripe for one. */
+  settleAttempt(
+    tenantId: string,
+    made: { id: string; attemptId?: string; status?: string }
+  ): Promise<void>;
+  /**
+   * Reports a subscription of a workspace that no longer exists, whatever its status. The status
+   * decides there: only one that is in use, and that our checkout sold, raises an alarm.
+   */
+  workspaceIsGone(made: {
+    tenantId: string;
+    stripeSubscriptionId: string;
+    stripeCustomerId: string;
+    attemptId?: string;
+    status?: string;
+  }): void;
+  /**
+   * Reports a subscription that is for another workspace than before, or for none: nothing of ours
+   * changes that label. The old workspace keeps its plan, and nobody is told that it is not paid for.
+   */
+  workspaceIsChanged(made: {
+    before: string;
+    tenantId?: string;
+    stripeSubscriptionId: string;
+    stripeCustomerId: string;
+  }): void;
+  /** Decides which card pays from now on, once the bank has approved the first payment of a plan. */
+  settleCard?(subscriptionId: string): Promise<void>;
+  /** Ends an open plan change of this workspace that was paid or given up in Stripe. */
+  followPlanChange?(tenantId: string): Promise<void>;
   subscriptionRepository: StripeSubscriptionRepository;
   portalSync?: PortalSyncClient | null;
   /** Optional: sync TenantModules on a plan change (parity with the legacy handler). */
-  moduleAccess?: ModuleAccessLike | null;
+  moduleAccess?: ModuleSwitch | null;
   /** Optional: mark setup-fee instalments paid on `invoice.paid` (IFC-314 step 8). */
   setupInstalments?: SetupInstalmentPaidWriter | null;
   /**
@@ -115,7 +166,6 @@ interface StripeSubscriptionObject {
   current_period_end?: number;
   cancel_at_period_end?: boolean;
   metadata?: Record<string, string>;
-  items?: { data?: Array<{ price?: { metadata?: Record<string, string> } }> };
 }
 
 /**
@@ -141,6 +191,8 @@ export function buildStripeWebhookHandler(deps: StripeWebhookDeps): WebhookHandl
     logger,
   });
 
+  const storeOnly = createSubscriptionSyncHandler({ repo: deps.subscriptionRepository, logger });
+
   handler.getRouter().onAll(async (event) => {
     // IFC-314 step 8: a paid setup-fee invoice → mark its instalment PAID.
     if (INVOICE_EVENTS.includes(event.type)) {
@@ -151,39 +203,152 @@ export function buildStripeWebhookHandler(deps: StripeWebhookDeps): WebhookHandl
     if (!SUBSCRIPTION_EVENTS.includes(event.type)) return;
 
     // WebhookHandler maps `payload = parsed.data`, so the subscription is at .object.
-    const obj = (event.payload as { object?: StripeSubscriptionObject }).object;
+    const { object: obj, previous_attributes: before } = event.payload as {
+      object?: StripeSubscriptionObject;
+      previous_attributes?: { status?: string; metadata?: { tenantId?: string | null } };
+    };
     if (!obj) {
       logger.warn({ eventId: event.id }, '[stripe-webhook] no data.object on event');
       return;
     }
 
-    const mapped: SubscriptionWebhookEvent = {
-      type: event.type,
-      subscriptionId: obj.id,
-      customerId: obj.customer,
-      status: obj.status ?? 'active',
-      currentPeriodEnd: obj.current_period_end ?? null,
-      cancelAtPeriodEnd: obj.cancel_at_period_end ?? false,
-      tenantId: obj.metadata?.tenantId,
-      tenantSlug: obj.metadata?.tenantSlug,
-    };
-    await syncSubscription(mapped);
-
-    // Parity with the legacy handler: sync TenantModules on a plan change.
-    const planTier = obj.items?.data?.[0]?.price?.metadata?.planTier?.toUpperCase();
-    if (deps.moduleAccess && mapped.tenantId && planTier) {
-      try {
-        await deps.moduleAccess.syncModulesToPlan(mapped.tenantId, planTier);
-      } catch (err) {
-        logger.error({ err }, '[stripe-webhook] module sync failed (non-fatal)');
-      }
-    }
+    reportOtherWorkspace(deps, obj, before?.metadata?.tenantId);
+    const stored = { syncSubscription, storeOnly };
+    const paid = await followSubscription(deps, event.type, obj, stored, logger);
+    if (paid && before?.status === 'incomplete') await deps.settleCard?.(obj.id);
   });
 
   return handler;
 }
 
+/** Stripe names what an event changed as it was before. */
+function reportOtherWorkspace(
+  deps: StripeWebhookDeps,
+  { id, customer, metadata }: StripeSubscriptionObject,
+  before: string | null | undefined
+): void {
+  const tenantId = metadata?.tenantId;
+  if (!before || before === tenantId) return;
+  const names = { stripeSubscriptionId: id, stripeCustomerId: customer };
+  deps.workspaceIsChanged({ before, tenantId, ...names });
+}
+
 type Logger = NonNullable<StripeWebhookDeps['logger']>;
+type Sync = ReturnType<typeof createSubscriptionSyncHandler>;
+
+/**
+ * Stores a subscription as it is in Stripe NOW, and gives a paid one its plan. Events arrive late,
+ * twice or out of order, so what is inside one is only a hint that something changed: following it
+ * could put a workspace back on an old plan, or give a plan to a workspace it is no longer for. So
+ * the workspace, too, is the one Stripe names now.
+ *
+ * A failure is thrown, so the webhook answers 5xx and Stripe sends the event again: otherwise the
+ * customer has paid and stays on the trial (#1237). Says whether a workspace of ours has the plan.
+ */
+async function followSubscription(
+  deps: StripeWebhookDeps,
+  eventType: string,
+  obj: StripeSubscriptionObject,
+  { syncSubscription, storeOnly }: { syncSubscription: Sync; storeOnly: Sync },
+  logger: Logger
+): Promise<boolean> {
+  const { id } = obj;
+  const first = await deps.currentSubscription(id);
+  if (!first) {
+    await storeUnknown(deps, eventType, obj, storeOnly);
+    return false;
+  }
+
+  let workspace: string | undefined;
+  let level: PlanTier | undefined;
+  await followPlan(
+    first,
+    async () => (await deps.currentSubscription(id)) ?? refuseUnknown(),
+    async (now) => {
+      const { tenantId, tenantSlug, attemptId } = now.metadata ?? {};
+      const { customerId, status, cancelAtPeriodEnd } = now;
+      const event: SubscriptionWebhookEvent = {
+        // The status says whether it ended. A first payment that expired is not a customer who left.
+        type: 'customer.subscription.updated',
+        currentPeriodEnd: Math.floor(now.currentPeriodEnd.getTime() / 1000),
+        ...{ subscriptionId: id, customerId, status, cancelAtPeriodEnd, tenantId, tenantSlug },
+      };
+      workspace = tenantId && (await deps.workspaceExists(tenantId)) ? tenantId : undefined;
+      if (!workspace) {
+        // Deleted, or another system's on the same Stripe account: sent again, it changes nothing.
+        if (tenantId) {
+          logger.error({ tenantId, subscriptionId: id }, '[stripe-webhook] no such workspace');
+          const names = { stripeSubscriptionId: id, stripeCustomerId: customerId };
+          deps.workspaceIsGone({ tenantId, ...names, attemptId, status });
+        }
+        await storeOnly(event);
+        return;
+      }
+      await deps.settleAttempt(workspace, { id, attemptId, status });
+      await syncSubscription(event);
+      const tenant = workspace;
+      level = await mustSwitch({ tenantId: tenant, subscriptionId: id }, logger, () =>
+        switchPlanOn(deps.moduleAccess, tenant, now)
+      );
+    }
+  );
+  if (!workspace) return false;
+  if (!first.metadata?.tenantSlug) await settleWorkspace(deps, workspace, { id, level }, logger);
+  await deps.followPlanChange?.(workspace);
+  return level !== undefined;
+}
+
+const refuseUnknown = (): never => {
+  throw new Error('Stripe does not know this subscription');
+};
+
+/** The Stripe account we ask has no such subscription, so what the event says is all there is. */
+async function storeUnknown(
+  deps: StripeWebhookDeps,
+  type: string,
+  obj: StripeSubscriptionObject,
+  storeOnly: Sync
+): Promise<void> {
+  const { tenantId, tenantSlug } = obj.metadata ?? {};
+  // Our workspace, but not in our Stripe account: the key is wrong, and someone may have paid.
+  if (tenantId && (await deps.workspaceExists(tenantId))) refuseUnknown();
+  await storeOnly({
+    type,
+    subscriptionId: obj.id,
+    customerId: obj.customer,
+    status: obj.status ?? 'active',
+    currentPeriodEnd: obj.current_period_end ?? null,
+    cancelAtPeriodEnd: obj.cancel_at_period_end ?? false,
+    tenantId,
+    tenantSlug,
+  });
+}
+
+/** What was just switched on may be of a plan that has ended since: another one may be paid now. */
+const settleWorkspace = (
+  { moduleAccess, plansOfWorkspace }: StripeWebhookDeps,
+  tenantId: string,
+  { id: subscriptionId, level }: { id: string; level: PlanTier | undefined },
+  logger: Logger
+): Promise<void> =>
+  mustSwitch({ tenantId, subscriptionId }, logger, () =>
+    settleLevel(moduleAccess, tenantId, level, () => plansOfWorkspace(tenantId))
+  );
+
+/** Someone paid and has no plan when this fails: it is logged, and Stripe sends the event again. */
+async function mustSwitch<T>(
+  names: { tenantId: string; subscriptionId: string },
+  logger: Logger,
+  work: () => Promise<T>
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    logger.error(names, `[stripe-webhook] a paid plan is not switched on: ${why}`);
+    throw error;
+  }
+}
 
 /**
  * Handle an `invoice.paid` event: mark the matching setup-fee instalment paid

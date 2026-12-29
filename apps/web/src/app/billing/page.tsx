@@ -18,7 +18,7 @@ export default function BillingPage() {
       <PageHeader
         breadcrumbs={[{ label: 'Settings', href: '/settings' }, { label: 'Billing Portal' }]}
         title="Billing Portal"
-        description="Manage your enterprise plan, payment methods, and invoice history."
+        description="Manage your plan, payment methods, and invoice history."
         actions={[
           {
             label: 'Compare Plans',

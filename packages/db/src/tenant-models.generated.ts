@@ -53,6 +53,7 @@ export const TENANT_MODELS: Readonly<Record<string, TenantModelInfo>> = {
   AutoResponseDraft: { nullable: false, defaulted: false, relation: 'tenant' },
   AvailabilityClosure: { nullable: false, defaulted: false, relation: 'tenant' },
   AvailabilityHour: { nullable: false, defaulted: false, relation: 'tenant' },
+  BillingCheckoutAttempt: { nullable: false, defaulted: false, relation: 'tenant' },
   BookingAttempt: { nullable: false, defaulted: false, relation: 'tenant' },
   BusinessRule: { nullable: false, defaulted: false, relation: 'tenant' },
   BusinessRuleExecution: { nullable: false, defaulted: false, relation: 'tenant' },

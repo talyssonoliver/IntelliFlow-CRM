@@ -300,6 +300,22 @@ describe('LeadEditor', () => {
     });
   });
 
+  it('saves a new first name on a lead whose old phone the rule cannot read, and sends no phone', async () => {
+    const onSave = vi.fn().mockResolvedValue({});
+    // Saved before the shared phone rule; the API would refuse it if it were sent.
+    renderEditor({ onSave, lead: makeLead({ phone: '4155552671 ext 2' }) });
+    await act(async () => {
+      capturedLeadFormProps?.onChange('firstName', 'Jane');
+    });
+    await act(async () => {
+      submitForm();
+    });
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).toEqual({ id: 'test-lead-id', firstName: 'Jane' });
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('phone');
+    expect(capturedLeadFormProps?.errors.phone).toBeUndefined();
+  });
+
   it('BANT field changes round-trip to payload', async () => {
     const onSave = vi.fn().mockResolvedValue({});
     renderEditor({ onSave, lead: makeLead({ budget: '' }) });

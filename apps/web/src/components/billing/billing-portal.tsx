@@ -32,12 +32,16 @@ import { useAuth } from '@/lib/auth/AuthContext';
 import {
   formatCurrency,
   formatBillingDate,
-  getSubscriptionStatusDisplay,
+  getPlanStatusDisplay,
   getInvoiceStatusDisplay,
+  getNextBillDay,
+  isPauseSet,
   getCardBrandDisplay,
-  getPlanByPriceId,
+  getPlanOfSubscription,
 } from '@/lib/billing/stripe-portal';
 import { EmptyState, ErrorState, CardSkeleton } from './billing-shared';
+import { EndedPlanChange, PaymentAtBank, PlannedChange } from './plan-change';
+import { isPlanInUse, PlanManagersNotice, useIsPlanManager } from './plan-managers';
 
 // ============================================
 // Types
@@ -51,8 +55,32 @@ interface BillingPortalProps {
 // Sub-Components
 // ============================================
 
+/**
+ * The next bill as Stripe works it out: discounts and what is planned for that day. Nothing when
+ * there is no next bill.
+ */
+function NextBill() {
+  const { data: bill, error } = trpc.billing.getUpcomingInvoice.useQuery(
+    {},
+    { staleTime: 5 * 60 * 1000, retry: 1 }
+  );
+  if (bill === null && !error) return null;
+  let amount = 'working it out…';
+  if (error) amount = 'we could not read it. Try again in a moment.';
+  else if (typeof bill?.amountDue === 'number') {
+    amount = formatCurrency(bill.amountDue, bill.currency);
+  } else if (bill !== undefined) amount = '--';
+  return (
+    <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+      {'Amount due: '}
+      {amount}
+    </p>
+  );
+}
+
 function SubscriptionOverviewCard() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const isPlanManager = useIsPlanManager();
   const {
     data: subscription,
     isLoading,
@@ -103,16 +131,20 @@ function SubscriptionOverviewCard() {
     );
   }
 
-  const status = getSubscriptionStatusDisplay(subscription.status);
-  const plan = getPlanByPriceId(subscription.priceId);
+  const status = getPlanStatusDisplay(subscription);
+  const plan = getPlanOfSubscription(subscription);
+  const nextBillDay = getNextBillDay(subscription);
+  const nextBillDate = nextBillDay ? formatBillingDate(nextBillDay) : '--';
+
   const planName = plan?.name ?? 'Current Plan';
+  const planInUse = isPlanInUse(subscription);
 
   return (
     <Card className="border border-slate-200 dark:border-slate-800">
       <CardHeader className="pb-4">
         <div className="flex items-start justify-between">
           <CardTitle className="text-lg font-semibold flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary" aria-hidden="true">
+            <span className="material-symbols-outlined shrink-0 text-primary" aria-hidden="true">
               auto_awesome
             </span>{' '}
             Subscription Overview
@@ -145,18 +177,33 @@ function SubscriptionOverviewCard() {
           <div className="flex-1 sm:text-right">
             <p className="text-sm text-slate-500 dark:text-slate-400">Next Billing Date</p>
             <p className="text-lg font-semibold text-slate-900 dark:text-white">
-              {formatBillingDate(subscription.currentPeriodEnd)}
+              {subscription.cancelAtPeriodEnd ? 'Cancelled' : nextBillDate}
             </p>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Amount due: {plan ? formatCurrency(plan.priceMonthly, plan.currency) : '--'}
-            </p>
+            {subscription.cancelAtPeriodEnd ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Ends on {formatBillingDate(subscription.currentPeriodEnd)}
+              </p>
+            ) : (
+              <NextBill />
+            )}
           </div>
         </div>
 
-        {subscription.cancelAtPeriodEnd && (
+        <div className="mt-6 space-y-3 empty:hidden">
+          <PaymentAtBank plan={subscription.cancelAtPeriodEnd ? null : subscription} />
+          <EndedPlanChange />
+        </div>
+
+        {subscription.plannedChange && (
+          <div className="mt-6">
+            <PlannedChange planned={subscription.plannedChange} canManage={isPlanManager} />
+          </div>
+        )}
+
+        {planInUse && subscription.cancelAtPeriodEnd && (
           <div className="mt-6 flex items-start gap-3 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
             <span
-              className="material-symbols-outlined text-amber-600 dark:text-amber-400"
+              className="material-symbols-outlined shrink-0 text-amber-600 dark:text-amber-400"
               aria-hidden="true"
             >
               warning
@@ -165,23 +212,36 @@ function SubscriptionOverviewCard() {
               <p className="font-medium text-amber-800 dark:text-amber-300">Subscription Ending</p>
               <p className="text-sm text-amber-700 dark:text-amber-400 mt-1">
                 Your subscription will end on {formatBillingDate(subscription.currentPeriodEnd)}.
-                You can reactivate anytime before this date.
+                {isPlanManager && ' You can reactivate anytime before this date.'}
               </p>
             </div>
           </div>
         )}
       </CardContent>
-      <CardFooter className="flex gap-3 pt-0">
-        <Button asChild>
-          <Link href="/upgrade">Upgrade Plan</Link>
-        </Button>
-        <Button
-          variant="outline"
-          className="text-red-600 hover:text-red-700 border-red-200 hover:border-red-300 dark:text-red-400 dark:border-red-800"
-          asChild
-        >
-          <Link href="/billing/cancel">Cancel Subscription</Link>
-        </Button>
+      <CardFooter className="flex flex-wrap gap-3 pt-0">
+        {/* Without a plan it is a purchase, which is open to everyone. */}
+        {!planInUse && (
+          <Button asChild>
+            <Link href="/upgrade">View Plans</Link>
+          </Button>
+        )}
+        {planInUse && !isPlanManager && <PlanManagersNotice />}
+        {planInUse && isPlanManager && (
+          <>
+            {!isPauseSet(subscription) && (
+              <Button asChild>
+                <Link href="/upgrade">Upgrade Plan</Link>
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              className="text-red-600 hover:text-red-700 border-red-200 hover:border-red-300 dark:text-red-400 dark:border-red-800"
+              asChild
+            >
+              <Link href="/billing/cancel">Cancel Subscription</Link>
+            </Button>
+          </>
+        )}
       </CardFooter>
     </Card>
   );
@@ -231,8 +291,13 @@ function PaymentMethodSection() {
               className="relative p-4 bg-slate-50 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700"
             >
               {pm.isDefault && (
-                <Badge className="absolute top-2 right-2 bg-primary text-white rounded-full text-xs">
+                <Badge className="mb-2 ml-auto flex w-fit bg-primary text-white rounded-full text-xs">
                   DEFAULT
+                </Badge>
+              )}
+              {pm.paysForPlan && (
+                <Badge variant="secondary" className="mb-2 ml-auto flex w-fit rounded-full text-xs">
+                  PAYS FOR THIS PLAN
                 </Badge>
               )}
               <div className="flex items-start gap-4">
@@ -314,7 +379,11 @@ function BillingInformationCard() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <EmptyState icon="info" entity="invoices" message="No billing information on file" />
+          <EmptyState
+            icon="info"
+            title="No billing information on file"
+            message="We have no name or address for your bills yet."
+          />
         </CardContent>
       </Card>
     );
@@ -469,7 +538,7 @@ function BillingHistoryTable() {
               </TableHeader>
               <TableBody>
                 {invoices.map((invoice) => {
-                  const status = getInvoiceStatusDisplay(invoice.status);
+                  const status = getInvoiceStatusDisplay(invoice.status, invoice);
 
                   return (
                     <TableRow key={invoice.id}>

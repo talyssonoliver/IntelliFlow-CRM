@@ -34,9 +34,15 @@ describe('Contact Page', () => {
       render(<ContactPage />);
 
       expect(screen.getByText(/crm@leangency\.com/i)).toBeInTheDocument();
-      // The "24 hours" text appears in multiple places - use getAllByText
-      const elements24Hours = screen.getAllByText(/within 24 hours/i);
-      expect(elements24Hours.length).toBeGreaterThan(0);
+    });
+
+    it('promises support by email within one working day, UK time, and no more', () => {
+      render(<ContactPage />);
+
+      expect(screen.getAllByText(/within one working day, UK time/i)).toHaveLength(2);
+      expect(document.body.textContent).not.toMatch(
+        /24 hours|live support|\bEST\b|call us|by phone/i
+      );
     });
 
     it('should render FAQ section', () => {
@@ -107,6 +113,15 @@ describe('Contact Page', () => {
       expect(
         screen.getByText(/Multi-factor sign-in and enterprise single sign-on are planned/)
       ).toBeInTheDocument();
+    });
+
+    // Aurora has self-serve sign-up and CSV import; no onboarding service, migration or training.
+    it('promises no setup time, data migration or training it does not offer', () => {
+      render(<ContactPage />);
+
+      const text = document.body.textContent ?? '';
+      expect(text).not.toMatch(/48 hours|data migration|training/i);
+      expect(screen.getByText(/import them from a CSV file/)).toBeInTheDocument();
     });
 
     it('should use Material Symbols icons', () => {

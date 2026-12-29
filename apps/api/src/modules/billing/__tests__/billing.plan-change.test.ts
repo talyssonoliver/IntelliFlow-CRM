@@ -10,26 +10,46 @@ import {
   PAUSED_BLOCKS_PLAN_CHANGE_MESSAGE,
   PAYMENT_ISSUE_BLOCKS_PLAN_CHANGE_MESSAGE,
 } from '@intelliflow/validators';
-import { billingRouter, clearBillingCache } from '../billing.router';
+import { billingRouter, clearBillingCache, planTierForPriceId } from '../billing.router';
 import type { UserSession } from '../../../context';
+import { chargedChanges, SHOWN_PRICE, shownFor } from './charged-change-mock';
+import { checkoutDb } from './checkout-db';
 
 const ok = <T>(value: T) => ({ isSuccess: true, isFailure: false, value });
-const fail = (message: string) => ({ isSuccess: false, isFailure: true, error: { message } });
+/** Stripe read the request and refused it. Without a code the outcome is unknown. */
+const fail = (message: string, code = 'STRIPE_INVALID_REQUEST') => ({
+  isSuccess: false,
+  isFailure: true,
+  error: { message, code },
+});
 
 const stripe = {
   listSubscriptions: vi.fn(),
   updateSubscription: vi.fn(),
   attachPaymentMethod: vi.fn(),
+  updateCustomer: vi.fn(),
   createSubscription: vi.fn(),
   findActivePromotionCode: vi.fn(),
   getPriceProductId: vi.fn(),
 };
 
+const charged = chargedChanges(stripe);
 class MockStripeAdapter {
+  getPrice = charged.getPrice;
+  previewPlanChange = charged.previewPlanChange;
+  previewNextPeriod = charged.previewNextPeriod;
+  getSubscription = charged.getSubscription;
+  chargePlanChange = charged.chargePlanChange;
   listSubscriptions = stripe.listSubscriptions;
   updateSubscription = stripe.updateSubscription;
+  getPaymentMethod = async () => ok({});
   attachPaymentMethod = stripe.attachPaymentMethod;
-  createSubscription = stripe.createSubscription;
+  updateCustomer = stripe.updateCustomer;
+  getCustomer = async (id: string) => ok({ id });
+  hasWaitingItem = async () => ok(false);
+  // What checkout sends reaches createSubscription as the order it was made from.
+  subscriptionForm = (order: object) => JSON.stringify(order);
+  sendSubscription = (form: string) => stripe.createSubscription(JSON.parse(form));
   findActivePromotionCode = stripe.findActivePromotionCode;
   getPriceProductId = stripe.getPriceProductId;
 }
@@ -46,15 +66,17 @@ const caller = () =>
       stripeCustomerId: 'cus_1',
       emailVerified: true,
     } as UserSession,
-    prisma: { user: { update: vi.fn() } },
+    prisma: checkoutDb(),
   } as never);
 
 const sub = (status: string, itemId: string | null = 'si_1') => ({
   id: 'sub_1',
   status,
+  customerId: 'cus_1',
   priceId: 'price_starter_monthly',
   itemId: itemId ?? undefined,
   quantity: 5,
+  metadata: { tenantId: 'tenant_1' },
 });
 
 describe('updateSubscription — plan change (#1239)', () => {
@@ -72,6 +94,7 @@ describe('updateSubscription — plan change (#1239)', () => {
     vi.clearAllMocks();
     clearBillingCache();
     vi.unstubAllEnvs();
+    vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter_monthly');
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro_monthly');
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_ANNUAL', 'price_pro_annual');
     stripe.listSubscriptions.mockResolvedValue(ok([sub('active')]));
@@ -82,7 +105,10 @@ describe('updateSubscription — plan change (#1239)', () => {
     ['monthly', 'price_pro_monthly'],
     ['annual', 'price_pro_annual'],
   ] as const)('resolves the plan and the %s period to the Stripe price', async (cycle, price) => {
-    await caller().updateSubscription({ planId: 'professional', billingCycle: cycle });
+    await caller().updateSubscription({
+      ...{ planId: 'professional', billingCycle: cycle },
+      expected: shownFor(1),
+    });
 
     // The existing plan item is named, so Stripe replaces it instead of adding a second one.
     expect(stripe.updateSubscription).toHaveBeenCalledWith(
@@ -91,19 +117,28 @@ describe('updateSubscription — plan change (#1239)', () => {
     );
   });
 
-  it('keeps the seats a subscription has when only the plan changes', async () => {
-    await caller().updateSubscription({ planId: 'professional', billingCycle: 'monthly' });
+  it('brings a plan with another quantity to one with its next change', async () => {
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(1) });
 
-    expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(5);
+    expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(1);
   });
 
-  it('uses the seats a change sets, over the current ones', async () => {
-    await caller().updateSubscription({ planId: 'professional', quantity: 8 });
+  it('charges one plan per workspace whatever quantity is sent', async () => {
+    const order = { planId: 'professional', quantity: 8, expected: shownFor(1) };
+    await caller().updateSubscription(order);
 
-    expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(8);
+    expect(stripe.updateSubscription.mock.calls[0][1].quantity).toBe(1);
   });
+
+  it('takes a quantity alone for no change at all', async () => {
+    const seats: object = { quantity: 8, expected: shownFor(8) };
+    await expect(caller().updateSubscription(seats)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller().previewPlanChange(seats)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(stripe.updateSubscription).not.toHaveBeenCalled();
+  });
+
   it('defaults to monthly when no period is given', async () => {
-    await caller().updateSubscription({ planId: 'professional' });
+    await caller().updateSubscription({ planId: 'professional', expected: shownFor(1) });
 
     expect(stripe.updateSubscription.mock.calls[0][1].priceId).toBe('price_pro_monthly');
   });
@@ -115,8 +150,17 @@ describe('updateSubscription — plan change (#1239)', () => {
     expect(stripe.updateSubscription).not.toHaveBeenCalled();
   });
 
+  it('refuses a raw price that is no longer sold, though its plan is still known', async () => {
+    vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_OLD', 'price_pro_2024');
+    await expect(caller().updateSubscription({ priceId: 'price_pro_2024' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(stripe.updateSubscription).not.toHaveBeenCalled();
+    expect(planTierForPriceId('price_pro_2024')).toBe('PROFESSIONAL');
+  });
+
   it('still accepts a raw price that is a configured plan price', async () => {
-    await caller().updateSubscription({ priceId: 'price_pro_annual' });
+    await caller().updateSubscription({ priceId: 'price_pro_annual', expected: shownFor(1) });
 
     expect(stripe.updateSubscription.mock.calls[0][1].priceId).toBe('price_pro_annual');
   });
@@ -161,7 +205,12 @@ describe('updateSubscription — plan change (#1239)', () => {
   });
 
   it('can still cancel at period end without an item id', async () => {
-    stripe.listSubscriptions.mockResolvedValue(ok([sub('active', null)]));
+    const plan = { ...sub('active', null), cancelAtPeriodEnd: false };
+    stripe.listSubscriptions.mockResolvedValue(ok([plan]));
+    stripe.updateSubscription.mockImplementation(async () => {
+      plan.cancelAtPeriodEnd = true;
+      return ok(plan);
+    });
 
     await caller().updateSubscription({ cancelAtPeriodEnd: true });
 
@@ -192,6 +241,8 @@ describe('createCheckoutSubscription — Stripe refuses the code (#1239)', () =>
     process.env.STRIPE_SECRET_KEY = 'x'.repeat(16);
     vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_pro_monthly');
     stripe.attachPaymentMethod.mockResolvedValue(ok({ id: 'pm_1' }));
+    stripe.updateCustomer.mockResolvedValue(ok({ id: 'cus_1' }));
+    stripe.listSubscriptions.mockResolvedValue(ok([]));
     stripe.findActivePromotionCode.mockResolvedValue(
       ok({ id: 'promo_1', customerId: null, productIds: null })
     );
@@ -202,6 +253,7 @@ describe('createCheckoutSubscription — Stripe refuses the code (#1239)', () =>
       planId: 'professional',
       billingCycle: 'monthly',
       paymentMethodId: 'pm_1',
+      expected: SHOWN_PRICE,
       ...(promotionCode ? { promotionCode } : {}),
     });
 
@@ -219,10 +271,10 @@ describe('createCheckoutSubscription — Stripe refuses the code (#1239)', () =>
   });
 
   it("keeps Stripe's own message for a failure that isn't about the code", async () => {
-    stripe.createSubscription.mockResolvedValue(fail('Your card was declined.'));
+    stripe.createSubscription.mockResolvedValue(fail('This price is not active.'));
 
     await expect(checkout('FOUNDING100')).rejects.toMatchObject({
-      message: 'Your card was declined.',
+      message: 'This price is not active.',
     });
   });
 

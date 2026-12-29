@@ -12,7 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ContactForm } from '../ContactForm';
 import { createMockFormData, createMockHandlers, resetAllMocks } from './contact-test-utils';
@@ -298,8 +298,52 @@ describe('ContactForm', () => {
         expect(screen.getByText(/Please fix the following errors/i)).toBeInTheDocument();
         const alerts = screen.getAllByRole('alert');
         const errorSummary = alerts[0]; // First alert is the summary
-        expect(errorSummary).toHaveTextContent('Please enter a valid phone number');
+        expect(errorSummary).toHaveTextContent('Invalid phone number: abcd.');
       });
+    });
+
+    it('shows a UK number as the phone example', () => {
+      render(
+        <ContactForm mode="create" onSubmit={handlers.onSubmit} onCancel={handlers.onCancel} />
+      );
+      expect(screen.getByLabelText(/Phone Number/i)).toHaveAttribute(
+        'placeholder',
+        'e.g. 07700 900000'
+      );
+    });
+
+    it('accepts a phone with dots and refuses one without a 0 or a country code', async () => {
+      render(
+        <ContactForm mode="create" onSubmit={handlers.onSubmit} onCancel={handlers.onCancel} />
+      );
+      fireEvent.change(screen.getByLabelText(/First Name/i), { target: { value: 'John' } });
+      fireEvent.change(screen.getByLabelText(/Email Address/i), {
+        target: { value: 'john@example.com' },
+      });
+      const phone = screen.getByLabelText(/Phone Number/i);
+
+      fireEvent.change(phone, { target: { value: '7700900000' } });
+      fireEvent.click(screen.getByText('Next Step'));
+      expect(screen.getAllByText(/Start it with 0 for a UK number/).length).toBeGreaterThan(0);
+
+      fireEvent.change(phone, { target: { value: '020.7946.0000' } });
+      fireEvent.click(screen.getByText('Next Step'));
+      expect(await screen.findByRole('heading', { name: /Company & Role/i })).toBeInTheDocument();
+    });
+
+    it('lets a contact with an old saved phone be edited when the phone is not touched', async () => {
+      render(
+        <ContactForm
+          mode="edit"
+          contact={{ ...createMockFormData(), phone: '4155552671 ext 2' }}
+          onSubmit={handlers.onSubmit}
+          onCancel={handlers.onCancel}
+        />
+      );
+      fireEvent.change(screen.getByLabelText(/First Name/i), { target: { value: 'Jo' } });
+      fireEvent.click(screen.getByText('Next Step'));
+
+      expect(await screen.findByRole('heading', { name: /Company & Role/i })).toBeInTheDocument();
     });
 
     it('clears error when field is corrected', async () => {

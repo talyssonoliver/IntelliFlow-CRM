@@ -47,7 +47,16 @@ import {
 import { cn } from '@intelliflow/ui';
 import type { TenantBusinessType } from '@intelliflow/domain';
 import { BusinessTypePicker } from '@/components/workspace/BusinessTypePicker';
+import { ERROR_TEXT_CLASS, ErrorMessage } from '@/components/billing/error-message';
 import { trpc } from '@/lib/trpc';
+import {
+  CARD_FIELD_BOX_CLASS,
+  CARD_FORM_INPUT_CLASS,
+  useCardFieldStyle,
+} from '@/lib/billing/card-field-style';
+import { checkoutAnswer } from '@/lib/billing/checkout-answer';
+import { getPlanPriceForInterval } from '@/lib/billing/plan-changes';
+import { getPlanById } from '@/lib/billing/stripe-portal';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { isPublicAuthRoute, isProtectedAppRoute } from '@/lib/auth/route-protection';
 import { isHomePath } from '@/lib/auth/home-paths';
@@ -82,16 +91,6 @@ function getStripePromise() {
 // Only the 3 main paid tiers are shown in onboarding (exclude 'custom').
 const ONBOARDING_TIERS = pricingData.tiers.filter((t) => t.id !== 'custom');
 
-// Stripe Element base styling (matches the existing checkout-form palette).
-const STRIPE_ELEMENT_STYLE = {
-  base: {
-    fontSize: '14px',
-    color: 'hsl(var(--foreground))',
-    '::placeholder': { color: 'hsl(var(--muted-foreground))' },
-  },
-  invalid: { color: 'hsl(var(--destructive))' },
-};
-
 // ============================================
 // Types
 // ============================================
@@ -103,10 +102,12 @@ interface StripeCardFormProps {
   planId: string;
   planName: string;
   billingCycle: BillingCycle;
-  priceMonthly: number;
-  priceAnnual: number;
+  /** For one billing period, in pence: what Stripe charges. */
+  price: number;
   onSuccess: (subscriptionId: string) => void;
   onCancel: () => void;
+  /** The bank's window opens over the page, and this dialog has to be out of its way. */
+  onBank: (open: boolean) => void;
 }
 
 // ============================================
@@ -117,10 +118,10 @@ function StripeCardForm({
   planId,
   planName,
   billingCycle,
-  priceMonthly,
-  priceAnnual,
+  price,
   onSuccess,
   onCancel,
+  onBank,
 }: Readonly<StripeCardFormProps>) {
   const stripe = useStripe();
   const elements = useElements();
@@ -132,9 +133,8 @@ function StripeCardForm({
 
   const createCheckoutMutation = trpc.billing.createCheckoutSubscription.useMutation();
 
-  const displayPrice = billingCycle === 'monthly' ? priceMonthly : priceAnnual;
   const currencySymbol = pricingData.metadata.currencySymbol;
-  const priceLabel = `${currencySymbol}${displayPrice}/${billingCycle === 'monthly' ? 'mo' : 'yr'}`;
+  const priceLabel = `${currencySymbol}${price / 100}/${billingCycle === 'monthly' ? 'mo' : 'yr'}`;
 
   const handleSubmit = async (e: SyntheticEvent) => {
     e.preventDefault();
@@ -164,15 +164,21 @@ function StripeCardForm({
         return;
       }
 
-      const result = await createCheckoutMutation.mutateAsync({
-        planId: planId.toUpperCase(),
-        billingCycle,
-        paymentMethodId: paymentMethod.id,
-      });
+      const result = await checkoutAnswer(
+        createCheckoutMutation.mutateAsync({
+          planId: planId.toUpperCase(),
+          billingCycle,
+          expected: { amount: price, currency: pricingData.metadata.currency },
+          paymentMethodId: paymentMethod.id,
+        })
+      );
 
       // Handle 3D Secure / SCA
       if (result.status === 'incomplete' && result.clientSecret) {
-        const { error: confirmError } = await stripe.confirmCardPayment(result.clientSecret);
+        onBank(true);
+        const { error: confirmError } = await stripe
+          .confirmCardPayment(result.clientSecret)
+          .finally(() => onBank(false));
         if (confirmError) {
           setFormError(confirmError.message ?? '3D Secure authentication failed');
           return;
@@ -188,8 +194,9 @@ function StripeCardForm({
     }
   };
 
+  const fieldOptions = { style: useCardFieldStyle(), disabled: isSubmitting };
   const elementClasses = cn(
-    'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm',
+    CARD_FIELD_BOX_CLASS,
     'focus-within:outline-none focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
     isSubmitting && 'opacity-50 cursor-not-allowed'
   );
@@ -205,19 +212,7 @@ function StripeCardForm({
       </div>
 
       {/* Form error */}
-      {formError && (
-        <div
-          role="alert"
-          className="rounded border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-        >
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              error
-            </span>
-            {formError}
-          </div>
-        </div>
-      )}
+      {formError && <ErrorMessage hasIcon>{formError}</ErrorMessage>}
 
       {/* Card Number */}
       <div className="space-y-1">
@@ -225,7 +220,7 @@ function StripeCardForm({
           Card Number
         </label>
         <div id="ob-card-number" className={elementClasses}>
-          <CardNumberElement options={{ style: STRIPE_ELEMENT_STYLE, disabled: isSubmitting }} />
+          <CardNumberElement options={fieldOptions} />
         </div>
       </div>
 
@@ -236,7 +231,7 @@ function StripeCardForm({
             Expiry
           </label>
           <div id="ob-expiry" className={elementClasses}>
-            <CardExpiryElement options={{ style: STRIPE_ELEMENT_STYLE, disabled: isSubmitting }} />
+            <CardExpiryElement options={fieldOptions} />
           </div>
         </div>
         <div className="space-y-1">
@@ -244,7 +239,7 @@ function StripeCardForm({
             CVC
           </label>
           <div id="ob-cvc" className={elementClasses}>
-            <CardCvcElement options={{ style: STRIPE_ELEMENT_STYLE, disabled: isSubmitting }} />
+            <CardCvcElement options={fieldOptions} />
           </div>
         </div>
       </div>
@@ -272,7 +267,8 @@ function StripeCardForm({
           aria-invalid={nameTouched && !!nameError}
           aria-describedby={nameTouched && nameError ? 'ob-card-name-error' : undefined}
           className={cn(
-            'flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm',
+            'flex h-10 w-full rounded-md border bg-background px-3 py-2',
+            CARD_FORM_INPUT_CLASS,
             'placeholder:text-muted-foreground',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
             'disabled:opacity-50 disabled:cursor-not-allowed',
@@ -280,19 +276,19 @@ function StripeCardForm({
           )}
         />
         {nameTouched && nameError && (
-          <p id="ob-card-name-error" className="text-sm text-destructive" role="alert">
+          <p id="ob-card-name-error" className={cn('text-sm', ERROR_TEXT_CLASS)} role="alert">
             {nameError}
           </p>
         )}
       </div>
 
       {/* Actions */}
-      <div className="flex gap-3 pt-2">
+      <div className="flex flex-col-reverse gap-3 pt-2 sm:flex-row">
         <button
           type="button"
           onClick={onCancel}
           className={cn(
-            'flex-1 rounded-md border border-border bg-background px-4 py-2.5 text-sm font-medium',
+            'rounded-md sm:flex-1 border border-border bg-background px-4 py-2.5 text-sm font-medium',
             'hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
           )}
         >
@@ -302,7 +298,7 @@ function StripeCardForm({
           type="submit"
           disabled={isSubmitting || !stripe}
           className={cn(
-            'flex-1 flex items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground',
+            'flex items-center justify-center gap-2 whitespace-nowrap rounded-md sm:flex-1 bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground',
             'hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
             'disabled:opacity-50 disabled:cursor-not-allowed'
           )}
@@ -316,7 +312,7 @@ function StripeCardForm({
             </>
           ) : (
             <>
-              <span className="material-symbols-outlined text-lg" aria-hidden="true">
+              <span className="material-symbols-outlined shrink-0 text-lg" aria-hidden="true">
                 lock
               </span>{' '}
               Subscribe {priceLabel}
@@ -447,7 +443,7 @@ function BusinessTypeStep({
             legendHidden
           />
           {error && (
-            <p role="alert" className="mt-3 text-sm text-destructive">
+            <p role="alert" className={cn('mt-3 text-sm', ERROR_TEXT_CLASS)}>
               {error}
             </p>
           )}
@@ -585,7 +581,10 @@ function OnboardingWelcomeInner() {
     !needsBusinessType &&
     (onboardingState?.flowDone === false || needsEmailVerify);
 
+  /** For what comes back later, such as the bank's answer: the welcome may be closed by then. */
+  const shouldShowNow = useRef(shouldShow);
   useEffect(() => {
+    shouldShowNow.current = shouldShow;
     const el = dialogRef.current;
     if (!el) return;
     if (shouldShow && !el.open) {
@@ -689,6 +688,13 @@ function OnboardingWelcomeInner() {
     setSessionDismissed(true);
   }, [completeMutation]);
 
+  // A modal <dialog> makes the rest of the page unusable, the bank's window included.
+  const handleBank = useCallback((open: boolean) => {
+    const el = dialogRef.current;
+    if (open) el?.close();
+    else if (el && !el.open && shouldShowNow.current) el.showModal();
+  }, []);
+
   const handleCheckoutSuccess = useCallback(
     (subscriptionId: string) => {
       void subscriptionId; // surfaced to parent if needed in future
@@ -714,6 +720,7 @@ function OnboardingWelcomeInner() {
   // ==========================================
 
   const selectedTier = ONBOARDING_TIERS.find((t) => t.id === selectedTierId);
+  const selectedPlan = getPlanById(selectedTierId ?? '');
   const showUnverifiedNotice = step === 'plan' && selectedTierId !== null && !emailConfirmed;
 
   const firstName = user?.name ? user.name.split(' ')[0] : 'there';
@@ -1038,9 +1045,13 @@ function OnboardingWelcomeInner() {
                       <p className="mt-2 text-lg font-bold">
                         {pricingData.metadata.currencySymbol}
                         {price}
-                        <span className="text-xs font-normal text-muted-foreground">
-                          /{billingCycle === 'monthly' ? 'mo' : 'yr'}
-                        </span>
+                        <span className="text-xs font-normal text-muted-foreground">/mo</span>
+                        {billingCycle === 'annual' && (
+                          <span className="block text-xs font-normal text-muted-foreground">
+                            Billed {pricingData.metadata.currencySymbol}
+                            {price * 12}/yr
+                          </span>
+                        )}
                       </p>
                     ) : (
                       <p className="mt-2 text-sm font-bold">Contact Sales</p>
@@ -1087,7 +1098,7 @@ function OnboardingWelcomeInner() {
       )}
 
       {/* ---- Step: Checkout (Stripe Elements) ---- */}
-      {step === 'checkout' && selectedTier && stripeJsPromise && (
+      {step === 'checkout' && selectedTier && selectedPlan && stripeJsPromise && (
         <section aria-label="Payment step" className="overflow-y-auto p-6">
           <h2 className="mb-1 text-xl font-bold">Subscribe to {selectedTier.name}</h2>
           <p className="text-sm text-muted-foreground">
@@ -1099,8 +1110,8 @@ function OnboardingWelcomeInner() {
               planId={selectedTier.id}
               planName={selectedTier.name}
               billingCycle={billingCycle}
-              priceMonthly={selectedTier.price.monthly ?? 0}
-              priceAnnual={selectedTier.price.annual ?? 0}
+              price={getPlanPriceForInterval(selectedPlan, billingCycle).amount}
+              onBank={handleBank}
               onSuccess={handleCheckoutSuccess}
               onCancel={() => {
                 setSelectedTierId(null);
