@@ -196,6 +196,23 @@ describe('SignaturesContent', () => {
     await waitFor(() => expect(document.body.dataset.saveResult).toBe('{"ok":true}'));
   });
 
+  it('puts the buttons under the section text, with or without photo signatures', () => {
+    for (const photoSignatures of [false, true]) {
+      const view = setup({ data: listDto({ photoSignatures }) });
+      for (const [text, name] of [
+        [/Only you can use these/, 'New Signature'],
+        [/Shared with everyone/, 'New Organisation Signature'],
+      ] as const) {
+        const row = screen.getByRole('button', { name }).parentElement;
+        expect(row).toHaveClass('flex-wrap');
+        // Beside the title, a wide button covers it on a phone.
+        expect(row?.parentElement).toContainElement(screen.getByText(text));
+        expect(row?.previousElementSibling).toContainElement(screen.getByText(text));
+      }
+      view.unmount();
+    }
+  });
+
   it('offers a photo signature only when the server can store one (owner 25/12)', async () => {
     const old = setup();
     expect(screen.queryByRole('button', { name: /Photo Signature/ })).toBeNull();

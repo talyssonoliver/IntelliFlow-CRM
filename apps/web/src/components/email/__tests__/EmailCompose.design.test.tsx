@@ -114,6 +114,15 @@ describe('EmailCompose: the look of a reply Aurora drafted', () => {
     expect(screen.getByRole('button', { name: 'Send as ordinary email' })).toBeDisabled();
   });
 
+  it('keeps why Send waits in the bar that stays on a phone', async () => {
+    build.mockRejectedValue(new Error('down'));
+    open(true);
+    const reason = await screen.findByRole('alert');
+    const bar = screen.getByRole('button', { name: 'Send' }).closest('[class*="max-lg:sticky"]');
+    expect(bar).toContainElement(reason);
+    expect(bar).toContainElement(screen.getByRole('button', { name: 'Try again' }));
+  });
+
   it('offers no choice for the person’s own drafts', async () => {
     open(false);
     expect(await sent()).not.toHaveProperty('asOrdinaryEmail');

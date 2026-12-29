@@ -914,15 +914,6 @@ export function EmailCompose({
         ) : null}
       </div>
 
-      {auroraDraftId && (
-        <ReplyDesignPreview
-          draftId={auroraDraftId}
-          getBodyHtml={getBodyHtml}
-          onLook={setReplyLook}
-          disabled={sending}
-        />
-      )}
-
       {/* Coded send refusal (PG-207, AC-EM-018) */}
       <GapsDialog
         gaps={askGaps?.gaps ?? null}
@@ -961,73 +952,85 @@ export function EmailCompose({
         </div>
       ) : null}
 
-      {/* Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-y-1 border-t border-border bg-card px-4 py-2 max-lg:sticky max-lg:bottom-0 max-lg:z-10">
-        <div className="flex items-center gap-1">
-          <button
-            type="submit"
-            aria-label="Send"
-            disabled={sending || sendMutation.isPending || lookUndecided}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground',
-              'hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
-              'disabled:opacity-50 disabled:cursor-not-allowed'
-            )}
-          >
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              send
-            </span>{' '}
-            Send
-          </button>
-
-          <button
-            type="button"
-            aria-label="Save draft"
+      {/* On a phone the whole page scrolls: how the reply will look stays in sight with the Send bar. */}
+      <div className="bg-card max-lg:sticky max-lg:bottom-0 max-lg:z-10">
+        {auroraDraftId && (
+          <ReplyDesignPreview
+            draftId={auroraDraftId}
+            getBodyHtml={getBodyHtml}
+            onLook={setReplyLook}
             disabled={sending}
-            onClick={handleSaveDraft}
-            className="inline-flex items-center gap-1 rounded-md px-3 py-2 text-sm hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
-          >
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              save
-            </span>{' '}
-            Save Draft
-          </button>
-        </div>
+          />
+        )}
 
-        <div inert={sending} className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="Attach file"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
-            onClick={() => {
-              const input = document.createElement('input');
-              input.type = 'file';
-              input.multiple = true;
-              input.onchange = (e) => {
-                const files = (e.target as HTMLInputElement).files;
-                if (files) setAttachments((prev) => [...prev, ...Array.from(files)]);
-              };
-              input.click();
-            }}
-          >
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              attach_file
-            </span>
-          </button>
+        {/* Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-y-1 border-t border-border px-4 py-2">
+          <div className="flex items-center gap-1">
+            <button
+              type="submit"
+              aria-label="Send"
+              disabled={sending || sendMutation.isPending || lookUndecided}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground',
+                'hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
+                'disabled:opacity-50 disabled:cursor-not-allowed'
+              )}
+            >
+              <span className="material-symbols-outlined text-base" aria-hidden="true">
+                send
+              </span>{' '}
+              Send
+            </button>
 
-          <TemplateSelector onSelect={handleTemplateSelect} currentBody={getBodyHtml()} />
+            <button
+              type="button"
+              aria-label="Save draft"
+              disabled={sending}
+              onClick={handleSaveDraft}
+              className="inline-flex items-center gap-1 rounded-md px-3 py-2 text-sm hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              <span className="material-symbols-outlined text-base" aria-hidden="true">
+                save
+              </span>{' '}
+              Save Draft
+            </button>
+          </div>
 
-          <button
-            type="button"
-            aria-label="Discard"
-            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-sm text-destructive hover:bg-destructive/10 focus:outline-none focus:ring-2 focus:ring-ring"
-            onClick={handleDiscard}
-          >
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              close
-            </span>{' '}
-            Discard
-          </button>
+          <div inert={sending} className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Attach file"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
+              onClick={() => {
+                const input = document.createElement('input');
+                input.type = 'file';
+                input.multiple = true;
+                input.onchange = (e) => {
+                  const files = (e.target as HTMLInputElement).files;
+                  if (files) setAttachments((prev) => [...prev, ...Array.from(files)]);
+                };
+                input.click();
+              }}
+            >
+              <span className="material-symbols-outlined text-base" aria-hidden="true">
+                attach_file
+              </span>
+            </button>
+
+            <TemplateSelector onSelect={handleTemplateSelect} currentBody={getBodyHtml()} />
+
+            <button
+              type="button"
+              aria-label="Discard"
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-sm text-destructive hover:bg-destructive/10 focus:outline-none focus:ring-2 focus:ring-ring"
+              onClick={handleDiscard}
+            >
+              <span className="material-symbols-outlined text-base" aria-hidden="true">
+                close
+              </span>{' '}
+              Discard
+            </button>
+          </div>
         </div>
       </div>
 

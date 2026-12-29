@@ -254,8 +254,8 @@ export default function SignaturesContent() {
   };
 
   const newButtons = (scope: Scope) => (
-    // Two buttons do not fit beside the title on a phone: they go under it.
-    <div className={photoSignatures ? 'mb-4 flex flex-wrap gap-2' : undefined}>
+    // They do not fit beside the title on a phone: they go under it.
+    <div className="mb-4 flex flex-wrap gap-2">
       {photoSignatures && (
         <Button
           type="button"
@@ -344,9 +344,8 @@ export default function SignaturesContent() {
                 focusableTitle
                 headingLevel={2}
                 description="Only you can use these. Your default comes first."
-                action={photoSignatures ? undefined : newButtons('USER')}
               />
-              {photoSignatures && newButtons('USER')}
+              {newButtons('USER')}
               <SignatureList
                 scope="USER"
                 signatures={mine}
@@ -371,9 +370,8 @@ export default function SignaturesContent() {
                 focusableTitle
                 headingLevel={2}
                 description="Shared with everyone. Used when someone has no default of their own."
-                action={canManageOrg && !photoSignatures ? newButtons('ORG') : undefined}
               />
-              {canManageOrg && photoSignatures && newButtons('ORG')}
+              {canManageOrg && newButtons('ORG')}
               {!canManageOrg && (
                 <p className="mb-3 text-xs text-muted-foreground">
                   Only administrators and managers can change these.
