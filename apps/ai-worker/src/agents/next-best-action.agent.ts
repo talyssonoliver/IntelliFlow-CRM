@@ -18,6 +18,7 @@
 import { z } from 'zod';
 import { recordIdSchema } from '@intelliflow/validators/record-id';
 import { BaseAgent, AgentTask, AgentResult } from './base.agent';
+import { findJsonObjectList } from '../utils/json-object-list.js';
 import { ensurePromptBudget } from '../utils/prompt-budget.js';
 import { replayConversation } from '../utils/conversation-replay.js';
 import { RAGContextChain } from '../chains/rag-context.chain';
@@ -512,13 +513,10 @@ Valid ACTION_TYPES: ${ACTION_TYPES.join(', ')}
    */
   private parseRecommendations(response: string, context: NBAContext): RecommendedAction[] {
     try {
-      // Try to extract JSON from response
-      const jsonMatch = response.match(/\[[^[\]]{0,50000}\]/); // NOSONAR javascript:S6535
-      if (!jsonMatch) {
-        throw new Error('No JSON array found in response');
+      const parsed = findJsonObjectList(response, 'action');
+      if (!parsed) {
+        throw new Error('No JSON list of recommendations found in response');
       }
-
-      const parsed = JSON.parse(jsonMatch[0]);
 
       // Validate and transform each recommendation
       return parsed.map((rec: any, index: number) => ({
