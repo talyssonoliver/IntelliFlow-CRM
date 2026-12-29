@@ -126,7 +126,10 @@ vi.mock('@intelliflow/db', () => ({
     },
     notification: { create: (...args: any[]) => mockNotificationCreate(...args) },
     task: { create: (...args: any[]) => mockTaskCreate(...args) },
-    leadAIInsight: { upsert: (...args: any[]) => mockLeadAIInsightUpsert(...args) },
+    leadAIInsight: {
+      findUnique: vi.fn(async () => null),
+      upsert: (...args: any[]) => mockLeadAIInsightUpsert(...args),
+    },
     contactAIInsight: { upsert: (...args: any[]) => mockContactAIInsightUpsert(...args) },
   },
 }));

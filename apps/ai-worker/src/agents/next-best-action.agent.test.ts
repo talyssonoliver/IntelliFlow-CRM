@@ -336,6 +336,27 @@ describe('NextBestActionAgent', () => {
       });
 
       expect(result.output!.recommendations).toEqual([answer]);
+      expect(result.output!.modelVersion).toBe('nba-agent:v1');
+    });
+
+    it.each([
+      ['cannot be read', () => Promise.resolve('Sorry, I have no list for you.')],
+      ['never came', () => Promise.reject(new Error('503'))],
+    ])('marks the rules as a fallback when the answer %s', async (_name, invoke) => {
+      vi.spyOn(agent as any, 'invokeLLM').mockImplementation(invoke);
+
+      const result = await agent.execute({
+        id: 'nba-fallback',
+        description: 'NBA without a usable answer',
+        input: {
+          entityType: 'lead',
+          entityId: '550e8400-e29b-41d4-a716-446655440000',
+          tenantId: '550e8400-e29b-41d4-a716-446655440001',
+          userId: '550e8400-e29b-41d4-a716-446655440002',
+        },
+      });
+
+      expect(result.output!.modelVersion).toBe('fallback:heuristic:v1');
     });
   });
 

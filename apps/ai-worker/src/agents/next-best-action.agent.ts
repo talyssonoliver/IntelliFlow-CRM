@@ -343,12 +343,14 @@ export class NextBestActionAgent extends BaseAgent<NBAContext, NBAResult> {
     }
 
     // Step 3: Generate recommendations using LLM
-    const recommendations = await this.generateRecommendations(
+    const answered = await this.generateRecommendations(
       context,
       ragContent,
       sentimentAnalysis,
       historyMessages
     );
+    const recommendations =
+      answered ?? this.generateFallbackRecommendations(context, sentimentAnalysis);
 
     // Step 4: Build entity summary
     const entitySummary = this.buildEntitySummary(context);
@@ -359,7 +361,7 @@ export class NextBestActionAgent extends BaseAgent<NBAContext, NBAResult> {
       sentimentAnalysis,
       ragContextUsed,
       executionTimeMs: Date.now() - startTime,
-      modelVersion: 'nba-agent:v1',
+      modelVersion: answered ? 'nba-agent:v1' : 'fallback:heuristic:v1',
     };
 
     logger.info(
@@ -398,14 +400,14 @@ export class NextBestActionAgent extends BaseAgent<NBAContext, NBAResult> {
   }
 
   /**
-   * Generate action recommendations
+   * Generate action recommendations; null when the model failed or its answer cannot be read
    */
   private async generateRecommendations(
     context: NBAContext,
     ragContent: string,
     sentimentAnalysis?: NBAResult['sentimentAnalysis'],
     historyMessages: import('@langchain/core/messages').BaseMessage[] = []
-  ): Promise<RecommendedAction[]> {
+  ): Promise<RecommendedAction[] | null> {
     // Build prompt for recommendation generation
     const systemPrompt = this.generateSystemPrompt();
     const humanPrompt = this.buildRecommendationPrompt(context, ragContent, sentimentAnalysis);
@@ -429,7 +431,7 @@ export class NextBestActionAgent extends BaseAgent<NBAContext, NBAResult> {
     }
     try {
       const response = await this.invokeLLM(budgeted.messages);
-      return this.parseRecommendations(response, context);
+      return this.parseRecommendations(response);
     } catch (error) {
       // PG-199: a budget refusal is not an LLM failure; never answer it with heuristics.
       if (isPurposeCeilingReached(error) || isAiActionsExhausted(error)) throw error;
@@ -437,9 +439,7 @@ export class NextBestActionAgent extends BaseAgent<NBAContext, NBAResult> {
         { error: error instanceof Error ? error.message : String(error) },
         'LLM recommendation generation failed'
       );
-
-      // Return fallback recommendations based on heuristics
-      return this.generateFallbackRecommendations(context, sentimentAnalysis);
+      return null;
     }
   }
 
@@ -509,9 +509,9 @@ Valid ACTION_TYPES: ${ACTION_TYPES.join(', ')}
   }
 
   /**
-   * Parse LLM response into recommendations
+   * Parse LLM response into recommendations; null when it holds none
    */
-  private parseRecommendations(response: string, context: NBAContext): RecommendedAction[] {
+  private parseRecommendations(response: string): RecommendedAction[] | null {
     try {
       const parsed = findJsonObjectList(response, 'action');
       if (!parsed) {
@@ -535,7 +535,7 @@ Valid ACTION_TYPES: ${ACTION_TYPES.join(', ')}
         { error: error instanceof Error ? error.message : String(error) },
         'Failed to parse LLM recommendations'
       );
-      return this.generateFallbackRecommendations(context);
+      return null;
     }
   }
 

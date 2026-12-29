@@ -18,7 +18,7 @@ import type { Job } from 'bullmq';
 // result (fails closed), so these job-behaviour suites need the tables in memory (PG-203).
 vi.mock('@intelliflow/db', () => ({
   prisma: {
-    leadAIInsight: { upsert: vi.fn().mockResolvedValue({}) },
+    leadAIInsight: { findUnique: vi.fn(async () => null), upsert: vi.fn().mockResolvedValue({}) },
     contactAIInsight: { upsert: vi.fn().mockResolvedValue({}) },
     notification: { create: vi.fn().mockResolvedValue({}) },
   },

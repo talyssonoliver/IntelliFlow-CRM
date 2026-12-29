@@ -170,7 +170,7 @@ Your recommendations are data-driven, actionable, and focused on conversion opti
 
       return result;
     } catch (parseError) {
-      // PG-199: a budget refusal is not a parse failure; never turn it into a fallback answer.
+      // PG-199: a budget refusal is not a parse failure.
       if (isPurposeCeilingReached(parseError) || isAiActionsExhausted(parseError)) throw parseError;
       logger.error(
         {
@@ -181,24 +181,8 @@ Your recommendations are data-driven, actionable, and focused on conversion opti
         'Failed to parse qualification response'
       );
 
-      // Return a conservative fallback result
-      return {
-        qualified: false,
-        qualificationLevel: 'UNQUALIFIED',
-        confidence: 0.1,
-        reasoning: 'Unable to complete qualification analysis due to parsing error',
-        strengths: [],
-        concerns: ['Analysis incomplete - requires manual review'],
-        recommendedActions: [
-          {
-            action: 'Manual review required',
-            priority: 'HIGH',
-            reasoning: 'Automated qualification failed',
-          },
-        ],
-        nextSteps: ['Assign to sales manager for manual qualification'],
-        estimatedConversionProbability: 0,
-      };
+      // No made-up verdict: the task fails, and the job uses its own marked fallback.
+      throw parseError;
     }
   }
 

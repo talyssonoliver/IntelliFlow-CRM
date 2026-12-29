@@ -35,6 +35,9 @@ describe('results that hide an error', () => {
   it('an agent failure is not a provider answer', () => {
     expect(outcomeOfAgentResult({ success: true })).toBe('answered');
     expect(outcomeOfAgentResult({ success: false })).toBe('ignored');
+    expect(
+      outcomeOfAgentResult({ success: true, output: { modelVersion: 'fallback:heuristic:v1' } })
+    ).toBe('ignored');
   });
 
   it('a heuristic churn result is not a provider answer', () => {

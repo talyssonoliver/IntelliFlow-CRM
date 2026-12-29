@@ -42,10 +42,12 @@ import { logAIAgentAction } from '../utils/audit-log';
 // H9/H10: circuit breaker + fallbacks
 import { getLLMBreaker } from '../lib/llm-factory';
 import {
+  isHeuristicOutput,
   outcomeOfAgentResult,
   outcomeOfChurnResult,
   outcomeOfError,
 } from '../lib/provider-outcome';
+import { NEUTRAL_NEXT_STEPS, nextStepIsTheAgents } from '../lib/next-step-owner';
 import { runWithLogContext, getCurrentLogContext } from '@intelliflow/observability';
 import { isAiFeatureEnabled } from '../lib/feature-flags';
 // PG-203 #1002: erased and restricted people get no prediction
@@ -112,6 +114,8 @@ export const PredictionJobResultSchema = z.object({
     value: z.union([z.string(), z.number(), z.boolean()]),
     confidence: z.number().min(0).max(1),
     explanation: z.string(),
+    /** Our own neutral text, because the model gave no usable answer. */
+    fallback: z.boolean().optional(),
   }),
   recommendations: z.array(z.string()),
   processedAt: z.iso.datetime(),
@@ -363,11 +367,20 @@ function buildPredictionUpdateData(
     const status = typeof prediction.value === 'string' ? prediction.value : 'NEEDS_REVIEW';
     updateData.nextBestAction = recommendations[0] || `Qualification: ${status}`;
   } else if (predictionType === 'NEXT_BEST_ACTION') {
+    // An action code is stored for the agent's own answer only (see nextStepIsTheAgents).
     updateData.nextBestAction =
-      typeof prediction.value === 'string' ? prediction.value : recommendations[0] || 'Follow up';
+      typeof prediction.value === 'string' && !prediction.fallback
+        ? prediction.value
+        : recommendations[0] || 'Follow up';
   }
 
   return updateData;
+}
+
+/** The update without the advice fields, so what is stored stays. */
+function withoutAdvice(updateData: Record<string, unknown>): Record<string, unknown> {
+  const { nextBestAction: _action, recommendations: _recommendations, ...rest } = updateData;
+  return rest;
 }
 
 /** Persist prediction to LeadAIInsight table. */
@@ -380,6 +393,12 @@ async function persistLeadPrediction(
   recommendations: string[]
 ): Promise<void> {
   const updateData = buildPredictionUpdateData(predictionType, prediction, recommendations);
+  // Our own neutral text never replaces stored advice, and other predictions never replace the
+  // next-best-action agent's: the jobs of one lead finish in any order.
+  const keepAdvice =
+    prediction.fallback === true ||
+    (predictionType !== 'NEXT_BEST_ACTION' &&
+      (await nextStepIsTheAgents(prisma, entityId, tenantId)));
 
   await prisma.leadAIInsight.upsert({
     where: { leadId_tenantId: { leadId: entityId, tenantId } },
@@ -397,7 +416,7 @@ async function persistLeadPrediction(
       lastEngagementDays: 0,
       icpMatch: 'Partial Match',
     },
-    update: updateData,
+    update: keepAdvice ? withoutAdvice(updateData) : updateData,
   });
 
   logger.info({ entityId, predictionType }, 'Persisted prediction to LeadAIInsight');
@@ -429,7 +448,7 @@ async function persistContactPrediction(
       recommendations,
       lastEngagementDays: 0,
     },
-    update: updateData,
+    update: prediction.fallback ? withoutAdvice(updateData) : updateData,
   });
 
   logger.info({ entityId, predictionType }, 'Persisted prediction to ContactAIInsight');
@@ -681,6 +700,7 @@ function churnRiskFallback(): {
     prediction: {
       value: 0.5,
       confidence: 0.3,
+      fallback: true,
       explanation: 'Heuristic fallback — LLM unavailable. Risk unknown; manual review recommended.',
     },
     recommendations: [
@@ -703,9 +723,10 @@ function nextBestActionFallback(): {
     prediction: {
       value: 'FOLLOW_UP',
       confidence: 0.3,
+      fallback: true,
       explanation: 'Heuristic fallback — LLM unavailable. Generic follow-up recommended.',
     },
-    recommendations: ['Contact lead', 'Update contact information'],
+    recommendations: [...NEUTRAL_NEXT_STEPS],
   };
 }
 
@@ -721,6 +742,7 @@ function qualificationFallback(): {
     prediction: {
       value: 'NOT_QUALIFIED',
       confidence: 0.3,
+      fallback: true,
       explanation:
         'Heuristic fallback — LLM unavailable. Qualification status unknown; manual review required.',
     },
@@ -845,6 +867,7 @@ async function processChurnRisk(
         value: result.riskScore,
         confidence: result.confidence,
         explanation: result.explanation,
+        ...(isHeuristicOutput(result) && { fallback: true }),
       },
       recommendations: result.recommendations,
     };
@@ -962,6 +985,9 @@ async function processNextBestAction(
 
     if (!result.success || !result.output) {
       throw new Error(result.error || 'NBA agent returned no output');
+    }
+    if (isHeuristicOutput(result.output)) {
+      throw new Error('NBA agent had no usable model answer');
     }
 
     // Extract top recommendation

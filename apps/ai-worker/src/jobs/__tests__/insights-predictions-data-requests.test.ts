@@ -158,7 +158,7 @@ vi.mock('@intelliflow/db', () => {
       return [{ email: db.lockedEmail.get(id) ?? rows.get(id) ?? '' }];
     }),
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
-    leadAIInsight: { upsert: mockLeadAIInsightUpsert },
+    leadAIInsight: { findUnique: vi.fn(async () => null), upsert: mockLeadAIInsightUpsert },
     contactAIInsight: { upsert: mockContactAIInsightUpsert },
     // The per-record insight lock (codex 27/11).
     $executeRaw: vi.fn(async () => 1),

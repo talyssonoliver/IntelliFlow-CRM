@@ -46,7 +46,7 @@ vi.mock('../../versioning/chain-version-loader', () => ({
 }));
 
 const prismaMock = vi.hoisted(() => ({
-  leadAIInsight: { upsert: vi.fn() },
+  leadAIInsight: { findUnique: vi.fn(async () => null), upsert: vi.fn() },
   lead: { groupBy: vi.fn() },
 }));
 vi.mock('@intelliflow/db', () => ({ prisma: prismaMock }));

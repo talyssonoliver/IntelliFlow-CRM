@@ -48,15 +48,25 @@ export function outcomeOfError(error: unknown): ProviderOutcome {
   return isBudgetRefusal(error) ? 'ignored' : 'failed';
 }
 
+/** Rules wrote this result because the model failed or its answer could not be read. */
+export function isHeuristicOutput(output: unknown): boolean {
+  const version = (output as { modelVersion?: unknown } | null | undefined)?.modelVersion;
+  return typeof version === 'string' && version.startsWith('fallback:');
+}
+
 /**
- * An agent turns most errors into `success: false` with only a message, so the cause (provider,
- * budget, input) is not known here: it is not counted, and it must not reset the count either.
+ * An agent turns most errors into `success: false` with only a message, or into a heuristic
+ * result, so the cause (provider, budget, input) is not known here: it is not counted, and it
+ * must not reset the count either.
  */
-export function outcomeOfAgentResult(result: { success: boolean }): ProviderOutcome {
-  return result.success ? 'answered' : 'ignored';
+export function outcomeOfAgentResult(result: {
+  success: boolean;
+  output?: unknown;
+}): ProviderOutcome {
+  return result.success && !isHeuristicOutput(result.output) ? 'answered' : 'ignored';
 }
 
 /** The churn chain answers an error with a heuristic result: that is no provider answer. */
 export function outcomeOfChurnResult(result: { modelVersion?: string }): ProviderOutcome {
-  return result.modelVersion?.startsWith('fallback:') ? 'ignored' : 'answered';
+  return isHeuristicOutput(result) ? 'ignored' : 'answered';
 }
