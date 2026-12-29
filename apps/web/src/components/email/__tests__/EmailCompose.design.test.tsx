@@ -123,6 +123,15 @@ describe('EmailCompose: the look of a reply Aurora drafted', () => {
     expect(bar).toContainElement(screen.getByRole('button', { name: 'Try again' }));
   });
 
+  it('says in the same bar what is missing when Send is pressed', () => {
+    render(<EmailCompose mode="new" onDiscard={vi.fn()} onSent={vi.fn()} />);
+    const button = screen.getByRole('button', { name: 'Send' });
+    fireEvent.submit(button.closest('form')!);
+    const bar = button.closest('[class*="max-lg:sticky"]');
+    expect(bar).toContainElement(screen.getByText('At least one recipient is required'));
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('offers no choice for the person’s own drafts', async () => {
     open(false);
     expect(await sent()).not.toHaveProperty('asOrdinaryEmail');

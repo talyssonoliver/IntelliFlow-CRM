@@ -931,29 +931,29 @@ export function EmailCompose({
         />
       ) : null}
 
-      {attachmentError ? (
-        <p role="alert" className="px-4 py-1 text-xs text-red-700 dark:text-red-300">
-          {attachmentError}
-        </p>
-      ) : null}
-
       {skippedNotice ? (
         <p className="px-4 py-1 text-xs text-muted-foreground">{skippedNotice}</p>
       ) : null}
 
-      {/* Error messages */}
-      {errors.length > 0 ? (
-        <div className="px-4 py-1">
-          {errors.map((err) => (
-            <p key={err} className="text-xs text-red-700 dark:text-red-300">
-              {err}
-            </p>
-          ))}
-        </div>
-      ) : null}
-
-      {/* On a phone the whole page scrolls: how the reply will look stays in sight with the Send bar. */}
+      {/* On a phone the whole page scrolls: why Send does nothing and how the reply will look stay in sight with it. */}
       <div className="bg-card max-lg:sticky max-lg:bottom-0 max-lg:z-10">
+        {attachmentError ? (
+          <p role="alert" className="px-4 py-1 text-xs text-red-700 dark:text-red-300">
+            {attachmentError}
+          </p>
+        ) : null}
+
+        {/* Error messages */}
+        {errors.length > 0 ? (
+          <div className="px-4 py-1">
+            {errors.map((err) => (
+              <p key={err} className="text-xs text-red-700 dark:text-red-300">
+                {err}
+              </p>
+            ))}
+          </div>
+        ) : null}
+
         {auroraDraftId && (
           <ReplyDesignPreview
             draftId={auroraDraftId}
