@@ -198,8 +198,13 @@ export function Providers({ children }: Readonly<{ children: React.ReactNode }>)
         }),
         // Global mutation cache error handler
         mutationCache: new MutationCache({
-          onError: (error) => {
-            if (isAuthError(error)) {
+          onError: (error, _variables, _onMutateResult, mutation) => {
+            // A refused reset link is not an ended session: the form says that it has expired.
+            const path = mutation?.options.mutationKey?.[0];
+            const isPasswordReset =
+              Array.isArray(path) && path.includes('auth') && path.includes('resetPassword');
+
+            if (isAuthError(error) && !isPasswordReset) {
               handleAuthError();
             }
             handleStaleTenantSelection(error);

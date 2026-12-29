@@ -8,23 +8,25 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TRPCError } from '@trpc/server';
 
-const { mockResetPasswordForEmail, mockUpdateUserPassword, mockSupabaseAdmin } = vi.hoisted(() => ({
-  mockResetPasswordForEmail: vi.fn(),
-  mockUpdateUserPassword: vi.fn(),
-  mockSupabaseAdmin: {
-    auth: {
-      resetPasswordForEmail: vi.fn(),
-      signUp: vi.fn(),
-      verifyOtp: vi.fn(),
-      resend: vi.fn(),
+const { mockResetPasswordForEmail, mockUpdateUserPassword, mockVerifyToken, mockSupabaseAdmin } =
+  vi.hoisted(() => ({
+    mockVerifyToken: vi.fn(),
+    mockResetPasswordForEmail: vi.fn(),
+    mockUpdateUserPassword: vi.fn(),
+    mockSupabaseAdmin: {
+      auth: {
+        resetPasswordForEmail: vi.fn(),
+        signUp: vi.fn(),
+        verifyOtp: vi.fn(),
+        resend: vi.fn(),
+      },
     },
-  },
-}));
+  }));
 
 vi.mock('../../../lib/supabase', () => ({
   signIn: vi.fn(),
   signOutUser: vi.fn(),
-  verifyToken: vi.fn(),
+  verifyToken: (...args: unknown[]) => mockVerifyToken(...args),
   signInWithOAuth: vi.fn(),
   exchangeCodeForSession: vi.fn(),
   supabaseAdmin: mockSupabaseAdmin,
@@ -96,6 +98,13 @@ function fixtureValue(...parts: string[]): string {
   return parts.join('');
 }
 
+/** A token as Supabase issues it: `amr` names how the session signed in, and when (seconds). */
+function tokenSignedInBy(method: string, secondsAgo = 60): string {
+  const timestamp = Math.floor(Date.now() / 1000) - secondsAgo;
+  const payload = { session_id: 'session-1', amr: [{ method, timestamp }] };
+  return ['header', Buffer.from(JSON.stringify(payload)).toString('base64url'), 'sig'].join('.');
+}
+
 describe('Password Reset Procedures (IFC-120)', () => {
   const createMockContext = () => ({
     prisma: {} as any,
@@ -112,6 +121,7 @@ describe('Password Reset Procedures (IFC-120)', () => {
     vi.clearAllMocks();
     mockResetPasswordForEmail.mockResolvedValue({ error: null });
     mockUpdateUserPassword.mockResolvedValue({ error: null });
+    mockVerifyToken.mockResolvedValue({ user: { id: 'user-1' }, error: null });
   });
 
   describe('requestPasswordReset', () => {
@@ -158,7 +168,7 @@ describe('Password Reset Procedures (IFC-120)', () => {
 
   describe('resetPassword', () => {
     const validInput = {
-      token: fixtureValue('eyJhbGciOiJIUzI1NiIs', 'InR5cCI6IkpXVCJ9', '.valid-payload-here'),
+      token: tokenSignedInBy('otp'),
       password: fixtureValue('NewSecu', 'reP@ss1'),
       confirmPassword: fixtureValue('NewSecu', 'reP@ss1'),
     };
@@ -188,12 +198,46 @@ describe('Password Reset Procedures (IFC-120)', () => {
       }
     });
 
+    it.each([
+      ['a password sign-in', () => tokenSignedInBy('password')],
+      ['a Google sign-in', () => tokenSignedInBy('oauth')],
+      ['a reset link from more than an hour ago', () => tokenSignedInBy('otp', 3700)],
+      ['a sign-in time in the future', () => tokenSignedInBy('otp', -3700)],
+      ['a token that does not say how it signed in', () => 'not-a-token-with-claims'],
+    ])('refuses %s and leaves the password alone', async (_name, token) => {
+      const caller = authRouter.createCaller(createMockContext() as any);
+
+      await expect(caller.resetPassword({ ...validInput, token: token() })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      expect(mockUpdateUserPassword).not.toHaveBeenCalled();
+    });
+
+    it('refuses a token Supabase did not issue, whatever it says about itself', async () => {
+      mockVerifyToken.mockResolvedValue({ user: null, error: new Error('Token rejected') });
+      const caller = authRouter.createCaller(createMockContext() as any);
+
+      await expect(caller.resetPassword(validInput)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      expect(mockVerifyToken).toHaveBeenCalledWith(validInput.token);
+      expect(mockUpdateUserPassword).not.toHaveBeenCalled();
+    });
+
+    it('accepts a link opened 59 minutes ago', async () => {
+      const caller = authRouter.createCaller(createMockContext() as any);
+
+      await expect(
+        caller.resetPassword({ ...validInput, token: tokenSignedInBy('otp', 59 * 60) })
+      ).resolves.toEqual({ success: true });
+    });
+
     it('rejects password mismatch via Zod validation', async () => {
       const caller = authRouter.createCaller(createMockContext() as any);
 
       await expect(
         caller.resetPassword({
-          token: fixtureValue('eyJhbGciOiJIUzI1NiIs', 'InR5cCI6IkpXVCJ9', '.valid-payload-here'),
+          token: tokenSignedInBy('otp'),
           password: fixtureValue('NewSecu', 'reP@ss1'),
           confirmPassword: fixtureValue('Differe', 'ntP@ss2'),
         })
