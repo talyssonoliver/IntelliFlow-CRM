@@ -2,12 +2,14 @@
  * Lead Insight Deriver
  *
  * Pure function module that derives LeadAIInsight fields from a lead's profile.
- * Zero external deps — fully unit-testable.
+ * Fully unit-testable.
  *
  * Used by:
  *  - lead.router.ts scoreWithAI (fire-and-forget insight upsert)
  *  - seed.ts (generating realistic seed data)
  */
+
+import { DERIVED_NEXT_STEPS } from '@intelliflow/domain';
 
 export interface LeadProfile {
   score: number;
@@ -63,13 +65,11 @@ export function deriveSentimentTrend(status: string, score: number): string {
 export function deriveNextBestAction(score: number, status: string): string {
   const upper = status.toUpperCase();
   if (score >= 80) {
-    return upper === 'QUALIFIED'
-      ? 'Send a tailored proposal addressing key pain points'
-      : 'Schedule a discovery call to qualify needs and timeline';
+    return upper === 'QUALIFIED' ? DERIVED_NEXT_STEPS.PROPOSAL : DERIVED_NEXT_STEPS.DISCOVERY_CALL;
   }
-  if (score >= 60) return 'Follow up with relevant case studies and ROI analysis';
-  if (score >= 40) return 'Add to nurture campaign with educational content';
-  return 'Monitor for engagement signals before direct outreach';
+  if (score >= 60) return DERIVED_NEXT_STEPS.CASE_STUDIES;
+  if (score >= 40) return DERIVED_NEXT_STEPS.NURTURE;
+  return DERIVED_NEXT_STEPS.MONITOR;
 }
 
 export function deriveIcpMatch(

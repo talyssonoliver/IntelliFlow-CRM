@@ -817,7 +817,7 @@ describe('ScoringJob', () => {
 
     it.each([
       ["keeps the agent's stored next step", 'CALL', false],
-      ['replaces advice that is not from the agent', 'Add to nurture campaign', true],
+      ['replaces the advice of an earlier scoring', 'Add to long-term nurture campaign', true],
     ])('%s', async (_name, nextBestAction, writesAdvice) => {
       const queued = job();
       (

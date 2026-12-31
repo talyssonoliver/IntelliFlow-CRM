@@ -17,9 +17,9 @@ import type { LeadInput, ScoringResult } from '../chains/scoring.chain';
 import { logAIAgentAction } from '../utils/audit-log';
 import { getLLMBreaker, resolveFallbackProvider } from '../lib/llm-factory';
 import { isInconclusive, outcomeOfError } from '../lib/provider-outcome';
-import { nextStepIsTheAgents } from '../lib/next-step-owner';
+import { readStoredNextStep } from '../lib/next-step-owner';
 import { formatLeadActivityContext, loadLeadActivityContext } from '../lib/lead-activity-context';
-import { requiresHumanReview } from '@intelliflow/domain';
+import { isFixedNextStep, requiresHumanReview, SCORING_NEXT_STEPS } from '@intelliflow/domain';
 import type { CircuitBreaker } from '../utils/circuit-breaker';
 import { runWithLogContext, getCurrentLogContext } from '@intelliflow/observability';
 import { isAiFeatureEnabled } from '../lib/feature-flags';
@@ -142,26 +142,18 @@ function icpMatchFromScore(score: number): string {
 function generateRecommendations(tier: LeadTier, score: number): string[] {
   switch (tier) {
     case 'HOT':
-      return [
-        'Schedule immediate follow-up call',
-        'Assign to senior sales rep',
-        'Prepare custom proposal',
-      ];
+      return [SCORING_NEXT_STEPS.HOT, 'Assign to senior sales rep', 'Prepare custom proposal'];
     case 'WARM':
       return [
-        'Send personalized email sequence',
+        SCORING_NEXT_STEPS.WARM,
         'Schedule discovery call within 48 hours',
         'Add to nurture campaign',
       ];
     case 'COLD':
-      return [
-        'Add to long-term nurture campaign',
-        'Monitor engagement metrics',
-        'Re-evaluate in 30 days',
-      ];
+      return [SCORING_NEXT_STEPS.COLD, 'Monitor engagement metrics', 'Re-evaluate in 30 days'];
     case 'UNQUALIFIED':
       return [
-        'Archive for potential future outreach',
+        SCORING_NEXT_STEPS.UNQUALIFIED,
         'Request additional information if available',
         score > 0 ? 'Add to educational content list' : 'No action recommended',
       ];
@@ -638,8 +630,11 @@ async function persistScoringResult(
       { leadId, tenantId, email },
       async (tx) => {
         if (writeLeadScore) await writeAutomaticLeadScore(tx, leadId, tenantId, result);
-        // The jobs of one lead finish in any order: never replace the agent's next step.
-        const keepAdvice = await nextStepIsTheAgents(tx as never, leadId, tenantId);
+        // Our advice is a fixed text per tier, and the jobs of one lead finish in any order: never
+        // replace advice the AI wrote.
+        const keepAdvice = !isFixedNextStep(
+          await readStoredNextStep(tx as never, leadId, tenantId)
+        );
         return (tx as unknown as typeof prisma).leadAIInsight.upsert({
           where: { leadId_tenantId: { leadId, tenantId } },
           create: {

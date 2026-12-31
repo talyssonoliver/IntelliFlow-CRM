@@ -124,7 +124,8 @@ describe('rejected answers do not stop the AI for later predictions', () => {
     expect(execute).toHaveBeenCalledTimes(6);
   });
 
-  it('five provider errors thrown in a row still open the breaker', async () => {
+  // The agents turn a provider error into a result, which is not counted: this covers the job only.
+  it('five errors thrown by an agent in a row open the breaker', async () => {
     nbaExecute.mockImplementation(async () => {
       throw new Error('503');
     });

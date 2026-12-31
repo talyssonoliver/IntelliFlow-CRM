@@ -36,7 +36,12 @@ import { hallucinationChecker } from '../monitoring/hallucination-checker';
 // Fix #20: conversation record audit logging
 import { logConversationRecord } from '../utils/conversation-record-logger';
 // Fix #15: human review threshold check
-import { normalizeSubjectEmail, requiresHumanReview } from '@intelliflow/domain';
+import {
+  isAgentNextStep,
+  NEUTRAL_NEXT_STEPS,
+  normalizeSubjectEmail,
+  requiresHumanReview,
+} from '@intelliflow/domain';
 // H4: AI_AGENT audit entries
 import { logAIAgentAction } from '../utils/audit-log';
 // H9/H10: circuit breaker + fallbacks
@@ -47,7 +52,7 @@ import {
   outcomeOfChurnResult,
   outcomeOfError,
 } from '../lib/provider-outcome';
-import { NEUTRAL_NEXT_STEPS, nextStepIsTheAgents } from '../lib/next-step-owner';
+import { readStoredNextStep } from '../lib/next-step-owner';
 import { runWithLogContext, getCurrentLogContext } from '@intelliflow/observability';
 import { isAiFeatureEnabled } from '../lib/feature-flags';
 // PG-203 #1002: erased and restricted people get no prediction
@@ -367,7 +372,7 @@ function buildPredictionUpdateData(
     const status = typeof prediction.value === 'string' ? prediction.value : 'NEEDS_REVIEW';
     updateData.nextBestAction = recommendations[0] || `Qualification: ${status}`;
   } else if (predictionType === 'NEXT_BEST_ACTION') {
-    // An action code is stored for the agent's own answer only (see nextStepIsTheAgents).
+    // An action code is stored for the agent's own answer only (see isAgentNextStep).
     updateData.nextBestAction =
       typeof prediction.value === 'string' && !prediction.fallback
         ? prediction.value
@@ -398,7 +403,7 @@ async function persistLeadPrediction(
   const keepAdvice =
     prediction.fallback === true ||
     (predictionType !== 'NEXT_BEST_ACTION' &&
-      (await nextStepIsTheAgents(prisma, entityId, tenantId)));
+      isAgentNextStep(await readStoredNextStep(prisma, entityId, tenantId)));
 
   await prisma.leadAIInsight.upsert({
     where: { leadId_tenantId: { leadId: entityId, tenantId } },
@@ -704,7 +709,7 @@ function churnRiskFallback(): {
       explanation: 'Heuristic fallback — LLM unavailable. Risk unknown; manual review recommended.',
     },
     recommendations: [
-      'Review account activity manually',
+      NEUTRAL_NEXT_STEPS.CHURN_RISK,
       'Contact customer success team',
       'Check recent support tickets',
     ],
@@ -726,7 +731,7 @@ function nextBestActionFallback(): {
       fallback: true,
       explanation: 'Heuristic fallback — LLM unavailable. Generic follow-up recommended.',
     },
-    recommendations: [...NEUTRAL_NEXT_STEPS],
+    recommendations: [NEUTRAL_NEXT_STEPS.NEXT_BEST_ACTION, 'Update contact information'],
   };
 }
 
@@ -747,7 +752,7 @@ function qualificationFallback(): {
         'Heuristic fallback — LLM unavailable. Qualification status unknown; manual review required.',
     },
     recommendations: [
-      'Review lead manually',
+      NEUTRAL_NEXT_STEPS.QUALIFICATION,
       'Gather additional information',
       'Re-evaluate when LLM is available',
     ],

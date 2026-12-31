@@ -112,6 +112,15 @@ describe('the next step of a lead', () => {
         recommendations: ['Contact lead', 'Update contact information'],
       },
     ],
+    [
+      'an older answer of our rules is stored',
+      {
+        nextBestAction: 'RE_ENGAGE',
+        recommendations: [
+          'Re-engagement campaign: No contact in 40 days - send a value-add email to restart conversation.',
+        ],
+      },
+    ],
   ])('comes from the qualification when %s', async (_name, stored) => {
     findStored.mockResolvedValue(stored);
     expect((await updateAfter('QUALIFICATION')).update).toEqual({

@@ -53,6 +53,7 @@ import { detectScoreBias, type LeadScoringBiasCheck } from '@intelliflow/adapter
 import { createNotification } from '../notifications/notifications.router';
 import { restrictionReader } from '../privacy/restriction-reader';
 import { deriveLeadInsights } from '../../shared/lead-insight-deriver';
+import { saveDerivedInsight } from './lead-insight-write';
 import {
   Lead,
   LeadId,
@@ -1144,21 +1145,12 @@ export const leadRouter = createTRPCRouter({
           createdAt: lead.createdAt,
         });
 
-        await typedCtx.prismaWithTenant.leadAIInsight.upsert({
-          where: {
-            leadId_tenantId: { leadId: input.leadId, tenantId: typedCtx.tenant.tenantId },
-          },
-          update: {
-            ...insights,
-            recommendations: insights.recommendations,
-          },
-          create: {
-            leadId: input.leadId,
-            tenantId: typedCtx.tenant.tenantId,
-            ...insights,
-            recommendations: insights.recommendations,
-          },
-        });
+        await saveDerivedInsight(
+          typedCtx.prismaWithTenant,
+          input.leadId,
+          typedCtx.tenant.tenantId,
+          insights
+        );
       })().catch((err: unknown) => {
         console.warn('Failed to populate LeadAIInsight after scoring:', err);
       });

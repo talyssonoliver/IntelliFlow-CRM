@@ -23,11 +23,11 @@ function closingBracket(text: string, start: number): number {
 function parseObjectList(json: string, requiredKey: string): JsonObject[] | null {
   try {
     const value: unknown = JSON.parse(json);
-    if (!Array.isArray(value) || value.length === 0) return null;
-    const matches = value.every(
-      (item) => typeof item === 'object' && item !== null && requiredKey in item
+    if (!Array.isArray(value)) return null;
+    const complete = value.filter(
+      (item): item is JsonObject => typeof item === 'object' && item !== null && requiredKey in item
     );
-    return matches ? (value as JsonObject[]) : null;
+    return complete.length > 0 ? complete : null;
   } catch {
     return null;
   }
@@ -37,8 +37,8 @@ function parseObjectList(json: string, requiredKey: string): JsonObject[] | null
  * Find the JSON list of objects in an AI answer that may also hold prose or a code fence.
  *
  * Square brackets inside the list's own text ("Hi [Name]") are part of that text, and a bracketed
- * word before the list is skipped. Every object must have `requiredKey`, so a smaller list nested
- * in a cut-off answer is not taken for the list that was asked for.
+ * word before the list is skipped. Only objects with `requiredKey` are kept, so a smaller list
+ * nested in a cut-off answer is not taken for the list that was asked for.
  */
 export function findJsonObjectList(text: string, requiredKey: string): JsonObject[] | null {
   const searched = text.slice(0, MAX_TEXT_LENGTH);

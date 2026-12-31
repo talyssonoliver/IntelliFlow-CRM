@@ -4,6 +4,12 @@ import { findJsonObjectList } from './json-object-list';
 const list = [{ action: 'SEND_EMAIL', text: 'Hi [Name], about [Company]' }, { action: 'CALL' }];
 
 describe('findJsonObjectList', () => {
+  it('keeps the complete items when another one lacks the required key', () => {
+    const call = { action: 'CALL', title: 'Call' };
+    const text = JSON.stringify([call, { title: 'Send brochure' }, null, 'Email']);
+    expect(findJsonObjectList(text, 'action')).toEqual([call]);
+  });
+
   it.each([
     ['the list alone', JSON.stringify(list)],
     ['a code fence', '```json\n' + JSON.stringify(list, null, 2) + '\n```'],
@@ -29,7 +35,7 @@ describe('findJsonObjectList', () => {
     ['no list', 'Nothing to suggest.'],
     ['an empty list', '[]'],
     ['a list of texts', '["CALL"]'],
-    ['a list with an empty item', '[{"action":"CALL"}, null]'],
+    ['a list without a complete item', '[{"title":"Call"}, null]'],
     ['only opening brackets', '['.repeat(60_000)],
   ])('finds nothing in %s', (_name, text) => {
     expect(findJsonObjectList(text, 'action')).toBeNull();
