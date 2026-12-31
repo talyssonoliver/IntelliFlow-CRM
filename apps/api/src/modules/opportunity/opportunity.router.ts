@@ -765,10 +765,17 @@ export const opportunityRouter = createTRPCRouter({
     const record = await typedCtx.prismaWithTenant.opportunity.findFirst({
       where: { id: input.id, deletedAt: null } as any,
       include: {
-        owner: { select: { id: true, name: true, email: true } },
+        owner: { select: { id: true, name: true, email: true, avatarUrl: true } },
         account: { select: { id: true, name: true, website: true } },
         contact: {
-          select: { id: true, firstName: true, lastName: true, title: true, email: true },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            title: true,
+            email: true,
+            avatarUrl: true,
+          },
         },
       },
     });

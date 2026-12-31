@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { AppAvatar } from '../app-avatar';
 
 vi.mock('@intelliflow/ui', () => ({
@@ -32,6 +32,32 @@ describe('AppAvatar', () => {
       'src',
       `/api/avatar-proxy?src=${encoded}`
     );
+  });
+
+  it('goes back to initials when the picture fails to load', () => {
+    const probes: Array<{ onerror: (() => void) | null }> = [];
+    vi.stubGlobal(
+      'Image',
+      class {
+        onload = null;
+        onerror: (() => void) | null = null;
+        src = '';
+        constructor() {
+          probes.push(this);
+        }
+      }
+    );
+    try {
+      render(<AppAvatar name="Sarah Jenkins" src="https://img.example.invalid/gone.png" />);
+      expect(screen.getByRole('img', { name: 'Sarah Jenkins' })).toBeInTheDocument();
+
+      act(() => probes.at(-1)?.onerror?.());
+
+      expect(screen.getByText('SJ')).toBeInTheDocument();
+      expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('prefers explicit fallbackText over derived initials', () => {
