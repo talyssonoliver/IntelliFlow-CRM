@@ -221,6 +221,36 @@ describe('insight generation — provider fallback (#324)', () => {
     confidences.forEach((c: number) => expect(c).toBe(40));
   });
 
+  it.each([
+    ['leaves the stored advice alone when our rules wrote the insights', 'fallback', false],
+    ['stores the advice of an AI answer', 'llm', true],
+  ])('%s', async (_name, source, writesAdvice) => {
+    const insights = [
+      createInsight({ entityId: 'lead-1', entityType: 'lead' }),
+      createInsight({ entityId: 'contact-1', entityType: 'contact' }),
+    ];
+    mockGenerateFallbackInsights.mockReturnValue(insights);
+    for (const provider of [mockPrimaryMeta, mockFallbackMeta]) {
+      provider.mockResolvedValue({ insights, source, executionTimeMs: 5 });
+    }
+
+    await processInsightJob(
+      createMockJob({
+        dealsAtRisk: [],
+        hotLeads: [{ id: 'lead-1', name: 'Ana', score: 80 }],
+        staleContacts: [{ id: 'contact-1', name: 'Rui', daysSinceContact: 40 }],
+      } as Partial<InsightJobData>)
+    );
+
+    for (const upsert of [mockLeadAIInsightUpsert, mockContactAIInsightUpsert]) {
+      expect(upsert).toHaveBeenCalledOnce();
+      const { create, update } = upsert.mock.calls[0]![0];
+      expect(create.nextBestAction).toEqual(expect.any(String));
+      expect('nextBestAction' in update).toBe(writesAdvice);
+      expect('recommendations' in update).toBe(writesAdvice);
+    }
+  });
+
   it('writes no heuristic insight over an open one about the same record (codex 27/11)', async () => {
     mockPrimaryMeta.mockRejectedValue(new Error('primary provider unavailable'));
     mockFallbackMeta.mockRejectedValue(new Error('fallback provider unavailable'));

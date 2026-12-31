@@ -25,6 +25,7 @@ describe('who wrote the stored next step of a lead', () => {
       true,
     ],
     ['neutral text under an action code', 'FOLLOW_UP', ['Contact lead'], false, true],
+    ['short advice of a qualification', 'Follow up', ['Follow up'], false, false],
     ['an empty next step', null, [], false, true],
   ])('%s', (_name, nextBestAction, recommendations, agent, fixed) => {
     const stored = { nextBestAction, recommendations };
@@ -42,7 +43,8 @@ describe('who wrote the stored next step of a lead', () => {
     'Send personalized follow-up',
     'Review prediction results',
     'Review churn risk assessment',
-    'Follow up',
+    'Schedule a customer check-in call',
+    'Qualification: NEEDS_REVIEW',
     'Review lead',
   ])('our own text as the next step itself: %s', (nextBestAction) => {
     expect(isFixedNextStep({ nextBestAction, recommendations: [nextBestAction] })).toBe(true);

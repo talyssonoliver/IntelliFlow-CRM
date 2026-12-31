@@ -300,12 +300,13 @@ async function upsertContactInsight(
 async function populateEntityInsights(
   prisma: any,
   jobData: InsightJobData,
-  generatedInsights: GeneratedInsight[],
+  generated: { insights: GeneratedInsight[]; usedFallback: boolean },
   tenantId: string,
   eligible: EligibleSubjects
 ): Promise<{ leads: number; contacts: number }> {
   const insightMap = new Map<string, GeneratedInsight>();
-  for (const insight of generatedInsights) {
+  // Advice from our own rules never replaces what is stored: only the AI's is used.
+  for (const insight of generated.usedFallback ? [] : generated.insights) {
     if (insight.entityId) insightMap.set(insight.entityId, insight);
   }
 
@@ -1409,7 +1410,7 @@ export async function processInsightJob(job: Job<InsightJobData>): Promise<Insig
       const entityStats = await populateEntityInsights(
         prisma,
         validatedData,
-        insights,
+        { insights, usedFallback },
         tenantId,
         eligible
       );

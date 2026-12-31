@@ -43,7 +43,7 @@ const FIXED_TEXTS: ReadonlySet<string> = new Set([
   'Send personalized follow-up',
   'Review prediction results',
   'Review churn risk assessment',
-  'Follow up',
+  'Schedule a customer check-in call',
   'Review lead',
   // Older rows: written when a qualification answer could not be read.
   'Assign to sales manager for manual qualification',
@@ -75,5 +75,7 @@ export function isAgentNextStep(stored: StoredNextStep | null | undefined): bool
 export function isFixedNextStep(stored: StoredNextStep | null | undefined): boolean {
   const action = stored?.nextBestAction;
   if (!action || FIXED_TEXTS.has(action) || isRuleAdvice(action)) return true;
+  // A qualification without any advice stores its status only.
+  if (action.startsWith('Qualification: ')) return true;
   return NBA_ACTION_TYPES.some((code) => code === action) && !isAgentNextStep(stored);
 }
