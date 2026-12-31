@@ -172,11 +172,8 @@ export async function generateContactInsight(
             contactId,
             generatedAt: now,
           } as any,
-          update: {
-            ...payload,
-            tenantId,
-            generatedAt: now,
-          } as any,
+          // Without an answer the stored insight stays as it is.
+          update: (parsed ? { ...payload, tenantId, generatedAt: now } : {}) as any,
         })
     );
     if (!outcome.written) return { success: false, reason: SUBJECT_NOT_PROCESSABLE };

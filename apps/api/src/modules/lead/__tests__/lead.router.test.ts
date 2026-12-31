@@ -337,6 +337,18 @@ describe('Lead Router', () => {
       expect(result.aiInsights).toEqual([stored]);
     });
 
+    it('shows the advice of the next-best-action agent in words, not its code', async () => {
+      const advice = 'Write to Ana: Ask about the quote';
+      const stored = { id: 'insight-1', nextBestAction: 'RE_ENGAGE', recommendations: [advice] };
+      prismaMock.lead.findUnique.mockResolvedValue(leadWith([stored]) as any);
+
+      const result = await leadRouter.createCaller(createTestContext()).getById({
+        id: TEST_UUIDS.lead1,
+      });
+
+      expect(result.aiInsights).toEqual([{ ...stored, nextBestAction: advice }]);
+    });
+
     it('round-trips BANT + annualRevenue distinct from estimatedValue (IFC-242)', async () => {
       const mockLeadWithBant = {
         ...mockLead,

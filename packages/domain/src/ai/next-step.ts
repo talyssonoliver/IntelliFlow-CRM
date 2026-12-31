@@ -45,28 +45,43 @@ const FIXED_TEXTS: ReadonlySet<string> = new Set([
   'Review churn risk assessment',
   'Schedule a customer check-in call',
   'Review lead',
-  // Older rows: written when a qualification answer could not be read.
+  // Older rows: no current writer stores these.
   'Assign to sales manager for manual qualification',
+  'Manual review recommended due to analysis error',
+  'Manual qualification review required',
+  'Prioritize for immediate sales outreach',
+  'Add to active pipeline',
+  'Add to nurture campaign',
+  'Add to awareness campaign',
+  'Archive for future reference',
 ]);
 
-/** Start of the advice the next-best-action agent's own rules write when the model has no answer. */
-const RULE_ADVICE = [
-  'Personal outreach call: Make a direct phone call to address concerns',
-  'Re-engagement campaign: No contact in ',
-  'Add to nurture sequence: Lead score is low',
-  'Push for close: Opportunity is in late stage',
+/** The advice the next-best-action agent's own rules write when the model has no answer. */
+const RULE_ADVICE: ReadonlySet<string> = new Set([
+  'Personal outreach call: Make a direct phone call to address concerns and build relationship.',
+  'Re-engagement campaign: No contact in N days - send a value-add email to restart conversation.',
+  'Add to nurture sequence: Lead score is low - add to automated nurture sequence to warm up.',
+  'Push for close: Opportunity is in late stage - focus on overcoming final objections.',
   'Standard follow-up: Send a follow-up message to maintain momentum.',
-];
+]);
 
 function isRuleAdvice(text: string): boolean {
-  return RULE_ADVICE.some((start) => text.startsWith(start));
+  return RULE_ADVICE.has(text.replace(/No contact in \d+ days/, 'No contact in N days'));
+}
+
+function isActionCode(action: string | null | undefined): action is string {
+  return NBA_ACTION_TYPES.some((code) => code === action);
+}
+
+function firstAdvice(stored: StoredNextStep): unknown {
+  return Array.isArray(stored.recommendations) ? stored.recommendations[0] : undefined;
 }
 
 /** An answer of the next-best-action agent's model: only another answer of that agent replaces it. */
 export function isAgentNextStep(stored: StoredNextStep | null | undefined): boolean {
-  if (!NBA_ACTION_TYPES.some((action) => action === stored?.nextBestAction)) return false;
+  if (!stored || !isActionCode(stored.nextBestAction)) return false;
   // Older rows hold our neutral text, or the text of our rules, under an action code.
-  const [first] = Array.isArray(stored?.recommendations) ? stored.recommendations : [];
+  const first = firstAdvice(stored);
   if (typeof first !== 'string') return true;
   return first !== NEUTRAL_NEXT_STEPS.NEXT_BEST_ACTION && !isRuleAdvice(first);
 }
@@ -76,6 +91,15 @@ export function isFixedNextStep(stored: StoredNextStep | null | undefined): bool
   const action = stored?.nextBestAction;
   if (!action || FIXED_TEXTS.has(action) || isRuleAdvice(action)) return true;
   // A qualification without any advice stores its status only.
-  if (action.startsWith('Qualification: ')) return true;
-  return NBA_ACTION_TYPES.some((code) => code === action) && !isAgentNextStep(stored);
+  if (/^Qualification: [A-Z_]+$/.test(action)) return true;
+  return isActionCode(action) && !isAgentNextStep(stored);
+}
+
+/** The row as people read it: an action code gives way to its advice, or to the code in words. */
+export function withNextStepInWords<T extends StoredNextStep>(stored: T): T {
+  const code = stored.nextBestAction;
+  if (!isActionCode(code)) return stored;
+  const advice = firstAdvice(stored);
+  const label = code[0] + code.slice(1).toLowerCase().replaceAll('_', ' ');
+  return { ...stored, nextBestAction: typeof advice === 'string' && advice ? advice : label };
 }

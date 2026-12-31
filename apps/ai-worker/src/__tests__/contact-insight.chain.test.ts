@@ -101,6 +101,8 @@ describe('ContactInsightChain (IFC-312)', () => {
     expect(out.source).toBe('fallback');
     const call = upsertMock.mock.calls[0]![0];
     expect(call.create.source).toBe('fallback');
+    // Without an answer there is nothing to say about the contact: a stored insight stays.
+    expect(call.update).toEqual({});
   });
 
   it('churnRisk is a valid enum value (LOW|MEDIUM|HIGH|MINIMAL|CRITICAL)', async () => {

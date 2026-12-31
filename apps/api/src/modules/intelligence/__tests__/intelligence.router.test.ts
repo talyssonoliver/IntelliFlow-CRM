@@ -321,6 +321,27 @@ describe('intelligenceRouter', () => {
       expect(result!.churnRisk.score).toBe(80);
     });
 
+    it('shows the advice of the next-best-action agent in words, not its code', async () => {
+      const aiInsight = createMockLeadAIInsight({
+        nextBestAction: 'NURTURE',
+        recommendations: ['Send Ana the case study: She asked for it'],
+      });
+      prismaMock.lead.findFirst.mockResolvedValue({
+        id: TEST_UUIDS.lead1,
+        aiInsights: [aiInsight],
+      } as any);
+
+      const summary = await caller.getInsightsSummary({
+        entityType: 'lead',
+        entityId: TEST_UUIDS.lead1,
+      });
+      const insights = await caller.getLeadInsights({ leadId: TEST_UUIDS.lead1 });
+
+      expect(summary!.nextBestAction.action).toBe('NURTURE');
+      expect(summary!.nextBestAction.title).toBe('Send Ana the case study: She asked for it');
+      expect(insights!.nextBestAction).toBe('Send Ana the case study: She asked for it');
+    });
+
     it('should default nextBestAction to WAIT when null', async () => {
       const aiInsight = createMockLeadAIInsight({ nextBestAction: null });
       prismaMock.lead.findFirst.mockResolvedValue({
@@ -881,6 +902,8 @@ describe('intelligenceRouter', () => {
           leadId: TEST_UUIDS.lead1,
           churnRisk: 'CRITICAL',
           engagementScore: 30,
+          nextBestAction: 'CALL',
+          recommendations: ['Call Ada: Ask about the quote'],
         }),
       ] as any);
       prismaMock.contactAIInsight.findMany.mockResolvedValue([
@@ -911,6 +934,7 @@ describe('intelligenceRouter', () => {
       expect(result.stats.avgEngagement).toBe(60); // (30 + 90) / 2
       // CRITICAL sorts first; its name comes from the per-page lookup
       expect(result.atRiskCustomers[0].entityName).toBe('Ada Lovelace');
+      expect(result.atRiskCustomers[0].nextBestAction).toBe('Call Ada: Ask about the quote');
     });
 
     it('falls back to "Unknown" when a page entity name is missing', async () => {
