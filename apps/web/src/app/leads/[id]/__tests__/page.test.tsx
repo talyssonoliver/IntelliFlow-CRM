@@ -1549,6 +1549,17 @@ describe('LeadDetailPage - honest score and analysis (UI-022/023/024)', () => {
     expect(steps.querySelector('button')).toBeNull();
   });
 
+  it('keeps the icon of a next step at full size beside a sentence that wraps', () => {
+    setScored();
+    mockLeadQueryState.data.aiInsights = [analysis] as never;
+    render(<Lead360Page />);
+    const icons = screen
+      .getByTestId('sidebar-next-steps')
+      .querySelectorAll('li .material-symbols-outlined');
+    expect(icons.length).toBeGreaterThan(0);
+    icons.forEach((icon) => expect(icon).toHaveClass('shrink-0'));
+  });
+
   it('takes the type of the next step from the code, not from its words', () => {
     setScored();
     const nextBestAction = 'Send a follow-up email: Recap the discovery call';

@@ -1797,7 +1797,7 @@ function LeadRightSidebar({
                       <div className="flex items-center gap-2">
                         <span
                           aria-hidden="true"
-                          className={`material-symbols-outlined !text-[18px] ${action.primary ? 'text-[#2a78f6]' : 'text-slate-500'}`}
+                          className={`material-symbols-outlined shrink-0 !text-[18px] ${action.primary ? 'text-[#2a78f6]' : 'text-slate-500'}`}
                         >
                           {action.icon}
                         </span>
