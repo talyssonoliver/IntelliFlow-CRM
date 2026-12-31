@@ -131,6 +131,47 @@ describe('gaps in a reply Aurora drafted (owner 25/12)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('[garden fence]');
   });
 
+  it('a forward left for a new message before it was saved still names the email it passes on', async () => {
+    const original = {
+      id: 'enquiry-1',
+      subject: 'Quote',
+      htmlBody: '<p>Our number is [COMPANY NUMBER].</p>',
+      from: { address: 'sam@client.example.invalid' },
+      to: [{ address: ADDRESS }],
+    };
+    const { rerender } = render(
+      <EmailCompose {...props()} mode="forward" originalEmail={original} />
+    );
+    typeBody('<p>See below. [COMPANY NUMBER]</p>');
+    // The page draws the old editor once more with the new address before it closes it.
+    rerender(<EmailCompose {...props()} />);
+    await waitFor(() => expect(saveDraft).toHaveBeenCalled());
+    for (const [saved] of saveDraft.mock.calls) {
+      expect(saved).toMatchObject({ forwardOfId: 'enquiry-1' });
+    }
+  });
+
+  it('a new message left for a forward is not marked as the text of that email', async () => {
+    const { rerender } = render(<EmailCompose {...props()} />);
+    typeBody('<p>My own words</p>');
+    rerender(
+      <EmailCompose
+        {...props()}
+        mode="forward"
+        originalEmail={{
+          id: 'enquiry-1',
+          subject: 'Quote',
+          from: { address: 'sam@client.example.invalid' },
+          to: [{ address: ADDRESS }],
+        }}
+      />
+    );
+    await waitFor(() => expect(saveDraft).toHaveBeenCalled());
+    for (const [saved] of saveDraft.mock.calls) {
+      expect(saved).not.toHaveProperty('forwardOfId');
+    }
+  });
+
   it('still blocks when the draft is removed in another tab while it is open', async () => {
     const { rerender } = render(<EmailCompose {...props()} initialDraft={GAP} gapRule="block" />);
     rerender(<EmailCompose {...props()} initialDraft={GAP} />);

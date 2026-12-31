@@ -224,6 +224,8 @@ export function EmailCompose({
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   // As it was when this message opened: a draft removed in another tab is still Aurora's.
   const [gapRule] = useState(openedWithGapRule);
+  // The same: the page draws the next message's values here once before it closes this one.
+  const [forwarded] = useState(() => forwardFields(mode, originalEmail));
   /** Text in brackets the person is asked about, with the purpose the send was for. */
   const [askGaps, setAskGaps] = useState<{ gaps: string[]; purpose?: EmailSendPurpose } | null>(
     null
@@ -267,7 +269,6 @@ export function EmailCompose({
     bccRecipients,
     subject,
     threadId,
-    forward: forwardFields(mode, originalEmail),
   };
   const latestDraftRef = useRef(latestDraft);
   latestDraftRef.current = latestDraft;
@@ -323,7 +324,7 @@ export function EmailCompose({
             htmlBody,
             threadId: latest.threadId,
             // Reopened, the draft no longer says what it forwards: the server keeps whose words it holds.
-            ...latest.forward,
+            ...forwarded,
           });
         } catch (error) {
           // Not saved after all: leaving must try again.
@@ -339,7 +340,7 @@ export function EmailCompose({
       });
     saveChainRef.current = run;
     return run;
-  }, []);
+  }, [forwarded]);
 
   /** Sent, so the draft has done its job. A failure here must not look like a failed send. */
   const removeSentDraft = useCallback(async () => {
@@ -486,7 +487,7 @@ export function EmailCompose({
           attachments: uploaded.length > 0 ? uploaded : undefined,
           ...purposeField(isMarketing ? 'MARKETING' : chosen),
           ...draftFields(draftIdRef.current, replyLook),
-          ...forwardFields(mode, originalEmail),
+          ...forwarded,
           ...(link?.leadId ? { leadId: link.leadId } : {}), // PG-084
           ...(link?.contactId && !link.leadId ? { contactId: link.contactId } : {}),
         });
@@ -502,10 +503,9 @@ export function EmailCompose({
       }
     },
     [
+      forwarded,
       validate,
       stoppedByGaps,
-      mode,
-      originalEmail,
       uploadAttachments,
       sendMutation,
       toRecipients,
