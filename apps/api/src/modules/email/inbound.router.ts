@@ -48,8 +48,8 @@ import { sanitizeEmailHtml } from './email-html-sanitizer';
 import { dispatchUserMail } from './mailbox-sender';
 import { directionOf } from './email-direction';
 import { htmlToText } from './photo-signature';
-import { sendComposedEmail } from '../contact/reply-draft-compose';
-import { assertNoGaps } from '../contact/reply-draft.router';
+import { forwardsUnsentAuroraDraft, sendComposedEmail } from '../contact/reply-draft-compose';
+import { assertNoGaps, replyDraftIdOf } from '../contact/reply-draft.router';
 import { isUnsentAuroraDraft } from './aurora-draft';
 const InboundEmailParser = (adapters as any).InboundEmailParser;
 
@@ -172,6 +172,8 @@ export interface ParsedEmailResponse {
   isDraft: boolean;
   /** Owner 25/12: a reply Aurora drafted, so Compose lets no gap in it go out. */
   isAuroraReply: boolean;
+  /** Sent in the workspace's design: only a draft that came from an AI reply, not every agent's. */
+  hasReplyDesign: boolean;
   /** Only ever set for the owner's own draft, in `getEmail`. */
   bcc?: ReturnType<typeof parseRecipients>;
   spamScore?: number;
@@ -225,6 +227,7 @@ export function mapEmailRecord(record: any): ParsedEmailResponse {
     isForward: !!metadata.isForward,
     isDraft: !!metadata.isDraft,
     isAuroraReply: isUnsentAuroraDraft(record),
+    hasReplyDesign: isUnsentAuroraDraft(record) && replyDraftIdOf(metadata) !== null,
     spamScore: metadata.spamScore,
     receivedAt: (record.sentAt ?? record.createdAt).toISOString(),
     status: record.status,
@@ -909,6 +912,8 @@ export const inboundEmailRouter = createTRPCRouter({
         threadId: z.string().optional(),
         /** An agent wrote it, so its gaps must be filled before it is sent. Never taken off again. */
         aiDrafted: z.literal(true).optional(),
+        /** The email a new draft forwards: a forward of Aurora's unsent words is Aurora's too. */
+        forwardOfId: z.string().min(1).max(64).optional(),
       })
     )
     .mutation(async ({ input, ctx }): Promise<{ id: string; status: 'DRAFT' }> => {
@@ -946,6 +951,11 @@ export const inboundEmailRouter = createTRPCRouter({
         return { id: input.id, status: 'DRAFT' };
       }
 
+      const aiDrafted =
+        input.aiDrafted ||
+        (!!input.forwardOfId &&
+          (await forwardsUnsentAuroraDraft(ctx as unknown as EmailRouterCtx, input.forwardOfId)));
+
       // Create new draft
       const record = await (ctx as any).prisma.emailRecord.create({
         data: {
@@ -963,7 +973,7 @@ export const inboundEmailRouter = createTRPCRouter({
             isHtml: true,
             textBody: input.textBody,
             threadId: input.threadId,
-            ...(input.aiDrafted ? { aiDrafted: true } : {}),
+            ...(aiDrafted ? { aiDrafted: true } : {}),
           },
         },
       });

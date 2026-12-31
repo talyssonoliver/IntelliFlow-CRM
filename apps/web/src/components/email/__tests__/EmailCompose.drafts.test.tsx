@@ -108,6 +108,13 @@ describe('gaps in a reply Aurora drafted (owner 25/12)', () => {
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     expect(send.mock.calls[0]![0]).toMatchObject({ forwardOfId: 'enquiry-1' });
     unmount();
+    // A forward kept as a draft names that email as well.
+    saveDraft.mockClear();
+    const kept = render(<EmailCompose {...props()} mode="forward" originalEmail={original} />);
+    typeBody('<p>See below.</p>');
+    await waitFor(() => expect(saveDraft).toHaveBeenCalled());
+    expect(saveDraft.mock.calls[0]![0]).toMatchObject({ forwardOfId: 'enquiry-1' });
+    kept.unmount();
 
     // The same text in a reply Aurora drafted is a gap.
     render(

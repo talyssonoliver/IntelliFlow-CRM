@@ -98,6 +98,18 @@ describe('ComposeClient drafts', () => {
     expect(lastProps().isAuroraReply).toBe(isAuroraReply === true);
   });
 
+  it('offers no design for an agent\u2019s email that has none, and still blocks its gaps', () => {
+    nav.params = new URLSearchParams('draftId=draft-9');
+    api.getEmail.mockImplementation((_input: unknown, options: { enabled: boolean }) =>
+      queryOf(
+        options.enabled ? { ...draft, isAuroraReply: true, hasReplyDesign: false } : undefined
+      )
+    );
+    render(<ComposeClient />);
+    expect(lastProps().isAuroraReply).toBe(false);
+    expect(lastProps().gapRule).toBe('block');
+  });
+
   it('scrolls the whole page below lg, so a long email is not cut off (owner 25/12)', () => {
     nav.params = new URLSearchParams('draftId=draft-9');
     api.getEmail.mockReturnValue(queryOf(draft));

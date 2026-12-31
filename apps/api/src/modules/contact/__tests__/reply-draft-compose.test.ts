@@ -90,6 +90,19 @@ describe('sendComposedEmail (MVP-012)', () => {
     expect(JSON.stringify(where.AND)).toContain(TEST_UUIDS.user1);
   });
 
+  it('checks the forwarded email too when the forward was saved as the person\u2019s own draft', async () => {
+    (prismaMock.emailRecord.findFirst as any).mockImplementation(async ({ where }: any) =>
+      where.id === 'd-1'
+        ? { metadata: { isDraft: true } }
+        : { status: 'PENDING', userId: 'u', metadata: { replyDraftId: 'draft-l1' } }
+    );
+    const gap = { ...message, htmlBody: '<p>Our number is [COMPANY NUMBER].</p>' };
+    await expect(
+      sendComposedEmail(ctx(), { ...gap, draftId: 'd-1', forwardOfId: 'e-1' }, deps)
+    ).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['a draft that is gone', { draftId: 'removed-1' }, null, 'SOURCE_NOT_FOUND'],
     [

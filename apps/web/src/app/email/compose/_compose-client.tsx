@@ -171,7 +171,10 @@ export function ComposeClient() {
             gapRuleFor(draftQuery.data, searchParams.get('aurora') === '1') ??
             gapRuleFor(emailQuery.data)
           }
-          isAuroraReply={draftQuery.data?.isAuroraReply === true}
+          // An agent's other emails have no design; a server from before that word leaves it out.
+          isAuroraReply={
+            draftQuery.data?.isAuroraReply === true && draftQuery.data.hasReplyDesign !== false
+          }
           onDraftSaved={handleDraftSaved}
           onDraftChanged={refreshLists}
           onLeave={handleLeave}

@@ -129,6 +129,39 @@ describe('an email an agent drafted (owner 25/12)', () => {
     expect(person).not.toHaveProperty('aiDrafted');
   });
 
+  it.each([
+    [
+      'an unsent reply Aurora drafted',
+      { status: 'PENDING', userId: ME, metadata: { replyDraftId: 'r' } },
+      true,
+    ],
+    [
+      'the enquiry it answers',
+      { status: 'DELIVERED', userId: null, metadata: { replyDraftId: 'r' } },
+      false,
+    ],
+    ['an email that is gone', null, false],
+  ])('keeps the mark when a forward of %s is saved as a draft', async (_what, source, marked) => {
+    (prismaMock.emailRecord.findFirst as any).mockResolvedValue(source);
+    (prismaMock.emailRecord.create as any).mockResolvedValue({ id: 'draft-9' });
+    await caller().saveDraft({ subject: 'Fwd: x', forwardOfId: 'e-1' });
+
+    // Looked up only among the mail the caller may read.
+    const { where } = (prismaMock.emailRecord.findFirst as any).mock.calls[0][0];
+    expect(where).toMatchObject({ id: 'e-1', tenantId });
+    expect(JSON.stringify(where.AND)).toContain(ME);
+    const { metadata } = (prismaMock.emailRecord.create as any).mock.calls[0][0].data;
+    expect(metadata.isDraft).toBe(true);
+    expect(metadata.aiDrafted === true).toBe(marked);
+  });
+
+  it.each([
+    ['a reply Aurora drafted', { isDraft: true, replyDraftId: 'r' }, true],
+    ['any other email an agent drafted', { isDraft: true, aiDrafted: true }, false],
+  ])('says whether a design is added when it is sent: %s', (_what, metadata, designed) => {
+    expect(mapEmailRecord(draftRow({ metadata })).hasReplyDesign).toBe(designed);
+  });
+
   it.each([{ aiDrafted: true }, { replyDraftId: 'reply-1' }])(
     'keeps the mark %j when the person saves over it',
     async (mark) => {

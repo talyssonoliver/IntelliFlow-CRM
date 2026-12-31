@@ -59,6 +59,14 @@ async function forwardGapRefusal(c: EmailRouterCtx, emailId: string): Promise<Ga
   return gapRefusalFor(original, isUnsentAuroraDraft);
 }
 
+/** Asked when a forward is saved as a draft: once saved, nothing else says whose words it holds. */
+export async function forwardsUnsentAuroraDraft(
+  c: EmailRouterCtx,
+  emailId: string
+): Promise<boolean> {
+  return (await forwardGapRefusal(c, emailId)) === 'UNFILLED_PLACEHOLDERS';
+}
+
 function gapRefusalFor<T>(source: T | null, wroteIt: (source: T) => boolean): GapRefusal {
   if (!source) return 'SOURCE_NOT_FOUND';
   return wroteIt(source) ? 'UNFILLED_PLACEHOLDERS' : null;

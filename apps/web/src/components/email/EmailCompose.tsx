@@ -151,6 +151,10 @@ const draftFields = (draftId: string | undefined, look: ReplyLook) => ({
   ...(look === 'ordinary' || look === 'designed' ? { asOrdinaryEmail: look === 'ordinary' } : {}),
 });
 
+/** The email being passed on: the server then knows whose words a send or a saved draft holds. */
+const forwardFields = (mode: ComposeMode, original: { id: string } | undefined) =>
+  mode === 'forward' && original ? { forwardOfId: original.id } : {};
+
 const TRACKED_COMMANDS = [
   'bold',
   'italic',
@@ -257,8 +261,16 @@ export function EmailCompose({
   const lookUndecided = replyLook === 'undecided';
   const sentRef = useRef(false);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
-  const latestDraftRef = useRef({ toRecipients, ccRecipients, bccRecipients, subject, threadId });
-  latestDraftRef.current = { toRecipients, ccRecipients, bccRecipients, subject, threadId };
+  const latestDraft = {
+    toRecipients,
+    ccRecipients,
+    bccRecipients,
+    subject,
+    threadId,
+    forward: forwardFields(mode, originalEmail),
+  };
+  const latestDraftRef = useRef(latestDraft);
+  latestDraftRef.current = latestDraft;
   const draftMutateAsyncRef = useRef(draftMutation.mutateAsync);
   draftMutateAsyncRef.current = draftMutation.mutateAsync;
   const onDraftSavedRef = useRef(onDraftSaved);
@@ -310,6 +322,8 @@ export function EmailCompose({
             subject: latest.subject,
             htmlBody,
             threadId: latest.threadId,
+            // Reopened, the draft no longer says what it forwards: the server keeps whose words it holds.
+            ...latest.forward,
           });
         } catch (error) {
           // Not saved after all: leaving must try again.
@@ -472,7 +486,7 @@ export function EmailCompose({
           attachments: uploaded.length > 0 ? uploaded : undefined,
           ...purposeField(isMarketing ? 'MARKETING' : chosen),
           ...draftFields(draftIdRef.current, replyLook),
-          ...(mode === 'forward' && originalEmail ? { forwardOfId: originalEmail.id } : {}),
+          ...forwardFields(mode, originalEmail),
           ...(link?.leadId ? { leadId: link.leadId } : {}), // PG-084
           ...(link?.contactId && !link.leadId ? { contactId: link.contactId } : {}),
         });
