@@ -5,6 +5,7 @@
 // apps/web/src/app/contacts/[id]/page.tsx for PG-065. Relocating this code
 // creates the named artifact, makes it independently unit-testable, and
 // shrinks the route file. No logic changed.
+import type { NBAActionType } from '@intelliflow/domain';
 import React from 'react';
 import Link from 'next/link';
 import { Card, Skeleton } from '@intelliflow/ui';
@@ -157,6 +158,7 @@ export interface ContactWithRelations {
     lifetimeValue: number;
     churnRisk: string;
     nextBestAction: string | null;
+    nextStepCode?: NBAActionType;
     sentiment: string | null;
     engagementScore: number;
     recommendations: unknown;

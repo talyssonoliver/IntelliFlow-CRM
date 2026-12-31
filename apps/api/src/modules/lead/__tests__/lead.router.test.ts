@@ -346,7 +346,9 @@ describe('Lead Router', () => {
         id: TEST_UUIDS.lead1,
       });
 
-      expect(result.aiInsights).toEqual([{ ...stored, nextBestAction: advice }]);
+      expect(result.aiInsights).toEqual([
+        { ...stored, nextBestAction: advice, nextStepCode: 'RE_ENGAGE' },
+      ]);
     });
 
     it('round-trips BANT + annualRevenue distinct from estimatedValue (IFC-242)', async () => {

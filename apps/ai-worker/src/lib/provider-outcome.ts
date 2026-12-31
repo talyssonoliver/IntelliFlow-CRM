@@ -21,9 +21,14 @@ export function isInconclusive(error: unknown): boolean {
   return errorName(error) === 'ScoringInconclusiveError';
 }
 
-/** Our own checks refused the agent's answer (OutputRejectedError in agents/base.agent). */
+/**
+ * Our own checks refused the agent's answer (OutputRejectedError in agents/base.agent), or it was
+ * not in the shape we asked for (LangChain's parser, or Zod).
+ */
 function isRejectedAnswer(error: unknown): boolean {
-  return errorName(error) === 'OutputRejectedError';
+  const code = (error as { lc_error_code?: unknown } | null | undefined)?.lc_error_code;
+  const name = errorName(error);
+  return name === 'OutputRejectedError' || name === 'ZodError' || code === 'OUTPUT_PARSING_FAILURE';
 }
 
 /** Claude declined this content (stop_reason refusal): the provider itself is fine. */

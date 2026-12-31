@@ -180,9 +180,9 @@ function contactChurnRisk(daysSince: number): string {
   return 'LOW';
 }
 
-/** Build the LLM-derived update fields (empty object when no LLM insight) */
+/** Build the LLM-derived update fields (empty object when the LLM gave no advice) */
 function llmUpdateFields(llm: GeneratedInsight | undefined): Record<string, unknown> {
-  if (!llm) return {};
+  if (!llm?.suggestedActions.length) return {};
   return {
     nextBestAction: llm.suggestedActions[0],
     recommendations: llm.suggestedActions,

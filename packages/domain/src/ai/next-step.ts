@@ -4,7 +4,7 @@
  * from the text: the next-best-action agent stores an action code, and our fixed texts are listed
  * here, where their writers take them from.
  */
-import { NBA_ACTION_TYPES } from './AIConstants';
+import { NBA_ACTION_TYPES, type NBAActionType } from './AIConstants';
 
 export interface StoredNextStep {
   nextBestAction?: string | null;
@@ -69,7 +69,7 @@ function isRuleAdvice(text: string): boolean {
   return RULE_ADVICE.has(text.replace(/No contact in \d+ days/, 'No contact in N days'));
 }
 
-function isActionCode(action: string | null | undefined): action is string {
+function isActionCode(action: string | null | undefined): action is NBAActionType {
   return NBA_ACTION_TYPES.some((code) => code === action);
 }
 
@@ -95,11 +95,17 @@ export function isFixedNextStep(stored: StoredNextStep | null | undefined): bool
   return isActionCode(action) && !isAgentNextStep(stored);
 }
 
-/** The row as people read it: an action code gives way to its advice, or to the code in words. */
-export function withNextStepInWords<T extends StoredNextStep>(stored: T): T {
+/**
+ * The row as people read it: an action code gives way to its advice, or to the code in words.
+ * The code goes along, because the kind of step cannot be told from the words.
+ */
+export function withNextStepInWords<T extends StoredNextStep>(
+  stored: T
+): T & { nextStepCode?: NBAActionType } {
   const code = stored.nextBestAction;
   if (!isActionCode(code)) return stored;
   const advice = firstAdvice(stored);
   const label = code[0] + code.slice(1).toLowerCase().replaceAll('_', ' ');
-  return { ...stored, nextBestAction: typeof advice === 'string' && advice ? advice : label };
+  const words = typeof advice === 'string' && advice ? advice : label;
+  return { ...stored, nextBestAction: words, nextStepCode: code };
 }

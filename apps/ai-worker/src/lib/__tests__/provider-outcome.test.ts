@@ -8,6 +8,11 @@ const coded = (code: string) => Object.assign(new Error('test error'), { code })
 describe('outcomeOfError', () => {
   it.each([
     ['an answer our checks rejected', named('OutputRejectedError')],
+    ['an answer in the wrong shape', named('ZodError')],
+    [
+      'an answer that could not be read',
+      Object.assign(new Error('test error'), { lc_error_code: 'OUTPUT_PARSING_FAILURE' }),
+    ],
     ['an inconclusive score', named('ScoringInconclusiveError')],
     ['a content refusal', named('AnthropicIncompleteResponseError', { stopReason: 'refusal' })],
   ])('%s: the provider answered', (_label, error) => {

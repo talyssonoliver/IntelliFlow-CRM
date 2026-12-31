@@ -256,7 +256,11 @@ describe('Contact Router', () => {
         .createCaller(createTestContext())
         .getById({ id: TEST_UUIDS.contact1 });
 
-      expect(result.aiInsight).toEqual({ ...aiInsight, nextBestAction: advice });
+      expect(result.aiInsight).toEqual({
+        ...aiInsight,
+        nextBestAction: advice,
+        nextStepCode: 'RE_ENGAGE',
+      });
     });
 
     it('should return contact with related data including tickets and documents', async () => {

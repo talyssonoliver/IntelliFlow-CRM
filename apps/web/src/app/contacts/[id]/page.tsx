@@ -78,6 +78,7 @@ import {
   buildChurnRiskData,
 } from '@/components/contacts/contact-insights';
 
+import { nextStepCardType } from '@/lib/leads/next-step-type';
 import { Breadcrumbs } from '@/components/shared/page-header';
 type ContactPageQueryError =
   | {
@@ -446,7 +447,9 @@ export default function Contact360Page() {
     if (!selectedAction) return null;
 
     return {
-      actionType: resolveNextBestActionType(selectedAction),
+      actionType:
+        (linkedSuggestedAction ? null : nextStepCardType(contactInsight?.nextStepCode)) ??
+        resolveNextBestActionType(selectedAction),
       title: selectedAction,
       priority: resolveNextBestActionPriority(linkedInsight?.priority, contactInsight?.churnRisk),
       rationale: linkedSuggestedAction

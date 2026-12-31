@@ -222,12 +222,14 @@ describe('insight generation — provider fallback (#324)', () => {
   });
 
   it.each([
-    ['leaves the stored advice alone when our rules wrote the insights', 'fallback', false],
-    ['stores the advice of an AI answer', 'llm', true],
-  ])('%s', async (_name, source, writesAdvice) => {
+    ['leaves the stored advice alone when our rules wrote the insights', 'fallback', true, false],
+    ['leaves the stored advice alone when the AI answer has none', 'llm', false, false],
+    ['stores the advice of an AI answer', 'llm', true, true],
+  ])('%s', async (_name, source, hasAdvice, writesAdvice) => {
+    const advice = hasAdvice ? {} : { suggestedActions: [] };
     const insights = [
-      createInsight({ entityId: 'lead-1', entityType: 'lead' }),
-      createInsight({ entityId: 'contact-1', entityType: 'contact' }),
+      createInsight({ entityId: 'lead-1', entityType: 'lead', ...advice }),
+      createInsight({ entityId: 'contact-1', entityType: 'contact', ...advice }),
     ];
     mockGenerateFallbackInsights.mockReturnValue(insights);
     for (const provider of [mockPrimaryMeta, mockFallbackMeta]) {

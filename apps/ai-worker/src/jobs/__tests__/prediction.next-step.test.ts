@@ -129,6 +129,22 @@ describe('the next step of a lead', () => {
     });
   });
 
+  it('is not replaced by a qualification that has no advice', async () => {
+    qualExecute.mockResolvedValue({
+      success: true,
+      confidence: 0.7,
+      output: {
+        qualificationLevel: 'HIGH',
+        reasoning: 'fits',
+        nextSteps: [],
+        recommendedActions: [],
+      },
+    });
+    const { create, update } = await updateAfter('QUALIFICATION');
+    expect(update).toEqual({});
+    expect(create).toMatchObject({ nextBestAction: 'Qualification: HIGHLY_QUALIFIED' });
+  });
+
   it('is not replaced by rules written when the model gave no usable answer', async () => {
     nbaExecute.mockResolvedValue(nba('fallback:heuristic:v1'));
     const { create, update } = await updateAfter('NEXT_BEST_ACTION');

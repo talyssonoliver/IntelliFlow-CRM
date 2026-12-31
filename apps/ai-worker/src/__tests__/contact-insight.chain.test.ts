@@ -195,6 +195,10 @@ describe('ContactInsightChain (IFC-312)', () => {
     expect(call.create.recommendations).toEqual([]);
     expect(call.create.sentimentTrend).toBeNull();
     expect(call.create.lastEngagementDays).toBe(0);
+    // An answer without advice leaves the stored advice.
+    expect(call.update).not.toHaveProperty('nextBestAction');
+    expect(call.update).not.toHaveProperty('recommendations');
+    expect(call.update.churnRisk).toBe('MEDIUM');
   });
 
   it('clamps negative lifetimeValue to 0', async () => {

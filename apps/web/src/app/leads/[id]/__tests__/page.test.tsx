@@ -286,7 +286,11 @@ vi.mock('@intelliflow/ui', () => ({
   }>) => <div className={className}>{children}</div>,
   Skeleton: ({ className }: Readonly<{ className?: string }>) => <div className={className} />,
   ChurnRiskCard: () => <div>Churn Risk Card</div>,
-  NextBestActionCard: () => <div>Next Best Action Card</div>,
+  NextBestActionCard: ({ data }: Readonly<{ data: { actionType: string; title: string } }>) => (
+    <div data-testid="next-step-card" data-type={data.actionType} title={data.title}>
+      Next Best Action Card
+    </div>
+  ),
   AlertDialog: ({ children }: Readonly<{ children: React.ReactNode }>) => <div>{children}</div>,
   AlertDialogAction: ({ children }: Readonly<{ children: React.ReactNode }>) => (
     <button type="button">{children}</button>
@@ -1543,6 +1547,19 @@ describe('LeadDetailPage - honest score and analysis (UI-022/023/024)', () => {
     expect(steps).toHaveTextContent('Schedule follow-up');
     expect(steps).toHaveTextContent('Send proposal');
     expect(steps.querySelector('button')).toBeNull();
+  });
+
+  it('takes the type of the next step from the code, not from its words', () => {
+    setScored();
+    const nextBestAction = 'Send a follow-up email: Recap the discovery call';
+    mockLeadQueryState.data.aiInsights = [
+      { ...analysis, nextBestAction, nextStepCode: 'RE_ENGAGE' },
+    ] as never;
+    render(<Lead360Page />);
+    fireEvent.click(screen.getByRole('button', { name: /AI Insights/i }));
+    const card = screen.getByTestId('next-step-card');
+    expect(card).toHaveAttribute('data-type', 'EMAIL');
+    expect(card).toHaveAttribute('title', nextBestAction);
   });
 
   it('keeps the lead score rather than substituting the engagement score', () => {

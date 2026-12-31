@@ -38,6 +38,7 @@ import { ScoreChangeRow } from '@/components/leads/ScoreChangeRow';
 import { SystemUpdatesGroup } from '@/components/leads/SystemUpdatesGroup';
 import { PreviousEntries } from '@/components/leads/PreviousEntries';
 import { foldRepeats } from '@/lib/leads/fold-repeats';
+import { nextStepCardType } from '@/lib/leads/next-step-type';
 import { ActivityCountLine } from '@/components/leads/ActivityCountLine';
 import { ActivityFilterBar } from '@/components/leads/ActivityFilterBar';
 import { LeadEmailsTab } from '@/components/leads/LeadEmailsTab';
@@ -226,11 +227,12 @@ function resolveNBAPriority(churnRisk: string, conversionProbability: number): N
 // Build the nextBestActions array from an AI insight object
 function buildNextBestActions(insight: {
   nextBestAction: string | null | undefined;
+  nextStepCode?: string | null;
   recommendations: unknown;
 }): ActionItem[] {
   const actions: ActionItem[] = [];
   if (insight.nextBestAction) {
-    const icon = resolveActionIcon(insight.nextBestAction.toUpperCase());
+    const icon = resolveActionIcon(insight.nextStepCode ?? insight.nextBestAction.toUpperCase());
     actions.push({ icon, label: insight.nextBestAction, primary: true });
   }
   const recs = insightRecommendations(insight.recommendations);
@@ -387,6 +389,7 @@ interface LeadWithRelations {
     sentimentTrend: string | null;
     lastEngagementDays: number;
     nextBestAction: string | null;
+    nextStepCode?: Parameters<typeof nextStepCardType>[0];
     recommendations: unknown;
     icpMatch: string | null;
   }>;
@@ -2415,7 +2418,9 @@ export default function Lead360Page() {
     const insight = apiInsight;
     if (!insight?.nextBestAction) return null;
 
-    const actionType = resolveNBAActionType(insight.nextBestAction.toUpperCase());
+    const actionType =
+      nextStepCardType(insight.nextStepCode) ??
+      resolveNBAActionType(insight.nextBestAction.toUpperCase());
     const priority = resolveNBAPriority(insight.churnRisk, insight.conversionProbability);
 
     return {

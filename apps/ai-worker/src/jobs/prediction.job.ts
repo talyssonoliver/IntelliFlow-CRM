@@ -388,6 +388,18 @@ function withoutAdvice(updateData: Record<string, unknown>): Record<string, unkn
   return rest;
 }
 
+/** Neutral text, or a status without any advice: neither replaces stored advice. */
+function hasNoAdvice(
+  predictionType: string,
+  prediction: PredictionJobResult['prediction'],
+  recommendations: string[]
+): boolean {
+  return (
+    prediction.fallback === true ||
+    (predictionType !== 'NEXT_BEST_ACTION' && recommendations.length === 0)
+  );
+}
+
 /** Persist prediction to LeadAIInsight table. */
 async function persistLeadPrediction(
   prisma: any,
@@ -398,10 +410,10 @@ async function persistLeadPrediction(
   recommendations: string[]
 ): Promise<void> {
   const updateData = buildPredictionUpdateData(predictionType, prediction, recommendations);
-  // Our own neutral text never replaces stored advice, and other predictions never replace the
-  // next-best-action agent's: the jobs of one lead finish in any order.
+  // Other predictions never replace the next-best-action agent's advice: the jobs of one lead
+  // finish in any order.
   const keepAdvice =
-    prediction.fallback === true ||
+    hasNoAdvice(predictionType, prediction, recommendations) ||
     (predictionType !== 'NEXT_BEST_ACTION' &&
       isAgentNextStep(await readStoredNextStep(prisma, entityId, tenantId)));
 
@@ -453,7 +465,9 @@ async function persistContactPrediction(
       recommendations,
       lastEngagementDays: 0,
     },
-    update: prediction.fallback ? withoutAdvice(updateData) : updateData,
+    update: hasNoAdvice(predictionType, prediction, recommendations)
+      ? withoutAdvice(updateData)
+      : updateData,
   });
 
   logger.info({ entityId, predictionType }, 'Persisted prediction to ContactAIInsight');

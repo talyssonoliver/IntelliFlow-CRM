@@ -79,10 +79,13 @@ describe('the next step in words', () => {
     ],
     ['SCHEDULE_MEETING', null, 'Schedule meeting'],
     ['CALL', [''], 'Call'],
-    ['Send the brochure', ['Something else'], 'Send the brochure'],
-    [null, ['Something else'], null],
-  ])('%s with %j', (nextBestAction, recommendations, words) => {
-    const row = { id: 'insight-1', nextBestAction, recommendations };
-    expect(withNextStepInWords(row)).toEqual({ ...row, nextBestAction: words });
+  ])('%s with %j', (nextStepCode, recommendations, words) => {
+    const row = { id: 'insight-1', nextBestAction: nextStepCode, recommendations };
+    expect(withNextStepInWords(row)).toEqual({ ...row, nextBestAction: words, nextStepCode });
+  });
+
+  it.each(['Send the brochure', null])('stays as it is without a code: %s', (nextBestAction) => {
+    const row = { id: 'insight-1', nextBestAction, recommendations: ['Something else'] };
+    expect(withNextStepInWords(row)).toBe(row);
   });
 });
