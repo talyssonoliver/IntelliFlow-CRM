@@ -39,6 +39,7 @@ vi.mock('../../feedback/survey-service', () => ({
 
 import { opportunityRouter } from '../opportunity.router';
 import { queueSurveyForWonDeal } from '../../feedback/survey-service';
+import { scopeTenantArgs } from '../../../security/tenant-filter';
 import {
   prismaMock,
   createTestContext,
@@ -232,6 +233,10 @@ describe('Opportunity Router', () => {
 
       const result = await caller.getById({ id: TEST_UUIDS.opportunity1 });
 
+      // The deal page shows the owner's and contact's own pictures (owner 25/12).
+      const { include } = prismaMock.opportunity.findFirst.mock.calls[0]![0] as any;
+      expect(include.owner.select.avatarUrl).toBe(true);
+      expect(include.contact.select.avatarUrl).toBe(true);
       expect(result.id).toBe(TEST_UUIDS.opportunity1);
       expect(result.name).toBe('Big Deal');
       expect(result.owner).toEqual({
@@ -308,6 +313,18 @@ describe('Opportunity Router', () => {
       const result = await caller.getById({ id: TEST_UUIDS.opportunity1 });
 
       expect(result.closedAt).toBeNull();
+    });
+
+    it('looks a deal up only in the caller’s own workspace, pictures included', async () => {
+      prismaMock.opportunity.findFirst.mockResolvedValue(null);
+      await expect(caller.getById({ id: TEST_UUIDS.opportunity1 })).rejects.toThrow(TRPCError);
+
+      // The tests use a plain client, so put the lookup through the filter the real one applies.
+      const lookup = prismaMock.opportunity.findFirst.mock.calls[0]![0];
+      const scoped = scopeTenantArgs('Opportunity', 'findFirst', lookup, TEST_UUIDS.tenant) as any;
+      expect(JSON.stringify(scoped.where)).toContain(`"tenantId":"${TEST_UUIDS.tenant}"`);
+      expect(JSON.stringify(scoped.where)).toContain(TEST_UUIDS.opportunity1);
+      expect(scoped.include.owner.select.avatarUrl).toBe(true);
     });
 
     it('should throw NOT_FOUND for non-existent opportunity', async () => {
