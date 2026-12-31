@@ -91,7 +91,10 @@ function sanitizeThread(thread: EmailThreadEntry[]): EmailThreadEntry[] {
  */
 function withoutSubjectTags(subject: string, thread: EmailThreadEntry[]): string {
   const theirs = thread.flatMap((entry) => findUnfilledInPlainText(entry.subject, ''));
-  return theirs.reduce((text, tag) => text.replaceAll(tag, () => tag.slice(1, -1).trim()), subject);
+  if (theirs.length === 0) return subject;
+  // Two tags side by side stay two words.
+  const apart = subject.replaceAll('][', '] [');
+  return theirs.reduce((text, tag) => text.replaceAll(tag, () => tag.slice(1, -1).trim()), apart);
 }
 
 function buildFallback(thread: EmailThreadEntry[]): ReplyDraftPayload {

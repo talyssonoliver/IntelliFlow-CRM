@@ -164,6 +164,7 @@ describe('ContactReplyDraftChain (IFC-312)', () => {
       it.each([
         ['[Fences Ltd] Quote', 'Re: [Fences Ltd] Quote', 'Re: Fences Ltd Quote'],
         ['[Fences Ltd]', 'Re: [Fences Ltd]', 'Re: Fences Ltd'],
+        ['[Jira][Bug] Login', 'Re: [Jira][Bug] Login', 'Re: Jira Bug Login'],
         ['[EXTERNAL] Quote', 'Re: [EXTERNAL] Quote', 'Re: [EXTERNAL] Quote'],
         // Aurora's own gap stays, so it is still caught before the send.
         ['Quote', 'Re: Quote for [Service]', 'Re: Quote for [Service]'],
