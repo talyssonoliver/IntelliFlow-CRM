@@ -9,6 +9,7 @@
 
 import { z } from 'zod';
 import pino from 'pino';
+import { findUnfilledInPlainText } from '@intelliflow/domain';
 import { createLLMForTenant } from './lib/llm-factory.js';
 import { sanitizeStringField } from './utils/input-sanitizer.js';
 import { guardFlags, stripPlaceholders, type GuardFlag } from './lib/reply-draft-guard.js';
@@ -83,11 +84,21 @@ function sanitizeThread(thread: EmailThreadEntry[]): EmailThreadEntry[] {
   });
 }
 
+/**
+ * Text in brackets that the thread's own subjects hold ("[Fences Ltd] Quote", as a website form
+ * sends it) keeps its words without the brackets: a gap to fill is written in brackets, and it would
+ * hold the reply back. Brackets the model added stay, so its own gaps are still caught.
+ */
+function withoutSubjectTags(subject: string, thread: EmailThreadEntry[]): string {
+  const theirs = thread.flatMap((entry) => findUnfilledInPlainText(entry.subject, ''));
+  return theirs.reduce((text, tag) => text.replaceAll(tag, () => tag.slice(1, -1).trim()), subject);
+}
+
 function buildFallback(thread: EmailThreadEntry[]): ReplyDraftPayload {
   const last = thread[thread.length - 1];
   const subject = last?.subject ? `Re: ${last.subject.replace(/^re:\s*/i, '')}` : 'Following up';
   return {
-    draftSubject: subject,
+    draftSubject: withoutSubjectTags(subject, thread),
     draftBody:
       'Thanks for reaching out. I wanted to acknowledge your message and will follow up with specifics shortly.',
     tone: 'friendly',
@@ -173,7 +184,7 @@ export async function draftContactReply(
     return {
       success: true,
       draft: {
-        draftSubject: parsed.data.draftSubject,
+        draftSubject: withoutSubjectTags(parsed.data.draftSubject, sanitized),
         draftBody,
         tone: parsed.data.tone,
         confidence,
