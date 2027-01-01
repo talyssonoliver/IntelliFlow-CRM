@@ -6,3 +6,4 @@ export * from './partition-recipients';
 export * from './dsn-classification';
 export * from './evaluate-bounce';
 export * from './resolve-default-signature';
+export * from './designed-mail';

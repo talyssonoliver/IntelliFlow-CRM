@@ -11,6 +11,8 @@ const api = vi.hoisted(() => ({
   list: vi.fn(),
   create: { mutateAsync: vi.fn(), isPending: false },
   update: { mutateAsync: vi.fn(), isPending: false },
+  createPhoto: { mutateAsync: vi.fn(), isPending: false },
+  updatePhoto: { mutateAsync: vi.fn(), isPending: false },
   remove: { mutateAsync: vi.fn(), isPending: false },
   setDefault: { mutateAsync: vi.fn(), isPending: false },
   invalidate: vi.fn(),
@@ -25,6 +27,8 @@ vi.mock('@/lib/trpc', () => ({
       list: { useQuery: (...a: unknown[]) => api.list(...a) },
       create: { useMutation: () => api.create },
       update: { useMutation: () => api.update },
+      createPhoto: { useMutation: () => api.createPhoto },
+      updatePhoto: { useMutation: () => api.updatePhoto },
       delete: { useMutation: () => api.remove },
       setDefault: { useMutation: () => api.setDefault },
     },
@@ -68,6 +72,25 @@ vi.mock('../components/SignatureDialog', () => ({
       </div>
     );
   },
+}));
+
+// The photo form has its own tests; here it only drives onSave.
+const PHOTO = { photoUrl: 'https://pictures.example.invalid/ana.jpg', name: 'Ana' };
+vi.mock('../components/PhotoSignatureDialog', () => ({
+  PhotoSignatureDialog: (p: {
+    target: { kind: string; scope?: string; signature?: { name: string } };
+    onSave: (input: { name: string; photo: object; isDefault: boolean }) => Promise<unknown>;
+  }) => (
+    <div data-testid="photo-dialog">
+      {p.target.kind}:{p.target.scope ?? p.target.signature?.name}
+      <button
+        type="button"
+        onClick={() => void p.onSave({ name: 'With photo', photo: PHOTO, isDefault: true })}
+      >
+        stub save photo
+      </button>
+    </div>
+  ),
 }));
 
 import SignaturesContent from '../SignaturesContent';
@@ -115,6 +138,8 @@ beforeEach(() => {
   api.invalidate.mockResolvedValue(undefined);
   api.create.mutateAsync.mockResolvedValue(sig({ id: 'sig-new' }));
   api.update.mutateAsync.mockResolvedValue(sig());
+  api.createPhoto.mutateAsync.mockResolvedValue(sig({ id: 'sig-photo' }));
+  api.updatePhoto.mutateAsync.mockResolvedValue(sig({ id: 'sig-photo' }));
   api.remove.mutateAsync.mockResolvedValue({ deleted: true });
   api.setDefault.mutateAsync.mockResolvedValue(sig({ id: 'sig-2', isDefault: true }));
 });
@@ -169,6 +194,62 @@ describe('SignaturesContent', () => {
     );
     expect(api.invalidate).toHaveBeenCalled();
     await waitFor(() => expect(document.body.dataset.saveResult).toBe('{"ok":true}'));
+  });
+
+  it('puts the buttons under the section text, with or without photo signatures', () => {
+    for (const photoSignatures of [false, true]) {
+      const view = setup({ data: listDto({ photoSignatures }) });
+      for (const [text, name] of [
+        [/Only you can use these/, 'New Signature'],
+        [/Shared with everyone/, 'New Organisation Signature'],
+      ] as const) {
+        const row = screen.getByRole('button', { name }).parentElement;
+        expect(row).toHaveClass('flex-wrap');
+        // Beside the title, a wide button covers it on a phone.
+        expect(row?.parentElement).toContainElement(screen.getByText(text));
+        expect(row?.previousElementSibling).toContainElement(screen.getByText(text));
+      }
+      view.unmount();
+    }
+  });
+
+  it('offers a photo signature only when the server can store one (owner 25/12)', async () => {
+    const old = setup();
+    expect(screen.queryByRole('button', { name: /Photo Signature/ })).toBeNull();
+    old.unmount();
+    setup({ data: listDto({ photoSignatures: true }) });
+    expect(
+      screen.getByRole('button', { name: 'New Organisation Photo Signature' })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'New Photo Signature' }));
+    expect(await screen.findByTestId('photo-dialog')).toHaveTextContent('create:USER');
+    fireEvent.click(screen.getByRole('button', { name: 'stub save photo' }));
+    await waitFor(() =>
+      expect(api.createPhoto.mutateAsync).toHaveBeenCalledWith({
+        scope: 'USER',
+        name: 'With photo',
+        photo: PHOTO,
+        isDefault: true,
+      })
+    );
+    expect(api.create.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('edits a photo signature in its own form', async () => {
+    const mine = [sig({ id: 'sig-photo', name: 'With photo', photo: PHOTO })];
+    setup({ data: listDto({ mine, photoSignatures: true }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit With photo' }));
+    expect(await screen.findByTestId('photo-dialog')).toHaveTextContent('edit:With photo');
+    expect(screen.queryByTestId('signature-dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'stub save photo' }));
+    await waitFor(() =>
+      expect(api.updatePhoto.mutateAsync).toHaveBeenCalledWith({
+        id: 'sig-photo',
+        name: 'With photo',
+        photo: PHOTO,
+      })
+    );
+    expect(api.update.mutateAsync).not.toHaveBeenCalled();
   });
 
   it('maps a name conflict back to the dialog field', async () => {

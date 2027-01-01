@@ -156,6 +156,13 @@ export const sendUserEmailInputSchema = z
     /** MVP-012: the Compose draft being sent, so a reply drafted by Aurora can be linked. */
     draftId: z.string().max(64).optional(),
     /**
+     * How a reply drafted by Aurora looks. true: its sender chose no design. false: its sender was
+     * told it goes out in the design, so it is refused when that is no longer possible. Look only.
+     */
+    asOrdinaryEmail: z.boolean().optional(),
+    /** The email being forwarded: an unsent reply Aurora drafted goes out only with its gaps filled. */
+    forwardOfId: z.string().max(64).optional(),
+    /**
      * PG-084: the lead or the contact whose page Compose was opened from. The sent mail is linked
      * to them (as "Log to contact" does) when it went to their address; at most one of the two.
      */

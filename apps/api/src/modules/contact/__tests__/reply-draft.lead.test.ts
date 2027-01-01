@@ -50,6 +50,7 @@ beforeEach(() => {
   (prismaMock.contactReplyDraft.updateMany as any).mockResolvedValue({ count: 1 });
   (prismaMock.$transaction as any).mockImplementation(async (fn: any) => fn(prismaMock));
   (prismaMock.emailRecord.create as any).mockResolvedValue({ id: 'email-draft-1' });
+  (prismaMock.emailSignature.findMany as any).mockResolvedValue([]);
   dispatch.mockResolvedValue({ id: 'email-1', status: 'SENT', skipped: [] });
 });
 

@@ -9,12 +9,15 @@ import { cn } from '@/lib/utils';
 import { mailboxAddressSchema } from '@intelliflow/validators';
 import type { EmailSendPurpose } from '@intelliflow/domain';
 import {
+  gapsError,
   getEmailSendError,
   partialSendNotice,
   purposeField,
   type EmailSendErrorView,
 } from './send-errors';
 import { SendErrorAlert } from './SendErrorAlert';
+import { GapsDialog } from './GapsDialog';
+import { gapRuleFor, openGaps } from './gap-rule';
 
 const isEmailAddress = (value: string) => mailboxAddressSchema.safeParse(value).success;
 
@@ -29,6 +32,9 @@ interface InlineComposeProps {
     textBody?: string;
     from: { address: string; name?: string };
     to: Array<{ address: string; name?: string }>;
+    isDraft?: boolean;
+    status?: string;
+    isAuroraReply?: boolean;
   };
   onSent: () => void;
   onDiscard: () => void;
@@ -71,6 +77,12 @@ export function InlineCompose({
   const bodyRef = useRef<HTMLDivElement>(null);
   const [sendError, setSendError] = useState<EmailSendErrorView | null>(null);
   const sendMutation = trpc.email.sendEmail.useMutation();
+  /** Text in brackets the person is asked about, with the purpose the send was for (owner 25/12). */
+  const [askGaps, setAskGaps] = useState<{ gaps: string[]; purpose?: EmailSendPurpose } | null>(
+    null
+  );
+  /** The gaps they chose to send with; any other gap asks again. */
+  const acceptedGapsRef = useRef('');
 
   const quotedBody =
     mode === 'forward' && originalMessage.htmlBody
@@ -131,13 +143,25 @@ export function InlineCompose({
       }
 
       setSendError(null);
+      const subject = getSubject(mode, originalMessage.subject);
+      const gapRule = mode === 'forward' ? gapRuleFor(originalMessage) : undefined;
+      const gaps = openGaps(gapRule, subject, body, originalMessage);
+      if (gaps.length > 0 && gapRule === 'block') {
+        setSendError(gapsError(gaps));
+        return;
+      }
+      if (gaps.length > 0 && acceptedGapsRef.current !== gaps.join('\n')) {
+        setAskGaps({ gaps, purpose: chosen });
+        return;
+      }
       try {
         const result = await sendMutation.mutateAsync({
           to,
           cc: recipients.cc.length > 0 ? recipients.cc : undefined,
-          subject: getSubject(mode, originalMessage.subject),
+          subject,
           htmlBody: body,
           threadId: originalMessage.id,
+          ...(mode === 'forward' ? { forwardOfId: originalMessage.id } : {}),
           ...purposeField(chosen),
         });
         const notice = partialSendNotice(result);
@@ -153,6 +177,13 @@ export function InlineCompose({
     },
     [mode, forwardTo, recipients, originalMessage, sendMutation, onSent]
   );
+
+  const sendWithGaps = () => {
+    if (!askGaps) return;
+    acceptedGapsRef.current = askGaps.gaps.join('\n');
+    setAskGaps(null);
+    handleSend(askGaps.purpose).catch((error) => setSendError(getEmailSendError(error)));
+  };
 
   let modeLabel: string;
   if (mode === 'replyAll') modeLabel = 'Reply All';
@@ -213,6 +244,12 @@ export function InlineCompose({
           dangerouslySetInnerHTML={quotedBodyProp}
         />
       </div>
+
+      <GapsDialog
+        gaps={askGaps?.gaps ?? null}
+        onGoBack={() => setAskGaps(null)}
+        onSendAnyway={sendWithGaps}
+      />
 
       {/* Coded send refusal (PG-207, AC-EM-018) */}
       {sendError && (

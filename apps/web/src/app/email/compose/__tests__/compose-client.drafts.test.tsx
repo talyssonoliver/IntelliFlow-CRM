@@ -82,6 +82,68 @@ describe('ComposeClient drafts', () => {
     expect(lastProps().initialSignatureHtml).toBeUndefined();
   });
 
+  it.each([
+    ['the server says it is Aurora’s', '', true, 'block'],
+    ['the server says it is not', '&aurora=1', false, undefined],
+    ['an old server, opened with Fill in and edit', '&aurora=1', undefined, 'block'],
+    ['an old server, opened any other way', '', undefined, 'ask'],
+  ])('gaps in brackets (owner 25/12): %s', (_case, mark, isAuroraReply, rule) => {
+    nav.params = new URLSearchParams(`draftId=draft-9${mark}`);
+    api.getEmail.mockImplementation((_input: unknown, options: { enabled: boolean }) =>
+      queryOf(options.enabled ? { ...draft, isAuroraReply } : undefined)
+    );
+    render(<ComposeClient />);
+    expect(lastProps().gapRule).toBe(rule);
+    // Only the server's word opens the preview of the design.
+    expect(lastProps().isAuroraReply).toBe(isAuroraReply === true);
+  });
+
+  it('offers no design for an agent\u2019s email that has none, and still blocks its gaps', () => {
+    nav.params = new URLSearchParams('draftId=draft-9');
+    api.getEmail.mockImplementation((_input: unknown, options: { enabled: boolean }) =>
+      queryOf(
+        options.enabled ? { ...draft, isAuroraReply: true, hasReplyDesign: false } : undefined
+      )
+    );
+    render(<ComposeClient />);
+    expect(lastProps().isAuroraReply).toBe(false);
+    expect(lastProps().gapRule).toBe('block');
+  });
+
+  it('scrolls the whole page below lg, so a long email is not cut off (owner 25/12)', () => {
+    nav.params = new URLSearchParams('draftId=draft-9');
+    api.getEmail.mockReturnValue(queryOf(draft));
+    const { container } = render(<ComposeClient />);
+    expect(container.firstElementChild).toHaveClass('overflow-y-auto', 'lg:overflow-hidden');
+  });
+
+  it('blocks forwarding an unsent Aurora reply from the bin (owner 25/12)', () => {
+    nav.params = new URLSearchParams('mode=forward&emailId=binned-1');
+    api.getEmail.mockImplementation((_input: unknown, options: { enabled: boolean }) =>
+      queryOf(
+        options.enabled
+          ? { ...draft, id: 'binned-1', isDraft: false, status: 'PENDING', isAuroraReply: true }
+          : undefined
+      )
+    );
+    render(<ComposeClient />);
+    expect(lastProps().gapRule).toBe('block');
+  });
+
+  it('still blocks after a save and a reload: the address keeps the Aurora mark', () => {
+    window.history.replaceState(null, '', '/email/compose?draftId=draft-9&aurora=1');
+    nav.params = new URLSearchParams(window.location.search);
+    api.getEmail.mockImplementation((_input: unknown, options: { enabled: boolean }) =>
+      queryOf(options.enabled ? draft : undefined)
+    );
+    const { unmount } = render(<ComposeClient />);
+    lastProps().onDraftSaved('draft-9');
+    unmount();
+    nav.params = new URLSearchParams(window.location.search);
+    render(<ComposeClient />);
+    expect(lastProps().gapRule).toBe('block');
+  });
+
   it('waits for the draft before opening Compose, which reads it only once', () => {
     nav.params = new URLSearchParams('draftId=draft-9');
     api.getEmail.mockReturnValue(queryOf(undefined, true));

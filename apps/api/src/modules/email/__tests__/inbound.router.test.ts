@@ -60,6 +60,7 @@ vi.mock('../email-access', async (importOriginal) => ({
 }));
 
 // Import after mock is set up
+import { buildDesignedEmail } from '../designed-reply';
 import { inboundEmailRouter, computeInboundEmailWebhookSignature } from '../inbound.router';
 
 // Mail in these tests is addressed to a connected mailbox, so the webhook stores it.
@@ -875,6 +876,37 @@ Hello World`;
       expect(options).toEqual({ metadata: { isForward: true, originalEmailId: 'test-email-123' } });
     });
 
+    it('refuses to forward an unsent Aurora reply with a gap; other mail with brackets goes out (owner 25/12)', async () => {
+      const body = '<p>Our number is [COMPANY NUMBER].</p>';
+      const forward = () =>
+        protectedCaller.processEmail({
+          emailId: 'test-email-123',
+          action: 'forward',
+          forwardTo: 'recipient@example.com',
+        });
+      dispatch.mockResolvedValue({ id: 'forward-record-id', status: 'SENT', skipped: [] });
+
+      (prismaMock.emailRecord.findFirst as any).mockResolvedValue({
+        ...mockExistingEmail,
+        body,
+        status: 'PENDING',
+        userId: TEST_UUIDS.user1,
+        metadata: { isDraft: true, replyDraftId: 'draft-1' },
+      });
+      await expect(forward()).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+      expect(dispatch).not.toHaveBeenCalled();
+
+      // The enquiry itself is stamped with the draft's id too: it is the customer's own text.
+      (prismaMock.emailRecord.findFirst as any).mockResolvedValue({
+        ...mockExistingEmail,
+        body,
+        userId: null,
+        metadata: { replyDraftId: 'draft-1' },
+      });
+      await forward();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+
     it('forwards as a service email, so a recipient who objected to marketing is not refused (IFC-315)', async () => {
       (prismaMock.emailRecord.findFirst as any).mockResolvedValue(mockExistingEmail);
       dispatch.mockResolvedValue({ id: 'forward-record-id', status: 'SENT', skipped: [] });
@@ -1176,6 +1208,19 @@ describe('getRelatedMessages', () => {
     expect(result[0].preview).toBe('Hello world');
     expect(result[0].subject).toBe('Hello');
     expect(result[0].receivedAt).toBe('2025-01-01T00:00:00.000Z');
+  });
+
+  it('starts a preview with the message: no design, no picture code, words kept apart', async () => {
+    const { html } = buildDesignedEmail(
+      `<img alt="${'x'.repeat(600)}" src="https://images.example.com/a.png"><p>Hi Sam,</p><p>Friday works.</p>`,
+      { workspaceName: 'Fences Ltd', signatureHtml: '<p>Taly</p>' }
+    );
+    (prismaMock.emailRecord.findMany as any).mockResolvedValue([
+      { id: 'e-1', subject: 'Re', body: html, createdAt: new Date('2025-01-01T00:00:00Z') },
+    ]);
+    const caller = inboundEmailRouter.createCaller(createTestContext());
+    const [mail] = await caller.getRelatedMessages({ email: 'test@example.com' });
+    expect(mail!.preview.replace(/ +/g, ' ')).toBe('Hi Sam, Friday works. Taly');
   });
 
   it('returns "(No preview)" when body is absent', async () => {

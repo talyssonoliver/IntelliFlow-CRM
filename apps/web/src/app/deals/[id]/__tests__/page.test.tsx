@@ -344,8 +344,10 @@ vi.mock('@/components/shared', () => ({
       )}
     </div>
   ),
-  AppAvatar: ({ name }: Record<string, unknown>) => (
-    <div data-testid="app-avatar">{name as string}</div>
+  AppAvatar: ({ name, src }: Record<string, unknown>) => (
+    <div data-testid="app-avatar" data-src={(src as string) ?? ''}>
+      {name as string}
+    </div>
   ),
 }));
 
@@ -951,6 +953,29 @@ describe('DealDetailPage', () => {
       fireEvent.click(screen.getByTestId('action-Won'));
       expect(screen.getByTestId('action-Won').getAttribute('data-loading')).toBe('true');
       expect(screen.getByTestId('action-Lost').getAttribute('data-loading')).toBe('false');
+    });
+
+    it('shows the owner’s and contact’s own pictures (owner 25/12)', async () => {
+      const deal = mockOpportunityQueryState.data as Record<string, Record<string, unknown>>;
+      patchDeal({
+        owner: { ...deal.owner, avatarUrl: 'https://img.example.invalid/owner.png' },
+        contact: { ...deal.contact, avatarUrl: 'https://img.example.invalid/contact.png' },
+      });
+      await renderDealPage();
+      const pictures = screen.getAllByTestId('app-avatar').map((a) => a.dataset.src);
+      expect(pictures).toEqual(
+        expect.arrayContaining([
+          'https://img.example.invalid/owner.png',
+          'https://img.example.invalid/contact.png',
+        ])
+      );
+    });
+
+    it('old API without pictures: the avatars get none, so they show initials (owner 25/12)', async () => {
+      await renderDealPage();
+      const avatars = screen.getAllByTestId('app-avatar');
+      expect(avatars.length).toBeGreaterThan(0);
+      for (const avatar of avatars) expect(avatar.dataset.src ?? '').toBe('');
     });
 
     it('Edit shows loading while update is pending', async () => {

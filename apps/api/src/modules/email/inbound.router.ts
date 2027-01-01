@@ -15,6 +15,7 @@
  */
 
 import { Prisma, emailDraftRuleWhere } from '@intelliflow/db';
+import { findUnfilledPlaceholders, withoutDesignHeader } from '@intelliflow/domain';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { timingSafeEqual } from 'node:crypto';
@@ -46,7 +47,10 @@ import { createTenantWhereClause } from '../../security/tenant-context';
 import { sanitizeEmailHtml } from './email-html-sanitizer';
 import { dispatchUserMail } from './mailbox-sender';
 import { directionOf } from './email-direction';
-import { sendComposedEmail } from '../contact/reply-draft-compose';
+import { htmlToText } from './photo-signature';
+import { forwardsUnsentAuroraDraft, sendComposedEmail } from '../contact/reply-draft-compose';
+import { assertNoGaps, replyDraftIdOf } from '../contact/reply-draft.router';
+import { isUnsentAuroraDraft } from './aurora-draft';
 const InboundEmailParser = (adapters as any).InboundEmailParser;
 
 /**
@@ -58,6 +62,8 @@ const InboundEmailParser = (adapters as any).InboundEmailParser;
 const SENT_FOLDER_STATUSES = ['SENT', 'DELIVERED', 'OPENED', 'CLICKED', 'BOUNCED', 'FAILED'];
 /** Lifetime of a signed attachment download link. */
 const ATTACHMENT_LINK_SECONDS = 300;
+/** How much of a stored mail is read for the few words a list shows. */
+const PREVIEW_SOURCE_LENGTH = 20_000;
 
 // ============================================================================
 // Input Schemas
@@ -164,6 +170,10 @@ export interface ParsedEmailResponse {
   isReply: boolean;
   isForward: boolean;
   isDraft: boolean;
+  /** Owner 25/12: a reply Aurora drafted, so Compose lets no gap in it go out. */
+  isAuroraReply: boolean;
+  /** Sent in the workspace's design: only a draft that came from an AI reply, not every agent's. */
+  hasReplyDesign: boolean;
   /** Only ever set for the owner's own draft, in `getEmail`. */
   bcc?: ReturnType<typeof parseRecipients>;
   spamScore?: number;
@@ -216,6 +226,8 @@ export function mapEmailRecord(record: any): ParsedEmailResponse {
     isReply: !!metadata.isReply,
     isForward: !!metadata.isForward,
     isDraft: !!metadata.isDraft,
+    isAuroraReply: isUnsentAuroraDraft(record),
+    hasReplyDesign: isUnsentAuroraDraft(record) && replyDraftIdOf(metadata) !== null,
     spamScore: metadata.spamScore,
     receivedAt: (record.sentAt ?? record.createdAt).toISOString(),
     status: record.status,
@@ -716,6 +728,10 @@ export const inboundEmailRouter = createTRPCRouter({
           // PG-207: a forward is user mail — verified sender, metered, sent from the
           // sender's own mailbox through the single send path (never the mock).
           assertEmailVerified(ctx as never);
+          // An unsent reply Aurora drafted: forwarding it is one more way to send it with gaps.
+          if (isUnsentAuroraDraft(existing)) {
+            assertNoGaps(findUnfilledPlaceholders(existing.subject, existing.body));
+          }
           await dispatchUserMail(
             ctx as unknown as EmailRouterCtx,
             sendUserEmailInputSchema.parse({
@@ -894,6 +910,10 @@ export const inboundEmailRouter = createTRPCRouter({
         htmlBody: z.string().optional(),
         textBody: z.string().optional(),
         threadId: z.string().optional(),
+        /** An agent wrote it, so its gaps must be filled before it is sent. Never taken off again. */
+        aiDrafted: z.literal(true).optional(),
+        /** The email a new draft forwards: a forward of Aurora's unsent words is Aurora's too. */
+        forwardOfId: z.string().min(1).max(64).optional(),
       })
     )
     .mutation(async ({ input, ctx }): Promise<{ id: string; status: 'DRAFT' }> => {
@@ -931,6 +951,11 @@ export const inboundEmailRouter = createTRPCRouter({
         return { id: input.id, status: 'DRAFT' };
       }
 
+      const aiDrafted =
+        input.aiDrafted ||
+        (!!input.forwardOfId &&
+          (await forwardsUnsentAuroraDraft(ctx as unknown as EmailRouterCtx, input.forwardOfId)));
+
       // Create new draft
       const record = await (ctx as any).prisma.emailRecord.create({
         data: {
@@ -948,6 +973,7 @@ export const inboundEmailRouter = createTRPCRouter({
             isHtml: true,
             textBody: input.textBody,
             threadId: input.threadId,
+            ...(aiDrafted ? { aiDrafted: true } : {}),
           },
         },
       });
@@ -1349,11 +1375,15 @@ export const inboundEmailRouter = createTRPCRouter({
         });
 
         return emails.map((e: any) => {
-          // Strip HTML tags for a plain-text preview. Use a bounded quantifier
-          // {0,500} to avoid S5852 (sonarjs/slow-regex): the hard cap prevents
-          // polynomial backtracking on crafted input with no closing >.
+          // The first words as text, read from the start of the body only: a mail can be 2 MB.
           const bodyText =
-            typeof e.body === 'string' ? e.body.replace(/<[^>]{0,500}>/g, '').slice(0, 60) : '';
+            typeof e.body === 'string'
+              ? htmlToText(withoutDesignHeader(e.body).slice(0, PREVIEW_SOURCE_LENGTH), {
+                  links: false,
+                })
+                  .replaceAll(/\n+/g, ' ')
+                  .slice(0, 60)
+              : '';
           return {
             id: e.id,
             subject: e.subject ?? '(No subject)',
