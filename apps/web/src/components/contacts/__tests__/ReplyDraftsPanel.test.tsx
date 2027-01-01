@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import axe from 'axe-core';
 
 type Draft = { id: string; draftSubject: string; draftBody: string; status: string };
@@ -14,6 +15,7 @@ const api = vi.hoisted(() => ({
   drafts: [] as Draft[],
   leadDrafts: [] as Draft[],
   isLoading: false,
+  preview: vi.fn(),
   leadQueries: [] as unknown[],
   send: { mutateAsync: vi.fn(), isPending: false },
   openInCompose: { mutateAsync: vi.fn(), isPending: false },
@@ -50,6 +52,7 @@ vi.mock('@intelliflow/api-client', () => ({
           };
         },
       },
+      preview: { useQuery: api.preview },
       send: { useMutation: () => api.send },
       openInCompose: { useMutation: () => api.openInCompose },
       dismiss: { useMutation: () => api.dismiss },
@@ -68,6 +71,12 @@ const waiting: Draft = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // A server from before the design: the text is shown and sent as it is.
+  api.preview.mockReturnValue({
+    data: undefined,
+    isError: true,
+    error: new Error('No procedure found on path "replyDraft.preview"'),
+  });
   api.drafts = [waiting];
   api.leadDrafts = [];
   api.leadQueries = [];
@@ -80,6 +89,30 @@ beforeEach(() => {
 const renderPanel = () => render(<ReplyDraftsPanel contactId="c-1" enabled />);
 
 describe('ReplyDraftsPanel (MVP-012)', () => {
+  it('blocks Send and lists the gaps while the draft has any (owner 25/12)', () => {
+    api.drafts = [
+      { ...waiting, draftBody: 'Our number is [COMPANY NUMBER].\n\nThanks,\n[Your name]' },
+    ];
+    renderPanel();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    const gaps = within(screen.getByTestId('reply-draft-gaps')).getAllByRole('listitem');
+    expect(gaps.map((g) => g.textContent)).toEqual(['COMPANY NUMBER', 'Your name']);
+    expect(screen.getByText('[COMPANY NUMBER]').tagName).toBe('MARK');
+    expect(screen.getByTestId('reply-draft-item')).toHaveTextContent(
+      'Our number is [COMPANY NUMBER]. Thanks, [Your name]'
+    );
+    const fill = screen.getByRole('button', { name: 'Fill in and edit' });
+    expect(fill).toBeEnabled();
+    // A disabled Send cannot be reached by keyboard: the button that can says what is missing.
+    expect(fill).toHaveAccessibleDescription(/Fill these in before sending.*COMPANY NUMBER/);
+  });
+
+  it('blocks Send for a gap between angle brackets too', () => {
+    api.drafts = [{ ...waiting, draftBody: 'Write to <info@[YOUR DOMAIN]>.' }];
+    renderPanel();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  });
+
   it('shows a waiting draft in full, with Send, Edit and Dismiss', () => {
     renderPanel();
     const item = screen.getByTestId('reply-draft-item');
@@ -90,6 +123,107 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
     for (const name of ['Send', 'Edit', 'Dismiss']) {
       expect(within(item).getByRole('button', { name })).toBeEnabled();
     }
+  });
+
+  it('shows a finished reply as the email that will arrive (owner 25/12)', () => {
+    api.preview.mockReturnValue({ data: { html: '<div>Designed</div>' }, isError: false });
+    renderPanel();
+    const frame = screen.getByTitle('The email as it will arrive');
+    expect(frame.getAttribute('srcdoc')).toContain('Designed');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    expect(api.preview).toHaveBeenCalledWith(
+      { draftId: 'd1' },
+      expect.objectContaining({ enabled: true })
+    );
+  });
+
+  it('shows the text, and asks for no email, while there are gaps to fill', () => {
+    api.preview.mockReturnValue({ data: { html: '<div>Designed</div>' }, isError: false });
+    api.drafts = [{ ...waiting, draftBody: 'We start on [START DATE].' }];
+    renderPanel();
+    expect(screen.queryByTitle('The email as it will arrive')).toBeNull();
+    expect(screen.getByTestId('reply-draft-item')).toHaveTextContent('We start on [START DATE].');
+    expect(api.preview.mock.calls.every(([, options]) => options.enabled === false)).toBe(true);
+  });
+
+  it('holds Send while the finished email loads', () => {
+    api.preview.mockReturnValue({ data: undefined, isError: false, isFetching: true });
+    renderPanel();
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAccessibleDescription(/Loading the finished email/);
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+  });
+
+  it('says why Send is off while an email already shown is checked again', () => {
+    api.preview.mockReturnValue({
+      data: { html: '<div>Designed</div>' },
+      isError: false,
+      isFetching: true,
+    });
+    renderPanel();
+    expect(screen.getByTitle('The email as it will arrive')).toBeInTheDocument();
+    const send = screen.getByRole('button', { name: 'Send' });
+    // Off, but still there for the keyboard: it was on a moment ago.
+    expect(send).toBeEnabled();
+    expect(send).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(send);
+    expect(api.send.mutateAsync).not.toHaveBeenCalled();
+    expect(send).toHaveAccessibleDescription(/Checking that this is still how it will arrive/);
+  });
+
+  it('says when only the text could be loaded, but not on a server without the design', () => {
+    const refetch = vi.fn();
+    api.preview.mockReturnValue({
+      data: undefined,
+      isError: true,
+      error: new Error('down'),
+      refetch,
+    });
+    const { unmount } = renderPanel();
+    // Nobody could see the mail: it is not sent from here until it loads.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Only the text is shown/)).toBeInTheDocument();
+    expect(screen.getByTestId('reply-draft-item')).toHaveTextContent('Friday at 10 works.');
+    unmount();
+    api.preview.mockReturnValue({
+      data: undefined,
+      isError: true,
+      error: new Error('No procedure found on path "replyDraft.preview"'),
+    });
+    renderPanel();
+    expect(screen.queryByText(/Only the text is shown/)).toBeNull();
+    expect(screen.getByTestId('reply-draft-item')).toHaveTextContent('Friday at 10 works.');
+  });
+
+  it('keeps the keyboard\u2019s place while and after "Try again" (with a real query)', async () => {
+    let answer: (value: { html: string }) => void = () => undefined;
+    const load = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('down'))
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    api.preview.mockImplementation((_input: unknown, options: { enabled: boolean }) =>
+      useQuery({ queryKey: ['preview'], queryFn: load, enabled: options.enabled, retry: false })
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ReplyDraftsPanel contactId="c-1" enabled />
+      </QueryClientProvider>
+    );
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    again.focus();
+    fireEvent.click(again);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    // The query forgets its error while it asks again; the button stays under the finger.
+    expect(again).toHaveFocus();
+    expect(again).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    answer({ html: '<div>Designed</div>' });
+    const frame = await screen.findByTitle('The email as it will arrive');
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toContainElement(frame);
   });
 
   it('sends nothing until Send is clicked', () => {
@@ -123,7 +257,9 @@ describe('ReplyDraftsPanel (MVP-012)', () => {
   it('Edit opens the draft in Compose and sends nothing', async () => {
     renderPanel();
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-    await waitFor(() => expect(api.push).toHaveBeenCalledWith('/email/compose?draftId=em%2F9'));
+    await waitFor(() =>
+      expect(api.push).toHaveBeenCalledWith('/email/compose?draftId=em%2F9&aurora=1')
+    );
     expect(api.openInCompose.mutateAsync).toHaveBeenCalledWith({ draftId: 'd1' });
     expect(api.send.mutateAsync).not.toHaveBeenCalled();
   });

@@ -34,6 +34,11 @@ const MESSAGES: Record<EmailSendErrorCode, string> = {
     'Every recipient objected to marketing email or is on the suppression list, so nothing was sent.',
   PURPOSE_REQUIRED:
     'Some recipients objected to marketing email. Send it as a service email if it is about their matter, or as marketing to leave them out.',
+  UNFILLED_PLACEHOLDERS: 'Replace the text in square brackets, then send.',
+  SOURCE_NOT_FOUND:
+    'The draft or email this came from can no longer be found. Replace the text in square brackets, or send it as a new email.',
+  REPLY_DRAFT_GONE:
+    'The draft Aurora wrote was removed, so its design cannot be added. Send it as an ordinary email.',
   SEND_FAILED: 'Your mailbox could not send this email.',
 };
 

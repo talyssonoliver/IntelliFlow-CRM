@@ -7,7 +7,7 @@ import type { EmailSendPurpose } from '@intelliflow/domain';
 import type { EmailSendErrorView } from './send-errors';
 
 const PURPOSE_BUTTON =
-  'rounded-md border border-red-300 px-2 py-1 font-medium hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-ring dark:border-red-700 dark:hover:bg-red-900/40';
+  'rounded-md border border-red-300 px-2 py-1 font-medium hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-700 dark:hover:bg-red-900/40';
 
 /**
  * A coded send refusal (PG-207, AC-EM-018). It takes focus when it appears so
@@ -18,6 +18,7 @@ export function SendErrorAlert({
   className,
   onAction,
   onChoosePurpose,
+  purposeDisabled = false,
 }: Readonly<{
   error: EmailSendErrorView;
   className?: string;
@@ -25,6 +26,8 @@ export function SendErrorAlert({
   onAction?: (href: string) => void;
   /** IFC-315: resend with an explicit purpose after a PURPOSE_REQUIRED refusal. */
   onChoosePurpose?: (purpose: EmailSendPurpose) => void;
+  /** Nothing can be sent now; the page says why. */
+  purposeDisabled?: boolean;
 }>) {
   const ref = useRef<HTMLDivElement>(null);
 
@@ -62,6 +65,7 @@ export function SendErrorAlert({
           <button
             type="button"
             className={PURPOSE_BUTTON}
+            disabled={purposeDisabled}
             onClick={() => onChoosePurpose('SERVICE')}
           >
             Send as a service email
@@ -69,6 +73,7 @@ export function SendErrorAlert({
           <button
             type="button"
             className={PURPOSE_BUTTON}
+            disabled={purposeDisabled}
             onClick={() => onChoosePurpose('MARKETING')}
           >
             Send as marketing

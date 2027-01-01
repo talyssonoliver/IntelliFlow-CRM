@@ -332,6 +332,7 @@ describe('executeApprovedAction', () => {
       subject: 'Hi',
       textBody: 'a<b>\nc&d',
       htmlBody: 'a&lt;b&gt;<br>c&amp;d',
+      aiDrafted: true,
     });
     expect(outcome.result).toMatchObject({ entityType: 'MESSAGE', entityId: 'draft-1' });
     expect(outcome.result?.detail).toMatch(/not sent/);

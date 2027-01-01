@@ -41,7 +41,7 @@ export function EntityComposeSheet({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
-        className="w-full sm:max-w-xl overflow-y-auto"
+        className="w-full sm:max-w-xl overflow-y-auto max-lg:scroll-pb-28"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           const target = opener.current;

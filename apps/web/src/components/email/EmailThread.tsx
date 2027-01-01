@@ -15,6 +15,9 @@ interface EmailMessageData {
   from: { address: string; name?: string };
   to: Array<{ address: string; name?: string }>;
   receivedAt: string;
+  isDraft?: boolean;
+  status?: string;
+  isAuroraReply?: boolean;
   attachments: Array<{
     id?: string;
     filename: string;
@@ -335,6 +338,9 @@ export function EmailThread({
                   textBody: message.textBody,
                   from: message.from,
                   to: message.to,
+                  isDraft: message.isDraft,
+                  status: message.status,
+                  isAuroraReply: message.isAuroraReply,
                 }}
                 onSent={handleInlineSent}
                 onDiscard={handleInlineDiscard}

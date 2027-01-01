@@ -48,6 +48,8 @@ const moves = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  (prismaMock.tenant.findUnique as any).mockResolvedValue(null);
+  (prismaMock.emailSignature.findMany as any).mockResolvedValue([]);
   (prismaMock.contactReplyDraft.findFirst as any).mockResolvedValue(draftRow());
   (prismaMock.contact.findFirst as any).mockResolvedValue({ id: TEST_UUIDS.contact1 });
   (prismaMock.contactReplyDraft.updateMany as any).mockResolvedValue({ count: 1 });
@@ -57,6 +59,46 @@ beforeEach(() => {
 });
 
 describe('replyDraft.send (MVP-012)', () => {
+  it('previews exactly the mail Send then sends, with the user\u2019s own signature', async () => {
+    (prismaMock.tenant.findUnique as any).mockResolvedValue({ name: 'Fences Ltd' });
+    (prismaMock.emailSignature.findMany as any).mockResolvedValue([
+      { id: 's-org', scope: 'ORG', html: '<p>The team</p>', isDefault: true },
+      { id: 's-me', scope: 'USER', html: '<p>Sam [he]</p>', isDefault: true },
+    ]);
+    const { html } = await caller().preview({ draftId: 'draft-1' });
+    // Brackets in the signature are not a gap in the message.
+    await caller().send({ draftId: 'draft-1' });
+    expect(dispatch.mock.calls[0]![1].htmlBody).toBe(html);
+    expect(html).toContain('Fences Ltd');
+    expect(html).toContain('Sam [he]');
+    expect(html).not.toContain('The team');
+    expect(dispatch.mock.calls[0]![1].textBody).toMatch(/Sam \[he\]$/);
+  });
+
+  it('leaves the draft waiting when its design cannot be read', async () => {
+    (prismaMock.emailSignature.findMany as any).mockRejectedValueOnce(new Error('database down'));
+    await expect(caller().send({ draftId: 'draft-1' })).rejects.toThrow('database down');
+    expect(moves()).toEqual([]);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('never sends a draft with a gap to fill, and leaves it waiting (owner 25/12)', async () => {
+    (prismaMock.contactReplyDraft.findFirst as any).mockResolvedValue(
+      draftRow({ draftBody: 'Our Companies House number is [COMPANY NUMBER].' })
+    );
+    await expect(caller().send({ draftId: 'draft-1' })).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(moves()).toEqual([]);
+  });
+
+  it('reads the draft as plain text: a gap between angle brackets stops it too', async () => {
+    (prismaMock.contactReplyDraft.findFirst as any).mockResolvedValue(
+      draftRow({ draftBody: 'Write to <info@[YOUR DOMAIN]>.' })
+    );
+    await expect(caller().send({ draftId: 'draft-1' })).rejects.toThrow('UNFILLED_PLACEHOLDERS');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('sends the draft to the contact through the mailbox path and records it as sent', async () => {
     const result = await caller().send({ draftId: 'draft-1' });
 

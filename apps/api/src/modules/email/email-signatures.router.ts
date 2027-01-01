@@ -7,16 +7,21 @@
  * superRefine runs against the stored names, and the DB unique index catches
  * a race (P2002 → CONFLICT). One default per owner scope, swapped inside a
  * transaction. HTML is sanitised on save and again in `resolveDefault`, which
- * feeds the compose prefill (the server never appends a signature to mail).
+ * feeds the compose prefill (the server never appends a signature to an ordinary mail; a reply
+ * Aurora drafted gets the same default from designed-reply.ts). A photo signature is saved from its
+ * form's values, and the server writes its HTML (photo-signature.ts).
  */
 import { TRPCError } from '@trpc/server';
-import { EMAIL_LIMITS, resolveDefaultSignature } from '@intelliflow/domain';
+import { EMAIL_LIMITS } from '@intelliflow/domain';
 import {
   buildSignatureNameSchema,
   createEmailSignatureInputSchema,
+  createPhotoSignatureInputSchema,
   deleteSignatureInputSchema,
   setDefaultSignatureInputSchema,
   updateEmailSignatureInputSchema,
+  updatePhotoSignatureInputSchema,
+  type CreateEmailSignatureInput,
   type EmailSignatureDto,
   type EmailSignatureListDto,
 } from '@intelliflow/validators';
@@ -31,6 +36,8 @@ import {
   type EmailAuditResource,
 } from './email-access';
 import { toSignatureDto } from './email-dto';
+import { defaultSignature } from './designed-reply';
+import { buildPhotoSignature } from './photo-signature';
 import { sanitizeSignatureHtml } from './signature-sanitizer';
 
 const RESOURCE: EmailAuditResource = 'email_signature';
@@ -95,6 +102,72 @@ function conflictOnDuplicate(err: unknown): never {
   throw err;
 }
 
+/** Saves a new signature. `html` must already be safe: cleaned, or written by photo-signature.ts. */
+async function createSignature(
+  c: EmailRouterCtx,
+  input: CreateEmailSignatureInput
+): Promise<EmailSignatureDto> {
+  if (input.scope === 'ORG') assertEmailAdmin(c, RESOURCE, 'create');
+  const owner = ownerWhere(c, input.scope);
+  await assertNameFree(c, input.scope, input.name);
+  try {
+    const row: SignatureRow = await c.prismaWithTenant.$transaction(async (tx: any) => {
+      // Serialised per owner, so two creations cannot both pass the cap.
+      const key = `email-signatures:${owner.tenantId}:${owner.scope}:${owner.userId ?? ''}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`;
+      const count: number = await tx.emailSignature.count({ where: owner });
+      if (count >= EMAIL_LIMITS.maxSignaturesPerScope) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `You can keep at most ${EMAIL_LIMITS.maxSignaturesPerScope} signatures here.`,
+        });
+      }
+      if (input.isDefault) {
+        await tx.emailSignature.updateMany({
+          where: { ...owner, isDefault: true },
+          data: { isDefault: false },
+        });
+      }
+      return tx.emailSignature.create({
+        data: {
+          tenantId: owner.tenantId,
+          scope: owner.scope,
+          userId: owner.userId,
+          name: input.name,
+          html: input.html,
+          isDefault: input.isDefault,
+        },
+      });
+    });
+    auditEmail(c, 'CREATE', RESOURCE, row.id, { scope: row.scope });
+    return toSignatureDto(row);
+  } catch (err) {
+    conflictOnDuplicate(err);
+  }
+}
+
+/** Changes a signature. `html` must already be safe: cleaned, or written by photo-signature.ts. */
+async function updateSignature(
+  c: EmailRouterCtx,
+  input: { id: string; name?: string; html?: string }
+): Promise<EmailSignatureDto> {
+  const existing = await findChangeable(c, input.id, 'update');
+  if (input.name !== undefined) await assertNameFree(c, existing.scope, input.name, existing.id);
+  const data: Record<string, unknown> = {};
+  if (input.name !== undefined) data.name = input.name;
+  if (input.html !== undefined) data.html = input.html;
+  try {
+    const row: SignatureRow = await c.prismaWithTenant.emailSignature.update({
+      where: { id: existing.id },
+      data,
+    });
+    auditEmail(c, 'UPDATE', RESOURCE, row.id, { changedFields: Object.keys(data) });
+    return toSignatureDto(row);
+  } catch (err) {
+    conflictOnDuplicate(err);
+  }
+}
+
 export const emailSignaturesRouter = createTRPCRouter({
   list: tenantProcedure.query(async ({ ctx }): Promise<EmailSignatureListDto> => {
     assertTenantContext(ctx);
@@ -110,6 +183,7 @@ export const emailSignaturesRouter = createTRPCRouter({
       mine: rows.filter((r) => r.scope === 'USER').map(toSignatureDto),
       org: rows.filter((r) => r.scope === 'ORG').map(toSignatureDto),
       canManageOrg: isEmailAdmin(c),
+      photoSignatures: true,
     };
   }),
 
@@ -117,67 +191,43 @@ export const emailSignaturesRouter = createTRPCRouter({
     .input(createEmailSignatureInputSchema)
     .mutation(async ({ ctx, input }): Promise<EmailSignatureDto> => {
       assertTenantContext(ctx);
-      const c = ctx as unknown as EmailRouterCtx;
-      if (input.scope === 'ORG') assertEmailAdmin(c, RESOURCE, 'create');
-      const owner = ownerWhere(c, input.scope);
-      await assertNameFree(c, input.scope, input.name);
-      try {
-        const row: SignatureRow = await c.prismaWithTenant.$transaction(async (tx: any) => {
-          // Serialised per owner, so two creations cannot both pass the cap.
-          const key = `email-signatures:${owner.tenantId}:${owner.scope}:${owner.userId ?? ''}`;
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`;
-          const count: number = await tx.emailSignature.count({ where: owner });
-          if (count >= EMAIL_LIMITS.maxSignaturesPerScope) {
-            throw new TRPCError({
-              code: 'BAD_REQUEST',
-              message: `You can keep at most ${EMAIL_LIMITS.maxSignaturesPerScope} signatures here.`,
-            });
-          }
-          if (input.isDefault) {
-            await tx.emailSignature.updateMany({
-              where: { ...owner, isDefault: true },
-              data: { isDefault: false },
-            });
-          }
-          return tx.emailSignature.create({
-            data: {
-              tenantId: owner.tenantId,
-              scope: owner.scope,
-              userId: owner.userId,
-              name: input.name,
-              html: sanitizeSignatureHtml(input.html),
-              isDefault: input.isDefault,
-            },
-          });
-        });
-        auditEmail(c, 'CREATE', RESOURCE, row.id, { scope: row.scope });
-        return toSignatureDto(row);
-      } catch (err) {
-        conflictOnDuplicate(err);
-      }
+      return createSignature(ctx as unknown as EmailRouterCtx, {
+        ...input,
+        html: sanitizeSignatureHtml(input.html),
+      });
+    }),
+
+  /** MVP-012: a signature with a round photo, from its form's values. */
+  createPhoto: tenantProcedure
+    .input(createPhotoSignatureInputSchema)
+    .mutation(async ({ ctx, input }): Promise<EmailSignatureDto> => {
+      assertTenantContext(ctx);
+      const { photo, ...rest } = input;
+      return createSignature(ctx as unknown as EmailRouterCtx, {
+        ...rest,
+        html: buildPhotoSignature(photo),
+      });
     }),
 
   update: tenantProcedure
     .input(updateEmailSignatureInputSchema)
     .mutation(async ({ ctx, input }): Promise<EmailSignatureDto> => {
       assertTenantContext(ctx);
-      const c = ctx as unknown as EmailRouterCtx;
-      const existing = await findChangeable(c, input.id, 'update');
-      if (input.name !== undefined)
-        await assertNameFree(c, existing.scope, input.name, existing.id);
-      const data: Record<string, unknown> = {};
-      if (input.name !== undefined) data.name = input.name;
-      if (input.html !== undefined) data.html = sanitizeSignatureHtml(input.html);
-      try {
-        const row: SignatureRow = await c.prismaWithTenant.emailSignature.update({
-          where: { id: existing.id },
-          data,
-        });
-        auditEmail(c, 'UPDATE', RESOURCE, row.id, { changedFields: Object.keys(data) });
-        return toSignatureDto(row);
-      } catch (err) {
-        conflictOnDuplicate(err);
-      }
+      return updateSignature(ctx as unknown as EmailRouterCtx, {
+        ...input,
+        html: input.html === undefined ? undefined : sanitizeSignatureHtml(input.html),
+      });
+    }),
+
+  updatePhoto: tenantProcedure
+    .input(updatePhotoSignatureInputSchema)
+    .mutation(async ({ ctx, input }): Promise<EmailSignatureDto> => {
+      assertTenantContext(ctx);
+      return updateSignature(ctx as unknown as EmailRouterCtx, {
+        id: input.id,
+        name: input.name,
+        html: buildPhotoSignature(input.photo),
+      });
     }),
 
   delete: tenantProcedure
@@ -214,19 +264,7 @@ export const emailSignaturesRouter = createTRPCRouter({
   resolveDefault: tenantProcedure.query(
     async ({ ctx }): Promise<{ id: string; html: string } | null> => {
       assertTenantContext(ctx);
-      const c = ctx as unknown as EmailRouterCtx;
-      const rows: SignatureRow[] = await c.prismaWithTenant.emailSignature.findMany({
-        where: {
-          tenantId: c.tenant.tenantId,
-          isDefault: true,
-          OR: [{ scope: 'USER', userId: c.tenant.userId }, { scope: 'ORG' }],
-        },
-      });
-      const chosen = resolveDefaultSignature(
-        rows.filter((r) => r.scope === 'USER'),
-        rows.filter((r) => r.scope === 'ORG')
-      );
-      return chosen ? { id: chosen.id, html: sanitizeSignatureHtml(chosen.html) } : null;
+      return defaultSignature(ctx as unknown as EmailRouterCtx);
     }
   ),
 });
