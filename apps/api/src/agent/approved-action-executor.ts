@@ -304,6 +304,7 @@ async function draftEmail(input: Input, ctx: Context): Promise<ExecutionResult> 
     subject: str(input.subject),
     textBody: body,
     htmlBody: toHtml(body),
+    aiDrafted: true,
   });
   return {
     entityType: 'MESSAGE',

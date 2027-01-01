@@ -13,13 +13,17 @@ import { FormatToolbar } from './FormatToolbar';
 import { AttachmentManager } from './AttachmentManager';
 import { TemplateSelector } from './TemplateSelector';
 import {
+  gapsError,
   getEmailSendError,
   partialSendNotice,
   purposeField,
   type EmailSendErrorView,
 } from './send-errors';
 import { SendErrorAlert } from './SendErrorAlert';
+import { GapsDialog } from './GapsDialog';
+import { openGaps, type GapRule } from './gap-rule';
 import { ComposeFrom } from './ComposeFrom';
+import { ReplyDesignPreview, type ReplyLook } from './ReplyDesignPreview';
 
 type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 
@@ -56,6 +60,10 @@ interface EmailComposeProps {
   initialSignatureHtml?: string;
   /** Opens a saved draft instead of starting a new message. */
   initialDraft?: ComposeDraft;
+  /** Owner 25/12: a gap such as "[COMPANY NUMBER]" still in the text stops the send, or asks first. */
+  gapRule?: GapRule;
+  /** Owner 25/12: a reply Aurora drafted, which is sent in the workspace's design. */
+  isAuroraReply?: boolean;
   /** Told when the draft first gets an id, so the page can come back to it. */
   onDraftSaved?: (draftId: string) => void;
   /** Told after every save, even once the page has gone, so lists can catch up. */
@@ -137,6 +145,16 @@ const hasText = (html: string) => html.replaceAll(/<[^<>]*>/g, '').trim().length
 const fieldsKeyOf = (to: Recipient[], cc: Recipient[], bcc: Recipient[], subject: string) =>
   JSON.stringify([emailsOf(to), emailsOf(cc), emailsOf(bcc), subject]);
 
+/** Which draft is being sent (MVP-012) and, for a reply Aurora drafted, the look its sender was told. */
+const draftFields = (draftId: string | undefined, look: ReplyLook) => ({
+  ...(draftId ? { draftId } : {}),
+  ...(look === 'ordinary' || look === 'designed' ? { asOrdinaryEmail: look === 'ordinary' } : {}),
+});
+
+/** The email being passed on: the server then knows whose words a send or a saved draft holds. */
+const forwardFields = (mode: ComposeMode, original: { id: string } | undefined) =>
+  mode === 'forward' && original ? { forwardOfId: original.id } : {};
+
 const TRACKED_COMMANDS = [
   'bold',
   'italic',
@@ -151,6 +169,8 @@ export function EmailCompose({
   initialTo,
   initialSignatureHtml,
   initialDraft,
+  gapRule: openedWithGapRule,
+  isAuroraReply = false,
   onDraftSaved,
   onDraftChanged,
   onLeave,
@@ -202,6 +222,16 @@ export function EmailCompose({
   const [initialBodyProp] = useState(() => (initialBody ? { __html: initialBody } : undefined));
   const [sendError, setSendError] = useState<EmailSendErrorView | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  // As it was when this message opened: a draft removed in another tab is still Aurora's.
+  const [gapRule] = useState(openedWithGapRule);
+  // The same: the page draws the next message's values here once before it closes this one.
+  const [forwarded] = useState(() => forwardFields(mode, originalEmail));
+  /** Text in brackets the person is asked about, with the purpose the send was for. */
+  const [askGaps, setAskGaps] = useState<{ gaps: string[]; purpose?: EmailSendPurpose } | null>(
+    null
+  );
+  /** The gaps they chose to send with; any other gap asks again. */
+  const acceptedGapsRef = useRef('');
   const [skippedNotice, setSkippedNotice] = useState<string | null>(null);
   // IFC-315: a marketing email is not sent to people who objected to direct marketing.
   const [isMarketing, setIsMarketing] = useState(false);
@@ -225,10 +255,23 @@ export function EmailCompose({
   // send the latest recipients and subject. Once the message is sent, none may run,
   // or a late autosave would bring the draft back.
   const draftIdRef = useRef(initialDraft?.id);
+  // Kept as it was when Compose opened: a later refresh that finds the draft removed must not take
+  // the note about its look away.
+  const [auroraDraftId] = useState(isAuroraReply ? initialDraft?.id : undefined);
+  const [replyLook, setReplyLook] = useState<ReplyLook>('none');
+  // Nobody knows how that reply will look, and the person has not chosen: nothing is sent.
+  const lookUndecided = replyLook === 'undecided';
   const sentRef = useRef(false);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
-  const latestDraftRef = useRef({ toRecipients, ccRecipients, bccRecipients, subject, threadId });
-  latestDraftRef.current = { toRecipients, ccRecipients, bccRecipients, subject, threadId };
+  const latestDraft = {
+    toRecipients,
+    ccRecipients,
+    bccRecipients,
+    subject,
+    threadId,
+  };
+  const latestDraftRef = useRef(latestDraft);
+  latestDraftRef.current = latestDraft;
   const draftMutateAsyncRef = useRef(draftMutation.mutateAsync);
   draftMutateAsyncRef.current = draftMutation.mutateAsync;
   const onDraftSavedRef = useRef(onDraftSaved);
@@ -280,6 +323,8 @@ export function EmailCompose({
             subject: latest.subject,
             htmlBody,
             threadId: latest.threadId,
+            // Reopened, the draft no longer says what it forwards: the server keeps whose words it holds.
+            ...forwarded,
           });
         } catch (error) {
           // Not saved after all: leaving must try again.
@@ -295,7 +340,7 @@ export function EmailCompose({
       });
     saveChainRef.current = run;
     return run;
-  }, []);
+  }, [forwarded]);
 
   /** Sent, so the draft has done its job. A failure here must not look like a failed send. */
   const removeSentDraft = useCallback(async () => {
@@ -403,6 +448,22 @@ export function EmailCompose({
     return refs;
   }, [attachments, uploadMutation]);
 
+  /** Text in brackets still to fill (owner 25/12): says so, or asks, and holds the send. */
+  const stoppedByGaps = useCallback(
+    (purpose?: EmailSendPurpose): boolean => {
+      const gaps = openGaps(gapRule, subject, getBodyHtml(), originalEmail);
+      if (gaps.length === 0) return false;
+      if (gapRule === 'block') {
+        setSendError(gapsError(gaps));
+        return true;
+      }
+      if (acceptedGapsRef.current === gaps.join('\n')) return false;
+      setAskGaps({ gaps, purpose });
+      return true;
+    },
+    [gapRule, subject, getBodyHtml, originalEmail]
+  );
+
   /** `chosen`: the purpose picked after a PURPOSE_REQUIRED refusal (IFC-315). */
   const sendNow = useCallback(
     async (chosen?: EmailSendPurpose) => {
@@ -410,6 +471,7 @@ export function EmailCompose({
       setSendError(null);
       setAttachmentError(null);
       setSkippedNotice(null);
+      if (stoppedByGaps(chosen)) return;
 
       const uploaded = await uploadAttachments();
       if (!uploaded) return;
@@ -424,7 +486,8 @@ export function EmailCompose({
           threadId,
           attachments: uploaded.length > 0 ? uploaded : undefined,
           ...purposeField(isMarketing ? 'MARKETING' : chosen),
-          ...(draftIdRef.current ? { draftId: draftIdRef.current } : {}), // MVP-012
+          ...draftFields(draftIdRef.current, replyLook),
+          ...forwarded,
           ...(link?.leadId ? { leadId: link.leadId } : {}), // PG-084
           ...(link?.contactId && !link.leadId ? { contactId: link.contactId } : {}),
         });
@@ -440,7 +503,9 @@ export function EmailCompose({
       }
     },
     [
+      forwarded,
       validate,
+      stoppedByGaps,
       uploadAttachments,
       sendMutation,
       toRecipients,
@@ -448,6 +513,7 @@ export function EmailCompose({
       bccRecipients,
       subject,
       getBodyHtml,
+      replyLook,
       threadId,
       isMarketing,
       removeSentDraft,
@@ -463,7 +529,7 @@ export function EmailCompose({
   const [sending, setSending] = useState(false);
   const handleSend = useCallback(
     async (chosen?: EmailSendPurpose) => {
-      if (sendingRef.current) return;
+      if (sendingRef.current || lookUndecided) return;
       sendingRef.current = true;
       setSending(true);
       try {
@@ -473,7 +539,7 @@ export function EmailCompose({
         setSending(false);
       }
     },
-    [sendNow]
+    [sendNow, lookUndecided]
   );
 
   // IFC-315: the sender said what the email is for after a PURPOSE_REQUIRED refusal.
@@ -484,6 +550,13 @@ export function EmailCompose({
     },
     [handleSend, reportSendError]
   );
+
+  const sendWithGaps = () => {
+    if (!askGaps) return;
+    acceptedGapsRef.current = askGaps.gaps.join('\n');
+    setAskGaps(null);
+    handleSend(askGaps.purpose).catch(reportSendError);
+  };
 
   const handleSaveDraft = useCallback(async () => {
     try {
@@ -856,103 +929,122 @@ export function EmailCompose({
       </div>
 
       {/* Coded send refusal (PG-207, AC-EM-018) */}
+      <GapsDialog
+        gaps={askGaps?.gaps ?? null}
+        onGoBack={() => setAskGaps(null)}
+        onSendAnyway={sendWithGaps}
+      />
+
       {sendError ? (
         <SendErrorAlert
           error={sendError}
           className="mx-4 my-2 text-sm"
           onAction={leaveFor}
           onChoosePurpose={choosePurpose}
+          purposeDisabled={lookUndecided}
         />
-      ) : null}
-
-      {attachmentError ? (
-        <p role="alert" className="px-4 py-1 text-xs text-red-700 dark:text-red-300">
-          {attachmentError}
-        </p>
       ) : null}
 
       {skippedNotice ? (
         <p className="px-4 py-1 text-xs text-muted-foreground">{skippedNotice}</p>
       ) : null}
 
-      {/* Error messages */}
-      {errors.length > 0 ? (
-        <div className="px-4 py-1">
-          {errors.map((err) => (
-            <p key={err} className="text-xs text-red-700 dark:text-red-300">
-              {err}
-            </p>
-          ))}
-        </div>
-      ) : null}
+      {/* On a phone the whole page scrolls: why Send does nothing and how the reply will look stay in sight with it. */}
+      <div className="bg-card max-lg:sticky max-lg:bottom-0 max-lg:z-10">
+        {attachmentError ? (
+          <p role="alert" className="px-4 py-1 text-xs text-red-700 dark:text-red-300">
+            {attachmentError}
+          </p>
+        ) : null}
 
-      {/* Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-y-1 border-t border-border px-4 py-2">
-        <div className="flex items-center gap-1">
-          <button
-            type="submit"
-            aria-label="Send"
-            disabled={sending || sendMutation.isPending}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground',
-              'hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
-              'disabled:opacity-50 disabled:cursor-not-allowed'
-            )}
-          >
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              send
-            </span>{' '}
-            Send
-          </button>
+        {/* Error messages */}
+        {errors.length > 0 ? (
+          <div className="px-4 py-1">
+            {errors.map((err) => (
+              <p key={err} className="text-xs text-red-700 dark:text-red-300">
+                {err}
+              </p>
+            ))}
+          </div>
+        ) : null}
 
-          <button
-            type="button"
-            aria-label="Save draft"
+        {auroraDraftId && (
+          <ReplyDesignPreview
+            draftId={auroraDraftId}
+            getBodyHtml={getBodyHtml}
+            onLook={setReplyLook}
             disabled={sending}
-            onClick={handleSaveDraft}
-            className="inline-flex items-center gap-1 rounded-md px-3 py-2 text-sm hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
-          >
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              save
-            </span>{' '}
-            Save Draft
-          </button>
-        </div>
+          />
+        )}
 
-        <div inert={sending} className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="Attach file"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
-            onClick={() => {
-              const input = document.createElement('input');
-              input.type = 'file';
-              input.multiple = true;
-              input.onchange = (e) => {
-                const files = (e.target as HTMLInputElement).files;
-                if (files) setAttachments((prev) => [...prev, ...Array.from(files)]);
-              };
-              input.click();
-            }}
-          >
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              attach_file
-            </span>
-          </button>
+        {/* Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-y-1 border-t border-border px-4 py-2">
+          <div className="flex items-center gap-1">
+            <button
+              type="submit"
+              aria-label="Send"
+              disabled={sending || sendMutation.isPending || lookUndecided}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground',
+                'hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
+                'disabled:opacity-50 disabled:cursor-not-allowed'
+              )}
+            >
+              <span className="material-symbols-outlined text-base" aria-hidden="true">
+                send
+              </span>{' '}
+              Send
+            </button>
 
-          <TemplateSelector onSelect={handleTemplateSelect} currentBody={getBodyHtml()} />
+            <button
+              type="button"
+              aria-label="Save draft"
+              disabled={sending}
+              onClick={handleSaveDraft}
+              className="inline-flex items-center gap-1 rounded-md px-3 py-2 text-sm hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              <span className="material-symbols-outlined text-base" aria-hidden="true">
+                save
+              </span>{' '}
+              Save Draft
+            </button>
+          </div>
 
-          <button
-            type="button"
-            aria-label="Discard"
-            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-sm text-destructive hover:bg-destructive/10 focus:outline-none focus:ring-2 focus:ring-ring"
-            onClick={handleDiscard}
-          >
-            <span className="material-symbols-outlined text-base" aria-hidden="true">
-              close
-            </span>{' '}
-            Discard
-          </button>
+          <div inert={sending} className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Attach file"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
+              onClick={() => {
+                const input = document.createElement('input');
+                input.type = 'file';
+                input.multiple = true;
+                input.onchange = (e) => {
+                  const files = (e.target as HTMLInputElement).files;
+                  if (files) setAttachments((prev) => [...prev, ...Array.from(files)]);
+                };
+                input.click();
+              }}
+            >
+              <span className="material-symbols-outlined text-base" aria-hidden="true">
+                attach_file
+              </span>
+            </button>
+
+            <TemplateSelector onSelect={handleTemplateSelect} currentBody={getBodyHtml()} />
+
+            <button
+              type="button"
+              aria-label="Discard"
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-sm text-destructive hover:bg-destructive/10 focus:outline-none focus:ring-2 focus:ring-ring"
+              onClick={handleDiscard}
+            >
+              <span className="material-symbols-outlined text-base" aria-hidden="true">
+                close
+              </span>{' '}
+              Discard
+            </button>
+          </div>
         </div>
       </div>
 

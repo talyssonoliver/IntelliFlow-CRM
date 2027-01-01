@@ -49,6 +49,139 @@ beforeEach(() => {
   identity(undefined);
 });
 
+describe('gaps in a reply Aurora drafted (owner 25/12)', () => {
+  const GAP = { ...DRAFT, htmlBody: '<p>Our number is [COMPANY NUMBER].</p>' };
+  const pressSend = async () => {
+    fireEvent.click(screen.getByRole('button', { name: /^send/i }));
+    await act(async () => {});
+  };
+
+  it('names the gap and sends nothing, without help from the server; filled in, it sends', async () => {
+    render(<EmailCompose {...props()} initialDraft={GAP} gapRule="block" />);
+    await pressSend();
+    expect(send).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('[COMPANY NUMBER]');
+    typeBody('<p>Our number is 01234567.</p>');
+    await pressSend();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  });
+
+  it('asks when nobody knows whose draft it is: Go back sends nothing, Send anyway sends', async () => {
+    render(<EmailCompose {...props()} initialDraft={GAP} gapRule="ask" />);
+    await pressSend();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('[COMPANY NUMBER]');
+    const goBack = screen.getByRole('button', { name: 'Go back' });
+    await waitFor(() => expect(goBack).toHaveFocus());
+    fireEvent.click(goBack);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(send).not.toHaveBeenCalled();
+    await pressSend();
+    fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  });
+
+  it('asks about brackets in an ordinary email, and never blocks it', async () => {
+    render(<EmailCompose {...props()} initialDraft={GAP} />);
+    await pressSend();
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  });
+
+  it('says nothing about brackets that were in the email being passed on, and names that email', async () => {
+    const original = {
+      id: 'enquiry-1',
+      subject: '[EXTERNAL] Quote [ref AB12]',
+      htmlBody: '<p>Please quote [garden fence].</p>',
+      from: { address: 'sam@client.example.invalid' },
+      to: [{ address: ADDRESS }],
+    };
+    const { unmount } = render(
+      <EmailCompose
+        {...props()}
+        mode="forward"
+        originalEmail={original}
+        initialTo={[{ name: 'Al', email: 'al@client.example.invalid' }]}
+      />
+    );
+    await pressSend();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]![0]).toMatchObject({ forwardOfId: 'enquiry-1' });
+    unmount();
+    // A forward kept as a draft names that email as well.
+    saveDraft.mockClear();
+    const kept = render(<EmailCompose {...props()} mode="forward" originalEmail={original} />);
+    typeBody('<p>See below.</p>');
+    await waitFor(() => expect(saveDraft).toHaveBeenCalled());
+    expect(saveDraft.mock.calls[0]![0]).toMatchObject({ forwardOfId: 'enquiry-1' });
+    kept.unmount();
+
+    // The same text in a reply Aurora drafted is a gap.
+    render(
+      <EmailCompose
+        {...props()}
+        mode="forward"
+        originalEmail={original}
+        initialTo={[{ name: 'Al', email: 'al@client.example.invalid' }]}
+        gapRule="block"
+      />
+    );
+    await pressSend();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('[garden fence]');
+  });
+
+  it('a forward left for a new message before it was saved still names the email it passes on', async () => {
+    const original = {
+      id: 'enquiry-1',
+      subject: 'Quote',
+      htmlBody: '<p>Our number is [COMPANY NUMBER].</p>',
+      from: { address: 'sam@client.example.invalid' },
+      to: [{ address: ADDRESS }],
+    };
+    const { rerender } = render(
+      <EmailCompose {...props()} mode="forward" originalEmail={original} />
+    );
+    typeBody('<p>See below. [COMPANY NUMBER]</p>');
+    // The page draws the old editor once more with the new address before it closes it.
+    rerender(<EmailCompose {...props()} />);
+    await waitFor(() => expect(saveDraft).toHaveBeenCalled());
+    for (const [saved] of saveDraft.mock.calls) {
+      expect(saved).toMatchObject({ forwardOfId: 'enquiry-1' });
+    }
+  });
+
+  it('a new message left for a forward is not marked as the text of that email', async () => {
+    const { rerender } = render(<EmailCompose {...props()} />);
+    typeBody('<p>My own words</p>');
+    rerender(
+      <EmailCompose
+        {...props()}
+        mode="forward"
+        originalEmail={{
+          id: 'enquiry-1',
+          subject: 'Quote',
+          from: { address: 'sam@client.example.invalid' },
+          to: [{ address: ADDRESS }],
+        }}
+      />
+    );
+    await waitFor(() => expect(saveDraft).toHaveBeenCalled());
+    for (const [saved] of saveDraft.mock.calls) {
+      expect(saved).not.toHaveProperty('forwardOfId');
+    }
+  });
+
+  it('still blocks when the draft is removed in another tab while it is open', async () => {
+    const { rerender } = render(<EmailCompose {...props()} initialDraft={GAP} gapRule="block" />);
+    rerender(<EmailCompose {...props()} initialDraft={GAP} />);
+    await pressSend();
+    expect(send).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('[COMPANY NUMBER]');
+  });
+});
+
 describe('From', () => {
   it('shows who the message will be sent from', () => {
     identity({ address: ADDRESS, name: 'Pat', scope: 'USER', refusal: null });

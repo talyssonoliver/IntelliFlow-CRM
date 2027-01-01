@@ -1,5 +1,6 @@
 'use client';
 
+import { withoutDesignHeader } from '@intelliflow/domain';
 import { cn } from '@/lib/utils';
 import { EMAIL_LABELS } from '@/components/sidebar/configs/EmailSidebarContent';
 import { EntityHoverCard } from '@/components/shared';
@@ -51,7 +52,11 @@ function getInitial(name?: string, email?: string): string {
 
 function getPreview(email: Readonly<EmailItemData>): string {
   if (email.textBody) return email.textBody.slice(0, 80);
-  if (email.htmlBody) return email.htmlBody.replaceAll(/<[^<>]*>/g, '').slice(0, 80);
+  if (email.htmlBody) {
+    return withoutDesignHeader(email.htmlBody)
+      .replaceAll(/<[^<>]*>/g, '')
+      .slice(0, 80);
+  }
   return '';
 }
 

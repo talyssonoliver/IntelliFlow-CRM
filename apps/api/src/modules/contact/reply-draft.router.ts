@@ -5,6 +5,8 @@
  * conditional update, so a draft is acted on once: a double click, two tabs or a send racing a
  * dismiss never send it twice.
  *
+ * - preview: the mail Send would send, in the workspace's design with the user's signature; Send
+ *   builds it with the same function (designed-reply.ts).
  * - send: through the user's connected mailbox, by the same path as Compose (`dispatchUserMail`),
  *   recorded as a sent email; a failed send puts the draft back to DRAFT.
  * - openInCompose: the draft becomes an ordinary email draft of the user's (EDITED), which the
@@ -17,17 +19,31 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
+import { EMAIL_LIMITS, findUnfilledInPlainText } from '@intelliflow/domain';
 import type { SendUserEmailResultDto } from '@intelliflow/validators';
 import { createTRPCRouter, tenantProcedure, verifiedTenantProcedure } from '../../trpc';
 import { escapeHtml } from '../../security/html-escape';
 import { createTenantWhereClause, getTenantContext } from '../../security/tenant-context';
 import { emailRuntimeDeps, type EmailRouterCtx } from '../email/email-access';
+import { buildDesignedEmail, cleanMessageHtml, loadReplyDesign } from '../email/designed-reply';
 import { linkParty } from '../email/email-log.router';
 import { restrictionReader } from '../privacy/restriction-reader';
-import { emailSendErrorFromCause } from '../email/email-send-error';
+import { emailSendError, emailSendErrorFromCause } from '../email/email-send-error';
 import { dispatchUserMail } from '../email/mailbox-sender';
 
 const draftInput = z.object({ draftId: z.string().min(1).max(64) });
+const composedInput = z.object({
+  emailDraftId: z.string().min(1).max(64),
+  // As much as a send takes (email-settings.ts): what can be sent can be seen first.
+  htmlBody: z.string().max(EMAIL_LIMITS.maxHtmlBodyBytes),
+});
+
+/** The mail as Send would build it; `html` is null for an ordinary email or one that is gone. */
+export interface ComposedPreview {
+  html: string | null;
+  signed: boolean;
+  missing: boolean;
+}
 
 /** What a reply draft can be: written by Aurora, then acted on once by the user. */
 export type ReplyDraftStatus = 'DRAFT' | 'SENDING' | 'SENT' | 'EDITED' | 'DISMISSED';
@@ -52,6 +68,12 @@ export function draftBodyHtml(text: string): string {
     .split(/\n{2,}/)
     .map((paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, '<br>')}</p>`)
     .join('');
+}
+
+/** The AI draft an email draft came from (`metadata.replyDraftId`), or null for any other email. */
+export function replyDraftIdOf(metadata: unknown): string | null {
+  const id = (metadata as { replyDraftId?: unknown } | null | undefined)?.replyDraftId;
+  return typeof id === 'string' && id ? id : null;
 }
 
 const notFound = () => new TRPCError({ code: 'NOT_FOUND', message: 'Draft not found' });
@@ -194,6 +216,11 @@ export async function linkSentReply(
   }
 }
 
+/** A reply Aurora drafted is never sent while it still holds a gap like "[COMPANY NUMBER]" (owner 25/12). */
+export function assertNoGaps(gaps: readonly string[]): void {
+  if (gaps.length > 0) throw emailSendError('UNFILLED_PLACEHOLDERS');
+}
+
 function recipientOf(draft: DraftRow): string {
   const email = (draft.contact?.email ?? draft.lead?.email)?.trim();
   if (!email) {
@@ -296,7 +323,36 @@ export const replyDraftRouter = createTRPCRouter({
     return { drafts, total };
   }),
 
-  /** Sends the draft as written, from the user's connected mailbox (same path as Compose). */
+  /** The mail Send would send now, for the person to see first. */
+  preview: tenantProcedure
+    .input(draftInput)
+    .query(async ({ ctx, input }): Promise<{ html: string }> => {
+      const c = ctx as unknown as EmailRouterCtx;
+      const draft = await loadDraft(c, input.draftId);
+      const { html } = buildDesignedEmail(draftBodyHtml(draft.draftBody), await loadReplyDesign(c));
+      return { html };
+    }),
+
+  /**
+   * The same for one opened in Compose, from the text now in the editor. Null when that draft is an
+   * ordinary email, which goes out as written, or is no longer there (`missing`). A mutation only
+   * because the text may be long.
+   */
+  previewComposed: tenantProcedure
+    .input(composedInput)
+    .mutation(async ({ ctx, input }): Promise<ComposedPreview> => {
+      const c = ctx as unknown as EmailRouterCtx;
+      const record: { metadata: unknown } | null = await c.prismaWithTenant.emailRecord.findFirst({
+        where: { id: input.emailDraftId, tenantId: c.tenant.tenantId, userId: c.tenant.userId },
+        select: { metadata: true },
+      });
+      if (!replyDraftIdOf(record?.metadata)) return { html: null, signed: false, missing: !record };
+      const design = await loadReplyDesign(c);
+      const { html } = buildDesignedEmail(cleanMessageHtml(input.htmlBody), design);
+      return { html, signed: design.signatureHtml !== null, missing: false };
+    }),
+
+  /** Sends the draft as written, in its design, from the user's connected mailbox (same path as Compose). */
   send: verifiedTenantProcedure
     .input(draftInput)
     .mutation(async ({ ctx, input }): Promise<SendUserEmailResultDto> => {
@@ -304,6 +360,11 @@ export const replyDraftRouter = createTRPCRouter({
       const deps = emailRuntimeDeps(c);
       const draft = await loadDraft(c, input.draftId);
       const to = recipientOf(draft);
+      if (draft.status === 'DRAFT') {
+        assertNoGaps(findUnfilledInPlainText(draft.draftSubject, draft.draftBody));
+      }
+      // Before the claim: if the design cannot be read, the draft still waits.
+      const mail = buildDesignedEmail(draftBodyHtml(draft.draftBody), await loadReplyDesign(c));
       await claim(c, draft, 'SENDING');
       const attempt = randomUUID();
       let result: SendUserEmailResultDto;
@@ -313,8 +374,8 @@ export const replyDraftRouter = createTRPCRouter({
           {
             to: [to],
             subject: draft.draftSubject,
-            htmlBody: draftBodyHtml(draft.draftBody),
-            textBody: draft.draftBody,
+            htmlBody: mail.html,
+            textBody: mail.text,
             // A reply to someone who wrote in: service mail, never marketing.
             purpose: 'SERVICE',
           },

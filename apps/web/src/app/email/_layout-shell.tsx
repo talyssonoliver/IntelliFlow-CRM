@@ -43,7 +43,8 @@ export default function EmailLayoutShell({
 
   return (
     <SidebarProvider>
-      <div className="flex h-[calc(100vh-4rem)]">
+      {/* 100vh first: a browser without dvh keeps a height. */}
+      <div className="flex h-[calc(100vh-4rem)] supports-[height:100dvh]:h-[calc(100dvh-4rem)]">
         <SidebarWithSuspense config={config} />
 
         {!onSettingsPage && (

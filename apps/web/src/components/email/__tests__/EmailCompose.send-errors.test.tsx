@@ -83,6 +83,21 @@ describe('EmailCompose coded send errors', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/did not respond in time/);
   });
 
+  it('says when the original draft is gone, keeps the text and lets the person send again (owner 25/12)', async () => {
+    send.mockRejectedValueOnce(
+      refusal({ code: 'SOURCE_NOT_FOUND', mailboxErrorCode: null, skipped: [] })
+    );
+    const { onSent } = renderCompose();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Not sent: the original draft or email is gone');
+    expect(alert).toHaveTextContent('copy your text into a new email');
+    expect(onSent).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Message body').innerHTML).toContain('Hello there');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(onSent).toHaveBeenCalled());
+  });
+
   it('clears the alert when the next send succeeds', async () => {
     send.mockRejectedValueOnce(
       refusal({ code: 'NO_MAILBOX', mailboxErrorCode: null, skipped: [] })
@@ -222,6 +237,45 @@ describe('InlineCompose coded send errors', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send as a service email' }));
     await waitFor(() => expect(onSent).toHaveBeenCalled());
     expect(send.mock.calls[1][0]).toMatchObject({ purpose: 'SERVICE' });
+  });
+
+  describe('forwarding text with a gap (owner 25/12)', () => {
+    const forward = (extra: Record<string, unknown>) => {
+      render(
+        <InlineCompose
+          mode="forward"
+          originalMessage={{
+            ...createMockEmail({ id: 'e9', htmlBody: '<p>Our number is [COMPANY NUMBER].</p>' }),
+            ...extra,
+          }}
+          onSent={vi.fn()}
+          onDiscard={vi.fn()}
+        />
+      );
+      fireEvent.input(screen.getByLabelText('Reply body'));
+      fireEvent.change(screen.getByLabelText('Forward to'), {
+        target: { value: 'c@example.invalid' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send forward' }));
+    };
+
+    it('stops an unsent reply Aurora drafted, also one in the bin', async () => {
+      forward({ isDraft: false, status: 'PENDING', isAuroraReply: true });
+      expect(await screen.findByText('Not sent: the reply has gaps to fill')).toBeInTheDocument();
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('asks when an older server does not say whose unsent email it is', async () => {
+      forward({ isDraft: false, status: 'PENDING', isAuroraReply: undefined });
+      fireEvent.click(await screen.findByRole('button', { name: 'Send anyway' }));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      expect(send.mock.calls[0][0]).toMatchObject({ forwardOfId: 'e9' });
+    });
+
+    it('passes on a received email with brackets of its own, unasked', async () => {
+      forward({ isDraft: false, status: 'DELIVERED', isAuroraReply: false });
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    });
   });
 
   it('keeps a typed forward note when the form re-renders', () => {

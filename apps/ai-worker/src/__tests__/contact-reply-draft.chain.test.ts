@@ -158,6 +158,28 @@ describe('ContactReplyDraftChain (IFC-312)', () => {
       return { out, system: String(invoke.mock.calls[0]?.[0]?.[0]?.content ?? '') };
     }
 
+    describe('brackets the sender put in the subject are not a gap to fill', () => {
+      const tagged = (subject: string) => ({ emailThread: [{ ...thread[0]!, subject }] });
+
+      it.each([
+        ['[Fences Ltd] Quote', 'Re: [Fences Ltd] Quote', 'Re: Fences Ltd Quote'],
+        ['[Fences Ltd]', 'Re: [Fences Ltd]', 'Re: Fences Ltd'],
+        ['[Jira][Bug] Login', 'Re: [Jira][Bug] Login', 'Re: Jira Bug Login'],
+        ['[EXTERNAL] Quote', 'Re: [EXTERNAL] Quote', 'Re: [EXTERNAL] Quote'],
+        // Aurora's own gap stays, so it is still caught before the send.
+        ['Quote', 'Re: Quote for [Service]', 'Re: Quote for [Service]'],
+      ])('asked %j, drafted %j', async (asked, draftSubject, stored) => {
+        const { out } = await run({ draftSubject }, tagged(asked));
+        expect(out.success && out.draft.draftSubject).toBe(stored);
+      });
+
+      it('also when the model failed and the subject is taken over', async () => {
+        const { out } = await run({ tone: 'none of the three' }, tagged('[Fences Ltd] Quote'));
+        expect(out.success && out.draft.source).toBe('fallback');
+        expect(out.success && out.draft.draftSubject).toBe('Re: Fences Ltd Quote');
+      });
+    });
+
     it('puts the sender name and company in the prompt when given', async () => {
       const { system } = await run(
         {},
