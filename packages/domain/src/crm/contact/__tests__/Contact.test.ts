@@ -793,9 +793,9 @@ describe('Contact Aggregate', () => {
       contact.recordInteraction('EMAIL', 'user-1');
       const firstTimestamp = contact.lastContactedAt!;
 
-      // Manually set a far-future time to test monotonic guard
+      // A time one day ahead of the real clock, so the test never goes out of date
       const id = ContactId.generate();
-      const futureDate = new Date('2027-01-01T00:00:00Z');
+      const futureDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
       const futureContact = Contact.reconstitute(id, {
         email: 'future@example.com',
         firstName: 'Future',
@@ -807,7 +807,7 @@ describe('Contact Aggregate', () => {
         updatedAt: new Date(),
       });
 
-      // Recording interaction should still work (now() < 2027), so it should NOT overwrite
+      // Recording interaction should still work, and now is earlier, so it should NOT overwrite
       futureContact.recordInteraction('EMAIL', 'user-1');
       expect(futureContact.lastContactedAt!.getTime()).toBe(futureDate.getTime());
     });
