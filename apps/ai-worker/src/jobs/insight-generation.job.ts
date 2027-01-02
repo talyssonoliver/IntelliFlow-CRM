@@ -11,6 +11,7 @@
 import type { Job } from 'bullmq';
 import { z } from 'zod';
 import { recordIdSchema } from '@intelliflow/validators/record-id';
+import { isAgentNextStep } from '@intelliflow/domain';
 import pino from 'pino';
 import {
   getInsightGenerationChain,
@@ -25,6 +26,7 @@ import { logConversationRecord } from '../utils/conversation-record-logger';
 // H4: AI_AGENT audit entries
 import { logAIAgentAction } from '../utils/audit-log';
 import { runWithLogContext } from '../utils/logger';
+import { readStoredNextStep } from '../lib/next-step-owner';
 import { getCurrentLogContext } from '@intelliflow/observability';
 import { isAiFeatureEnabled } from '../lib/feature-flags';
 // PG-203 #1002: erased and restricted people get no insight
@@ -205,8 +207,13 @@ async function upsertLeadInsight(
     const outcome = await writeSubjectIfStillEligible(
       prisma,
       { kind: 'lead', id: lead.id, tenantId, email },
-      (tx: any) =>
-        tx.leadAIInsight.upsert({
+      async (tx: any) => {
+        const advice = llmUpdateFields(llm);
+        // Only the next-best-action agent replaces its own answer.
+        const keepAdvice =
+          'nextBestAction' in advice &&
+          isAgentNextStep(await readStoredNextStep(tx, lead.id, tenantId));
+        return tx.leadAIInsight.upsert({
           where: { leadId_tenantId: { leadId: lead.id, tenantId } },
           create: {
             leadId: lead.id,
@@ -225,8 +232,9 @@ async function upsertLeadInsight(
             lastEngagementDays: 0,
             icpMatch: leadIcpMatch(score, lead.company),
           },
-          update: llmUpdateFields(llm),
-        })
+          update: keepAdvice ? {} : advice,
+        });
+      }
     );
     return outcome.written;
   } catch {

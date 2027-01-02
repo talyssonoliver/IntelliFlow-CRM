@@ -75,6 +75,7 @@ vi.mock('@intelliflow/db', () => ({
       count: (...args: any[]) => mockTaskCount(...args),
     },
     leadAIInsight: {
+      findUnique: vi.fn(async () => null),
       upsert: (...args: any[]) => mockLeadAIInsightUpsert(...args),
     },
     contactAIInsight: {
