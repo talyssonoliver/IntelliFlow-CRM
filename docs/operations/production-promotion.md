@@ -75,12 +75,12 @@ GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=talyssonoliver/IntelliFlow-CRM \
    - opens a ledger entry;
    - points each `:latest` at the built digest (crane copies the manifest, so
      the digest is identical) and fails unless `:latest` then resolves to it;
-   - runs `railway redeploy --service api --from-source`, which pulls the image
-     the tag now points at (plain `redeploy` restarts the previous deployment's
-     pinned digest). The `RAILWAY_TOKEN` secret is an account token, so the step
-     passes it as `RAILWAY_API_TOKEN` and names the project
-     (`vars.RAILWAY_PROJECT_ID`) and environment;
-   - waits until the API's own `/api/health/live` uptime shows a restart;
+   - runs `scripts/ops/railway-deploy-image.mjs` for each service in `redeploy`
+     (default `combined-worker api`). It pins the service to the digest resolved
+     above, deploys it, and fails unless those digests are the ones running at
+     the end. The services are pinned, so moving `:latest` and restarting is not
+     enough: on 2026-12-14 and 2026-12-19 that went green while the previous
+     build came back;
    - closes the ledger entry as success or failure.
 
 Only one promotion runs at a time (`concurrency: promote-production`).
@@ -100,19 +100,27 @@ gh api "repos/talyssonoliver/IntelliFlow-CRM/deployments?environment=railway-pro
 
 **Normal case.** Promote the previous SHA from the ledger. It passed the gates
 when it was promoted, its `sha-<SHA>` images still exist, and nothing is
-rebuilt. The redeploy step restarts the API on the old digest.
+rebuilt. The deploy step pins the services back to the old image and checks it.
 
 **When the previous image never passed the gates** (anything that reached
 production before 2026-10-05 through auto-update), the workflow refuses it by
-design. Move `:latest` back by hand to the digest recorded as `previous` in the
-last ledger entry or run summary, then redeploy:
+design. Put the image back by hand with the same script. Take the repo and the
+`previous` digest of each service from the last ledger entry:
 
 ```bash
-crane auth login ghcr.io -u <user> -p "$(gh auth token)"
-crane tag ghcr.io/talyssonoliver/intelliflow-crm-api@sha256:<previous digest> latest
-crane digest ghcr.io/talyssonoliver/intelliflow-crm-api:latest   # must print that digest
-railway redeploy --service api --from-source --yes               # or Railway: Cmd+K → "Redeploy source image"
+export RAILWAY_API_TOKEN=<from your own environment> RAILWAY_PROJECT_ID=<repo variable>
+export PLAN='[{"service":"api","repo":"ghcr.io/talyssonoliver/intelliflow-crm-api","digest":"sha256:<previous digest>"}]'
+node scripts/ops/railway-deploy-image.mjs --services="api" --check   # changes nothing
+node scripts/ops/railway-deploy-image.mjs --services="api"
 ```
+
+Moving `:latest` back does nothing on its own: the services are pinned to one
+image. `previous` is what `:latest` named, which is not always what was running,
+so compare it with the "source now" line that `--check` prints.
+
+**When a promotion fails part way**, its summary has one `left:` line per
+service: untouched, deployed, or changed but not confirmed, and the image it had
+before. Promote the previous SHA to bring them all back to one version.
 
 ## Railway settings (owner, in the dashboard)
 
@@ -120,16 +128,9 @@ The Railway CLI cannot log in from the automation machine, so these are clicks:
 
 1. **Confirm what the service runs.** Railway → project **intelliflow-crm-dev**
    → environment **production** → service **api** → **Settings** → **Source**.
-   Expected: image `ghcr.io/talyssonoliver/intelliflow-crm-api:latest`. If it
-   shows a GitHub repo instead, Railway builds from the repo on every push and
-   this workflow does not control it. Tell the CI lane.
-2. **Turn off image auto-updates** once promotion is in use. Same **Source**
-   section → **Configure Auto Updates** → off. Promotion redeploys explicitly
-   (`railway redeploy --from-source` re-pulls `:latest`), so auto-update is no
-   longer needed. Leaving it on only adds a second, delayed redeploy of the same
-   digest.
-3. **Optional, stricter: pin by digest.** Same **Source** field → set the image
-   to `ghcr.io/talyssonoliver/intelliflow-crm-api@sha256:<digest>` from the
-   latest ledger entry. Production then cannot change at all unless the field is
-   edited. Promotion would then need to update the field through Railway's API
-   instead of moving `:latest`; that is a follow-up, not built here.
+   Expected: `ghcr.io/talyssonoliver/intelliflow-crm-api@sha256:<digest>` from
+   the latest ledger entry (a `:sha-<SHA>` tag until the first promotion after
+   2026-12-19). If it shows a GitHub repo instead, Railway builds from the repo
+   on every push and this workflow does not control it. Tell the CI lane.
+2. **Leave image auto-updates off.** Same **Source** section → **Configure Auto
+   Updates**. Promotion sets the image itself.

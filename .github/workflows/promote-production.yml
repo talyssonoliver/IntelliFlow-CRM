@@ -11,9 +11,9 @@ name: Promote to Production
 #   3. Promote (skipped on dry_run): points `:latest` at that exact digest,
 #      byte-for-byte (crane copies the manifest), and fails unless `:latest`
 #      then resolves to the same digest.
-#   4. Redeploy: `railway redeploy` for the listed services, so production does
-#      not wait on Railway's auto-update cache (up to hours), then confirms
-#      the API process restarted.
+#   4. Deploy: scripts/ops/railway-deploy-image.mjs pins each listed service to
+#      the digest from step 2, deploys it, and fails unless those digests are the
+#      ones running at the end. Its --check runs first, before any tag moves.
 #   5. Ledger: a GitHub deployment in environment `railway-production`, with
 #      ref = the promoted SHA and payload = digests, previous digests, reason,
 #      actor and run. `gh api repos/{owner}/{repo}/deployments?environment=railway-production`
@@ -49,9 +49,9 @@ on:
         default: 'api ai-worker events-worker ingestion-worker combined-worker'
         type: string
       redeploy:
-        description: 'Railway services to redeploy after the tag moves (space-separated; empty = none)'
-        required: false
-        default: 'api'
+        description: 'Railway services to deploy, in order (space-separated, at least one)'
+        required: true
+        default: 'combined-worker api'
         type: string
 
 permissions:
@@ -126,6 +126,18 @@ jobs:
           done
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
 
+      - name: Check Railway before anything changes
+        env:
+          # An account/workspace token (Terraform's Railway provider needs that kind), not scoped
+          # to a project, so the project is named. The script uses the production environment.
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          PLAN: ${{ steps.resolve.outputs.plan }}
+        run: |
+          set -euo pipefail
+          node scripts/ops/railway-deploy-image.mjs --services="$REDEPLOY" --check \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Dry run stops here
         if: inputs.dry_run
         run: |
@@ -170,47 +182,19 @@ jobs:
             echo "$repo:latest -> $digest" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
-      - name: Redeploy on Railway and confirm the API restarted
-        if: ${{ !inputs.dry_run && inputs.redeploy != '' }}
+      - name: Deploy the image on Railway and prove it is running
+        if: ${{ !inputs.dry_run }}
         env:
-          # The secret is an account/workspace token (Terraform's Railway
-          # provider needs that kind). The CLI reads such tokens only from
-          # RAILWAY_API_TOKEN; under RAILWAY_TOKEN it expects a project token
-          # and fails with "Invalid RAILWAY_TOKEN". An account token is not
-          # scoped to a project, so the project and environment are named.
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
-          API_URL: ${{ vars.PRODUCTION_API_URL }}
+          PLAN: ${{ steps.resolve.outputs.plan }}
         run: |
           set -euo pipefail
-          [ -n "$RAILWAY_PROJECT_ID" ] || { echo "::error::repo variable RAILWAY_PROJECT_ID is not set"; exit 1; }
-          uptime() { curl -fsS --max-time 15 "$API_URL/api/health/live" | jq -r '.uptime // empty'; }
-          before="$(uptime || true)"
-          started="$(date +%s)"
-          for svc in $REDEPLOY; do
-            # --from-source pulls the image the tag points at now. Without it,
-            # redeploy restarts the previous deployment's pinned digest.
-            echo "railway redeploy --service $svc --from-source"
-            npx -y @railway/cli@4 redeploy --service "$svc" \
-              --project "$RAILWAY_PROJECT_ID" --environment production --from-source --yes
-          done
-          if [[ " $REDEPLOY " != *" api "* || -z "$API_URL" ]]; then
-            echo "API not in the redeploy list (or no PRODUCTION_API_URL); restart not verified." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # A redeploy replaces the process, so the API's own uptime drops below
-          # the time since the redeploy was requested.
-          for _ in $(seq 1 40); do
-            sleep 15
-            now="$(uptime || true)"
-            elapsed=$(( $(date +%s) - started ))
-            if [ -n "$now" ] && awk -v u="$now" -v e="$elapsed" 'BEGIN { exit !(u < e) }'; then
-              echo "API restarted: uptime ${now}s < ${elapsed}s since the redeploy (was ${before:-unknown}s)." | tee -a "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-          done
-          echo "::error::The API did not restart within 10 minutes of the redeploy. :latest has moved; check the Railway dashboard."
-          exit 1
+          # The services are pinned to one image, so moving :latest and restarting would bring the
+          # previous build back. The script moves the pin, deploys, and fails unless the digests
+          # resolved above are the ones running at the end.
+          node scripts/ops/railway-deploy-image.mjs --services="$REDEPLOY" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Close the ledger entry
         if: ${{ always() && steps.ledger.outputs.id != '' }}
