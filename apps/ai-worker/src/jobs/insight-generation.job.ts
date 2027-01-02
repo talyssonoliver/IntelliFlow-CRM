@@ -11,6 +11,7 @@
 import type { Job } from 'bullmq';
 import { z } from 'zod';
 import { recordIdSchema } from '@intelliflow/validators/record-id';
+import { isAgentNextStep } from '@intelliflow/domain';
 import pino from 'pino';
 import {
   getInsightGenerationChain,
@@ -25,6 +26,7 @@ import { logConversationRecord } from '../utils/conversation-record-logger';
 // H4: AI_AGENT audit entries
 import { logAIAgentAction } from '../utils/audit-log';
 import { runWithLogContext } from '../utils/logger';
+import { readStoredNextStep } from '../lib/next-step-owner';
 import { getCurrentLogContext } from '@intelliflow/observability';
 import { isAiFeatureEnabled } from '../lib/feature-flags';
 // PG-203 #1002: erased and restricted people get no insight
@@ -180,9 +182,9 @@ function contactChurnRisk(daysSince: number): string {
   return 'LOW';
 }
 
-/** Build the LLM-derived update fields (empty object when no LLM insight) */
+/** Build the LLM-derived update fields (empty object when the LLM gave no advice) */
 function llmUpdateFields(llm: GeneratedInsight | undefined): Record<string, unknown> {
-  if (!llm) return {};
+  if (!llm?.suggestedActions.length) return {};
   return {
     nextBestAction: llm.suggestedActions[0],
     recommendations: llm.suggestedActions,
@@ -205,8 +207,13 @@ async function upsertLeadInsight(
     const outcome = await writeSubjectIfStillEligible(
       prisma,
       { kind: 'lead', id: lead.id, tenantId, email },
-      (tx: any) =>
-        tx.leadAIInsight.upsert({
+      async (tx: any) => {
+        const advice = llmUpdateFields(llm);
+        // Only the next-best-action agent replaces its own answer.
+        const keepAdvice =
+          'nextBestAction' in advice &&
+          isAgentNextStep(await readStoredNextStep(tx, lead.id, tenantId));
+        return tx.leadAIInsight.upsert({
           where: { leadId_tenantId: { leadId: lead.id, tenantId } },
           create: {
             leadId: lead.id,
@@ -225,8 +232,9 @@ async function upsertLeadInsight(
             lastEngagementDays: 0,
             icpMatch: leadIcpMatch(score, lead.company),
           },
-          update: llmUpdateFields(llm),
-        })
+          update: keepAdvice ? {} : advice,
+        });
+      }
     );
     return outcome.written;
   } catch {
@@ -300,12 +308,13 @@ async function upsertContactInsight(
 async function populateEntityInsights(
   prisma: any,
   jobData: InsightJobData,
-  generatedInsights: GeneratedInsight[],
+  generated: { insights: GeneratedInsight[]; usedFallback: boolean },
   tenantId: string,
   eligible: EligibleSubjects
 ): Promise<{ leads: number; contacts: number }> {
   const insightMap = new Map<string, GeneratedInsight>();
-  for (const insight of generatedInsights) {
+  // Advice from our own rules never replaces what is stored: only the AI's is used.
+  for (const insight of generated.usedFallback ? [] : generated.insights) {
     if (insight.entityId) insightMap.set(insight.entityId, insight);
   }
 
@@ -724,6 +733,28 @@ async function generateInsightsWithFallback(
   }
 }
 
+/** A person gets one notice per record and kind of insight in this time. */
+const NOTICE_REPEAT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * The earlier notices that already say the same. The title is no guide for a record: the model
+ * words it differently at every run.
+ */
+function sameNotice(insight: { entityId?: string | null; type: string; title: string }) {
+  const { entityId } = insight;
+  const sameInsight = entityId
+    ? {
+        sourceType: 'ai_insight',
+        sourceId: entityId,
+        metadata: { path: ['insightType'], equals: insight.type },
+      }
+    : { subject: insight.title };
+  if (insight.type !== 'warning') return [sameInsight];
+
+  const alerts = { sourceType: { in: ['task_overdue', 'deal_at_risk'] } };
+  return [sameInsight, entityId ? { ...alerts, sourceId: entityId } : alerts];
+}
+
 async function persistInsightNotification(
   prisma: any,
   insight: {
@@ -735,20 +766,16 @@ async function persistInsightNotification(
     description: string;
   },
   tenantId: string,
-  userId: string
+  userId: string,
+  now: Date
 ): Promise<void> {
   const existingNotification = await prisma.notification.findFirst({
     where: {
       tenantId,
       recipientId: userId,
       status: { in: ['PENDING', 'SENT', 'DELIVERED', 'READ'] },
-      OR: [
-        ...(insight.entityId ? [{ sourceId: insight.entityId }] : []),
-        ...(insight.type === 'warning'
-          ? [{ sourceType: 'task_overdue' }, { sourceType: 'deal_at_risk' }]
-          : []),
-        { subject: insight.title },
-      ],
+      createdAt: { gte: new Date(now.getTime() - NOTICE_REPEAT_MS) },
+      OR: sameNotice(insight),
     },
   });
 
@@ -1137,7 +1164,7 @@ async function persistHighPriorityInsightSideEffects(
   if (!isHighPriority(insight)) return;
 
   try {
-    await persistInsightNotification(prisma, insight, tenantId, userId);
+    await persistInsightNotification(prisma, insight, tenantId, userId, now);
     await persistEntityActivity(prisma, insight, tenantId);
   } catch (notifError) {
     logger.warn(
@@ -1391,7 +1418,7 @@ export async function processInsightJob(job: Job<InsightJobData>): Promise<Insig
       const entityStats = await populateEntityInsights(
         prisma,
         validatedData,
-        insights,
+        { insights, usedFallback },
         tenantId,
         eligible
       );

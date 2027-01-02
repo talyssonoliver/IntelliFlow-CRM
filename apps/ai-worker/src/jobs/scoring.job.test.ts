@@ -75,6 +75,7 @@ const stored = vi.hoisted(() => ({ leadEmail: null as string | null }));
 vi.mock('@intelliflow/db', () => {
   const prisma: Record<string, any> = {
     leadAIInsight: {
+      findUnique: vi.fn(async () => null),
       upsert: vi.fn().mockResolvedValue({ id: 'insight-1' }),
     },
     lead: {
@@ -812,6 +813,22 @@ describe('ScoringJob', () => {
       expect(
         (prisma as { leadAIInsight: { upsert: ReturnType<typeof vi.fn> } }).leadAIInsight.upsert
       ).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["keeps the agent's stored next step", 'CALL', false],
+      ['replaces the advice of an earlier scoring', 'Add to long-term nurture campaign', true],
+    ])('%s', async (_name, nextBestAction, writesAdvice) => {
+      const queued = job();
+      (
+        prisma as unknown as { leadAIInsight: { findUnique: ReturnType<typeof vi.fn> } }
+      ).leadAIInsight.findUnique.mockResolvedValueOnce({ nextBestAction, recommendations: [] });
+      await processScoringJob(queued);
+      const { update } = (prisma as { leadAIInsight: { upsert: ReturnType<typeof vi.fn> } })
+        .leadAIInsight.upsert.mock.calls[0]![0];
+      expect(update).toHaveProperty('engagementScore');
+      expect('nextBestAction' in update).toBe(writesAdvice);
+      expect('recommendations' in update).toBe(writesAdvice);
     });
 
     it('discards the result when the person is erased while the AI call runs (codex)', async () => {

@@ -8,7 +8,7 @@
  *   1. Default (usesPlanning=false, usesReflection=false) preserves existing behavior
  *   2. usesReflection=true + schema pass + no hallucination + confidence ≥ threshold → approve
  *   3. Schema fail → reject + throw OutputRejectedError + enqueue review
- *   4. Hallucination flag → reject + throw + enqueue review
+ *   4. The answer's own check failed → reject + throw + enqueue review
  *   5. Confidence < threshold (attempt 0) → retry once → approve on retry
  *   6. Retry exhausted (attempt 1, confidence still low) → reject + throw
  *   7. OutputRejectedError propagates — not swallowed by catch block
@@ -16,7 +16,7 @@
  *   9. enqueueForReview silently fails when Prisma is unavailable
  */
 
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   BaseAgent,
   AgentTask,
@@ -26,21 +26,10 @@ import {
   AgentReflection,
   OutputRejectedError,
 } from './base.agent';
+import type { HallucinationResult } from '../monitoring/hallucination-checker';
 import { z } from 'zod';
 
 // ── Global mocks ─────────────────────────────────────────────────────────────
-
-// Mock hallucinationChecker — default: no hallucination
-const mockLastCheck = { hallucinated: false };
-vi.mock('../monitoring/hallucination-checker.js', () => ({
-  hallucinationChecker: {
-    get lastCheck() {
-      return mockLastCheck.hallucinated
-        ? { hallucinated: true, hallucinationTypes: ['factual_error'] }
-        : null;
-    },
-  },
-}));
 
 vi.mock('../lib/llm-factory.js', () => ({
   createLLM: vi.fn(() => ({
@@ -118,6 +107,8 @@ class TestAgent extends BaseAgent<TInput, TOutput> {
   // Configurable outputs
   public planReturn: AgentPlan = { intent: 'execute', toolsToCall: [], estimatedConfidence: 0.7 };
   public executeTaskReturn: TOutput = { response: 'test response with enough content to be valid' };
+  /** The agent's own check of its answer; null: it runs none, like every agent today. */
+  public ownCheck: HallucinationResult | null = null;
 
   protected async plan(_task: AgentTask<TInput, TOutput>): Promise<AgentPlan> {
     this.planCallCount++;
@@ -129,14 +120,19 @@ class TestAgent extends BaseAgent<TInput, TOutput> {
     return this.executeTaskReturn;
   }
 
+  protected async checkAnswer(): Promise<HallucinationResult | null> {
+    return this.ownCheck;
+  }
+
   protected async reflect(
     output: TOutput,
     plan: AgentPlan,
     task: AgentTask<TInput, TOutput>,
-    attempt = 0
+    attempt = 0,
+    check: HallucinationResult | null = null
   ): Promise<AgentReflection> {
     this.reflectCallCount++;
-    return super['reflect'](output, plan, task, attempt);
+    return super['reflect'](output, plan, task, attempt, check);
   }
 
   // Expose protected plan/reflect for targeted unit tests
@@ -150,9 +146,23 @@ class TestAgent extends BaseAgent<TInput, TOutput> {
     task: AgentTask<TInput, TOutput>,
     attempt = 0
   ): Promise<AgentReflection> {
-    return this.reflect(output, plan, task, attempt);
+    return this.reflect(output, plan, task, attempt, this.ownCheck);
   }
 }
+
+const failedCheck: HallucinationResult = {
+  id: 'check-1',
+  timestamp: new Date(),
+  model: 'test',
+  inputContextHash: '',
+  output: '',
+  hallucinated: true,
+  confidence: 0.9,
+  hallucinationTypes: ['factual_error'],
+  evidence: [],
+  groundTruthSources: [],
+  score: 0.9,
+};
 
 function makeTask(overrides: Partial<AgentTask<TInput, TOutput>> = {}): AgentTask<TInput, TOutput> {
   return {
@@ -184,11 +194,6 @@ describe('ADR-049 BaseAgent plan/reflect phases', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLastCheck.hallucinated = false;
-  });
-
-  afterEach(() => {
-    mockLastCheck.hallucinated = false;
   });
 
   // ── 1. Default behavior (both flags false) ──────────────────────────────────
@@ -338,7 +343,7 @@ describe('ADR-049 BaseAgent plan/reflect phases', () => {
     beforeEach(() => {
       agent = new TestAgent(makeConfig({ usesReflection: true }));
       agent.planReturn = { intent: 'execute', toolsToCall: [], estimatedConfidence: 0.9 };
-      mockLastCheck.hallucinated = true; // enable hallucination flag
+      agent.ownCheck = failedCheck;
     });
 
     it('throws OutputRejectedError when hallucination is detected', async () => {
@@ -478,7 +483,7 @@ describe('ADR-049 BaseAgent plan/reflect phases', () => {
     it('OutputRejectedError is NOT wrapped in success=false result', async () => {
       agent = new TestAgent(makeConfig({ usesReflection: true }));
       agent.planReturn = { intent: 'execute', toolsToCall: [], estimatedConfidence: 0.9 };
-      mockLastCheck.hallucinated = true;
+      agent.ownCheck = failedCheck;
 
       // Must throw, not return { success: false }
       let threw = false;
@@ -497,7 +502,7 @@ describe('ADR-049 BaseAgent plan/reflect phases', () => {
     it('OutputRejectedError carries the rejected output', async () => {
       agent = new TestAgent(makeConfig({ usesReflection: true }));
       agent.planReturn = { intent: 'execute', toolsToCall: [], estimatedConfidence: 0.9 };
-      mockLastCheck.hallucinated = true;
+      agent.ownCheck = failedCheck;
 
       try {
         await agent.execute(makeTask());
@@ -549,7 +554,7 @@ describe('ADR-049 BaseAgent plan/reflect phases', () => {
 
       agent = new TestAgent(makeConfig({ usesReflection: true }));
       agent.planReturn = { intent: 'execute', toolsToCall: [], estimatedConfidence: 0.9 };
-      mockLastCheck.hallucinated = true;
+      agent.ownCheck = failedCheck;
 
       // Should still throw — Prisma failure is swallowed, error propagates
       await expect(
@@ -611,7 +616,7 @@ describe('ADR-049 BaseAgent plan/reflect phases', () => {
     });
 
     it('rejects when hallucination detected (even with good confidence)', async () => {
-      mockLastCheck.hallucinated = true;
+      agent.ownCheck = failedCheck;
       const plan: AgentPlan = { intent: 'execute', toolsToCall: [], estimatedConfidence: 0.9 };
       const task = makeTask({ expectedOutput: responseSchema });
 

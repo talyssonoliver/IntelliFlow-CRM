@@ -88,6 +88,7 @@ vi.mock('../../utils/token-counter', () => ({
   countTokens: vi.fn().mockReturnValue(50),
 }));
 
+import { isFixedNextStep } from '@intelliflow/domain';
 import { NextBestActionAgent, createNBAAgent, type NBAContext } from '../next-best-action.agent';
 
 function createContext(overrides: Partial<NBAContext> = {}): NBAContext {
@@ -133,6 +134,27 @@ describe('NextBestActionAgent - b11 coverage', () => {
   });
 
   describe('execute - fallback recommendations', () => {
+    // Stored rule advice is told from AI advice by its text, listed in the domain's next-step.ts.
+    it.each([
+      ['Personal outreach call', { daysSinceLastContact: 1, urgencyOverride: 'HIGH' }],
+      ['Re-engagement campaign', { daysSinceLastContact: 40 }],
+      ['Add to nurture sequence', { daysSinceLastContact: 1, score: 20 }],
+      [
+        'Push for close',
+        { daysSinceLastContact: 1, entityType: 'opportunity', stage: 'NEGOTIATION' },
+      ],
+      ['Standard follow-up', { daysSinceLastContact: 1, score: 60 }],
+    ] as Array<[string, Partial<NBAContext>]>)(
+      'rule "%s" is known as our own text',
+      (title, context) => {
+        const [first] = createAgent()['generateFallbackRecommendations'](createContext(context));
+        expect(first.title).toBe(title);
+        expect(isFixedNextStep({ nextBestAction: `${first.title}: ${first.description}` })).toBe(
+          true
+        );
+      }
+    );
+
     it('should generate default follow-up when no specific signals', async () => {
       const agent = createAgent();
       const result = await agent.execute({

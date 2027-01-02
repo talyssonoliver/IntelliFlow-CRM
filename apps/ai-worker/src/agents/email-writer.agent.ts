@@ -69,8 +69,9 @@ and response rates.`,
       allowDelegation: false,
       verbose: true,
       purpose: 'email',
-      // ADR-049: enable blocking reflection gate. Emails go directly to customers,
-      // so a higher confidenceThreshold of 0.5 is warranted (vs default 0.3).
+      // ADR-049: blocking reflection gate on schema and confidence. Emails go directly to
+      // customers, so a higher confidenceThreshold of 0.5 is warranted (vs default 0.3).
+      // The email's content is not checked (see BaseAgent.checkAnswer).
       usesReflection: true,
       confidenceThreshold: 0.5,
       ...config,

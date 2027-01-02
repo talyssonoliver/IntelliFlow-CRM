@@ -1,17 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { BaseAgent, AgentTask, BaseAgentConfig, AgentResult } from './base.agent';
 import { createLLM, createLLMForTenant } from '../lib/llm-factory.js';
+import type { HallucinationResult } from '../monitoring/hallucination-checker';
 import { tenantContextStore } from '../tracing/tenant-context.js';
 import { z } from 'zod';
-
-// Mock hallucinationChecker so L4 confidence tests are deterministic
-vi.mock('../monitoring/hallucination-checker.js', () => ({
-  hallucinationChecker: {
-    get lastCheck() {
-      return null; // default: no hallucination detected
-    },
-  },
-}));
 
 // Pattern A: mock the factory — BaseAgent calls createLLM internally
 vi.mock('../lib/llm-factory.js', () => ({
@@ -81,15 +73,31 @@ class TestAgent extends BaseAgent<{ message: string }, { response: string }> {
 
   public async testCalculateConfidence(
     task: AgentTask<{ message: string }, { response: string }>,
-    output: { response: string }
+    output: { response: string },
+    check: HallucinationResult | null = null
   ): Promise<number> {
-    return this.calculateConfidence(task, output);
+    return this.calculateConfidence(task, output, check);
   }
 
   public testGenerateSystemPrompt(): string {
     return this.generateSystemPrompt();
   }
 }
+
+/** The answer's own check, failed. */
+const failedCheck: HallucinationResult = {
+  id: 'check-1',
+  timestamp: new Date(),
+  model: 'gpt-4',
+  inputContextHash: '',
+  output: '',
+  hallucinated: true,
+  confidence: 0.9,
+  hallucinationTypes: ['factual_error'],
+  evidence: [],
+  groundTruthSources: [],
+  score: 0.9,
+};
 
 describe('BaseAgent', () => {
   let agent: TestAgent;
@@ -376,23 +384,7 @@ describe('BaseAgent', () => {
       expect(confidence).toBeCloseTo(0.6, 5);
     });
 
-    it('hallucination detected → -0.3 applied', async () => {
-      // Override the mock for this test only
-      const { hallucinationChecker: hc } = await import('../monitoring/hallucination-checker.js');
-      vi.spyOn(hc, 'lastCheck', 'get').mockReturnValue({
-        id: 'fake',
-        timestamp: new Date(),
-        model: 'gpt-4',
-        inputContextHash: '',
-        output: '',
-        hallucinated: true,
-        confidence: 0.9,
-        hallucinationTypes: ['factual_error' as any],
-        evidence: [],
-        groundTruthSources: [],
-        score: 0.9,
-      });
-
+    it('own check failed → -0.3 applied', async () => {
       const task: AgentTask<{ message: string }, { response: string }> = {
         id: 'test-task-conf-hallucination',
         description: 'Hallucination penalty test',
@@ -402,12 +394,10 @@ describe('BaseAgent', () => {
         response: 'Response that triggered a hallucination flag from the checker service.',
       };
 
-      const confidence = await agent.testCalculateConfidence(task, output);
+      const confidence = await agent.testCalculateConfidence(task, output, failedCheck);
 
-      // 0.5 + 0.2 (no schema) - 0.3 (hallucination) + 0.1 (token range) = 0.5
+      // 0.5 + 0.2 (no schema) - 0.3 (failed check) + 0.1 (token range) = 0.5
       expect(confidence).toBeCloseTo(0.5, 5);
-
-      vi.restoreAllMocks();
     });
 
     it('suspiciously short output → no token bonus', async () => {
@@ -426,23 +416,7 @@ describe('BaseAgent', () => {
     });
 
     it('confidence is clamped to [0, 1]', async () => {
-      const { hallucinationChecker: hc } = await import('../monitoring/hallucination-checker.js');
-      // Force hallucinated=true to push score low
-      vi.spyOn(hc, 'lastCheck', 'get').mockReturnValue({
-        id: 'fake2',
-        timestamp: new Date(),
-        model: 'gpt-4',
-        inputContextHash: '',
-        output: '',
-        hallucinated: true,
-        confidence: 0.95,
-        hallucinationTypes: [] as any,
-        evidence: [],
-        groundTruthSources: [],
-        score: 0.95,
-      });
-
-      // schema fail + hallucination + short output = 0.5 - 0.3 = 0.2 (no bonuses)
+      // schema fail + failed check + short output = 0.5 - 0.3 = 0.2 (no bonuses)
       const task: AgentTask<{ message: string }, { response: string }> = {
         id: 'test-task-conf-clamp',
         description: 'Clamp test',
@@ -451,12 +425,10 @@ describe('BaseAgent', () => {
       };
       const output = { response: 'ok' } as unknown as { response: string };
 
-      const confidence = await agent.testCalculateConfidence(task, output);
+      const confidence = await agent.testCalculateConfidence(task, output, failedCheck);
 
       expect(confidence).toBeGreaterThanOrEqual(0);
       expect(confidence).toBeLessThanOrEqual(1);
-
-      vi.restoreAllMocks();
     });
   });
 

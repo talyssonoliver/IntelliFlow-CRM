@@ -28,6 +28,7 @@ const mockInsightFindFirst = vi.hoisted(() => vi.fn(async (_args?: unknown) => n
 const mockNotificationCreate = vi.hoisted(() => vi.fn());
 const mockTaskCreate = vi.hoisted(() => vi.fn());
 const mockLeadAIInsightUpsert = vi.hoisted(() => vi.fn());
+const mockStoredNextStep = vi.hoisted(() => vi.fn(async () => null as unknown));
 const mockContactAIInsightUpsert = vi.hoisted(() => vi.fn());
 
 // resolveFallbackProvider → a configured secondary provider, so the recovery
@@ -90,7 +91,10 @@ vi.mock('@intelliflow/db', () => ({
       create: (...args: any[]) => mockTaskCreate(...args),
       count: () => Promise.resolve(0),
     },
-    leadAIInsight: { upsert: (...args: any[]) => mockLeadAIInsightUpsert(...args) },
+    leadAIInsight: {
+      findUnique: () => mockStoredNextStep(),
+      upsert: (...args: any[]) => mockLeadAIInsightUpsert(...args),
+    },
     contactAIInsight: { upsert: (...args: any[]) => mockContactAIInsightUpsert(...args) },
     user: { findMany: () => Promise.resolve([]) },
     lead: { groupBy: () => Promise.resolve([]), findMany: () => Promise.resolve([]) },
@@ -219,6 +223,62 @@ describe('insight generation — provider fallback (#324)', () => {
     expect(mockGenerateFallbackInsights).toHaveBeenCalled();
     const confidences = mockCreate.mock.calls.map((c: any[]) => c[0].data.confidence);
     confidences.forEach((c: number) => expect(c).toBe(40));
+  });
+
+  it.each([
+    ['leaves the stored advice alone when our rules wrote the insights', 'fallback', true, false],
+    ['leaves the stored advice alone when the AI answer has none', 'llm', false, false],
+    ['stores the advice of an AI answer', 'llm', true, true],
+  ])('%s', async (_name, source, hasAdvice, writesAdvice) => {
+    const advice = hasAdvice ? {} : { suggestedActions: [] };
+    const insights = [
+      createInsight({ entityId: 'lead-1', entityType: 'lead', ...advice }),
+      createInsight({ entityId: 'contact-1', entityType: 'contact', ...advice }),
+    ];
+    mockGenerateFallbackInsights.mockReturnValue(insights);
+    for (const provider of [mockPrimaryMeta, mockFallbackMeta]) {
+      provider.mockResolvedValue({ insights, source, executionTimeMs: 5 });
+    }
+
+    await processInsightJob(
+      createMockJob({
+        dealsAtRisk: [],
+        hotLeads: [{ id: 'lead-1', name: 'Ana', score: 80 }],
+        staleContacts: [{ id: 'contact-1', name: 'Rui', daysSinceContact: 40 }],
+      } as Partial<InsightJobData>)
+    );
+
+    for (const upsert of [mockLeadAIInsightUpsert, mockContactAIInsightUpsert]) {
+      expect(upsert).toHaveBeenCalledOnce();
+      const { create, update } = upsert.mock.calls[0]![0];
+      expect(create.nextBestAction).toEqual(expect.any(String));
+      expect('nextBestAction' in update).toBe(writesAdvice);
+      expect('recommendations' in update).toBe(writesAdvice);
+    }
+  });
+
+  it.each([
+    ['keeps the next-best-action answer', 'CALL', ['Call: Today'], false],
+    ['replaces our neutral text under an action code', 'CALL', ['Contact lead'], true],
+    ['replaces advice in words', 'Send the proposal', ['Send the proposal'], true],
+  ])('%s stored for a lead', async (_name, nextBestAction, recommendations, writesAdvice) => {
+    mockStoredNextStep.mockResolvedValueOnce({ nextBestAction, recommendations });
+    const insights = [createInsight({ entityId: 'lead-1', entityType: 'lead' })];
+    mockPrimaryMeta.mockResolvedValue({ insights, source: 'llm', executionTimeMs: 5 });
+
+    await processInsightJob(
+      createMockJob({
+        dealsAtRisk: [],
+        hotLeads: [{ id: 'lead-1', name: 'Ana', score: 80 }],
+      } as Partial<InsightJobData>)
+    );
+
+    expect(mockLeadAIInsightUpsert).toHaveBeenCalledOnce();
+    expect(mockLeadAIInsightUpsert.mock.calls[0]![0].update).toEqual(
+      writesAdvice
+        ? { nextBestAction: 'Schedule a call', recommendations: ['Schedule a call'] }
+        : {}
+    );
   });
 
   it('writes no heuristic insight over an open one about the same record (codex 27/11)', async () => {

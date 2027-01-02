@@ -36,11 +36,23 @@ import { hallucinationChecker } from '../monitoring/hallucination-checker';
 // Fix #20: conversation record audit logging
 import { logConversationRecord } from '../utils/conversation-record-logger';
 // Fix #15: human review threshold check
-import { normalizeSubjectEmail, requiresHumanReview } from '@intelliflow/domain';
+import {
+  isAgentNextStep,
+  NEUTRAL_NEXT_STEPS,
+  normalizeSubjectEmail,
+  requiresHumanReview,
+} from '@intelliflow/domain';
 // H4: AI_AGENT audit entries
 import { logAIAgentAction } from '../utils/audit-log';
 // H9/H10: circuit breaker + fallbacks
 import { getLLMBreaker } from '../lib/llm-factory';
+import {
+  isHeuristicOutput,
+  outcomeOfAgentResult,
+  outcomeOfChurnResult,
+  outcomeOfError,
+} from '../lib/provider-outcome';
+import { readStoredNextStep } from '../lib/next-step-owner';
 import { runWithLogContext, getCurrentLogContext } from '@intelliflow/observability';
 import { isAiFeatureEnabled } from '../lib/feature-flags';
 // PG-203 #1002: erased and restricted people get no prediction
@@ -107,6 +119,8 @@ export const PredictionJobResultSchema = z.object({
     value: z.union([z.string(), z.number(), z.boolean()]),
     confidence: z.number().min(0).max(1),
     explanation: z.string(),
+    /** Our own neutral text, because the model gave no usable answer. */
+    fallback: z.boolean().optional(),
   }),
   recommendations: z.array(z.string()),
   processedAt: z.iso.datetime(),
@@ -358,11 +372,32 @@ function buildPredictionUpdateData(
     const status = typeof prediction.value === 'string' ? prediction.value : 'NEEDS_REVIEW';
     updateData.nextBestAction = recommendations[0] || `Qualification: ${status}`;
   } else if (predictionType === 'NEXT_BEST_ACTION') {
+    // An action code is stored for the agent's own answer only (see isAgentNextStep).
     updateData.nextBestAction =
-      typeof prediction.value === 'string' ? prediction.value : recommendations[0] || 'Follow up';
+      typeof prediction.value === 'string' && !prediction.fallback
+        ? prediction.value
+        : recommendations[0] || 'Follow up';
   }
 
   return updateData;
+}
+
+/** The update without the advice fields, so what is stored stays. */
+function withoutAdvice(updateData: Record<string, unknown>): Record<string, unknown> {
+  const { nextBestAction: _action, recommendations: _recommendations, ...rest } = updateData;
+  return rest;
+}
+
+/** Neutral text, or a status without any advice: neither replaces stored advice. */
+function hasNoAdvice(
+  predictionType: string,
+  prediction: PredictionJobResult['prediction'],
+  recommendations: string[]
+): boolean {
+  return (
+    prediction.fallback === true ||
+    (predictionType !== 'NEXT_BEST_ACTION' && recommendations.length === 0)
+  );
 }
 
 /** Persist prediction to LeadAIInsight table. */
@@ -375,6 +410,12 @@ async function persistLeadPrediction(
   recommendations: string[]
 ): Promise<void> {
   const updateData = buildPredictionUpdateData(predictionType, prediction, recommendations);
+  // Other predictions never replace the next-best-action agent's advice: the jobs of one lead
+  // finish in any order.
+  const keepAdvice =
+    hasNoAdvice(predictionType, prediction, recommendations) ||
+    (predictionType !== 'NEXT_BEST_ACTION' &&
+      isAgentNextStep(await readStoredNextStep(prisma, entityId, tenantId)));
 
   await prisma.leadAIInsight.upsert({
     where: { leadId_tenantId: { leadId: entityId, tenantId } },
@@ -392,7 +433,7 @@ async function persistLeadPrediction(
       lastEngagementDays: 0,
       icpMatch: 'Partial Match',
     },
-    update: updateData,
+    update: keepAdvice ? withoutAdvice(updateData) : updateData,
   });
 
   logger.info({ entityId, predictionType }, 'Persisted prediction to LeadAIInsight');
@@ -424,7 +465,9 @@ async function persistContactPrediction(
       recommendations,
       lastEngagementDays: 0,
     },
-    update: updateData,
+    update: hasNoAdvice(predictionType, prediction, recommendations)
+      ? withoutAdvice(updateData)
+      : updateData,
   });
 
   logger.info({ entityId, predictionType }, 'Persisted prediction to ContactAIInsight');
@@ -676,10 +719,11 @@ function churnRiskFallback(): {
     prediction: {
       value: 0.5,
       confidence: 0.3,
+      fallback: true,
       explanation: 'Heuristic fallback — LLM unavailable. Risk unknown; manual review recommended.',
     },
     recommendations: [
-      'Review account activity manually',
+      NEUTRAL_NEXT_STEPS.CHURN_RISK,
       'Contact customer success team',
       'Check recent support tickets',
     ],
@@ -698,9 +742,10 @@ function nextBestActionFallback(): {
     prediction: {
       value: 'FOLLOW_UP',
       confidence: 0.3,
+      fallback: true,
       explanation: 'Heuristic fallback — LLM unavailable. Generic follow-up recommended.',
     },
-    recommendations: ['Contact lead', 'Update contact information'],
+    recommendations: [NEUTRAL_NEXT_STEPS.NEXT_BEST_ACTION, 'Update contact information'],
   };
 }
 
@@ -716,11 +761,12 @@ function qualificationFallback(): {
     prediction: {
       value: 'NOT_QUALIFIED',
       confidence: 0.3,
+      fallback: true,
       explanation:
         'Heuristic fallback — LLM unavailable. Qualification status unknown; manual review required.',
     },
     recommendations: [
-      'Review lead manually',
+      NEUTRAL_NEXT_STEPS.QUALIFICATION,
       'Gather additional information',
       'Re-evaluate when LLM is available',
     ],
@@ -783,7 +829,10 @@ async function processChurnRisk(
     const churnBreaker = getLLMBreaker('scoring', 'free');
     await job.extendLock(job.token!, 300_000); // 5 minutes — prevent stall detection during LLM call
     const result = await Promise.race([
-      churnBreaker.execute(() => chain.predictChurnRisk(churnInput)),
+      churnBreaker.execute(() => chain.predictChurnRisk(churnInput), {
+        ofResult: outcomeOfChurnResult,
+        ofError: outcomeOfError,
+      }),
       new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error(`LLM churn risk timed out after ${PREDICTION_LLM_TIMEOUT_MS}ms`)),
@@ -837,6 +886,7 @@ async function processChurnRisk(
         value: result.riskScore,
         confidence: result.confidence,
         explanation: result.explanation,
+        ...(isHeuristicOutput(result) && { fallback: true }),
       },
       recommendations: result.recommendations,
     };
@@ -934,13 +984,15 @@ async function processNextBestAction(
     const nbaBreaker = getLLMBreaker('reasoning', 'standard');
     await job.extendLock(job.token!, 300_000); // 5 minutes — prevent stall detection during agent execution
     const result = await Promise.race([
-      nbaBreaker.execute(() =>
-        agent.execute({
-          id: `nba-job-${entityId}`,
-          description: `Generate NBA for ${entityType} ${entityId}`,
-          input: nbaContext,
-          expectedOutput: z.any(), // Use the agent's internal schema
-        })
+      nbaBreaker.execute(
+        () =>
+          agent.execute({
+            id: `nba-job-${entityId}`,
+            description: `Generate NBA for ${entityType} ${entityId}`,
+            input: nbaContext,
+            expectedOutput: z.any(), // Use the agent's internal schema
+          }),
+        { ofResult: outcomeOfAgentResult, ofError: outcomeOfError }
       ),
       new Promise<never>((_, reject) =>
         setTimeout(
@@ -952,6 +1004,9 @@ async function processNextBestAction(
 
     if (!result.success || !result.output) {
       throw new Error(result.error || 'NBA agent returned no output');
+    }
+    if (isHeuristicOutput(result.output)) {
+      throw new Error('NBA agent had no usable model answer');
     }
 
     // Extract top recommendation
@@ -1034,7 +1089,10 @@ async function processQualification(
     const qualBreaker = getLLMBreaker('qualification', 'free');
     await job.extendLock(job.token!, 300_000); // 5 minutes — prevent stall detection during agent execution
     const result = await Promise.race([
-      qualBreaker.execute(() => qualificationAgent.execute(task)),
+      qualBreaker.execute(() => qualificationAgent.execute(task), {
+        ofResult: outcomeOfAgentResult,
+        ofError: outcomeOfError,
+      }),
       new Promise<never>((_, reject) =>
         setTimeout(
           () =>

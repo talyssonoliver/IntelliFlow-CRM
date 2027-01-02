@@ -8,6 +8,24 @@
 
 **Technical Story:** Agent system audit 2026-04-17
 
+> **What is built (2026-12-23).** The sections below describe the plan. The
+> parts about checking an answer's content are **not built**:
+>
+> - The check at the end of a job is still not awaited and never blocks. Its
+>   result does not reach `reflect()`. Migration step 2 is open, and so is audit
+>   finding M11.
+> - The gate rejects on a schema mismatch, on low confidence, and when the
+>   answer's own check failed (`BaseAgent.checkAnswer()`). No agent runs such a
+>   check yet, so no answer is rejected for its content. An answer without a
+>   check passes and is marked `answerCheck: 'not_checked'`.
+> - The confidence rule never fires today: no agent plans, so each one has the
+>   fixed value 0.7, above every threshold in use.
+> - A flagged qualification answer is delivered with a warning in the log.
+> - Before this date the gate read the most recent check of any job on the
+>   worker, which could reject one answer because of another.
+> - The prediction jobs do not give their agents a workspace id, so their
+>   rejected answers do not reach the ADR-037 review queue.
+
 ## Context and Problem Statement
 
 `BaseAgent.execute()` at `apps/ai-worker/src/agents/base.agent.ts:123` is a
@@ -138,9 +156,9 @@ Two implementation modes:
 
 1. Validate output against `task.expectedOutput` Zod schema (already performed
    in current `execute()`; moved here so it blocks the return path).
-2. Inspect the hallucination flag emitted by the monitoring layer (the
-   fire-and-forget `.catch()` at `ai-worker.ts:334` is **removed** — the check
-   becomes awaited and its result feeds this step).
+2. Inspect the hallucination flag emitted by the monitoring layer (**planned,
+   not built**: the fire-and-forget `.catch()` at `ai-worker.ts:334` is to be
+   removed, the check awaited and its result fed to this step).
 3. Compare `plan.estimatedConfidence` against the agent's configured
    `confidenceThreshold` (new `BaseAgentConfig` field, default `0.6`).
    - Above threshold → `approve`.
@@ -155,15 +173,17 @@ prompt asking the model to score the output against the original task intent.
 The LLM returns a `ReflectVerdict`-shaped JSON. This path adds one
 `reasoning-free` LLM call per invocation.
 
-**Hallucination gate**: the `.catch(() => {})` at `ai-worker.ts:334` is removed.
-The hallucination check becomes a blocking `await` inside the default
-`reflect()` implementation. A positive hallucination flag always produces
-`action: 'reject'` regardless of the `retryCount`.
+**Hallucination gate** (planned, not built): the `.catch(() => {})` at
+`ai-worker.ts:334` is to be removed and the hallucination check awaited before
+the default `reflect()` decides. What is built: a failed check of the same
+answer always produces `action: 'reject'` regardless of the `retryCount`, but no
+agent runs such a check.
 
 ### Positive Consequences
 
 - Agents can self-assess their output before returning it to callers.
-- Hallucinations have a blocking path; silent pass-through is eliminated.
+- Hallucinations have a blocking path; silent pass-through is eliminated (once
+  an agent checks its own answers; none does as of 2026-12-23).
 - The rule-based reflect default adds zero LLM cost and is drop-in safe for
   existing subclasses.
 - `ReflectVerdict.confidence` replaces the hardcoded `0.8` constant, making
@@ -208,8 +228,8 @@ The hallucination check becomes a blocking `await` inside the default
 - Good, because default implementations are non-breaking for existing
   subclasses.
 - Good, because opt-in flags let each agent adopt phases incrementally.
-- Good, because the blocking hallucination gate closes audit M11 without
-  requiring an external orchestrator.
+- Good, because the blocking hallucination gate, once built, closes audit M11
+  without requiring an external orchestrator.
 - Good, because the typed `AgentPlan` enables future LLM-driven tool selection
   (audit A2).
 - Bad, because the retry path doubles worst-case LLM calls when a retry fires.
@@ -295,9 +315,10 @@ scope and are named here so future audit waves can cross-reference them by ID
 rather than inferring from the Phase table above.
 
 - **DEF-049-1 — LLM-based `reflect()` verdict**: currently a rule-based gate
-  only (schema match + hallucination flag + confidence threshold). Upgrading to
-  an LLM-based reflect that composes `plan.estimatedConfidence` with each
-  agent's `calculateConfidence()` output is opt-in per agent via a future
+  only (schema match + confidence threshold, plus the answer's own check when an
+  agent runs one; none does as of 2026-12-23). Upgrading to an LLM-based reflect
+  that composes `plan.estimatedConfidence` with each agent's
+  `calculateConfidence()` output is opt-in per agent via a future
   `usesLLMReflection: boolean` config flag. Reason: adds one LLM call per
   execution — needs per-tenant budget controls before enablement. Target:
   sprint-18 spike, sprint-19 ship.

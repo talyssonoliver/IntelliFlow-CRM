@@ -9,7 +9,7 @@
  * 5. expiresAt is set to 24h from now on every created row
  * 6. dispatchScheduledInsights: batched user lookups (NP-005/006)
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockGenerateInsightsWithMeta = vi.hoisted(() => vi.fn());
 const mockGenerateFallbackInsights = vi.hoisted(() => vi.fn());
@@ -17,6 +17,7 @@ const mockCreate = vi.hoisted(() => vi.fn());
 const mockInsightUpdateMany = vi.hoisted(() => vi.fn());
 const mockExecuteRaw = vi.hoisted(() => vi.fn(async () => 1));
 const mockNotificationCreate = vi.hoisted(() => vi.fn());
+const mockNotificationFindFirst = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
 const mockTaskCreate = vi.hoisted(() => vi.fn());
 const mockLeadAIInsightUpsert = vi.hoisted(() => vi.fn());
 const mockContactAIInsightUpsert = vi.hoisted(() => vi.fn());
@@ -67,13 +68,14 @@ vi.mock('@intelliflow/db', () => ({
     },
     notification: {
       create: (...args: any[]) => mockNotificationCreate(...args),
-      findFirst: () => Promise.resolve(null),
+      findFirst: (...args: any[]) => (mockNotificationFindFirst as any)(...args),
     },
     task: {
       create: (...args: any[]) => mockTaskCreate(...args),
       count: (...args: any[]) => mockTaskCount(...args),
     },
     leadAIInsight: {
+      findUnique: vi.fn(async () => null),
       upsert: (...args: any[]) => mockLeadAIInsightUpsert(...args),
     },
     contactAIInsight: {
@@ -400,6 +402,125 @@ describe('InsightJobDataSchema', () => {
       staleContacts: [],
     });
     expect(result.success).toBe(false);
+  });
+});
+
+/** Answers a notification query from a list, for the conditions the job uses. */
+function matches(row: any, where: any): boolean {
+  return Object.entries(where).every(([key, want]: [string, any]) => {
+    if (key === 'OR') return want.some((w: any) => matches(row, w));
+    const have = row[key];
+    if (want === null || typeof want !== 'object') return have === want;
+    if (want.in) return want.in.includes(have);
+    if (want.gte) return have >= want.gte;
+    if (want.path) return want.path.reduce((v: any, k: string) => v?.[k], have) === want.equals;
+    throw new Error(`condition not known to this test: ${key}`);
+  });
+}
+
+describe('processInsightJob — which earlier notice holds a new one back', () => {
+  const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const earlier = (over: Record<string, unknown> = {}) => ({
+    tenantId: '00000000-0000-4000-a000-000000000001',
+    recipientId: 'user-001',
+    status: 'READ',
+    subject: 'Another wording',
+    sourceType: 'ai_insight',
+    sourceId: 'lead-1',
+    metadata: { insightType: 'opportunity' },
+    createdAt: daysAgo(1),
+    ...over,
+  });
+  const runWith = async (rows: unknown[], insight: Partial<GeneratedInsight> = {}) => {
+    mockNotificationFindFirst.mockImplementation(
+      (async ({ where }: any) => rows.find((r) => matches(r, where)) ?? null) as any
+    );
+    mockGenerateInsightsWithMeta.mockResolvedValue({
+      insights: [
+        createInsight({
+          entityId: 'lead-1',
+          entityType: 'lead',
+          type: 'opportunity',
+          title: 'Lead is ready for a quote',
+          priority: 'high',
+          ...insight,
+        }),
+      ],
+      source: 'llm',
+      executionTimeMs: 25,
+    });
+    await processInsightJob(
+      createMockJob({ hotLeads: [{ id: 'lead-1', name: 'Test Lead', score: 90, company: 'Acme' }] })
+    );
+    return mockNotificationCreate.mock.calls.length;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete process.env['ENABLE_AI_INSIGHTS_JOB'];
+    mockCreate.mockResolvedValue({ id: 'insight-1', createdAt: new Date() });
+    mockInsightUpdateMany.mockResolvedValue({ count: 0 });
+    mockNotificationCreate.mockResolvedValue({ id: 'notification-1' });
+    mockLeadAIInsightUpsert.mockResolvedValue({ id: 'lead-insight-1' });
+  });
+  afterEach(() => {
+    mockNotificationFindFirst.mockImplementation(async () => null);
+  });
+
+  it('a notice of another kind about the lead does not', async () => {
+    expect(await runWith([earlier({ sourceType: 'lead_score', metadata: {} })])).toBe(1);
+  });
+
+  it('the same kind of insight about the lead in the last week does, whatever its wording', async () => {
+    expect(await runWith([earlier()])).toBe(0);
+  });
+
+  it('the same insight at the next run does: the notice the job wrote itself is found', async () => {
+    expect(await runWith([])).toBe(1);
+    const written = { ...mockNotificationCreate.mock.calls[0][0].data, createdAt: new Date() };
+    expect(await runWith([written], { title: 'The same insight in other words' })).toBe(1);
+  });
+
+  it('the same kind of insight from more than a week ago does not', async () => {
+    expect(await runWith([earlier({ createdAt: daysAgo(8) })])).toBe(1);
+  });
+
+  it('another kind of insight about the lead does not', async () => {
+    expect(await runWith([earlier({ metadata: { insightType: 'warning' } })])).toBe(1);
+  });
+
+  it('an insight about another lead with the same title does not', async () => {
+    const other = earlier({ sourceId: 'lead-2', subject: 'Lead is ready for a quote' });
+    expect(await runWith([other])).toBe(1);
+  });
+
+  it('a notice of another person or workspace does not', async () => {
+    const rows = [earlier({ recipientId: 'user-002' }), earlier({ tenantId: 'another' })];
+    expect(await runWith(rows)).toBe(1);
+  });
+
+  const warning = {
+    entityId: 'deal-1',
+    entityType: 'opportunity' as const,
+    type: 'warning' as const,
+  };
+  const alert = (over: Record<string, unknown> = {}) =>
+    earlier({ sourceType: 'deal_at_risk', sourceId: 'deal-1', metadata: {}, ...over });
+
+  it('a recent alert about the same deal holds a warning back', async () => {
+    expect(await runWith([alert()], warning)).toBe(0);
+  });
+
+  it('an old alert, or one about another deal, does not hold a warning back', async () => {
+    const rows = [alert({ createdAt: daysAgo(8) }), alert({ sourceId: 'deal-2' })];
+    expect(await runWith(rows, warning)).toBe(1);
+  });
+
+  it('without a record, a recent alert or the same title holds a warning back', async () => {
+    const general = { entityId: null, entityType: null, type: 'warning' as const };
+    expect(await runWith([alert({ sourceType: 'task_overdue', sourceId: null })], general)).toBe(0);
+    const same = earlier({ sourceId: null, subject: 'Lead is ready for a quote' });
+    expect(await runWith([same], general)).toBe(0);
   });
 });
 

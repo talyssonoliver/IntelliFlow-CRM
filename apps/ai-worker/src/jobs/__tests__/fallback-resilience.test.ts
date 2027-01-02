@@ -109,7 +109,7 @@ vi.mock('@intelliflow/db', () => {
       const email = storedLeads.get(leadId);
       return email ? [{ email }] : [];
     }),
-    leadAIInsight: { upsert: mockLeadAIInsightUpsert },
+    leadAIInsight: { findUnique: vi.fn(async () => null), upsert: mockLeadAIInsightUpsert },
     contactAIInsight: { upsert: mockContactAIInsightUpsert },
     notification: { create: mockNotificationCreate },
     lead: {

@@ -66,7 +66,7 @@ vi.mock('@intelliflow/db', () => {
     task: { create: counted({ id: 't' }) },
     leadActivity: { findFirst: counted(null), create: counted({ id: 'a' }) },
     contactActivity: { findFirst: counted(null), create: counted({ id: 'a' }) },
-    leadAIInsight: { upsert: counted({ id: 'li' }) },
+    leadAIInsight: { findUnique: counted(null), upsert: counted({ id: 'li' }) },
     contactAIInsight: { upsert: counted({ id: 'ci' }) },
     lead: { findFirst: counted({ id: 'x' }) },
     contact: { findFirst: counted({ id: 'x' }) },

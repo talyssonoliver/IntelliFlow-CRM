@@ -53,6 +53,7 @@ import { detectScoreBias, type LeadScoringBiasCheck } from '@intelliflow/adapter
 import { createNotification } from '../notifications/notifications.router';
 import { restrictionReader } from '../privacy/restriction-reader';
 import { deriveLeadInsights } from '../../shared/lead-insight-deriver';
+import { saveDerivedInsight } from './lead-insight-write';
 import {
   Lead,
   LeadId,
@@ -61,6 +62,7 @@ import {
   ProcessingRestrictedError,
   type LeadStatus,
   type LeadSource,
+  withNextStepInWords,
 } from '@intelliflow/domain';
 import { LEAD_SCORE_THRESHOLDS, LeadScoringFailedError } from '@intelliflow/application';
 import { requiredProdEnv } from '@intelliflow/validators/required-url';
@@ -570,7 +572,7 @@ export const leadRouter = createTRPCRouter({
     // analysis, and the page says so. getById used to derive one from heuristics and save
     // it, which made a plain read look like an AI analysis. The response always carries an
     // `aiInsights` array (empty when there is none), as the contract requires.
-    return { ...lead, aiInsights: lead.aiInsights ?? [] };
+    return { ...lead, aiInsights: (lead.aiInsights ?? []).map(withNextStepInWords) };
   }),
 
   /**
@@ -1144,21 +1146,12 @@ export const leadRouter = createTRPCRouter({
           createdAt: lead.createdAt,
         });
 
-        await typedCtx.prismaWithTenant.leadAIInsight.upsert({
-          where: {
-            leadId_tenantId: { leadId: input.leadId, tenantId: typedCtx.tenant.tenantId },
-          },
-          update: {
-            ...insights,
-            recommendations: insights.recommendations,
-          },
-          create: {
-            leadId: input.leadId,
-            tenantId: typedCtx.tenant.tenantId,
-            ...insights,
-            recommendations: insights.recommendations,
-          },
-        });
+        await saveDerivedInsight(
+          typedCtx.prismaWithTenant,
+          input.leadId,
+          typedCtx.tenant.tenantId,
+          insights
+        );
       })().catch((err: unknown) => {
         console.warn('Failed to populate LeadAIInsight after scoring:', err);
       });

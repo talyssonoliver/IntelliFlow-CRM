@@ -4,7 +4,7 @@
  * queries each, PG-203 #1002) for up to 20 leads and 20 contacts, plus a few queries per
  * insight (a batch-wide insight locks every address in the batch), so a busy tenant legitimately
  * needs more: the 06:00 run on 25/11/2026 tipped 50 at its 51st query. 800 covers the measured
- * worst case of 746 (20 leads and 20 contacts with their own addresses, 8 high-priority
+ * worst case of 749 (20 leads and 20 contacts with their own addresses, 8 high-priority
  * insights, 2 of them batch-wide, one audit row each), pinned by
  * jobs/__tests__/insight-generation.query-budget.test.ts. The model's answer is not bounded in
  * code, so the 8 insights are a stated assumption there, not a proof.

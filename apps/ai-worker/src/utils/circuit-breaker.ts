@@ -21,8 +21,23 @@ function getLogger(): pino.Logger {
 }
 
 /**
+ * What a finished call says about the provider:
+ * - `answered`: the provider replied, even if the caller then rejected the reply.
+ * - `failed`: the provider did not give an answer.
+ * - `ignored`: it says nothing about the provider (for example, it was never called).
+ */
+export type ProviderOutcome = 'answered' | 'failed' | 'ignored';
+
+/** How to read a call's outcome. By default a result is `answered` and an error is `failed`. */
+export interface OutcomeRules<T> {
+  ofResult?: (result: T) => ProviderOutcome;
+  ofError?: (error: unknown) => ProviderOutcome;
+}
+
+/**
  * Circuit breaker pattern for preventing cascading failures.
  * States: CLOSED (normal) → OPEN (failing) → HALF_OPEN (probing reset).
+ * Only failures in a row open it: an answer from the provider resets the count.
  *
  * @param failureThreshold - failures before tripping (default 5)
  * @param resetTimeout     - ms before attempting HALF_OPEN reset (default 60 s)
@@ -98,7 +113,8 @@ export class CircuitBreaker {
     private readonly resetTimeout = 60_000 // 1 minute
   ) {}
 
-  async execute<T>(fn: () => Promise<T>): Promise<T> {
+  /** Runs `fn` and returns its result or rethrows its error unchanged, whatever `rules` say. */
+  async execute<T>(fn: () => Promise<T>, rules: OutcomeRules<T> = {}): Promise<T> {
     // Check if circuit should attempt reset
     if (this.state === 'OPEN' && Date.now() - this.lastFailureTime > this.resetTimeout) {
       getLogger().info('Circuit breaker entering HALF_OPEN state');
@@ -115,33 +131,45 @@ export class CircuitBreaker {
     }
 
     const scope = { notPlatform: false, bypassedOpen: false };
+    let result: T;
     try {
-      const result = await CircuitBreaker.callScope.run(scope, fn);
-
-      // Reset on success in HALF_OPEN (only the platform's own answer counts)
-      if (this.state === 'HALF_OPEN' && !scope.notPlatform) {
-        getLogger().info('Circuit breaker reset to CLOSED state');
-        this.state = 'CLOSED';
-        this.failureCount = 0;
-      }
-
-      return result;
+      result = await CircuitBreaker.callScope.run(scope, fn);
     } catch (error) {
-      if (scope.notPlatform || CircuitBreaker.ignoredFailures.some((matches) => matches(error))) {
-        throw error;
+      if (!scope.notPlatform && !CircuitBreaker.ignoredFailures.some((matches) => matches(error))) {
+        this.record(rules.ofError?.(error) ?? 'failed');
       }
-      this.failureCount++;
-      this.lastFailureTime = Date.now();
-
-      if (this.failureCount >= this.failureThreshold) {
-        getLogger().error(
-          { failureCount: this.failureCount, threshold: this.failureThreshold },
-          'Circuit breaker opened due to too many failures'
-        );
-        this.state = 'OPEN';
-      }
-
       throw error;
+    }
+    // Only the platform's own answer counts
+    if (!scope.notPlatform) this.record(rules.ofResult?.(result) ?? 'answered');
+    return result;
+  }
+
+  private record(outcome: ProviderOutcome): void {
+    if (outcome === 'answered') this.recordAnswer();
+    else if (outcome === 'failed') this.recordFailure();
+  }
+
+  private recordAnswer(): void {
+    // A call that started before the breaker opened does not close it: HALF_OPEN does.
+    if (this.state === 'OPEN') return;
+    if (this.state === 'HALF_OPEN') {
+      getLogger().info('Circuit breaker reset to CLOSED state');
+      this.state = 'CLOSED';
+    }
+    this.failureCount = 0;
+  }
+
+  private recordFailure(): void {
+    this.failureCount++;
+    this.lastFailureTime = Date.now();
+
+    if (this.failureCount >= this.failureThreshold) {
+      getLogger().error(
+        { failureCount: this.failureCount, threshold: this.failureThreshold },
+        'Circuit breaker opened due to too many failures'
+      );
+      this.state = 'OPEN';
     }
   }
 

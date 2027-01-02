@@ -70,8 +70,9 @@ the specific context of each lead. You excel at balancing persistence with profe
       allowDelegation: false,
       verbose: true,
       purpose: 'reasoning',
-      // ADR-049: enable blocking reflection gate. Follow-up logic is advisory
-      // (user decides), so the default confidenceThreshold of 0.3 is sufficient.
+      // ADR-049: blocking reflection gate on schema and confidence. Follow-up logic is
+      // advisory (user decides), so the default confidenceThreshold of 0.3 is sufficient.
+      // Its content is not checked before it is returned (see BaseAgent.checkAnswer).
       usesReflection: true,
       ...config,
     });

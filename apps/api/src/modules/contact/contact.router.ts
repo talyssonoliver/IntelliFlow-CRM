@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 // IFC-312 audit fix F7: type the listReplyDrafts .map() result instead of `any`.
 import { tenantUserWhere, type ContactReplyDraft } from '@intelliflow/db';
+import { withNextStepInWords } from '@intelliflow/domain';
 import { createTRPCRouter, tenantProcedure } from '../../trpc';
 import {
   assertCanDeleteContact,
@@ -981,7 +982,11 @@ export const contactRouter = createTRPCRouter({
       return { ...contactWithRelations, aiInsight: syntheticInsight, ...relatedTabs };
     }
 
-    return { ...contactWithRelations, ...relatedTabs };
+    return {
+      ...contactWithRelations,
+      aiInsight: withNextStepInWords(contactWithRelations.aiInsight),
+      ...relatedTabs,
+    };
   }),
 
   /**

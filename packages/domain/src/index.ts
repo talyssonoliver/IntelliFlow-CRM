@@ -119,6 +119,7 @@ export * from './notifications';
 
 // AI Domain - Constants
 export * from './ai/AIConstants';
+export * from './ai/next-step';
 
 // AI Domain - Feedback Events
 export * from './ai/FeedbackEvents';

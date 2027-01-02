@@ -29,7 +29,7 @@ import {
 import { getTenantContext } from '../../security/tenant-context';
 import { assertQuota } from '../../shared/quota-guard';
 import { isModuleEnabledForTenant } from '../../shared/module-enabled';
-import { SIGNIFICANCE_LEVELS, requiresHumanReview } from '@intelliflow/domain';
+import { SIGNIFICANCE_LEVELS, requiresHumanReview, withNextStepInWords } from '@intelliflow/domain';
 
 // ADR-070: server-side AI_INTELLIGENCE entitlement — intelligence router
 // (a tenant on a plan without it must not reach these endpoints directly).
@@ -301,7 +301,7 @@ async function fetchAllInsightRows(
       churnRisk: li.churnRisk,
       engagementScore: li.engagementScore,
       sentimentTrend: li.sentimentTrend,
-      nextBestAction: li.nextBestAction,
+      nextBestAction: withNextStepInWords(li).nextBestAction,
       recommendations: li.recommendations,
       lastEngagementDays: li.lastEngagementDays,
       updatedAt: li.updatedAt,
@@ -316,7 +316,7 @@ async function fetchAllInsightRows(
       churnRisk: ci.churnRisk,
       engagementScore: ci.engagementScore,
       sentimentTrend: ci.sentimentTrend,
-      nextBestAction: ci.nextBestAction,
+      nextBestAction: withNextStepInWords(ci).nextBestAction,
       recommendations: ci.recommendations,
       lastEngagementDays: ci.lastEngagementDays,
       updatedAt: ci.updatedAt,
@@ -766,7 +766,7 @@ export const intelligenceRouter = createTRPCRouter({
         sentiment: aiInsightRow.sentiment,
         sentimentTrend: aiInsightRow.sentimentTrend,
         lastEngagementDays: aiInsightRow.lastEngagementDays,
-        nextBestAction: aiInsightRow.nextBestAction,
+        nextBestAction: withNextStepInWords(aiInsightRow).nextBestAction,
         recommendations: aiInsightRow.recommendations as string[] | null,
         updatedAt: aiInsightRow.updatedAt,
         createdAt: aiInsightRow.createdAt,
@@ -815,7 +815,7 @@ export const intelligenceRouter = createTRPCRouter({
         sentiment: contact.aiInsight.sentiment,
         sentimentTrend: contact.aiInsight.sentimentTrend,
         lastEngagementDays: contact.aiInsight.lastEngagementDays,
-        nextBestAction: contact.aiInsight.nextBestAction,
+        nextBestAction: withNextStepInWords(contact.aiInsight).nextBestAction,
         recommendations: contact.aiInsight.recommendations as string[] | null,
         updatedAt: contact.aiInsight.updatedAt,
         createdAt: contact.aiInsight.createdAt,
@@ -894,7 +894,7 @@ export const intelligenceRouter = createTRPCRouter({
         },
         nextBestAction: {
           action,
-          title: aiInsight.nextBestAction || 'No action recommended',
+          title: withNextStepInWords(aiInsight).nextBestAction || 'No action recommended',
           priority,
         },
         conversionProbability: aiInsight.conversionProbability,

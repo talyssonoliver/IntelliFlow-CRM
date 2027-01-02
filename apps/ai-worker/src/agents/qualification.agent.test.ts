@@ -221,7 +221,7 @@ describe('LeadQualificationAgent', () => {
       expect(result.error).toContain('monthly AI ceiling reached');
     });
 
-    it('should handle parsing errors gracefully', async () => {
+    it('fails the task when the answer cannot be read, never a made-up verdict', async () => {
       const failingAgent = new LeadQualificationAgent();
 
       // After B2b, the agent uses structuredModel.invoke instead of a StructuredOutputParser.
@@ -239,12 +239,9 @@ describe('LeadQualificationAgent', () => {
       const task = createQualificationTask(input);
       const result = await failingAgent.execute(task); // Use failingAgent, not agent
 
-      expect(result.success).toBe(true);
-      expect(result.output).toBeDefined();
-      expect(result.output?.qualified).toBe(false);
-      expect(result.output?.qualificationLevel).toBe('UNQUALIFIED');
-      expect(result.output?.confidence).toBe(0.1);
-      expect(result.output?.concerns).toContain('Analysis incomplete - requires manual review');
+      expect(result.success).toBe(false);
+      expect(result.output).toBeUndefined();
+      expect(result.error).toBe('Parse error');
     });
   });
 

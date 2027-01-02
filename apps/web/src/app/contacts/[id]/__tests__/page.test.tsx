@@ -197,7 +197,11 @@ vi.mock('@intelliflow/ui', async (importOriginal) => ({
   }>) => <div className={className}>{children}</div>,
   Skeleton: ({ className }: Readonly<{ className?: string }>) => <div className={className} />,
   ChurnRiskCard: () => <div>Churn Risk Card</div>,
-  NextBestActionCard: () => <div>Next Best Action Card</div>,
+  NextBestActionCard: ({ data }: Readonly<{ data: { actionType: string; title: string } }>) => (
+    <div data-testid="next-step-card" data-type={data.actionType} title={data.title}>
+      Next Best Action Card
+    </div>
+  ),
   toast: vi.fn(),
 }));
 
@@ -473,6 +477,27 @@ describe('Contact360Page - scoreWithAI mutation (IFC-220)', () => {
     };
     render(<Contact360Page />);
     expect(screen.queryByTestId('contact-ai-pending-banner')).not.toBeInTheDocument();
+  });
+
+  it('takes the type of the next step from the code, not from its words', () => {
+    mockContactQueryState.data = {
+      ...mockContactQueryState.data,
+      aiInsight: {
+        conversionProbability: 75,
+        lifetimeValue: 50000,
+        churnRisk: 'LOW',
+        nextBestAction: 'Bring in the director: No reply since the last call',
+        nextStepCode: 'ESCALATE',
+        sentiment: 'POSITIVE',
+        engagementScore: 85,
+        recommendations: [],
+        sentimentTrend: 'stable',
+        lastEngagementDays: 3,
+      } as any,
+    };
+    render(<Contact360Page />);
+    fireEvent.click(screen.getAllByRole('button', { name: /AI Insights/i })[0]);
+    expect(screen.getByTestId('next-step-card')).toHaveAttribute('data-type', 'ESCALATE');
   });
 });
 

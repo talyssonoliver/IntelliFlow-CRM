@@ -243,6 +243,26 @@ describe('Contact Router', () => {
       createdAt: new Date('2025-01-09T09:00:00Z'),
     };
 
+    it('shows the advice of the next-best-action agent in words, not its code', async () => {
+      const advice = 'Write to Rui: Ask about the renewal';
+      const aiInsight = { id: 'ai-1', nextBestAction: 'RE_ENGAGE', recommendations: [advice] };
+      prismaMock.contact.findFirst.mockResolvedValue(baseRelations({ aiInsight }) as any);
+      (mockServices.ticket.listByContact as any).mockResolvedValue([]);
+      (mockServices.ticket.countByContact as any).mockResolvedValue(0);
+      (prismaMock.caseDocument.findMany as any).mockResolvedValue([]);
+      (prismaMock.caseDocument.count as any).mockResolvedValue(0);
+
+      const result = await contactRouter
+        .createCaller(createTestContext())
+        .getById({ id: TEST_UUIDS.contact1 });
+
+      expect(result.aiInsight).toEqual({
+        ...aiInsight,
+        nextBestAction: advice,
+        nextStepCode: 'RE_ENGAGE',
+      });
+    });
+
     it('should return contact with related data including tickets and documents', async () => {
       const contactWithRelations = baseRelations();
       const ctx = createTestContext();

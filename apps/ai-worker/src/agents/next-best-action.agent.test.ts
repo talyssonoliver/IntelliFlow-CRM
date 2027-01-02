@@ -307,6 +307,59 @@ describe('NextBestActionAgent', () => {
     });
   });
 
+  describe('Reading the AI answer', () => {
+    it('keeps the recommendations when their text holds a [placeholder]', async () => {
+      const answer = {
+        action: 'EMAIL',
+        priority: 'HIGH',
+        successProbability: 0.6,
+        title: 'Introduce the service',
+        description: 'Send a short first email',
+        reasoning: 'New lead without contact',
+        suggestedTiming: 'Today',
+        contentSuggestion: 'Hi [Name], I saw that [Company] is growing.',
+        confidence: 0.65,
+      };
+      vi.spyOn(agent as any, 'invokeLLM').mockResolvedValue(
+        '```json\n' + JSON.stringify([answer], null, 2) + '\n```'
+      );
+
+      const result = await agent.execute({
+        id: 'nba-placeholder',
+        description: 'NBA with a placeholder in the text',
+        input: {
+          entityType: 'lead',
+          entityId: '550e8400-e29b-41d4-a716-446655440000',
+          tenantId: '550e8400-e29b-41d4-a716-446655440001',
+          userId: '550e8400-e29b-41d4-a716-446655440002',
+        },
+      });
+
+      expect(result.output!.recommendations).toEqual([answer]);
+      expect(result.output!.modelVersion).toBe('nba-agent:v1');
+    });
+
+    it.each([
+      ['cannot be read', () => Promise.resolve('Sorry, I have no list for you.')],
+      ['never came', () => Promise.reject(new Error('503'))],
+    ])('marks the rules as a fallback when the answer %s', async (_name, invoke) => {
+      vi.spyOn(agent as any, 'invokeLLM').mockImplementation(invoke);
+
+      const result = await agent.execute({
+        id: 'nba-fallback',
+        description: 'NBA without a usable answer',
+        input: {
+          entityType: 'lead',
+          entityId: '550e8400-e29b-41d4-a716-446655440000',
+          tenantId: '550e8400-e29b-41d4-a716-446655440001',
+          userId: '550e8400-e29b-41d4-a716-446655440002',
+        },
+      });
+
+      expect(result.output!.modelVersion).toBe('fallback:heuristic:v1');
+    });
+  });
+
   describe('Context-Aware Recommendations', () => {
     it('should prioritize call for high urgency', async () => {
       const context: NBAContext = {
