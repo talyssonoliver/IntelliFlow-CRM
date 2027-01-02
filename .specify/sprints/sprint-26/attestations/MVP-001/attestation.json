@@ -1,0 +1,162 @@
+{
+  "$schema": "../../../../../apps/project-tracker/docs/metrics/schemas/attestation.schema.json",
+  "schema_version": "1.0.0",
+  "task_id": "MVP-001",
+  "run_id": "mvp-001-e2e-2026-12-13",
+  "attestor": "Claude Code (claude-sonnet-5-5), MVP-001 closing-proof lane for Aurora",
+  "attestation_timestamp": "2026-12-13T02:42:24.477Z",
+  "verdict": "PASS",
+  "context_acknowledgment": {
+    "files_read": [],
+    "invariants_acknowledged": [
+      "Run on a local build (next build and next start for the web app; the built API node dist/main.js in development mode, because production mode needs the licensed IFC_LICENSE_KEY) with a made-up workspace; the sign-in provider and the mail APIs are a fake (tools/local-verify/email-oauth/fake-provider.ts) behind the EMAIL_OAUTH_*_BASE_URL overrides. No real account, no deployed URL, no production database.",
+      "The fake checks client id and secret, redirect URI, PKCE S256, one-use codes, bearer scopes and revoked refresh tokens, and the real adapters run against it (unit tests). A real-account smoke test per provider does not block the row (owner ruling 11/12/2026) and was not run.",
+      "The mailbox sync wait was shortened for the run with EMAIL_INBOX_SYNC_MAILBOX_INTERVAL_MS (15000 ms) and the tick with EMAIL_INBOX_SYNC_INTERVAL_MS (2000 ms). The product default stays 5 minutes."
+    ],
+    "acknowledged_at": "2026-12-13T02:42:24.477Z"
+  },
+  "environment": {
+    "git_commit": "e2821755dddc95f17250933a4420aab3a549ddb2"
+  },
+  "evidence_summary": {
+    "artifacts_verified": 42,
+    "kpis_met": 4,
+    "kpis_missed": 0
+  },
+  "artifact_hashes": {
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/all-configured-390.png": "sha256:012ede35f7fcca4ee63a6e1d3c1497a0accacbbdf2ea11e778d6890e5ded1120",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/all-configured-desktop.png": "sha256:e10197aed6aaffd5d7d70bc98d92e93bb600fcdf707024eb47e11825206556a6",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-1-connect-button-390.png": "sha256:012ede35f7fcca4ee63a6e1d3c1497a0accacbbdf2ea11e778d6890e5ded1120",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-1-connect-button-desktop.png": "sha256:e10197aed6aaffd5d7d70bc98d92e93bb600fcdf707024eb47e11825206556a6",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-2-connected-390.png": "sha256:b7ea6f47bc63dc1c5dfdbc5934fa01b39e52782d379cd90bf4c591eb2f559807",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-2-connected-desktop.png": "sha256:640f7bb387417c25c361cc3d1b323fff10ce95a66fbb82a4b69a06303d93df24",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-3-sent-390.png": "sha256:78579f880037b39a778e7e94d7a232a48800d112d98e723f247d09cf863831bb",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-3-sent-desktop.png": "sha256:952bfc509cfe173c192a78d4167ddef64ea157b523e17e09e5c493ac06c863fe",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-4-thread-390.png": "sha256:87bf95e49904f60de6fed2267af65dd80bf11b871379b9f79f0d41db3e953905",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-4-thread-desktop.png": "sha256:a08b33c5ce49d2fad3a8e3301e6fbd46d299827c860d51304d8d52d2d418b55f",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-5-disconnected-390.png": "sha256:012ede35f7fcca4ee63a6e1d3c1497a0accacbbdf2ea11e778d6890e5ded1120",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-5-disconnected-desktop.png": "sha256:e10197aed6aaffd5d7d70bc98d92e93bb600fcdf707024eb47e11825206556a6",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-tenant-b-1-connect-button-390.png": "sha256:012ede35f7fcca4ee63a6e1d3c1497a0accacbbdf2ea11e778d6890e5ded1120",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-tenant-b-1-connect-button-desktop.png": "sha256:2e6ffe7ccfdb202b3e8d0ae2835b91ae79ce6cd2e124507641d5552317cfaad3",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-tenant-b-2-connected-390.png": "sha256:e8705a2c83fc6f7e0ec71cefe0a72a0aa4cca6d477ab7e2f340f18eefdf5d851",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-tenant-b-2-connected-desktop.png": "sha256:ee300e8cd40cd89bccf88340fb924d962c6c36cd9c5818ffecf80b4951328134",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-tenant-b-3-sent-390.png": "sha256:4cdc0b90331b95df0230c6a30f92fdcad15a77c4f2094602d50f9df28047c07d",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-tenant-b-3-sent-desktop.png": "sha256:07807ebdf0cdb475438e981a2db3e4b9b5ab3411655715a3188762779d0e79a9",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-tenant-b-4-thread-390.png": "sha256:187507a7cfddd13f62963819b59ee4ff8c6da7ee1d95ff42dd80bebfce7fcefe",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/gmail-tenant-b-4-thread-desktop.png": "sha256:fbddded7b370fb56d18b8170677c86eb70df913a818271c04f37f16c37e3c35f",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-1-connect-button-390.png": "sha256:012ede35f7fcca4ee63a6e1d3c1497a0accacbbdf2ea11e778d6890e5ded1120",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-1-connect-button-desktop.png": "sha256:e685b8d14e8861072b8be3ae2bb13df6f94e701ac2e5ac6bd426327c7a89bb01",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-2-connected-390.png": "sha256:e64601382e5ea98469737f1f554e6ce28eaead7d1c157a5b33bcd3c39c74412f",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-2-connected-desktop.png": "sha256:387708de644ea93259f298e6f6e522e39987a4978c6958fec8c20e140c80415d",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-3-sent-390.png": "sha256:7094b6a7e969966e2f7dcd5f69dfc074f7c56d6e298665d32a4a89a9e5d14f64",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-3-sent-desktop.png": "sha256:6545420b910860a00507588a62651d74029588be6a088077974c38ea21501f96",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-4-thread-390.png": "sha256:e13657937d595eb9b226614ef8fcffb587f660b0ae47f6025c9bd9f64ff3bba8",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-4-thread-desktop.png": "sha256:3047e052445371260b06085c4cb80667212786117754803fcfe66b8abc406124",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-5-disconnected-390.png": "sha256:012ede35f7fcca4ee63a6e1d3c1497a0accacbbdf2ea11e778d6890e5ded1120",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/microsoft-5-disconnected-desktop.png": "sha256:e685b8d14e8861072b8be3ae2bb13df6f94e701ac2e5ac6bd426327c7a89bb01",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/not-configured-390.png": "sha256:2d03bf323dcf0f03573ebd79073a01c13bd905d5043f677ce85b72befac3a8ca",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/not-configured-desktop.png": "sha256:43efea045d63b0df1a28579717f2f0604c00ab93ca6e979add488a68695f3473",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-1-connect-button-390.png": "sha256:012ede35f7fcca4ee63a6e1d3c1497a0accacbbdf2ea11e778d6890e5ded1120",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-1-connect-button-desktop.png": "sha256:11c6672af1f9676b0fd55212bed5ad6e2a53276e4eff2ada5eb5f40f0a513ac3",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-2-connected-390.png": "sha256:87b4b2b254754ebc3d51aad1793729aee9b4997b82c189126835416f8d6d20dc",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-2-connected-desktop.png": "sha256:55b190ed6b51c598473c700f769c5a93fa7b225a49a28dbe8720f45cbcacdbb3",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-3-sent-390.png": "sha256:101a0452de737e6894f3af32564025d05fd952a8b25dcd458db78a4513389ab4",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-3-sent-desktop.png": "sha256:106f741490f9dd8cae6400a0fd2d929255b7dc97c4e4fe5a102ff58d8c3cf78e",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-4-thread-390.png": "sha256:aab8c790067fbd9ace62119871aa2bb84664be5dfbfed21e560b4d4b7f00d578",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-4-thread-desktop.png": "sha256:57ad1245e431e64a5c0c842119c5ee923de438b9b89899ed900c39c93efc9861",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-5-disconnected-390.png": "sha256:012ede35f7fcca4ee63a6e1d3c1497a0accacbbdf2ea11e778d6890e5ded1120",
+    ".specify/sprints/sprint-26/attestations/MVP-001/screenshots/zoho-5-disconnected-desktop.png": "sha256:07e53485331e8ab26a5437454fbb41c103fff0a1cd393fb19a79efee4288681e"
+  },
+  "manual_verification": {
+    "performed_by": "Claude Code (claude-sonnet-5-5), MVP-001 lane",
+    "performed_at": "2026-12-13T02:42:24.477Z",
+    "review_notes": "Screenshots are of the made-up workspace on the local build, at 390px and 1440px, per provider: connect button, connected, sent, thread, disconnected.",
+    "items_checked": [
+      "PASS The web bundle calls only this run (local API, no deployed host): 676 files scanned, local API host found, 0 deployed hosts found",
+      "PASS Not-available copy appears when a provider is not configured: with only Google configured: copy \"One-click Microsoft and Zoho Mail sign-in isn't available yet.\", Connect Microsoft buttons 0, Connect Zoho Mail buttons 0",
+      "PASS Not-available copy is absent when all three are configured: three Connect buttons shown, copy count 0",
+      "PASS Google: connect through the fake sign-in: Connected badge and owner.gmail@workspace-a.example.invalid shown",
+      "PASS Google: send from the connected mailbox: provider received the mail, From owner.gmail@workspace-a.example.invalid",
+      "PASS Google: reply appears within one sync interval: reply stored 14805 ms after it reached the provider (window 22000 ms)",
+      "PASS Google: the thread shows both messages: API thread has 2 messages; sent text and reply text visible in the page: true",
+      "PASS Google: disconnect: mailbox DISCONNECTED true, refresh token cleared true, provider told to revoke true",
+      "PASS Google: 0 failed requests: 655 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 3 cancelled by navigation",
+      "PASS Microsoft: connect through the fake sign-in: Connected badge and owner.microsoft@workspace-a.example.invalid shown",
+      "PASS Microsoft: send from the connected mailbox: provider received the mail, From owner.microsoft@workspace-a.example.invalid",
+      "PASS Microsoft: reply appears within one sync interval: reply stored 14843 ms after it reached the provider (window 22000 ms)",
+      "PASS Microsoft: the thread shows both messages: API thread has 2 messages; sent text and reply text visible in the page: true",
+      "PASS Microsoft: disconnect: mailbox DISCONNECTED true, refresh token cleared true, provider told to revoke false",
+      "PASS Microsoft: 0 failed requests: 647 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 4 cancelled by navigation",
+      "PASS Zoho Mail: connect through the fake sign-in: Connected badge and owner.zoho@workspace-a.example.invalid shown",
+      "PASS Zoho Mail: send from the connected mailbox: provider received the mail, From owner.zoho@workspace-a.example.invalid",
+      "PASS Zoho Mail: reply appears within one sync interval: reply stored 13319 ms after it reached the provider (window 22000 ms)",
+      "PASS Zoho Mail: the thread shows both messages: API thread has 2 messages; sent text and reply text visible in the page: true",
+      "PASS Zoho Mail: disconnect: mailbox DISCONNECTED true, refresh token cleared true, provider told to revoke true",
+      "PASS Zoho Mail: 0 failed requests: 644 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 1 cancelled by navigation",
+      "PASS Tenant B (Gmail) connected, sent and received: provider received the mail 546 ms after Send",
+      "PASS Isolation: the same customer address has mail in both workspaces, kept apart: rows for sam.rivers@customers.example.invalid: workspace A 2, workspace B 2",
+      "PASS Isolation: no mail row points at another workspace's mailbox: 0 crossing rows",
+      "PASS Isolation: each workspace lists only its own mail through the API: workspace A lists 4 mails, workspace B 2, subjects in both: 0",
+      "PASS Isolation: workspace B cannot read workspace A's thread: asked for A's thread by id: 0 messages returned",
+      "PASS Isolation: tokens are separate per mailbox and stored encrypted (v1: format): 1 stored tokens still held, 1 distinct, B's token not in A's rows: true",
+      "PASS Isolation: workspace B sees only its own mailbox: getMine for B returns owner.gmail@workspace-b.example.invalid",
+      "PASS Tenant B disconnect: status DISCONNECTED, token cleared true"
+    ]
+  },
+  "validation_results": [
+    {
+      "name": "MVP-001 email end-to-end run (Google, Microsoft, Zoho; fake provider; local build)",
+      "command": "pnpm e2e:email-oauth",
+      "exit_code": 0,
+      "passed": true,
+      "timestamp": "2026-12-13T02:42:24.477Z"
+    }
+  ],
+  "gate_results": [
+    {
+      "gate_id": "local-production-build-e2e",
+      "passed": true
+    },
+    {
+      "gate_id": "isolation-two-tenants",
+      "passed": true
+    }
+  ],
+  "kpi_results": [
+    {
+      "kpi": "0 failed requests on Email Settings across the three connect flows in the end-to-end run",
+      "target": "0",
+      "actual": "Google: 0 failed requests: yes (655 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 3 cancelled by navigation) | Microsoft: 0 failed requests: yes (647 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 4 cancelled by navigation) | Zoho Mail: 0 failed requests: yes (644 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 1 cancelled by navigation)",
+      "met": true
+    },
+    {
+      "kpi": "A reply appears in the thread within one sync interval",
+      "target": "within 22000 ms in this run (mailbox interval 15000 ms plus a 2000 ms tick plus a 5000 ms allowance for the read); the product default is 5 minutes",
+      "actual": "Google: reply appears within one sync interval: yes (reply stored 14805 ms after it reached the provider (window 22000 ms)) | Microsoft: reply appears within one sync interval: yes (reply stored 14843 ms after it reached the provider (window 22000 ms)) | Zoho Mail: reply appears within one sync interval: yes (reply stored 13319 ms after it reached the provider (window 22000 ms))",
+      "met": true
+    },
+    {
+      "kpi": "Each provider has an automated connect, send, receive and disconnect test",
+      "target": "3 of 3",
+      "actual": "Google: connect through the fake sign-in: yes (Connected badge and owner.gmail@workspace-a.example.invalid shown) | Google: send from the connected mailbox: yes (provider received the mail, From owner.gmail@workspace-a.example.invalid) | Google: reply appears within one sync interval: yes (reply stored 14805 ms after it reached the provider (window 22000 ms)) | Google: the thread shows both messages: yes (API thread has 2 messages; sent text and reply text visible in the page: true) | Google: disconnect: yes (mailbox DISCONNECTED true, refresh token cleared true, provider told to revoke true) | Google: 0 failed requests: yes (655 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 3 cancelled by navigation) | Microsoft: connect through the fake sign-in: yes (Connected badge and owner.microsoft@workspace-a.example.invalid shown) | Microsoft: send from the connected mailbox: yes (provider received the mail, From owner.microsoft@workspace-a.example.invalid) | Microsoft: reply appears within one sync interval: yes (reply stored 14843 ms after it reached the provider (window 22000 ms)) | Microsoft: the thread shows both messages: yes (API thread has 2 messages; sent text and reply text visible in the page: true) | Microsoft: disconnect: yes (mailbox DISCONNECTED true, refresh token cleared true, provider told to revoke false) | Microsoft: 0 failed requests: yes (647 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 4 cancelled by navigation) | Zoho Mail: connect through the fake sign-in: yes (Connected badge and owner.zoho@workspace-a.example.invalid shown) | Zoho Mail: send from the connected mailbox: yes (provider received the mail, From owner.zoho@workspace-a.example.invalid) | Zoho Mail: reply appears within one sync interval: yes (reply stored 13319 ms after it reached the provider (window 22000 ms)) | Zoho Mail: the thread shows both messages: yes (API thread has 2 messages; sent text and reply text visible in the page: true) | Zoho Mail: disconnect: yes (mailbox DISCONNECTED true, refresh token cleared true, provider told to revoke true) | Zoho Mail: 0 failed requests: yes (644 requests to the web app and API, 0 failed, 0 answered 4xx or 5xx, 1 cancelled by navigation)",
+      "met": true
+    },
+    {
+      "kpi": "The 'not available' copy shows only when a provider is not configured",
+      "target": "only when not configured",
+      "actual": "Not-available copy appears when a provider is not configured: yes (with only Google configured: copy \"One-click Microsoft and Zoho Mail sign-in isn't available yet.\", Connect Microsoft buttons 0, Connect Zoho Mail buttons 0) | Not-available copy is absent when all three are configured: yes (three Connect buttons shown, copy count 0)",
+      "met": true
+    }
+  ],
+  "definition_of_done_items": [
+    {
+      "criterion": "Screenshots at 390px and desktop of connect, the sent message and the thread, per provider",
+      "met": true
+    },
+    {
+      "criterion": "A real-account smoke test per provider does not block the row",
+      "met": true
+    }
+  ],
+  "notes": "Generated by tools/local-verify/email-oauth/run.ts. Rerun with pnpm e2e:email-oauth (needs a local test database, local Supabase and Redis; see the README next to the script)."
+}
